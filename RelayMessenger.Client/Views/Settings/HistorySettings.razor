@@ -1,0 +1,128 @@
+@implements IDisposable
+@inject RelayHistoryService History
+@inject NodeService Nodes
+
+@* Settings → History. History is on request: nothing loads in the background. Approved users and admins see the
+   conversations they keep on the relay (leases); anonymous users learn how to ask. *@
+<div class="pref-body">
+    @if (History.CanLease)
+    {
+        <PrefSection Title="Your leases">
+            <ChildContent>
+            @if (_error is not null) { <div class="pref-footnote" style="color:#ff6b6b" role="alert">@_error</div> }
+            @if (_leases is null)
+            {
+                <div class="pref-footnote">@(_loading ? "Loading…" : "Not loaded.")</div>
+            }
+            else if (_leases.Length == 0)
+            {
+                <div class="pref-footnote">You aren't keeping any conversation on the relay. Turn on "Keep history" in a conversation to keep it.</div>
+            }
+            else
+            {
+                @foreach (var lease in _leases)
+                {
+                    <div class="pref-row">
+                        <span class="pref-text" style="flex:1 1 auto;min-width:0"><span class="pref-title">@HistoryNotice.ConversationLabel(lease, Nodes.DisplayName)</span></span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_busy" @onclick="() => WithdrawAsync(lease)">Withdraw</button>
+                    </div>
+                }
+                <div class="pref-row">
+                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="WithdrawAllAsync">Withdraw all</button>
+                </div>
+            }
+            </ChildContent>
+            <Footer>
+                A lease keeps a conversation's history on the relay for as long as you keep it. Withdrawing deletes it only if nobody else keeps it.
+            </Footer>
+        </PrefSection>
+    }
+    else
+    {
+        <PrefSection Title="Keeping history">
+            <Footer>
+                To keep a conversation's history on the relay, open it and turn on "Keep history". The relay admin then decides whether to approve you.
+                Once approved, you can keep your own conversations without asking again.
+            </Footer>
+        </PrefSection>
+    }
+    <PrefSection>
+        <Footer>
+            History loads when you open a conversation, if the relay stores it. The relay's admin decides which channels it stores.
+        </Footer>
+    </PrefSection>
+    <PrefSection Title="Who can read stored history">
+        <Footer>
+            Anyone who knows a conversation can download its stored history from the relay. The messages stay encrypted, but who sent them and when is visible.
+            A channel that uses the public default key is readable by anyone.
+        </Footer>
+    </PrefSection>
+</div>
+
+@code {
+    private string[]? _leases;
+    private bool _loading;
+    private bool _busy;
+    private string? _error;
+    private RefreshThrottle? _throttle;
+    private bool _disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Access changes on reconnect (an approval arrives, or is lost), and a lease changes through a conversation's
+        // "Keep history" toggle or an admin: every such change reloads the list, at most about once a second.
+        _throttle = new RefreshThrottle(() => InvokeAsync(RefreshAsync), TimeSpan.FromSeconds(1));
+        History.OnChanged += _throttle.Request;
+        if (History.CanLease) await LoadAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_disposed) return;
+        if (!History.CanLease) _leases = null; // approval lost: do not keep listing leases that can no longer be changed
+        else if (!_loading && !_busy) await LoadAsync(quiet: _leases is not null);
+        StateHasChanged();
+    }
+
+    private async Task LoadAsync(bool quiet = false)
+    {
+        _loading = true;
+        try
+        {
+            var result = await History.ListLeasesAsync();
+            if (result.Ok) { _leases = result.Value; _error = null; }
+            else if (!quiet) _error = HistoryNotice.ErrorMessage(result.Error); // a background reload keeps the list it has
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task WithdrawAsync(string lease)
+    {
+        _busy = true;
+        try
+        {
+            var result = await History.RemoveLeaseAsync(lease);
+            _error = result.Ok ? null : HistoryNotice.ErrorMessage(result.Error);
+            if (result.Ok) await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task WithdrawAllAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await History.RemoveAllLeasesAsync();
+            _error = result.Ok ? null : HistoryNotice.ErrorMessage(result.Error);
+            if (result.Ok) await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_throttle is { } t) { History.OnChanged -= t.Request; t.Dispose(); }
+    }
+}

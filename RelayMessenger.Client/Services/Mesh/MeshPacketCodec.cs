@@ -1,0 +1,281 @@
+using Google.Protobuf;
+using Meshtastic.Protobufs;
+using RelayMessenger.Shared;
+
+namespace RelayMessenger.Client.Services.Mesh;
+
+/// <summary>A configured channel: display name plus the expanded AES key (empty = unencrypted).</summary>
+public sealed record MeshChannel(string Name, byte[] Key)
+{
+    public byte Hash => MeshCrypto.ChannelHash(Name, Key);
+
+    /// <summary>Creates a channel from a name and a base64 PSK ("AQ==" = default key).</summary>
+    public static MeshChannel FromBase64(string name, string base64Psk) => new(name, MeshCrypto.ExpandPsk(base64Psk));
+}
+
+/// <summary>
+/// This browser's node identity. Only the private key and the names are chosen: the public key follows from the private
+/// key, and the node number from the public key (<see cref="MeshNodeNumber.FromPublicKey"/>, as Meshtastic firmware 2.8
+/// numbers nodes), so the three can never disagree. Made with <see cref="FromPrivateKey"/>; <c>with</c> changes only the names.
+/// </summary>
+public sealed record MeshIdentity
+{
+    private MeshIdentity(byte[] privateKey, string longName, string shortName)
+    {
+        PrivateKey = privateKey;
+        PublicKey = MeshCrypto.PublicKeyFromPrivate(privateKey);
+        NodeNum = MeshNodeNumber.FromPublicKey(PublicKey);
+        LongName = longName;
+        ShortName = shortName;
+    }
+
+    /// <summary>The identity of this X25519 private key (32 bytes); <see cref="ArgumentException"/> for any other length.</summary>
+    public static MeshIdentity FromPrivateKey(byte[] privateKey, string longName, string shortName)
+    {
+        ArgumentNullException.ThrowIfNull(privateKey);
+        if (privateKey.Length != 32) throw new ArgumentException("A private key is 32 bytes.", nameof(privateKey));
+        return new MeshIdentity(privateKey.ToArray(), longName ?? string.Empty, shortName ?? string.Empty);
+    }
+
+    /// <summary><c>crc32(PublicKey)</c>.</summary>
+    public uint NodeNum { get; }
+    public byte[] PrivateKey { get; }
+    public byte[] PublicKey { get; }
+    public string LongName { get; init; }
+    public string ShortName { get; init; }
+    public string UserId => MeshPacketCodec.FormatNodeId(NodeNum);
+}
+
+/// <summary>An outbound MQTT publish: Meshtastic <c>ServiceEnvelope</c> bytes for <c>Topic</c>.</summary>
+public sealed record MeshPublish(string Topic, byte[] Payload, MeshPacket Packet);
+
+/// <summary>Result of decoding an inbound <c>ServiceEnvelope</c>.</summary>
+public sealed record DecodedMeshPacket(
+    ServiceEnvelope Envelope,
+    MeshPacket Packet,
+    Data? Data,
+    string? ChannelName,
+    bool IsPki,
+    DateTime? RelayTimeUtc = null)
+{
+    /// <summary>True when the payload could be read (it was plaintext or we held the key).</summary>
+    public bool IsDecoded => Data is not null;
+}
+
+/// <summary>
+/// Builds and parses Meshtastic MQTT <c>ServiceEnvelope</c> payloads (topic <c>msh/{region}/2/e/{channel}/{!gateway}</c>).
+/// Binary protobuf only; no JSON on <c>msh/</c>.
+/// </summary>
+public static class MeshPacketCodec
+{
+    public const uint BroadcastAddress = 0xFFFFFFFF;
+    public const string PkiChannelId = "PKI";
+    public const uint DefaultHopLimit = 3;
+    /// <summary><c>Data.bitfield</c> bit 0: the sender allows this packet to be uplinked to MQTT.</summary>
+    public const uint BitfieldOkToMqtt = 1;
+
+    public static string FormatNodeId(uint nodeNum) => $"!{nodeNum:x8}";
+
+    /// <summary>Uplink topic for a channel: <c>msh/{region}/2/e/{channel}/{!gateway}</c>.</summary>
+    public static string EnvelopeTopic(string region, string channelId, uint gatewayNode)
+        => $"msh/{region}/2/e/{channelId}/{FormatNodeId(gatewayNode)}";
+
+    /// <summary>Wildcard subscription covering all encrypted envelopes in a region.</summary>
+    public static string RegionSubscription(string region) => $"msh/{region}/2/e/#";
+
+    /// <summary>Builds a channel-encrypted (or plaintext, for keyless channels) packet.</summary>
+    public static MeshPublish BuildChannelPacket(string region, MeshIdentity me, MeshChannel channel, Data data, uint to = BroadcastAddress, uint? packetId = null)
+    {
+        ArgumentNullException.ThrowIfNull(me);
+        ArgumentNullException.ThrowIfNull(channel);
+        ArgumentNullException.ThrowIfNull(data);
+
+        var id = packetId ?? MeshCrypto.NewPacketId();
+        var packet = NewPacket(me.NodeNum, to, id);
+        packet.Channel = channel.Hash;
+
+        PrepareData(data);
+        if (channel.Key.Length == 0)
+        {
+            packet.Decoded = data;
+        }
+        else
+        {
+            packet.Encrypted = ByteString.CopyFrom(MeshCrypto.TransformChannel(data.ToByteArray(), channel.Key, me.NodeNum, id));
+        }
+
+        return Wrap(EnvelopeTopic(region, channel.Name, me.NodeNum), packet, channel.Name, me.NodeNum);
+    }
+
+    /// <summary>Builds a PKI (X25519/AES-CCM) direct message to <paramref name="to"/>.</summary>
+    public static MeshPublish BuildPkiPacket(string region, MeshIdentity me, uint to, byte[] recipientPublicKey, Data data, uint? packetId = null)
+    {
+        ArgumentNullException.ThrowIfNull(me);
+        ArgumentNullException.ThrowIfNull(recipientPublicKey);
+        ArgumentNullException.ThrowIfNull(data);
+        if (to == BroadcastAddress) throw new ArgumentException("PKI packets must be addressed to a single node.", nameof(to));
+
+        var id = packetId ?? MeshCrypto.NewPacketId();
+        var packet = NewPacket(me.NodeNum, to, id);
+        packet.Channel = 0;
+        packet.PkiEncrypted = true;
+        packet.PublicKey = ByteString.CopyFrom(me.PublicKey);
+
+        PrepareData(data);
+        packet.Encrypted = ByteString.CopyFrom(MeshCrypto.EncryptPki(me.PrivateKey, recipientPublicKey, data.ToByteArray(), id, me.NodeNum));
+
+        return Wrap(EnvelopeTopic(region, PkiChannelId, me.NodeNum), packet, PkiChannelId, me.NodeNum);
+    }
+
+    /// <summary>
+    /// Parses a <c>ServiceEnvelope</c> and decrypts it if possible.
+    /// Channel packets are tried against every channel whose hash matches; PKI packets addressed to
+    /// <paramref name="me"/> are decrypted with the sender key from <paramref name="publicKeyLookup"/>
+    /// (or the key carried in the packet).
+    /// Returns null when the bytes are not a valid envelope with a packet.
+    /// </summary>
+    public static DecodedMeshPacket? TryDecode(
+        ReadOnlySpan<byte> payload,
+        IReadOnlyList<MeshChannel> channels,
+        MeshIdentity? me = null,
+        Func<uint, byte[]?>? publicKeyLookup = null)
+    {
+        ServiceEnvelope envelope;
+        try
+        {
+            envelope = ServiceEnvelope.Parser.ParseFrom(payload);
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            return null;
+        }
+
+        var packet = envelope.Packet;
+        if (packet is null) return null;
+
+        if (packet.PayloadVariantCase == MeshPacket.PayloadVariantOneofCase.Decoded)
+        {
+            var name = channels.FirstOrDefault(c => c.Key.Length == 0 && c.Hash == packet.Channel)?.Name ?? envelope.ChannelId;
+            return new DecodedMeshPacket(envelope, packet, packet.Decoded, name, false);
+        }
+
+        if (packet.PayloadVariantCase != MeshPacket.PayloadVariantOneofCase.Encrypted)
+            return new DecodedMeshPacket(envelope, packet, null, envelope.ChannelId, false);
+
+        var cipher = packet.Encrypted.ToByteArray();
+        var isPki = packet.PkiEncrypted || (packet.Channel == 0 && envelope.ChannelId == PkiChannelId);
+
+        if (isPki)
+        {
+            if (me is not null && packet.To == me.NodeNum)
+            {
+                // Only a key we already learned from the sender's NODEINFO, as the firmware does: the key carried in
+                // the packet is chosen by whoever sent it, so trusting it would let anyone forge a DM "from" any node.
+                var senderKey = publicKeyLookup?.Invoke(packet.From);
+                if (senderKey is not null)
+                {
+                    var plain = MeshCrypto.DecryptPki(me.PrivateKey, senderKey, cipher, packet.Id, packet.From);
+                    if (plain is not null && TryParseData(plain, out var pkiData))
+                        return new DecodedMeshPacket(envelope, packet, pkiData, PkiChannelId, true);
+                }
+            }
+            else if (me is not null && packet.From == me.NodeNum && publicKeyLookup?.Invoke(packet.To) is { } recipientKey)
+            {
+                // A DM we sent (e.g. replayed history): X25519 is symmetric, so our private key plus the recipient's
+                // public key gives the same shared key.
+                var plain = MeshCrypto.DecryptPki(me.PrivateKey, recipientKey, cipher, packet.Id, packet.From);
+                if (plain is not null && TryParseData(plain, out var pkiData))
+                    return new DecodedMeshPacket(envelope, packet, pkiData, PkiChannelId, true);
+            }
+            return new DecodedMeshPacket(envelope, packet, null, PkiChannelId, true);
+        }
+
+        foreach (var channel in channels)
+        {
+            if (channel.Key.Length == 0 || channel.Hash != packet.Channel) continue;
+            var plain = MeshCrypto.TransformChannel(cipher, channel.Key, packet.From, packet.Id);
+            if (TryParseData(plain, out var data) && data.Portnum != PortNum.UnknownApp)
+                return new DecodedMeshPacket(envelope, packet, data, channel.Name, false);
+        }
+
+        return new DecodedMeshPacket(envelope, packet, null, envelope.ChannelId, false);
+    }
+
+    public static Data TextData(string text) => new()
+    {
+        Portnum = PortNum.TextMessageApp,
+        Payload = ByteString.CopyFromUtf8(text),
+    };
+
+    /// <summary>POSITION_APP payload from decimal degrees (stored as degrees * 1e7).</summary>
+    public static Data PositionData(double latitude, double longitude, int? altitudeMeters = null, DateTimeOffset? time = null)
+    {
+        var pos = new Position
+        {
+            LatitudeI = (int)Math.Round(latitude * 1e7),
+            LongitudeI = (int)Math.Round(longitude * 1e7),
+            Time = (uint)(time ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds(),
+            LocationSource = Position.Types.LocSource.LocExternal,
+        };
+        if (altitudeMeters.HasValue) pos.Altitude = altitudeMeters.Value;
+        return new Data { Portnum = PortNum.PositionApp, Payload = pos.ToByteString() };
+    }
+
+    /// <summary>WAYPOINT_APP payload.</summary>
+    public static Data WaypointData(Waypoint waypoint) => new()
+    {
+        Portnum = PortNum.WaypointApp,
+        Payload = (waypoint ?? throw new ArgumentNullException(nameof(waypoint))).ToByteString(),
+    };
+
+    /// <summary>NODEINFO_APP payload announcing our names and public key (lets nodes DM us).</summary>
+    public static Data NodeInfoData(MeshIdentity me, bool wantResponse = false) => new()
+    {
+        Portnum = PortNum.NodeinfoApp,
+        WantResponse = wantResponse,
+        Payload = new User
+        {
+            Id = me.UserId,
+            LongName = me.LongName,
+            ShortName = me.ShortName,
+            HwModel = HardwareModel.Portduino,
+            PublicKey = ByteString.CopyFrom(me.PublicKey),
+        }.ToByteString(),
+    };
+
+    private static MeshPacket NewPacket(uint from, uint to, uint id) => new()
+    {
+        From = from,
+        To = to,
+        Id = id,
+        HopLimit = DefaultHopLimit,
+        HopStart = DefaultHopLimit,
+    };
+
+    private static void PrepareData(Data data) => data.Bitfield |= BitfieldOkToMqtt;
+
+    private static MeshPublish Wrap(string topic, MeshPacket packet, string channelId, uint gatewayNode)
+    {
+        var envelope = new ServiceEnvelope
+        {
+            Packet = packet,
+            ChannelId = channelId,
+            GatewayId = FormatNodeId(gatewayNode),
+        };
+        return new MeshPublish(topic, envelope.ToByteArray(), packet);
+    }
+
+    private static bool TryParseData(byte[] bytes, out Data data)
+    {
+        try
+        {
+            data = Data.Parser.ParseFrom(bytes);
+            return true;
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            data = null!;
+            return false;
+        }
+    }
+}

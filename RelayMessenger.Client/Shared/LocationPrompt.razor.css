@@ -1,0 +1,105 @@
+/* An alert strip: green-tinted gradient, a green rule under it and a soft shadow; the icon in a tinted disc. */
+.loc-prompt {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 16px;
+    background: linear-gradient(90deg, rgba(75, 224, 75, .18), rgba(75, 224, 75, .06) 60%, var(--surface, #2b2b2b));
+    border-bottom: 1px solid rgba(75, 224, 75, .45);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+    color: var(--text, #eee);
+    font-size: .88rem;
+    line-height: 1.4;
+}
+
+.loc-icon {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: rgba(75, 224, 75, .18);
+    font-size: 1.15rem;
+    line-height: 1;
+    color: var(--mesh-green, #67ea94);
+}
+
+.loc-body {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* One paragraph: the bold question leads straight into the lighter detail. */
+.loc-title {
+    font-size: .95rem;
+    color: var(--text, #eee);
+}
+
+.loc-text {
+    margin: 0;
+    color: var(--text-2, #bbb);
+}
+
+.loc-note {
+    margin: 8px 0 0;
+}
+
+.loc-note ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+    color: var(--text-2, #bbb);
+}
+
+.loc-warn {
+    color: #ffc107;
+}
+
+.loc-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+/* Finger-sized on phones. */
+.loc-btn {
+    min-height: 40px;
+    padding-left: 18px;
+    padding-right: 18px;
+    font-weight: 600;
+}
+
+/* Wider screens: the buttons on the right of the same row. Notes (blocked steps, waiting) go below. */
+@media (min-width: 768px) {
+    .loc-prompt {
+        align-items: center;
+        gap: 16px;
+        padding: 12px 24px;
+        font-size: .92rem;
+    }
+
+    .loc-icon {
+        width: 40px;
+        height: 40px;
+        font-size: 1.25rem;
+    }
+
+    .loc-body {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: 24px;
+    }
+
+    .loc-text { flex: 1 1 320px; }
+    .loc-actions { order: 2; flex: 0 0 auto; margin-top: 0; }
+    .loc-note { order: 3; flex: 1 1 100%; }
+}
+
+@media (max-width: 480px) {
+    .loc-prompt { padding: 12px; }
+    .loc-actions .loc-btn { flex: 1 1 0; }
+}

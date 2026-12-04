@@ -1,0 +1,79 @@
+/* Settings-style pages (Settings, Connection): cards, rows, accordions. Global, so any view can use them. */
+.pref-view { padding: 12px 16px 88px; background: var(--app-bg); min-height: 100%; display: flex; flex-direction: column; gap: 4px; }
+.pref-view > .pref-section-title { margin: 20px 4px 6px; font-size: 1rem; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
+.pref-view > .pref-subtitle { margin: 12px 6px 6px; font-size: .8rem; font-weight: 600; color: var(--text-2); }
+.pref-view > .pref-section-title:first-child { margin-top: 4px; }
+.pref-body { display: flex; flex-direction: column; }
+.pref-section { display: flex; flex-direction: column; }
+.pref-section + .pref-section { border-top: 1px solid var(--line); }
+.pref-section-title { margin: 0; padding: 12px 16px 0; font-size: .8rem; font-weight: 600; color: var(--text-2); }
+.pref-card > * + * { border-top: 1px solid var(--line); }
+.pref-footer { padding: 6px 16px 12px; font-size: .78rem; color: var(--text-2); line-height: 1.4; }
+.pref-acc { background: var(--surface); border-radius: 6px; border: 1px solid var(--line); overflow: clip; }
+.pref-acc-head { list-style: none; display: flex; align-items: center; gap: 14px; padding: 14px 16px; cursor: pointer; }
+.pref-acc-head::-webkit-details-marker { display: none; }
+.pref-acc-head:hover { background: var(--hover); }
+.pref-acc-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pref-acc[open] > .pref-acc-head .pref-chevron { transform: rotate(180deg); }
+.pref-acc-body { background: var(--surface-2); border-top: 1px solid var(--line); }
+.pref-item { width: 100%; display: flex; align-items: center; gap: 14px; padding: 12px 16px; border: 0; background: transparent; text-align: left; color: inherit; }
+.pref-item:hover { background: var(--hover); }
+.pref-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pref-icon { flex: 0 0 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #1f3d24; color: var(--accent); font-size: 1rem; }
+.pref-icon-index { font-weight: 700; font-size: .85rem; }
+.chan-slot { flex: 0 0 auto; min-width: 44px; height: 30px; padding: 0 8px; border: 1px solid #5a5a5a; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: .95rem; }
+.chan-slot.unread { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.chan-key { flex: 0 0 auto; font-size: 1.15rem; }
+.chan-key-default { color: #e6a23c; }
+.chan-key-private { color: var(--accent); }
+.chan-key-none { color: #ff6b6b; }
+.pref-item-channel { gap: 12px; }
+.pref-item-channel .pref-title { font-size: 1.05rem; }
+.pref-primary { margin-left: 8px; padding: 1px 8px; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); font-size: .7rem; font-weight: 600; vertical-align: middle; }
+.pref-danger .pref-icon { background: #3d1a1a; color: #ff6b6b; }
+.pref-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pref-title { font-weight: 400; }
+.pref-summary { font-size: .8rem; color: var(--text-2); overflow-wrap: anywhere; }
+.pref-chevron { color: var(--text-2); flex: 0 0 auto; transition: transform .15s; }
+.pref-row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin: 0; }
+.pref-row-stack { flex-direction: column; align-items: stretch; }
+.pref-row-nested { padding-left: 32px; }
+.pref-field { display: flex; flex-direction: column; gap: 6px; padding: 12px 16px; margin: 0; }
+.pref-input-short { max-width: 120px; }
+.pref-number { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.pref-number input { width: 90px; text-align: right; }
+.pref-unit { font-size: .82rem; color: var(--text-2); min-width: 24px; }
+.pref-switch { margin: 0; flex: 0 0 auto; font-size: 1.2rem; }
+.pref-onoff { flex: 0 0 28px; font-size: .9rem; }
+.pref-key { flex: 1 1 auto; font-size: .8rem; word-break: break-all; color: var(--accent); }
+.pref-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pref-editor { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 12px; background: var(--app-bg); }
+.pref-editor .pref-actions { padding: 0 16px; }
+.pref-psk { display: flex; gap: 6px; }
+.pref-status { margin: 0 16px; font-size: .85rem; }
+.pref-empty { padding: 24px; text-align: center; color: var(--text-2); }
+.pref-switch .form-check-input { width: 2.4em; height: 1.2em; margin: 0; float: none; cursor: pointer; }
+.pref-switch .form-check-input:checked { background-color: var(--accent); border-color: var(--accent); }
+.pref-switch .form-check-input:checked:not(:focus) { --bs-form-switch-bg: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%23000'/%3e%3c/svg%3e"); }
+.pref-view .btn-success, .pref-view .btn-outline-success:hover { background-color: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.pref-view .btn-outline-success { color: var(--accent); border-color: var(--accent); }
+/* Disabled is plainly grey (Bootstrap only fades the green, which still reads as a live button). */
+.pref-view .btn-success:disabled, .pref-view .btn-success.disabled { background-color: var(--hover); border-color: var(--line); color: var(--text-2); opacity: 1; }
+.pref-view a, .pref-view .btn-link { color: var(--accent); }
+.pref-view .btn-link.text-danger { color: #ff6b6b !important; }
+.pref-link { width: 100%; border: 0; background: transparent; text-align: left; color: inherit; }
+.pref-page-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 6px 0 8px; background: var(--app-bg); }
+.pref-page-actions { flex: 0 0 auto; display: flex; gap: 8px; margin-left: auto; }
+.pref-back { border: 0; background: none; color: var(--text); font-size: 1.3rem; padding: 4px 8px 4px 0; }
+.pref-page-title { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 1.1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pref-warning { flex-direction: row; gap: 10px; align-items: flex-start; font-size: .82rem; color: #e6b84d; }
+.settings-warning { color: #ff6b6b; font-size: .85rem; flex: 1 1 100%; }
+.settings-mono { font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
+/* A plain card (no accordion): rows separated by lines, like an open accordion's body. */
+.pref-box { background: var(--surface); border-radius: 6px; border: 1px solid var(--line); overflow: clip; }
+.pref-box > * + * { border-top: 1px solid var(--line); }
+.pref-value { font-size: .8rem; color: var(--text-2); font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.pref-footnote { padding: 6px 4px 0; font-size: .78rem; color: var(--text-2); line-height: 1.4; }
+/* A label with an inline control: "Last heard more than [30] days ago", "[ ] Only unknown nodes". */
+.pref-inline { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: .9rem; }
+.pref-days { width: 80px; }

@@ -1,0 +1,497 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.JSInterop;
+using Moq;
+using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services;
+using Xunit;
+
+namespace RelayMessenger.Client.UnitTests;
+
+public class LocationSharingServiceTests
+{
+    private static readonly GeoPosition Home = new(47.6000, -122.3000, 12.4, 5);
+    // ~111 m north of Home (0.001 deg latitude).
+    private static readonly GeoPosition North111m = new(47.6010, -122.3000, 12.4, 5);
+    // ~11 m north of Home: GPS jitter, below the default 100 m threshold.
+    private static readonly GeoPosition North11m = new(47.6001, -122.3000, 12.4, 5);
+
+    private readonly Mock<IMqttService> _mqtt = new();
+    private readonly Mock<IStorageInterop> _storage = new();
+    private readonly LocationJsRuntime _js = new();
+    private readonly ManualTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
+    private readonly LocationSharingService _service;
+    private readonly MessageRouterService _router;
+
+    public LocationSharingServiceTests()
+    {
+        _mqtt.SetupGet(m => m.Region).Returns("US");
+        var nodes = new NodeService(NullLogger<NodeService>.Instance);
+        var identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
+        var channels = new ChannelService(_storage.Object, NullLogger<ChannelService>.Instance);
+        _router = new MessageRouterService(_mqtt.Object, nodes, identity, channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
+        _service = new LocationSharingService(new GeolocationInterop(_js), _router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time);
+    }
+
+    private void VerifyPublished(int times)
+        => _mqtt.Verify(m => m.PublishAsync(It.Is<string>(t => t.StartsWith("msh/US/2/e/LongFast/")), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()), Times.Exactly(times));
+
+    [Fact]
+    public async Task SendOnceAsync_PublishesPosition()
+    {
+        await _service.SendOnceAsync();
+
+        VerifyPublished(1);
+        Assert.NotNull(_service.LastSent);
+        Assert.NotNull(_service.LastSentUtc);
+        Assert.Null(_service.LastError);
+    }
+
+    [Fact]
+    public async Task FirstFix_IsSentImmediately()
+    {
+        await _service.OnFixAsync(Home);
+
+        Assert.Equal(PositionSendReason.Initial, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(1);
+    }
+
+    [Fact]
+    public async Task Moving_BeyondMinimumDistance_AfterMinimumInterval_SendsOnChange()
+    {
+        await _service.OnFixAsync(Home);
+        await _service.EvaluateAndSendAsync(CancellationToken.None);
+
+        _time.Advance(TimeSpan.FromSeconds(31));
+        await _service.OnFixAsync(North111m);
+
+        Assert.Equal(PositionSendReason.Moved, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(2);
+        Assert.Equal(North111m, _service.LastSent);
+    }
+
+    [Fact]
+    public async Task Moving_TooSoon_WaitsForMinimumInterval()
+    {
+        await _service.OnFixAsync(Home);
+        await _service.EvaluateAndSendAsync(CancellationToken.None);
+
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await _service.OnFixAsync(North111m);
+        Assert.Equal(PositionSendReason.None, await _service.EvaluateAndSendAsync(CancellationToken.None));
+
+        _time.Advance(TimeSpan.FromSeconds(21));
+        Assert.Equal(PositionSendReason.Moved, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(2);
+    }
+
+    [Fact]
+    public async Task SmallMovement_IsNotSent_UntilInterval()
+    {
+        await _service.OnFixAsync(Home);
+        await _service.EvaluateAndSendAsync(CancellationToken.None);
+
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await _service.OnFixAsync(North11m);
+        Assert.Equal(PositionSendReason.None, await _service.EvaluateAndSendAsync(CancellationToken.None));
+
+        _time.Advance(TimeSpan.FromMinutes(3));
+        Assert.Equal(PositionSendReason.Interval, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(2);
+    }
+
+    [Fact]
+    public async Task SmartDisabled_MovementIsNotSent()
+    {
+        await _service.UpdateSettingsAsync(_service.Settings with { SmartEnabled = false });
+        await _service.OnFixAsync(Home);
+        await _service.EvaluateAndSendAsync(CancellationToken.None);
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await _service.OnFixAsync(North111m);
+
+        Assert.Equal(PositionSendReason.None, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(1);
+    }
+
+    [Fact]
+    public async Task SendWhileTheRelayIsDown_IsQueued_NotAnError()
+    {
+        // The router's OutboundQueue holds the position until the relay is back, so sharing sees no failure.
+        _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("not connected"));
+        await _service.OnFixAsync(Home);
+
+        Assert.Equal(PositionSendReason.Initial, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        Assert.Null(_service.LastError);
+        Assert.Equal(1, _router.QueuedCount);
+    }
+
+    [Fact]
+    public async Task UpdateSettingsAsync_ClampsAndPersists()
+    {
+        await _service.UpdateSettingsAsync(new PositionBroadcastSettings(IntervalMinutes: 100000, SmartEnabled: true, SmartMinDistanceMeters: 1, SmartMinIntervalSeconds: 0));
+
+        Assert.Equal(new PositionBroadcastSettings(1440, true, 10, 5), _service.Settings);
+        _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j =>
+            j.Contains("\"IntervalMinutes\":1440") && j.Contains("\"SmartMinDistanceMeters\":10"))), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("granted")]
+    [InlineData("prompt")]
+    [InlineData("denied")]
+    [InlineData("unsupported")]
+    public async Task LoadAsync_FirstRun_NeverStartsSharing_AndOffersThePrompt(string permission)
+    {
+        _js.Permission = permission;
+
+        await _service.LoadAsync();
+
+        Assert.False(_service.IsSharing);
+        Assert.True(_service.IsLoaded);
+        Assert.True(_service.ShouldOfferSharing);
+        Assert.False(_js.WatchStarted);
+        _storage.Verify(s => s.SetItemAsync("location_sharing", It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task DismissPrompt_IsSaved_AndHidesTheOffer()
+    {
+        await _service.LoadAsync();
+        await _service.DismissPromptAsync();
+
+        Assert.False(_service.ShouldOfferSharing);
+        _storage.Verify(s => s.SetItemAsync("location_prompt_dismissed", "1"), Times.Once);
+    }
+
+    [Fact]
+    public async Task LoadAsync_RestoresPromptDismissal()
+    {
+        _storage.Setup(s => s.GetItemAsync("location_prompt_dismissed")).ReturnsAsync("1");
+
+        await _service.LoadAsync();
+
+        Assert.True(_service.PromptDismissed);
+        Assert.False(_service.ShouldOfferSharing);
+    }
+
+    [Fact]
+    public async Task StartSharing_MarksEverEnabled_OnceAFixArrives_SoThePromptStaysGone_EvenAfterTurningOff()
+    {
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        Assert.True(_service.ShouldOfferSharing); // nothing has worked yet
+        await _service.OnFixAsync(Home);
+        await _service.StopSharingAsync();
+
+        Assert.False(_service.IsSharing);
+        Assert.True(_service.EverEnabled);
+        Assert.False(_service.ShouldOfferSharing);
+        _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"EverEnabled\":true"))), Times.AtLeastOnce);
+    }
+
+    [Fact]
+    public async Task StartSharing_AsksTheBrowserForTheWatchBeforeAnyOtherAwait()
+    {
+        // The permission prompt must be raised inside the user gesture: the watch is requested before the preference is saved.
+        var order = new List<string>();
+        _js.OnInvoke = id => order.Add(id);
+        _storage.Setup(s => s.SetItemAsync("location_sharing", It.IsAny<string>())).Callback(() => order.Add("persist")).Returns(Task.CompletedTask);
+
+        await _service.StartSharingAsync();
+        try
+        {
+            Assert.Equal("relayMessenger.geolocation.watchPosition", order[0]);
+            Assert.DoesNotContain("persist", order); // saved only once a fix proves it works
+            await _service.OnFixAsync(Home);
+            Assert.Contains("persist", order);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task StartSharing_ThatIsDenied_SavesNothing_AndTheFirstRunPromptStays()
+    {
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        _js.WatchError!("User denied Geolocation"); // the browser's answer arrives after the watch started
+
+        Assert.Equal(LocationStatus.Blocked, _service.Status);
+        Assert.False(_service.EverEnabled);
+        Assert.True(_service.ShouldOfferSharing);
+        _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"Enabled\":true") || j.Contains("\"EverEnabled\":true"))), Times.Never);
+        await _service.StopSharingAsync();
+    }
+
+    [Fact]
+    public async Task StartSharing_WhenTheWatchCannotStart_IsNotSharing_AndSavesNothing()
+    {
+        _js.FailWatch = true;
+        await _service.LoadAsync();
+
+        await _service.StartSharingAsync();
+
+        Assert.False(_service.IsSharing);
+        Assert.False(_service.EverEnabled);
+        Assert.True(_service.ShouldOfferSharing);
+        Assert.NotNull(_service.LastError);
+        _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"Enabled\":true"))), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("insecure", LocationAvailability.Insecure)]
+    [InlineData("unavailable", LocationAvailability.NoBrowserSupport)]
+    [InlineData("granted", LocationAvailability.Available)]
+    [InlineData("unsupported", LocationAvailability.Available)]
+    public async Task Availability_FollowsThePermissionProbe(string permission, LocationAvailability expected)
+    {
+        _js.Permission = permission;
+
+        await _service.RefreshPermissionAsync();
+
+        Assert.Equal(expected, _service.Availability);
+        Assert.False(_service.IsBlocked);
+    }
+
+    [Theory]
+    [InlineData("prompt", true)]       // never answered: the tap raises the browser's prompt
+    [InlineData("granted", true)]
+    [InlineData("unsupported", true)]  // no Permissions API (Safari): asking is the only way to find out
+    [InlineData("denied", false)]      // blocked: the tap re-asks instead (RetryPermissionAsync)
+    [InlineData("insecure", false)]    // plain http: no geolocation, the tap opens the settings that explain it
+    [InlineData("unavailable", false)]
+    public async Task TapStartsSharing_OnlyWhenOffAndTheBrowserCanAsk(string permission, bool expected)
+    {
+        _js.Permission = permission;
+        await _service.LoadAsync();
+        await _service.RefreshPermissionAsync();
+
+        Assert.Equal(expected, _service.TapStartsSharing);
+    }
+
+    [Fact]
+    public async Task TapStartsSharing_IsFalseWhileSharing()
+    {
+        _js.Permission = "granted";
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        try { Assert.False(_service.TapStartsSharing); }
+        finally { await _service.StopSharingAsync(); }
+        Assert.True(_service.TapStartsSharing);
+    }
+
+    [Fact]
+    public async Task WatchError_ThatIsNotADenial_IsClearedByTheNextFix()
+    {
+        await _service.StartSharingAsync();
+        try
+        {
+            await WaitUntilAsync(() => _service.LastSent is not null); // the send loop's first send must not race the error
+            _js.WatchError?.Invoke("Timed out waiting for a location fix.");
+            Assert.Equal(LocationStatus.Error, _service.Status);
+            Assert.False(_service.IsBlocked);
+
+            await _service.OnFixAsync(Home);
+
+            Assert.Null(_service.LastError);
+            Assert.Equal(LocationStatus.Active, _service.Status);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task WatchError_Denied_BlocksUntilAFix()
+    {
+        await _service.StartSharingAsync();
+        try
+        {
+            await WaitUntilAsync(() => _service.LastSent is not null); // the send loop's first send must not race the error
+            _js.WatchError?.Invoke("Location permission denied.");
+            Assert.Equal(LocationStatus.Blocked, _service.Status);
+
+            await _service.OnFixAsync(Home);
+
+            Assert.Equal(LocationStatus.Active, _service.Status);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task LoadAsync_UserDisabledSharing_StaysOff()
+    {
+        _js.Permission = "granted";
+        _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":false}");
+
+        await _service.LoadAsync();
+
+        Assert.False(_service.IsSharing);
+    }
+
+    [Fact]
+    public async Task ConfiguredOptions_ProvideDefaults_AndSavedValuesWin()
+    {
+        var options = Microsoft.Extensions.Options.Options.Create(new RelayMessenger.Client.Options.LocationSharingOptions
+        {
+            IntervalMinutes = 10, SmartEnabled = false, SmartMinDistanceMeters = 250, SmartMinIntervalSeconds = 60,
+        });
+        var router = new MessageRouterService(_mqtt.Object, new NodeService(NullLogger<NodeService>.Instance),
+            new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance),
+            new ChannelService(_storage.Object, NullLogger<ChannelService>.Instance), NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
+        var service = new LocationSharingService(new GeolocationInterop(_js), router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time, options);
+
+        Assert.Equal(new PositionBroadcastSettings(10, false, 250, 60), service.Settings);
+
+        var saved = new LocationSharingService(new GeolocationInterop(_js), router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time, options);
+        _storage.Setup(x => x.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":false,\"IntervalMinutes\":20,\"SmartEnabled\":true,\"SmartMinDistanceMeters\":50,\"SmartMinIntervalSeconds\":90}");
+        await saved.LoadAsync();
+        Assert.Equal(new PositionBroadcastSettings(20, true, 50, 90), saved.Settings);
+    }
+
+    [Fact]
+    public async Task StopSharingAsync_PersistsDisabled()
+    {
+        await _service.StopSharingAsync();
+
+        Assert.False(_service.IsSharing);
+        _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"Enabled\":false"))), Times.Once);
+    }
+
+    [Fact]
+    public async Task StartSharingAsync_PersistsEnabled_OnTheFirstFix()
+    {
+        await _service.StartSharingAsync();
+        try
+        {
+            Assert.True(_service.IsSharing);
+            _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"Enabled\":true"))), Times.Never);
+            await _service.OnFixAsync(Home);
+            _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"Enabled\":true"))), Times.Once);
+        }
+        finally
+        {
+            await _service.StopSharingAsync();
+        }
+    }
+
+    [Fact]
+    public void Status_IsOff_Initially()
+    {
+        Assert.Equal(LocationStatus.Off, _service.Status);
+    }
+
+    [Fact]
+    public async Task Status_SearchingThenActive_WhileSharing()
+    {
+        await _service.StartSharingAsync();
+        try
+        {
+            Assert.Equal(LocationStatus.Searching, _service.Status);
+            await _service.OnFixAsync(Home);
+            Assert.Equal(LocationStatus.Active, _service.Status);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task Denied_MarksBlocked_AndALaterFixClearsIt()
+    {
+        _js.FailWith = "Location permission denied.";
+        await Assert.ThrowsAnyAsync<Exception>(() => _service.SendOnceAsync());
+        Assert.Equal(LocationStatus.Blocked, _service.Status);
+
+        await _service.OnFixAsync(Home);
+        Assert.False(_service.IsBlocked);
+        Assert.Null(_service.LastError);
+    }
+
+    [Fact]
+    public async Task RetryPermission_Succeeds_ClearsBlock()
+    {
+        _js.FailWith = "Location permission denied.";
+        await Assert.ThrowsAnyAsync<Exception>(() => _service.SendOnceAsync());
+        _js.FailWith = null; // the user allowed it in the prompt
+
+        Assert.True(await _service.RetryPermissionAsync());
+        Assert.False(_service.IsBlocked);
+        Assert.Equal(LocationStatus.Off, _service.Status);
+        Assert.Equal(Home, _service.LatestFix);
+    }
+
+    [Fact]
+    public async Task RetryPermission_StillDenied_StaysBlocked()
+    {
+        _js.FailWith = "Location permission denied.";
+        _js.Permission = "denied";
+
+        Assert.False(await _service.RetryPermissionAsync());
+        Assert.Equal(LocationStatus.Blocked, _service.Status);
+    }
+
+    [Fact]
+    public async Task RefreshPermission_FollowsTheBrowserPermission()
+    {
+        _js.Permission = "denied";
+        await _service.RefreshPermissionAsync();
+        Assert.True(_service.IsBlocked);
+
+        _js.Permission = "granted";
+        await _service.RefreshPermissionAsync();
+        Assert.False(_service.IsBlocked);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 200 && !condition(); i++) await Task.Delay(10);
+        Assert.True(condition());
+    }
+
+    private sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan by) => _now += by;
+    }
+
+    private sealed class LocationJsRuntime : IJSRuntime
+    {
+        private static void InvokeWatchError(object reference, string message)
+        {
+            var value = reference.GetType().GetProperty("Value")!.GetValue(reference)!;
+            value.GetType().GetMethod("OnPositionError")!.Invoke(value, [message]);
+        }
+
+        public string Permission { get; set; } = "prompt";
+        /// <summary>When set, getCurrentPosition fails with this message.</summary>
+        public string? FailWith { get; set; }
+        public bool WatchStarted { get; private set; }
+        /// <summary>When set, starting the watch throws.</summary>
+        public bool FailWatch { get; set; }
+        public Action<string>? OnInvoke { get; set; }
+        /// <summary>The watch's error callback as the app registered it.</summary>
+        public Action<string>? WatchError { get; private set; }
+
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => InvokeAsync<T>(identifier, CancellationToken.None, args);
+
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args)
+        {
+            OnInvoke?.Invoke(identifier);
+            if (identifier == "relayMessenger.geolocation.watchPosition")
+            {
+                if (FailWatch) throw new JSException("watch failed");
+                WatchStarted = true;
+                if (args is { Length: > 0 } && args[0] is not null)
+                    WatchError = msg => InvokeWatchError(args[0]!, msg);
+            }
+            if (identifier == "relayMessenger.geolocation.getCurrentPosition" && FailWith is not null)
+                throw new JSException(FailWith);
+            object? result = identifier switch
+            {
+                "relayMessenger.geolocation.getCurrentPosition" => Home,
+                "relayMessenger.geolocation.watchPosition" => 1,
+                "relayMessenger.geolocation.permissionState" => Permission,
+                _ => default(T),
+            };
+            return ValueTask.FromResult((T)result!);
+        }
+    }
+}

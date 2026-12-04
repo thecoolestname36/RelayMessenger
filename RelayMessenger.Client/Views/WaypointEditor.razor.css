@@ -1,0 +1,44 @@
+/* Waypoint dialog: rounded sheet like the Meshtastic app's, in our colours. */
+.wpe {
+    width: 100%; max-width: 400px; max-height: calc(100dvh - 48px); overflow-y: auto;
+    padding: 22px 20px 14px; border-radius: 24px; background: var(--surface); border: 1px solid var(--line);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .5);
+}
+.wpe-title { margin: 0 0 18px; text-align: center; font-size: 1.25rem; font-weight: 700; }
+.wpe-field { position: relative; margin-bottom: 12px; }
+.wpe .form-control { background: var(--surface-2); border-color: var(--line); color: var(--text); border-radius: 6px; padding: 12px 14px; }
+.wpe .form-control:focus { border-color: var(--accent); box-shadow: 0 0 0 .15rem rgba(75, 224, 75, .2); }
+.wpe-name .form-control { padding-right: 58px; }
+.wpe-desc { resize: none; }
+.wpe-icon-btn {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    width: 42px; height: 42px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, .08);
+    font-size: 1.35rem; line-height: 1; display: flex; align-items: center; justify-content: center;
+}
+.wpe-icon-btn.open, .wpe-icon-btn:focus-visible { outline: 2px solid var(--accent); }
+.wpe-icons {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 4px;
+    margin: -4px 0 12px; padding: 8px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line);
+}
+.wpe-icon { height: 40px; border: 0; border-radius: 10px; background: none; font-size: 1.3rem; line-height: 1; }
+.wpe-icon:hover { background: rgba(255, 255, 255, .06); }
+.wpe-icon.selected { background: rgba(75, 224, 75, .22); outline: 1px solid var(--accent); }
+.wpe-row { padding-left: 2px !important; display: flex; align-items: center; gap: 14px; padding: 10px 2px; margin: 0; cursor: pointer; font-size: 1.02rem; }
+.wpe-row > i { font-size: 1.25rem; width: 22px; text-align: center; }
+.wpe-row > span { flex: 1 1 auto; display: flex; flex-direction: column; }
+.wpe-row small { color: var(--text-2); font-size: .78rem; }
+.wpe-switch { width: 3em !important; height: 1.6em; margin: 0; flex: 0 0 auto; cursor: pointer; }
+.wpe-switch:checked { background-color: var(--accent); border-color: var(--accent); }
+.wpe-when { margin: 2px 0 8px; color-scheme: dark; }
+.wpe-where { margin: 8px 2px 0; color: var(--text-2); font-size: .82rem; }
+.wpe-hint { margin: -6px 2px 10px; font-size: .8rem; }
+.wpe-warn { color: #ffc107; }
+.wpe-error { margin-top: 10px; color: #ff6b6b; }
+.wpe-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; margin-top: 16px; }
+.wpe-spacer { flex: 1 1 auto; }
+.wpe-actions .btn-link { text-decoration: none; font-weight: 600; white-space: nowrap; }
+.wpe-cancel { color: var(--accent); }
+.wpe-delete { color: #ff6b6b; padding-left: 4px; }
+.wpe-send { min-width: 96px; border-radius: 999px; padding: 10px 22px; font-weight: 600; background: var(--accent); color: var(--on-accent); border: 0; }
+.wpe-send:disabled { background: rgba(255, 255, 255, .1); color: var(--text-2); opacity: 1; }
+.wpe-delete.confirm { flex: 1 0 100%; background: rgba(255, 107, 107, .15); border-radius: 999px; padding: 8px 14px; } /* own row, so Send never gets pushed off */

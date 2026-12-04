@@ -1,0 +1,117 @@
+@implements IDisposable
+@inject IJSRuntime JS
+@inject RelayHistoryService History
+
+@* The foot of the Settings page: the release version (long-press, or hold the mouse, for "Reinstall the app?", a field
+   troubleshooting reset), the GitHub link and the credits. *@
+<div class="about">
+    <div class="about-version" title="Release version of the app running in this tab. Long-press to reinstall."
+         @onpointerdown="StartPress" @onpointerup="CancelPress" @onpointerleave="CancelPress" @onpointercancel="CancelPress"
+         @oncontextmenu:preventDefault>Version @AppVersion.Current</div>
+    @* Outside the long-press element, so tapping the link never starts the reinstall gesture. *@
+    <div class="about-credits">
+        <a href="@RepoUrl" target="_blank" rel="noopener noreferrer"><i class="bi bi-github"></i> GitHub</a>
+        <span>Created by humans, GPUs, and Claude.</span>
+    </div>
+    @if (_error is not null) { <div class="about-error" role="alert">@_error</div> }
+</div>
+
+@if (_confirmReinstall)
+{
+    <div class="app-modal-backdrop" @onclick="CloseReinstall">
+        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="reinstall-title" @onclick:stopPropagation>
+            <h3 id="reinstall-title">Reinstall the app?</h3>
+            <p>This erases everything RelayMessenger keeps on this device, then reloads a fresh copy:</p>
+            <ul>
+                <li>your node identity and keys (this device becomes a new node)</li>
+                <li>channels and their keys</li>
+                <li>settings, imported map layers and messages</li>
+            </ul>
+            <p><strong>Copy your private key first</strong> (Settings → Security). A new key is a new identity for the relay: it will not know you as approved, and your leases can't be managed from the new identity.</p>
+            @if (_withdrawWarning is not null) { <p class="about-error" role="alert">@_withdrawWarning</p> }
+            <p>Browser permissions, such as location, are not changed. This can't be undone.</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_reinstalling" @onclick="CloseReinstall">Cancel</button>
+                <button type="button" class="btn btn-sm btn-danger" disabled="@_reinstalling" @onclick="ReinstallAsync">
+                    @(_reinstalling ? "Reinstalling…" : _withdrawWarning is not null ? "Erase anyway" : "Erase and reinstall")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private const string RepoUrl = "https://github.com/thecoolestname36/RelayMessenger";
+    private string? _error;
+
+    // ---- Long-press the version: reinstall ----
+    private const int LongPressMs = 800;
+    private CancellationTokenSource? _press;
+    private bool _confirmReinstall;
+    private bool _reinstalling;
+
+    private async Task StartPress(PointerEventArgs e)
+    {
+        if (e.PointerType == "mouse" && e.Button != 0) return;
+        CancelPress();
+        var press = _press = new CancellationTokenSource();
+        try { await Task.Delay(LongPressMs, press.Token); }
+        catch (OperationCanceledException) { return; }
+        if (_press == press) _press = null;
+        press.Dispose();
+        _error = null;
+        _confirmReinstall = true;
+    }
+
+    private void CancelPress()
+    {
+        var press = _press;
+        _press = null;
+        press?.Cancel();
+    }
+
+    private void CloseReinstall()
+    {
+        if (!_reinstalling) CloseReinstallDialog();
+    }
+
+    private string? _withdrawWarning;
+
+    private void CloseReinstallDialog()
+    {
+        _withdrawWarning = null;
+        _confirmReinstall = false;
+    }
+
+    private async Task ReinstallAsync()
+    {
+        _reinstalling = true;
+        StateHasChanged();
+        // Withdraw the leases first: the new identity can't remove the old one's. A failure is shown once and the user
+        // decides (the second click on "Erase anyway" erases without waiting again).
+        if (_withdrawWarning is null)
+        {
+            var withdrawn = await History.WithdrawForReinstallAsync();
+            if (!withdrawn.Ok)
+            {
+                _withdrawWarning = $"Couldn't withdraw your leases ({HistoryNotice.Describe(withdrawn.Error)}). They stay on the relay until an admin clears them.";
+                _reinstalling = false;
+                return;
+            }
+        }
+        try
+        {
+            // The JS wipes storage (and blocks further saves), then reloads; the reload also closes the MQTT socket.
+            await JS.InvokeVoidAsync("relayMessenger.ui.reinstall");
+        }
+        catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            // The reload tears the page down mid-call; anything else means the wipe never ran.
+            _reinstalling = false;
+            _error = "Reinstall failed: " + ex.Message;
+            CloseReinstallDialog();
+        }
+    }
+
+    public void Dispose() => CancelPress();
+}

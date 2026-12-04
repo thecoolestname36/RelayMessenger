@@ -1,0 +1,134 @@
+// Stages a made-up mesh (channels, people, positions, DMs) on the local regression stack and screenshots the app for
+// the README showcase image. All names, keys and places are fictional; the position is a public park in Boulder, CO.
+// Run with showcase/make-showcase.sh (it starts the stack with GPU emulation so Google Maps draws its tiles).
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { open, closeAll, sleep, radio, identity, A_URL, RUN } from '../browser/lib.mjs';
+
+const OUT = path.join(RUN, 'showcase');
+fs.mkdirSync(OUT, { recursive: true });
+const key = name => crypto.createHash('sha256').update('relaymessenger-showcase-' + name).digest('base64'); // 32-byte PSK
+const channels = [
+  { Name: 'LongFast', Psk: 'AQ==' },
+  { Name: 'Trailhead', Psk: key('trailhead') },
+  { Name: 'SAR Team', Psk: key('sar') },
+  { Name: 'Family', Psk: key('family') },
+];
+const ch = name => `${name}:${channels.find(c => c.Name === name).Psk}`;
+const people = {
+  base: { name: 'Basecamp Relay', short: 'BASE', at: [40.0150, -105.2705] },
+  ridge: { name: 'Ridge Runner', short: 'RDGE', at: [39.9875, -105.2930] },
+  alice: { name: 'Alice', short: 'ALIC', at: [40.0035, -105.2640] },
+  hawk: { name: 'Canyon Hawk', short: 'HAWK', at: [40.0225, -105.2890] },
+  summit: { name: 'Summit Repeater', short: 'SUMT', at: [39.9705, -105.3010] },
+};
+const me = { lat: 39.9990, lon: -105.2830 }; // Chautauqua Park, Boulder
+
+const openThread = async (p, title) => {
+  await p.tab('Conversations');
+  await p.ev(`[...document.querySelectorAll('.conv-card')].find(c=>c.querySelector('.conv-title')?.textContent.trim()===${JSON.stringify(title)})?.click()`);
+  await sleep(3000);
+};
+const fake = (cmd, who, ...rest) => radio(cmd, 'canon', 'showcase-' + who, ...rest);
+const text = (who, channel, t) => fake('text', who, t, '--channel', ch(channel));
+
+await closeAll();
+let p = await open(A_URL);
+// The demo identity and channels; no first-run location banner in the pictures.
+await p.ev(`(()=>{const id=JSON.parse(localStorage.getItem('mesh_identity')); id.LongName='Bob'; id.ShortName='BOB';
+  localStorage.setItem('mesh_identity', JSON.stringify(id));
+  localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(channels))});
+  localStorage.setItem('location_prompt_dismissed', '1'); return true;})()`);
+await p.close();
+p = await open(A_URL);
+const origin = new URL(A_URL).origin;
+const offset = ((7 - new Date().getUTCHours()) % 24 + 36) % 24 - 12; // the zone where it is about 7 AM now
+await p.send('Emulation.setTimezoneOverride', { timezoneId: offset === 0 ? 'Etc/GMT' : `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}` });
+await p.send('Page.reload'); // the app reads its time zone when it starts
+await p.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
+await sleep(5000);
+await p.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });
+await p.send('Emulation.setGeolocationOverride', { latitude: me.lat, longitude: me.lon, accuracy: 8 });
+await p.ev(`document.querySelector('.app-bar .app-loc')?.click()`); // share location (the header icon turns it on)
+await sleep(2000);
+const self = await identity(p);
+await p.tab('Conversations');
+
+for (const [who, x] of Object.entries(people)) {
+  fake('nodeinfo', who, x.name, '--short', x.short);
+  fake('position', who, String(x.at[0]), String(x.at[1]));
+}
+const dm = (who, t) => fake('dm', who, self.node, self.pub, t);
+const say = async t => {
+  await p.ev(`(()=>{const a=document.querySelector('.conv-composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(a, ${JSON.stringify(t)}); a.dispatchEvent(new Event('input',{bubbles:true})); return true;})()`);
+  await sleep(300);
+  await p.ev(`document.querySelector('.conv-send')?.click()`);
+  // Wait until the bubble shows, so the next fake radio message really comes after it (the page is slow while the
+  // map renders with GPU emulation, and a reply's time is taken when the app handles the tap).
+  await p.waitFor(`[...document.querySelectorAll('.conv-messages')].some(m => m.textContent.includes(${JSON.stringify(t)}))`, 15000);
+  await sleep(6000);
+};
+
+text('hawk', 'Family', 'Dinner at 6 tonight?');
+text('base', 'SAR Team', 'Radio check, all teams please ack.');
+text('hawk', 'SAR Team', 'Team 2 ack, at the second switchback.');
+text('summit', 'LongFast', 'Summit repeater on solar, battery at 98%.');
+text('ridge', 'LongFast', 'Anyone near the Mesa Trail junction?');
+dm('ridge', 'Sent you my GPX for the loop.');
+text('base', 'Trailhead', 'Morning all, Basecamp Relay is up for the day.');
+text('hawk', 'Trailhead', 'Forecast says clear until 2, then wind.');
+text('alice', 'Trailhead', 'Meeting at the Chautauqua lot at 7:30. Bring layers!');
+text('ridge', 'Trailhead', 'Trail is dry past the first bridge.');
+await sleep(1500);
+await openThread(p, 'Trailhead');
+await say('On my way, 10 minutes out.');
+text('alice', 'Trailhead', 'Saving you a spot by the ranger cottage.');
+await sleep(1500);
+const shot = async name => {
+  await p.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 892, deviceScaleFactor: 2, mobile: true });
+  await sleep(800);
+  const s = await p.send('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(OUT, name + '.png'), Buffer.from(s.data, 'base64'));
+  console.log('shot', name);
+};
+await shot('2-channel');
+
+await p.tab('Conversations');
+dm('alice', 'Morning! Still in for the Royal Arch hike?');
+await sleep(1500);
+await openThread(p, 'Alice');
+await say('Definitely. Leaving in 20.');
+dm('alice', 'Did you grab the spare battery pack?');
+await sleep(6000);
+await say('Yes, two of them. See you at the lot.');
+dm('alice', 'Perfect, thanks!');
+await sleep(1500);
+await shot('3-dm');
+
+await p.tab('Conversations');
+dm('hawk', 'Thanks for relaying earlier!');
+await sleep(2000);
+await shot('1-conversations');
+
+// Only the made-up mesh: a real browser left open on this origin joins the local relay and shares its real position,
+// so any node that is not part of the demo is removed before the map is shot.
+const demo = new Set([...Object.values(people).map(x => x.short), 'BOB']);
+await p.tab('Nodes');
+for (let i = 0; i < 10; i++) {
+  const stranger = await p.ev(`(()=>{const ok=${JSON.stringify([...demo])};
+    const c=[...document.querySelectorAll('.node-card')].find(c=>!ok.includes(c.innerText.trim().split('\n')[0].trim()));
+    if(!c) return false; c.click(); return true;})()`);
+  if (!stranger) break;
+  await sleep(800);
+  await p.clickText('button', 'Remove node'); await sleep(500);
+  await p.clickExact('.app-modal button', 'Remove'); await sleep(800);
+  await p.tab('Nodes');
+}
+await p.tab('Map');
+await sleep(8000);
+await shot('4-map');
+await p.tab('Nodes');
+await sleep(1500);
+await shot('5-nodes');
+process.exit(0);

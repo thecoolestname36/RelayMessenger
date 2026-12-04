@@ -1,0 +1,46 @@
+// LO: location sharing is never switched on by itself; the first-run prompt and the header location icon.
+import { open, ok, done, closeAll, sleep, A_URL } from './lib.mjs';
+
+const origin = new URL(A_URL).origin;
+const fresh = `localStorage.removeItem('location_sharing'); localStorage.removeItem('location_prompt_dismissed'); true`;
+const icon = `document.querySelector('.app-bar .app-loc')`;
+const iconClass = A => A.ev(`${icon}?.className ?? ''`);
+const view = A => A.ev(`document.querySelector('.app-bar-title')?.textContent?.trim()`);
+const prompt = A => A.ev(`document.querySelector('.app-banners')?.innerText ?? ''`);
+const sharingSaved = A => A.ev(`JSON.parse(localStorage.getItem('location_sharing') ?? '{}').Enabled === true`);
+
+await closeAll();
+let A = await open(A_URL);
+await A.ev(fresh);
+await A.close(); A = await open(A_URL);
+await A.send('Browser.resetPermissions');
+
+ok('LO.1 first run: the prompt offers sharing', /Share your location\?/.test(await prompt(A)) && /Enable/.test(await prompt(A)));
+ok('LO.2 first run: sharing is not on by itself', !(await sharingSaved(A)) && /idle/.test(await iconClass(A)), await iconClass(A));
+await A.clickExact('.app-banners button', 'Not now'); await sleep(500);
+await A.close(); A = await open(A_URL);
+ok('LO.3 "Not now" is remembered across a reload', !/Share your location\?/.test(await prompt(A)));
+ok('LO.4 the icon says a tap shares the location', /Tap to share your location/.test(await A.ev(`${icon}?.title`)));
+
+await A.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });
+await A.send('Emulation.setGeolocationOverride', { latitude: 39.9990, longitude: -105.2830, accuracy: 10 });
+await A.tab('Conversations');
+await A.ev(`${icon}.click()`);
+const on = await A.waitFor(`/\\b(ok|wait)\\b/.test(${icon}.className)`, 15000);
+ok('LO.5 tapping the icon while off turns sharing on, in place', on && await sharingSaved(A) && await view(A) === 'Conversations', `${await iconClass(A)} ${await view(A)}`);
+await A.ev(`${icon}.click()`); await sleep(800);
+ok('LO.6 tapping it while on opens the Position settings', await view(A) === 'Settings' && /Share my location/.test(await A.all()), await view(A));
+
+// Off again, then blocked: the tap tries, the browser refuses, the icon shows Blocked; the next tap shows the help.
+await A.ev(`[...document.querySelectorAll('.pref-row')].find(r=>r.textContent.includes('Share my location'))?.querySelector('input[role=switch]')?.click()`); await sleep(800);
+await A.send('Browser.setPermission', { origin, permission: { name: 'geolocation' }, setting: 'denied' });
+await A.tab('Conversations');
+await A.ev(`${icon}.click()`);
+const blocked = await A.waitFor(`/blocked/.test(${icon}.className)`, 15000);
+ok('LO.7 a blocked browser: the tap asks, and the icon shows Blocked', blocked, await iconClass(A));
+await A.ev(`${icon}.click()`); await sleep(1500);
+ok('LO.8 tapping Blocked asks again, then shows how to allow it', await view(A) === 'Settings' && /Location is blocked for this site/.test(await A.all()), await view(A));
+
+await A.send('Browser.resetPermissions');
+await A.send('Emulation.clearGeolocationOverride');
+done();

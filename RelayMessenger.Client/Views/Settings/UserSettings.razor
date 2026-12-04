@@ -1,0 +1,96 @@
+@implements IDisposable
+@inject MeshIdentityService Identity
+@inject MessageRouterService Router
+
+<div class="pref-body">
+    @if (_me is null)
+    {
+        <div class="pref-empty">Loading identity…</div>
+    }
+    else
+    {
+        <PrefSection Title="Names">
+            <ChildContent>
+                <label class="pref-field">
+                    <span class="pref-title">Long name</span>
+                    <input class="form-control" maxlength="39" @bind="_longName" @bind:after="SaveIfChangedAsync" />
+                </label>
+                <label class="pref-field">
+                    <span class="pref-title">Short name</span>
+                    <input class="form-control pref-input-short" maxlength="4" @bind="_shortName" @bind:after="SaveIfChangedAsync" />
+                </label>
+            </ChildContent>
+            <Footer>Shown to other nodes. Saved and announced as soon as you leave a field.</Footer>
+        </PrefSection>
+
+        <PrefSection Title="Node">
+            <ChildContent>
+                <div class="pref-row">
+                    <span class="pref-text">
+                        <span class="pref-title">Node ID</span>
+                        <code class="pref-summary">@_me.UserId</code>
+                    </span>
+                    <CopyButton Text="@_me.UserId" Label="Copy node ID" />
+                </div>
+                <div class="pref-row">
+                    <span class="pref-text">
+                        <span class="pref-title">Announce node</span>
+                        <span class="pref-summary">Send your NodeInfo now and ask others for theirs</span>
+                    </span>
+                    <button type="button" class="btn btn-sm btn-success" disabled="@_busy" @onclick="AnnounceAsync">Announce</button>
+                </div>
+            </ChildContent>
+        </PrefSection>
+
+        @if (_status is not null)
+        {
+            <div class="pref-status @(_error ? "text-danger" : "text-success")" role="status">@_status</div>
+        }
+    }
+</div>
+
+@code {
+    private MeshIdentity? _me;
+    private string _longName = "", _shortName = "";
+    private bool _busy, _error;
+    private string? _status;
+    private readonly CancellationTokenSource _cts = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        Identity.OnIdentityChanged += OnIdentity;
+        Apply(await Identity.GetAsync(_cts.Token));
+    }
+
+    private void Apply(MeshIdentity me) { _me = me; _longName = me.LongName; _shortName = me.ShortName; }
+
+    private void OnIdentity() => _ = InvokeAsync(() => { if (Identity.Current is { } me) Apply(me); StateHasChanged(); });
+
+    /// <summary>Saves (and announces) as soon as a field is committed, so an edit is never lost by navigating away.</summary>
+    private Task SaveIfChangedAsync()
+    {
+        if (_me is null || (_longName.Trim() == _me.LongName && _shortName.Trim() == _me.ShortName)) return Task.CompletedTask;
+        return RunAsync(async () =>
+        {
+            await Identity.UpdateNamesAsync(_longName, _shortName, _cts.Token);
+            await Router.SendNodeInfoAsync(false, _cts.Token);
+        }, "Saved and announced.");
+    }
+
+    private Task AnnounceAsync() => RunAsync(() => Router.SendNodeInfoAsync(true, _cts.Token), "Node announced.");
+
+    private async Task RunAsync(Func<Task> action, string ok)
+    {
+        _busy = true; _error = false; _status = null;
+        try { await action(); _status = ok; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _error = true; _status = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        Identity.OnIdentityChanged -= OnIdentity;
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

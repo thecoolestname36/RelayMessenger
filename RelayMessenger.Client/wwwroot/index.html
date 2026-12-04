@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0b5a1a" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base href="/" />
+    <link rel="preload" id="webassembly" />
+    <title>RelayMessenger</title>
+    <link rel="icon" type="image/png" href="favicon.png" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <link rel="stylesheet" href="css/bootstrap/bootstrap.min.css" />
+    <link rel="stylesheet" href="css/bootstrap-icons/bootstrap-icons.min.css" />
+    <link rel="stylesheet" href="css/app.css?v={build-version}" />
+    <link rel="stylesheet" href="css/prefs.css?v={build-version}" />
+    <link rel="stylesheet" href="RelayMessenger.Client.styles.css?v={build-version}" />
+    <!-- Filled in by the SDK at build/publish: maps Blazor's runtime files to their hashed names. -->
+    <script type="importmap"></script>
+</head>
+<body>
+    <!-- Splash while the app downloads; Blazor replaces it on start. Styles: .app-splash in css/app.css. -->
+    <div id="app">
+        <div class="app-splash" role="status">
+            <img class="app-splash-icon" src="icon-192.png" alt="" width="96" height="96" />
+            <div class="app-splash-name">RelayMessenger</div>
+            <div class="app-splash-bar" aria-hidden="true"><span></span><i class="app-splash-pulses"></i></div>
+            <span class="visually-hidden">Loading…</span>
+        </div>
+    </div>
+
+    <script>
+        // Splash flood-routing animation: one pulse goes left to right from the start of the bar (a message sent), then
+        // 2-4 replies come back right to left (nodes rebroadcasting it) and stop at the load progress (the green fill),
+        // then it starts over. Replies keep their pace, so a short way back is quick. Stops by itself once Blazor
+        // removes the splash.
+        (function () {
+            var host = document.querySelector('.app-splash-pulses');
+            var fill = document.querySelector('.app-splash-bar span');
+            if (!host || !host.animate || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+            var rnd = function (a, b) { return a + Math.random() * (b - a); };
+            var run = function (delay, dur, from, to, peak) {
+                var el = document.createElement('b');
+                host.appendChild(el);
+                var a = el.animate([
+                    { left: from, opacity: 0 }, { opacity: peak, offset: 0.15 }, { opacity: peak, offset: 0.85 }, { left: to, opacity: 0 }
+                ], { duration: dur, delay: delay, easing: 'ease-in-out', fill: 'backwards' });
+                a.finished.then(function () { el.remove(); }, function () { el.remove(); });
+                return delay + dur;
+            };
+            var cycle = function () {
+                if (!host.isConnected) { host.textContent = ''; return; }   // splash was replaced: stop
+                var total = run(0, 750, '-12px', '100%', 1);                 // the message goes out
+                // Where the replies stop: the fill's leading edge (a pulse is 12 px wide, so its centre lands there).
+                var width = host.clientWidth || 140;
+                var edge = Math.min(width, fill ? fill.getBoundingClientRect().width : 0);
+                var share = Math.max(0.2, (width - edge) / width);            // part of the bar the replies cross
+                var replies = 2 + Math.floor(Math.random() * 3);             // 2-4 rebroadcasts
+                for (var i = 0; i < replies; i++) {
+                    total = Math.max(total, run(750 + rnd(0, 450), rnd(550, 850) * share, '100%', (edge - 6) + 'px', rnd(0.45, 0.8)));
+                }
+                setTimeout(cycle, total + 350);
+            };
+            cycle();
+        })();
+    </script>
+    <script src="js/googleMaps.js?v={build-version}"></script>
+    <script src="js/geolocation.js?v={build-version}"></script>
+    <script src="js/layerStore.js?v={build-version}"></script>
+    <script src="js/ui.js?v={build-version}"></script>
+    <script src="js/history.js?v={build-version}"></script>
+    <script src="js/tabLock.js?v={build-version}"></script>
+    <script src="_framework/blazor.webassembly#[.{fingerprint}].js"></script>
+    <script>
+        // Caches packaged map layers for later visits (see service-worker.js; nothing else is intercepted).
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('service-worker.js', { updateViaCache: 'none' }).catch(err => console.warn('Service worker not registered:', err));
+        }
+    </script>
+</body>
+</html>

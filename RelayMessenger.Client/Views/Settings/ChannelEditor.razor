@@ -1,0 +1,179 @@
+@* Settings → Channels → one channel (or a new one). Edits a draft; Save writes it, Discard / Back drops it. *@
+@using System.Security.Cryptography
+@inject ChannelService Channels
+@inject ConversationService Conversations
+@inject AppNavigationState Nav
+
+<div class="pref-body">
+    <PrefPageHeader Title="@(_isNew ? "New channel" : _original!.Name)">
+        <Actions>
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Nav.CloseSettingsPage">Discard</button>
+            <button type="button" class="btn btn-sm btn-success" disabled="@(!CanSave)" @onclick="SaveAsync">Save</button>
+        </Actions>
+    </PrefPageHeader>
+    <PrefSection>
+        <ChildContent>
+            <label class="pref-field">
+                <span class="pref-title">Name</span>
+                <input class="form-control" placeholder="e.g. LongFast" maxlength="11" value="@_draft.Name"
+                       @oninput="() => _nameTyped = true"
+                       @onchange="e => Edit(_draft with { Name = e.Value?.ToString() ?? string.Empty })" />
+            </label>
+            <label class="pref-field">
+                <span class="pref-title">Key (PSK, base64)</span>
+                <span class="pref-psk">
+                    <input class="form-control settings-mono" type="@(_reveal ? "text" : "password")" value="@_draft.Psk"
+                           @onchange="e => Edit(_draft with { Psk = e.Value?.ToString() ?? string.Empty })" />
+                    <button type="button" class="btn btn-outline-secondary" title="Show/hide" aria-label="Show or hide key" @onclick="() => _reveal = !_reveal"><i class="bi @(_reveal ? "bi-eye-slash" : "bi-eye")"></i></button>
+                </span>
+                <span class="pref-summary @(ShownProblem is null ? "" : "text-danger")">@(ShownProblem ?? ChannelKey.Describe(_draft.Psk))</span>
+            </label>
+            <div class="pref-field">
+                <div class="pref-actions">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => Generate(16)">New AES-128 key</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => Generate(32)">New AES-256 key</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => Edit(_draft with { Psk = ChannelService.DefaultPsk })">Default key</button>
+                </div>
+            </div>
+            @if (Renamed)
+            {
+                <div class="pref-field pref-warning" role="note">
+                    <i class="bi bi-exclamation-triangle"></i>
+                    Messages are kept per channel name. After renaming, this thread starts empty; the old name's messages stay in memory but are no longer shown.
+                </div>
+            }
+            <div class="pref-field">
+                <div class="pref-actions">
+                    @if (!IsPrimary)
+                    {
+                        <button type="button" class="btn btn-sm btn-link" @onclick="() => { _makePrimary = !_makePrimary; _status = null; }">
+                            <i class="bi @(_makePrimary ? "bi-star-fill" : "bi-star")"></i> @(_makePrimary ? "Will be primary (undo)" : "Make primary")
+                        </button>
+                    }
+                    @if (!_isNew)
+                    {
+                        <button type="button" class="btn btn-sm btn-link text-danger" disabled="@(Channels.Configs.Count <= 1)" @onclick="() => _confirmRemove = true">
+                            <i class="bi bi-trash"></i> Remove
+                        </button>
+                    }
+                </div>
+            </div>
+        </ChildContent>
+        <Footer>The primary channel is used for NodeInfo and position.</Footer>
+    </PrefSection>
+
+    @if (_status is not null)
+    {
+        <div class="pref-status text-danger" role="alert">@_status</div>
+    }
+</div>
+
+@if (_confirmRemove)
+{
+    <div class="app-modal-backdrop" @onclick="() => _confirmRemove = false">
+        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="remove-title" @onclick:stopPropagation>
+            <h3 id="remove-title">Remove "@_original!.Name"?</h3>
+            <p>
+                Its key is deleted from this device@(MessageCount > 0 ? $" and its {MessageCount} stored message{(MessageCount == 1 ? "" : "s")} are deleted" : "").
+                This can't be undone.
+            </p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-outline-secondary" @onclick="() => _confirmRemove = false">Cancel</button>
+                <button type="button" class="btn btn-danger" @onclick="RemoveAsync">Remove</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private ChannelConfig? _original;
+    private ChannelConfig _draft = new("", ChannelService.DefaultPsk);
+    private bool _isNew, _reveal, _makePrimary, _confirmRemove, _changed;
+    private int _index;
+    private string? _status;
+
+    private bool IsPrimary => !_isNew && _index == 0;
+    private bool Renamed => !_isNew && _original!.Name != _draft.Name.Trim();
+    private int MessageCount => _original is null ? 0 : Conversations.GetMessages(ConversationKey.ForChannel(_original.Name)).Count;
+
+    /// <summary>Why the draft cannot be saved (invalid fields or a name another channel already uses), or null.</summary>
+    private string? Problem
+    {
+        get
+        {
+            if (!ChannelService.TryValidate(_draft, out var error)) return error;
+            var name = _draft.Name.Trim();
+            for (var i = 0; i < Channels.Configs.Count; i++)
+            {
+                if (!_isNew && i == _index) continue;
+                if (Channels.Configs[i].Name == name) return "Another channel already uses this name.";
+            }
+            return null;
+        }
+    }
+
+    private bool _nameTyped;
+
+    /// <summary>
+    /// <see cref="Problem"/> as shown: a new channel's empty name is not called an error before anything was typed in
+    /// it (Save stays disabled meanwhile).
+    /// </summary>
+    private string? ShownProblem => _isNew && !_nameTyped && string.IsNullOrWhiteSpace(_draft.Name) ? null : Problem;
+
+    private bool CanSave => (_isNew || _changed || _makePrimary) && Problem is null;
+
+    protected override void OnInitialized()
+    {
+        if (Nav.EditingChannel is { } i && i < Channels.Configs.Count)
+        {
+            _index = i;
+            _original = Channels.Configs[i];
+            _draft = _original;
+        }
+        else
+        {
+            _isNew = true;
+        }
+    }
+
+    private void Edit(ChannelConfig c) { _draft = c; _changed = true; _status = null; }
+
+    private void Generate(int bytes) => Edit(_draft with { Psk = Convert.ToBase64String(RandomNumberGenerator.GetBytes(bytes)) });
+
+    private async Task SaveAsync()
+    {
+        if (Problem is not null) return;
+        var list = Channels.Configs.ToList();
+        var item = _draft with { Name = _draft.Name.Trim(), Psk = _draft.Psk?.Trim() ?? string.Empty };
+        int at;
+        if (_isNew) { list.Add(item); at = list.Count - 1; }
+        else { list[_index] = item; at = _index; }
+        if (_makePrimary && at != 0) { list.RemoveAt(at); list.Insert(0, item); }
+        try
+        {
+            await Channels.SaveAsync(list);
+            Nav.CloseSettingsPage();
+        }
+        catch (ArgumentException ex) { _status = ex.Message; }
+    }
+
+    private async Task RemoveAsync()
+    {
+        if (_isNew || _original is null) return;
+        var list = Channels.Configs.ToList();
+        list.RemoveAt(_index);
+        try
+        {
+            await Channels.SaveAsync(list);
+        }
+        catch (ArgumentException ex)
+        {
+            _confirmRemove = false;
+            _status = ex.Message;
+            return;
+        }
+        Conversations.ForgetChannel(_original.Name);
+        Nav.CloseConversationIfChannel(_original.Name);
+        Nav.CloseSettingsPage();
+    }
+}

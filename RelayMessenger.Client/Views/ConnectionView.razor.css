@@ -1,0 +1,60 @@
+/* Scoped to this view (Blazor CSS isolation); child components reach in through ::deep. Cards and rows come from css/prefs.css. */
+.conn-status { display: flex; align-items: center; gap: 14px; margin: 4px 0 0; padding: 14px 16px; border-radius: 6px; border: 1px solid transparent; }
+.conn-status-icon { font-size: 1.8rem; flex: 0 0 auto; }
+.conn-status-text { font-size: 1.2rem; font-weight: 600; }
+.conn-status-sub { font-size: .8rem; opacity: .8; }
+.conn-ok { background: #14391b; border-color: #1f5a2a; color: #7be07b; }
+.conn-wait { background: #3d3213; border-color: #5c4b1c; color: #e6b84d; }
+.conn-bad { background: #3d1a1a; border-color: #5c2727; color: #ff8a8a; }
+.conn-reconnect { flex: 0 0 auto; color: inherit; border: 1px solid currentColor; background: transparent; }
+.conn-reconnect:hover:not(:disabled) { background: rgba(255,255,255,.08); color: inherit; border-color: currentColor; }
+.conn-error { margin-top: 6px; padding: 0 4px; color: #ff6b6b; font-size: .85rem; }
+
+/* Packet stream (child component). */
+::deep .settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; }
+::deep .settings-actions { gap: 8px; }
+::deep .settings-packet { padding: 8px 16px; border-top: 1px solid var(--line); cursor: pointer; }
+::deep .packet-history { background: #1f3d24; color: var(--accent); font-weight: 600; }
+::deep .settings-hex { white-space: pre-wrap; word-break: break-all; font-size: .7rem; margin: 4px 0 0; }
+
+/* Admin section (shown to admins only). */
+.conn-admin { padding: 4px 16px 12px; border-top: 1px solid var(--line); }
+.conn-admin-head { width: 100%; background: transparent; border: 0; text-align: left; color: inherit; }
+.conn-admin-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.conn-admin-row .pref-text { flex: 1 1 auto; min-width: 0; }
+/* Kept channels: a small opt-in / opt-out table. A bordered box; each group starts with a tinted header (icon, name,
+   count); rows inside a group are split by faint lines, so only the group headers read as breaks. */
+.conn-keep-table { margin: 2px 0 4px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--app-bg); }
+.conn-keep-group { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: .75rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-2); background: var(--surface-2); }
+.conn-keep-group + * { border-top: 1px solid var(--line); }
+* + .conn-keep-group { border-top: 1px solid var(--line); }
+.conn-keep-group-in i { color: var(--accent); }
+.conn-keep-count { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--hover); color: var(--text); text-align: center; letter-spacing: 0; }
+.conn-keep-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
+.conn-keep-row .pref-text { flex: 1 1 auto; min-width: 0; }
+.conn-keep-row + .conn-keep-row { border-top: 1px solid rgba(255, 255, 255, .05); }
+.conn-keep-empty { padding: 8px 12px; font-size: .8rem; color: var(--text-2); }
+.conn-keep-more { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 7px 0; border: 0; border-top: 1px solid rgba(255, 255, 255, .05); background: transparent; color: var(--accent); font-size: .8rem; font-weight: 600; }
+.conn-admin-note { padding: 4px 0; font-size: .8rem; color: var(--text-2); }
+.conn-admin .pref-subtitle { margin: 10px 0 4px; font-size: .8rem; font-weight: 600; color: var(--text-2); }
+
+.conn-badge { flex: 0 0 auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: #fff; font-size: .75rem; font-weight: 600; text-align: center; line-height: 20px; }
+.conn-request { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
+.conn-request-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.conn-keycheck { display: block; font-size: .8rem; color: #e6b84d; }
+.conn-keycheck.ok { color: #5cc98a; }
+.conn-keycheck.bad { color: #ff6b6b; font-weight: 600; }
+
+/* Set up a radio: one card. The head says where in the Meshtastic app; with a direct address configured, a two-way
+   choice (through a phone / own network) switches the rows below; a small label before the per-channel step. */
+.radio-setup-head { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; font-size: .88rem; color: var(--text-2); }
+.radio-setup-head strong { color: var(--text); font-weight: 600; }
+.radio-seg-question { margin-bottom: -4px; font-size: .8rem; font-weight: 600; color: var(--text); }
+.radio-seg { display: flex; padding: 3px; border-radius: 8px; background: var(--app-bg); border: 1px solid var(--line); }
+/* Two equal halves that may wrap to two lines on a phone (the label never runs out of the box). */
+.radio-seg-btn { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font-size: .85rem; font-weight: 600; line-height: 1.2; text-align: center; overflow-wrap: anywhere; }
+.radio-seg-btn i { flex: 0 0 auto; }
+.radio-seg-btn:hover { color: var(--text); }
+.radio-seg-btn.active { background: #1f3d24; color: var(--accent); }
+.radio-seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.radio-setup-step { padding: 10px 16px 4px; font-size: .8rem; font-weight: 600; color: var(--text-2); background: var(--surface-2); }

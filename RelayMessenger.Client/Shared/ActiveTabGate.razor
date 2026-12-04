@@ -1,0 +1,50 @@
+@implements IDisposable
+@inject ITabLock TabLock
+@inject ILogger<ActiveTabGate> Logger
+
+@* One active tab per browser (Web Locks, wwwroot/js/tabLock.js): the app, and with it every service that reads or writes
+   the saved identity and node database, only starts in the tab that holds the lock. *@
+@switch (_state)
+{
+    case TabState.Active or TabState.Unsupported:
+        @* The app shows a warning while unguarded (Pages/Index.razor). *@
+        <CascadingValue Value="_state" IsFixed="true">@ChildContent</CascadingValue>
+        break;
+    case TabState.Waiting:
+        <div class="tab-elsewhere" role="alert" data-testid="tab-elsewhere">
+            <i class="bi bi-window-stack tab-elsewhere-icon" aria-hidden="true"></i>
+            <h1 class="tab-elsewhere-title">RelayMessenger is open in another tab</h1>
+            <p class="tab-elsewhere-text">Only one tab at a time can be your node. Use it there, or use it here instead: the other tab stops.</p>
+            <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="TakeOverAsync">Use here</button>
+        </div>
+        break;
+}
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private TabState _state = TabState.Starting;
+    private bool _busy;
+    private DotNetObjectReference<ActiveTabGate>? _callbacks;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _callbacks = DotNetObjectReference.Create(this);
+        _state = await TabLock.StartAsync(_callbacks);
+        if (_state == TabState.Unsupported) Logger.LogWarning("This browser has no Web Locks (insecure origin?): several tabs could run as this node at once.");
+    }
+
+    /// <summary>The active tab closed: this one takes its place.</summary>
+    [JSInvokable]
+    public Task OnActive() => InvokeAsync(() => { _state = TabState.Active; StateHasChanged(); });
+
+    private async Task TakeOverAsync()
+    {
+        _busy = true;
+        try { if (await TabLock.TakeOverAsync()) _state = TabState.Active; }
+        catch (Microsoft.JSInterop.JSException ex) { Logger.LogWarning(ex, "Taking over the active tab failed; this tab keeps waiting."); }
+        finally { _busy = false; }
+    }
+
+    public void Dispose() => _callbacks?.Dispose();
+}

@@ -1,0 +1,515 @@
+@implements IDisposable
+@using Microsoft.AspNetCore.Components.Forms
+@using RelayMessenger.Client.Services.Kml
+@inject GoogleMapsInterop GoogleMaps
+@inject MapLayerService Layers
+@inject MapOverlayService Overlays
+@inject NodeService Nodes
+@inject MeshIdentityService Identity
+@inject AppNavigationState Nav
+@inject LocationSharingService Location
+@inject GeolocationInterop Geo
+@inject MessageRouterService Router
+@inject ChannelService Channels
+@inject RelayHistoryService History
+@inject IMqttService Mqtt
+@inject MapChatDock MapChat
+@inject ILogger<MapView> Logger
+
+<div class="map-view">
+    @* Toolbar sits in its own row above the map, so it never covers Google's controls. *@
+    <div class="map-toolbar" role="toolbar" aria-label="Map controls">
+        <span class="map-toolbar-status">
+            @if (!_ready) { <text>@(_error is null ? "Loading map..." : "Map unavailable")</text> }
+            else if (_positionedCount == 0) { <text>No nodes with positions yet</text> }
+            else { <text>@_positionedCount node@(_positionedCount == 1 ? "" : "s") on map</text> }
+        </span>
+        @if (MapChat.Supported)
+        {
+            @* Chat on the map: the conversations above (phones) or beside (wide screens) the map. Not offered on iOS. *@
+            <button type="button" class="map-tool @(MapChat.IsDocked ? "active" : "")" title="@(MapChat.IsDocked ? "Hide the conversations" : "Show the conversations on the map")"
+                    aria-label="Chat on the map" aria-pressed="@MapChat.IsDocked" @onclick="() => MapChat.SetDockedAsync(!MapChat.IsDocked)">
+                <i class="bi @(MapChat.IsDocked ? "bi-chat-left-text-fill" : "bi-chat-left-text")"></i><span class="map-tool-label">Chat</span>
+            </button>
+        }
+        <button type="button" class="map-tool @(_is3d ? "active" : "")" title="@(_is3d ? "Back to the 2D map" : "3D view (nodes at their altitude)")"
+                aria-label="@(_is3d ? "2D map" : "3D view")" aria-pressed="@_is3d" disabled="@(!_ready || _switching3d)" @onclick="Toggle3DAsync">
+            <i class="bi @(_is3d ? "bi-map" : "bi-badge-3d")"></i><span class="map-tool-label">@(_is3d ? "2D" : "3D")</span>
+        </button>
+        <button type="button" class="map-tool @(_layersOpen ? "active" : "")" title="KMZ/KML layers" aria-label="Layers" aria-expanded="@_layersOpen"
+                @onclick="() => _layersOpen = !_layersOpen">
+            <i class="bi bi-layers"></i><span class="map-tool-label">Layers</span>
+            @if (Layers.Layers.Count > 0) { <span class="map-tool-count" aria-label="@($"{Layers.Layers.Count} layers")">@Layers.Layers.Count</span> }
+        </button>
+        <button type="button" class="map-tool" title="Center on me" aria-label="Center on me" disabled="@(!_ready || !_hasMe)" @onclick="CenterOnMeAsync">
+            <i class="bi bi-crosshair"></i><span class="map-tool-label">Me</span>
+        </button>
+    </div>
+
+    @* The map shows the primary channel only; this says whether the relay stores it (history fills the map when it does). *@
+    @{ var primary = Channels.Primary; var primaryStatus = primary is null ? null : History.GetStatus(ConversationKey.ForChannel(primary.Name)); }
+    <div class="map-storage" role="status" title="@(HistoryNotice.Warning(primaryStatus, primary is not null && HistoryNotice.IsDefaultKey(Channels.Configs[0].Psk)) ?? "")">
+        <i class="bi @(HistoryNotice.IsStored(primaryStatus) ? "bi-cloud-check" : "bi-cloud-slash")"></i>
+        <span>@(primary?.Name ?? "No channel") (primary channel): @HistoryNotice.Text(primaryStatus)</span>
+        @if (_mapHistoryError is not null) { <button type="button" class="map-storage-retry" @onclick="LoadMapHistoryAsync">@_mapHistoryError</button> }
+    </div>
+
+    <div class="map-stage">
+        <div id="map" class="map-canvas"></div>
+        @* Photorealistic 3D map host; googleMaps.js creates its children and toggles it. *@
+        <div id="map3d" class="map-canvas map-3d-host" hidden></div>
+
+        @if (_error is not null)
+        {
+            <div class="map-overlay-message" role="alert">
+                <i class="bi bi-exclamation-triangle"></i>
+                <div>Map unavailable</div>
+                <small>@_error</small>
+                <button type="button" class="btn btn-sm btn-outline-secondary mt-2" disabled="@_loading" @onclick="InitializeMapAsync">
+                    <i class="bi bi-arrow-clockwise"></i> Retry
+                </button>
+            </div>
+        }
+
+        @if (_layersOpen)
+        {
+            <div class="map-layers-panel" role="dialog" aria-label="Map layers">
+                <div class="map-overlay-section">
+                    <h3>Mesh overlays</h3>
+                    <label class="map-overlay-option"><input type="checkbox" checked="@Overlays.Settings.Waypoints"
+                        @onchange="e => Overlays.UpdateAsync(Overlays.Settings with { Waypoints = e.Value is true })" /> Waypoints</label>
+                    <label class="map-overlay-option" title="How precisely each node shares its position (the circle is the area it could be in)"><input type="checkbox" checked="@Overlays.Settings.PrecisionCircles"
+                        @onchange="e => Overlays.UpdateAsync(Overlays.Settings with { PrecisionCircles = e.Value is true })" /> Position precision circles</label>
+                    <label class="map-overlay-option" title="Radio links nodes reported hearing each other (Neighbor Info), coloured by SNR"><input type="checkbox" checked="@Overlays.Settings.NeighborLinks"
+                        @onchange="e => Overlays.UpdateAsync(Overlays.Settings with { NeighborLinks = e.Value is true })" /> Neighbour links</label>
+                    <label class="map-overlay-option"><input type="checkbox" checked="@Overlays.Settings.Heatmap"
+                        @onchange="e => Overlays.UpdateAsync(Overlays.Settings with { Heatmap = e.Value is true })" /> Heatmap</label>
+                    @if (Overlays.Settings.Heatmap)
+                    {
+                        <div class="map-overlay-mode">
+                            <label><input type="radio" name="heatmode" checked="@(Overlays.Settings.HeatmapMode == HeatmapMode.Density)"
+                                @onchange="() => Overlays.UpdateAsync(Overlays.Settings with { HeatmapMode = HeatmapMode.Density })" /> Density</label>
+                            <label><input type="radio" name="heatmode" checked="@(Overlays.Settings.HeatmapMode == HeatmapMode.Snr)"
+                                @onchange="() => Overlays.UpdateAsync(Overlays.Settings with { HeatmapMode = HeatmapMode.Snr })" /> SNR</label>
+                        </div>
+                    }
+                </div>
+                @if (Layers.Layers.Count == 0)
+                {
+                    <div class="map-layers-empty">No layers yet. Import a KMZ or KML file.</div>
+                }
+                @foreach (var layer in Layers.Layers)
+                {
+                    <div class="map-layer-row">
+                        <label class="map-layer-name" title="@layer.Name">
+                            <input type="checkbox" checked="@Layers.IsVisible(layer.Id)"
+                                   @onchange="e => Layers.SetVisibleAsync(layer.Id, e.Value is true)" />
+                            <span>@layer.Name</span>
+                            <small>@(layer.IsLoaded ? layer.FeatureCount.ToString() : Layers.IsVisible(layer.Id) ? "loading…" : "not loaded")@(layer.Packaged ? " · included" : "")</small>
+                        </label>
+                        <button type="button" class="map-layer-btn" title="Zoom to layer" aria-label="Zoom to @layer.Name" @onclick="() => GoogleMaps.FitLayerAsync(layer.Id)"><i class="bi bi-zoom-in"></i></button>
+                        @if (!layer.Packaged)
+                        {
+                            <button type="button" class="map-layer-btn" title="Remove layer" aria-label="Remove @layer.Name" @onclick="() => Layers.RemoveAsync(layer.Id)"><i class="bi bi-trash"></i></button>
+                        }
+                    </div>
+                }
+                <label class="map-layer-import">
+                    <i class="bi bi-upload"></i> Import KMZ / KML
+                    <InputFile OnChange="ImportLayerAsync" accept=".kmz,.kml" hidden />
+                </label>
+                @if ((_layerError ?? Layers.LastError) is { } layerError)
+                {
+                    <div class="map-layers-error" role="alert">@layerError</div>
+                }
+                <div class="map-layers-hint">Imported layers stay on this device. Layers show on the 2D map only.</div>
+            </div>
+        }
+
+        @if (_waypoint is { } wpDraft)
+        {
+            <WaypointEditor Draft="wpDraft" IsNew="@(wpDraft.Id == 0)" CanDelete="@(wpDraft.Id != 0)" Busy="_waypointBusy" Error="@_waypointError"
+                            OnSend="SendWaypointAsync" OnDelete="DeleteWaypointAsync" OnCancel="CloseWaypoint" />
+        }
+
+        @if (_notice is not null)
+        {
+            <div class="map-notice" role="status">
+                @_notice
+                <button type="button" class="btn-close btn-close-white btn-sm" aria-label="Dismiss" @onclick="() => _notice = null"></button>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>Bursts of node updates (e.g. several gateways relaying) are coalesced into one sync.</summary>
+    private static readonly TimeSpan SyncDebounce = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>True when the Map tab is the visible tab (the view is always mounted, hidden with CSS).</summary>
+    [Parameter] public bool IsActive { get; set; }
+
+    private bool _ready;
+    private bool _loading;
+    private bool _wasActive;
+    private bool _dirty = true;      // node data changed since the last sync
+    private bool _syncScheduled;
+    private bool _disposed;
+    private string? _error;
+    private int _positionedCount;
+    private bool _hasMe;
+    private bool _is3d;
+    private bool _switching3d;
+    private string? _notice;
+    private bool _layersOpen;
+    private string? _layerError;
+    private bool _layersLoaded;
+    /// <summary>The waypoint being made or edited (dialog open), or null.</summary>
+    private WaypointDraft? _waypoint;
+    private bool _waypointBusy;
+    private string? _waypointError;
+    /// <summary>A browser location fix obtained by this view (local only; not published to the mesh).</summary>
+    private GeoPosition? _browserFix;
+    private string? _mapHistoryError;
+    private bool _mapShown; // the map was shown once: from then on its history is kept loaded (connects, primary changes)
+
+    protected override void OnInitialized()
+    {
+        Nodes.OnNodesUpdated += OnNodesChanged;
+        Identity.OnIdentityChanged += OnNodesChanged;
+        Location.OnChanged += OnNodesChanged; // a new location fix moves the "me" marker
+        Layers.OnChanged += OnLayersChanged;
+        Overlays.OnChanged += OnNodesChanged; // toggling an overlay re-syncs the map
+        Channels.OnChannelsChanged += OnChannelsChanged; // another primary channel = another set of pins and its history
+        History.OnChanged += OnHistoryChanged;
+        Mqtt.OnConnectionStatusChanged += OnConnectionChanged;
+        GoogleMaps.NodeDetailsRequested += OnNodeDetails;
+        GoogleMaps.MessageRequested += OnMessageNode;
+        GoogleMaps.WaypointCreateRequested += OnWaypointCreate;
+        GoogleMaps.WaypointEditRequested += OnWaypointEdit;
+    }
+
+    // Long press on the map: a new waypoint there.
+    private void OnWaypointCreate(double latitude, double longitude) => _ = InvokeAsync(() =>
+    {
+        if (_waypointBusy) return;
+        _waypointError = null;
+        _waypoint = new WaypointDraft(0, latitude, longitude, "", "", MessageRouterService.DefaultWaypointIcon, false, null);
+        StateHasChanged();
+    });
+
+    // "Edit" in a waypoint's popup (only offered when we may change it).
+    private void OnWaypointEdit(uint id) => _ = InvokeAsync(() =>
+    {
+        if (_waypointBusy || Nodes.GetWaypoint(id) is not { } w) return;
+        _waypointError = null;
+        _waypoint = new WaypointDraft(w.Id, w.Latitude, w.Longitude, w.Name, w.Description, w.Icon, w.LockedTo != 0, w.ExpiresUtc);
+        StateHasChanged();
+    });
+
+    private void CloseWaypoint() { _waypoint = null; _waypointError = null; }
+
+    private Task SendWaypointAsync(WaypointDraft draft) => RunWaypointAsync(() => Router.SendWaypointAsync(draft));
+
+    private Task DeleteWaypointAsync() => _waypoint is { Id: not 0 } w ? RunWaypointAsync(() => Router.DeleteWaypointAsync(w.Id)) : Task.CompletedTask;
+
+    private async Task RunWaypointAsync(Func<Task> action)
+    {
+        _waypointBusy = true;
+        _waypointError = null;
+        try
+        {
+            await action();
+            _waypoint = null; // queued: it goes out with the next send slot
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            _waypointError = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            // e.g. the identity could not be read from storage: say so in the dialog, not the app-wide error bar.
+            Logger.LogWarning(ex, "Waypoint could not be sent.");
+            _waypointError = "Could not send the waypoint. Try again.";
+        }
+        finally
+        {
+            _waypointBusy = false;
+        }
+    }
+
+    // "Node details" in a marker's popup: the node's page on the Nodes tab.
+    private void OnNodeDetails(uint nodeNum) => _ = InvokeAsync(() => Nav.OpenNode(nodeNum));
+
+    // "Message" in a marker's popup: the DM opens in the chat docked on this tab, else in Conversations (as the Nodes page does).
+    private void OnMessageNode(uint nodeNum) => _ = InvokeAsync(() =>
+    {
+        var key = ConversationKey.ForDirect(nodeNum);
+        if (MapChat.IsDocked) Nav.OpenConversationHere(key);
+        else Nav.OpenConversation(key);
+    });
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Initialize eagerly (even while hidden) so the map is ready when the tab is first opened.
+        if (firstRender) await InitializeMapAsync();
+    }
+
+    private async Task InitializeMapAsync()
+    {
+        if (_ready || _loading) return;
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+        try
+        {
+            await GoogleMaps.InitializeAsync();
+            _ready = true;
+            await Overlays.LoadAsync(); // localStorage only: quick
+            if (IsActive)
+            {
+                _wasActive = true;
+                await OnActivatedAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Google Maps failed to load.");
+            _error = ex is Microsoft.JSInterop.JSException js ? js.Message : "Google Maps could not be loaded. Check your connection and the Maps API key.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+        StateHasChanged();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var becameActive = IsActive && !_wasActive;
+        _wasActive = IsActive;
+        if (becameActive && _ready) await OnActivatedAsync();
+    }
+
+    private async Task OnActivatedAsync()
+    {
+        if (!MapChat.Supported) { await MapChat.LoadAsync(); if (MapChat.Supported) StateHasChanged(); } // a first try that failed is retried here
+        if (!_layersLoaded)
+        {
+            // KMZ/KML layers are big (a first parse takes seconds and blocks the page), so they wait until the map is
+            // first opened, then load in the background so nodes show first and a layer failure never breaks the map.
+            _layersLoaded = true;
+            _ = LoadLayersInBackgroundAsync();
+        }
+        // The primary channel's stored positions and waypoints. Asked on every show: the service fetches only what this
+        // page load has not loaded yet (first show, a failed or not-connected attempt, another primary channel).
+        _mapShown = true;
+        _ = LoadMapHistoryAsync();
+        if (_dirty) await SyncAsync();
+        await GoogleMaps.RefreshAsync();
+        if (Nav.ConsumeMapFocus() is { } id) await GoogleMaps.FocusNodeAsync(id);
+    }
+
+    private void OnHistoryChanged() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
+
+    private void OnChannelsChanged()
+    {
+        OnNodesChanged();
+        if (_mapShown) _ = LoadMapHistoryAsync();
+    }
+
+    private void OnConnectionChanged(bool connected)
+    {
+        if (connected && _mapShown && !_disposed) _ = LoadMapHistoryAsync();
+    }
+
+    private async Task LoadMapHistoryAsync()
+    {
+        var result = await History.LoadMapAsync();
+        _mapHistoryError = HistoryNotice.ErrorText(result) is null ? null : "Couldn't load history. Retry";
+        if (!_disposed) await InvokeAsync(StateHasChanged);
+    }
+
+    private static bool HasPosition(NodeStateModel n) => !(n.Latitude == 0 && n.Longitude == 0);
+
+    // Our own node is labelled with our current names: our own NodeInfo never enters the node directory (the router drops
+    // our echoes), so without this the "me" chip fell back to the node number's last four hex digits.
+    private MapMarker ToMarker(NodeStateModel n) => Identity.Current is { } me && n.Id == me.NodeNum
+        ? MapMarker.From(n, me.ShortName) with { LongName = me.LongName }
+        : MapMarker.From(n, Nodes.GetUser(n.Id)?.ShortName, Nodes.GetPublicKey(n.Id) is not null);
+
+    private async Task SyncAsync()
+    {
+        if (!_ready) return;
+        _dirty = false;
+        var myNum = Identity.Current?.NodeNum;
+        // Only the primary channel's reports, plus our own position from any source.
+        var primary = Channels.Primary?.Name;
+        var positioned = Nodes.GetNodesOnChannel(primary, myNum).Where(HasPosition).ToList();
+        var me = myNum is { } m ? positioned.FirstOrDefault(n => n.Id == m) : null;
+        // Prefer our published position; otherwise show the browser's own fix locally.
+        var meMarker = me is not null ? ToMarker(me) : BrowserFixMarker();
+
+        _positionedCount = positioned.Count;
+        _hasMe = meMarker is not null;
+        await GoogleMaps.SyncMarkersAsync(positioned.Where(n => n.Id != myNum).Select(ToMarker).ToList());
+        await GoogleMaps.SetMeAsync(meMarker);
+        await GoogleMaps.SetOverlaysAsync(MapOverlayBuilder.Build(
+            Overlays.Settings, positioned, Nodes.GetLinks(), Nodes.GetWaypoints(), id => Nodes.DisplayName(id), DateTime.UtcNow, myNum, primary));
+    }
+
+    private GeoPosition? LatestBrowserFix => Location.LatestFix ?? _browserFix;
+
+    private MapMarker? BrowserFixMarker()
+    {
+        if (LatestBrowserFix is not { } fix || Identity.Current is not { } id) return null;
+        if (fix.Latitude == 0 && fix.Longitude == 0) return null;
+        return new MapMarker(id.NodeNum, id.ShortName, id.LongName, fix.Latitude, fix.Longitude, fix.Altitude,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
+
+    /// <summary>
+    /// The user's current location for the 3D camera, without ever prompting for permission:
+    /// the latest location-sharing fix, else our published node position, else a fresh fix only if
+    /// geolocation permission is already granted. Null when unknown.
+    /// </summary>
+    private async Task<MapLocation?> ResolveMyLocationAsync()
+    {
+        if (Location.LatestFix is { } shared) return new MapLocation(shared.Latitude, shared.Longitude, shared.Altitude);
+
+        var myNum = Identity.Current?.NodeNum;
+        var published = Nodes.GetNodes().FirstOrDefault(n => n.Id == myNum && HasPosition(n));
+        if (published is not null)
+            return new MapLocation(published.Latitude, published.Longitude, published.AltitudeMeters == 0 ? null : published.AltitudeMeters);
+
+        try
+        {
+            if (await Geo.GetPermissionStateAsync() != "granted") return null;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            _browserFix = await Geo.GetCurrentPositionAsync(cts.Token);
+            return new MapLocation(_browserFix.Latitude, _browserFix.Longitude, _browserFix.Altitude);
+        }
+        catch (Exception ex) when (ex is TaskCanceledException or OperationCanceledException or Microsoft.JSInterop.JSException)
+        {
+            Logger.LogInformation(ex, "No browser location for the 3D camera; fitting nodes instead.");
+            return null;
+        }
+    }
+
+    private void OnNodesChanged()
+    {
+        _dirty = true;
+        // While the tab is hidden just remember the change; OnActivatedAsync syncs once on show.
+        if (!IsActive || !_ready || _syncScheduled) return;
+        _syncScheduled = true;
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await Task.Delay(SyncDebounce);
+                _syncScheduled = false;
+                if (_disposed || !_dirty) return;
+                await SyncAsync();
+                StateHasChanged();
+            }
+            catch (Exception ex)
+            {
+                _syncScheduled = false;
+                Logger.LogWarning(ex, "Failed to sync map markers.");
+            }
+        });
+    }
+
+    private async Task LoadLayersInBackgroundAsync()
+    {
+        try
+        {
+            await Layers.LoadVisibleAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Map layers could not be loaded.");
+        }
+        OnLayersChanged();
+    }
+
+    private void OnLayersChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            if (_ready) await GoogleMaps.SyncLayersAsync(Layers.Layers, Layers.IsVisible);
+            StateHasChanged();
+        });
+    }
+
+    private async Task ImportLayerAsync(InputFileChangeEventArgs e)
+    {
+        _layerError = null;
+        foreach (var file in e.GetMultipleFiles(10))
+        {
+            try
+            {
+                await using var stream = file.OpenReadStream(KmlParser.MaxBytes);
+                var layer = await Layers.ImportAsync(file.Name, stream);
+                if (_ready) await GoogleMaps.FitLayerAsync(layer.Id);
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidDataException or InvalidOperationException or IOException)
+            {
+                _layerError = $"{file.Name}: {ex.Message}";
+            }
+        }
+    }
+
+    private async Task Toggle3DAsync()
+    {
+        _switching3d = true;
+        _notice = null;
+        try
+        {
+            var target = !_is3d;
+            MapLocation? startAt = null;
+            if (target)
+            {
+                startAt = await ResolveMyLocationAsync();
+                if (startAt is not null) await SyncAsync(); // make sure the "me" marker is there to look at
+            }
+
+            if (await GoogleMaps.Set3DAsync(target, startAt))
+            {
+                _is3d = target;
+            }
+            else
+            {
+                _notice = "3D map unavailable. Check that the Maps JavaScript API key works and that this browser supports WebGL.";
+            }
+        }
+        finally
+        {
+            _switching3d = false;
+        }
+    }
+
+    private async Task CenterOnMeAsync()
+    {
+        if (Identity.Current is { } me) await GoogleMaps.FocusNodeAsync(me.NodeNum);
+    }
+
+    public void Dispose()
+    {
+        // The shared GoogleMapsInterop lives for the whole app; only detach our handlers.
+        _disposed = true;
+        Nodes.OnNodesUpdated -= OnNodesChanged;
+        GoogleMaps.NodeDetailsRequested -= OnNodeDetails;
+        GoogleMaps.MessageRequested -= OnMessageNode;
+        GoogleMaps.WaypointCreateRequested -= OnWaypointCreate;
+        GoogleMaps.WaypointEditRequested -= OnWaypointEdit;
+        Identity.OnIdentityChanged -= OnNodesChanged;
+        Location.OnChanged -= OnNodesChanged;
+        Layers.OnChanged -= OnLayersChanged;
+        Overlays.OnChanged -= OnNodesChanged;
+        Channels.OnChannelsChanged -= OnChannelsChanged;
+        History.OnChanged -= OnHistoryChanged;
+        Mqtt.OnConnectionStatusChanged -= OnConnectionChanged;
+    }
+}

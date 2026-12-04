@@ -1,0 +1,16 @@
+# Cloudflare Pages response headers (read from the uploaded site's root; other hosts ignore this file).
+# These must never be served stale: they decide which build runs. Fingerprinted Blazor files and ?v= links cache normally.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/service-worker.js
+  Cache-Control: no-cache
+/appsettings*.json
+  Cache-Control: no-cache
+/version.json
+  Cache-Control: no-cache
+/layers/*
+  Cache-Control: no-cache
+/manifest.webmanifest
+  Cache-Control: no-cache

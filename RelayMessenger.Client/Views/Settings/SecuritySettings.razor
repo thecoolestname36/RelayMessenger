@@ -1,0 +1,170 @@
+@implements IDisposable
+@inject MeshIdentityService Identity
+@inject MessageRouterService Router
+
+<div class="pref-body">
+    @if (_me is not null)
+    {
+        <PrefSection Title="Public key">
+            <ChildContent>
+                <div class="pref-row">
+                    <code class="pref-key">@PublicKey</code>
+                    <CopyButton Text="@PublicKey" Label="Copy public key" />
+                </div>
+            </ChildContent>
+            <Footer>Other nodes use this X25519 key to send you encrypted direct messages. Your private key never leaves this browser.
+                Fingerprint: <strong>…@HistoryNotice.Fingerprint(PublicKey)</strong> (the last characters a relay admin may ask you to read out).</Footer>
+        </PrefSection>
+
+        <PrefSection Title="Private key">
+            <ChildContent>
+                <div class="pref-row">
+                    @if (_reveal)
+                    {
+                        <code class="pref-key" data-testid="private-key">@PrivateKey</code>
+                        <CopyButton Text="@PrivateKey" Label="Copy private key" />
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="HideKey">Hide</button>
+                    }
+                    else
+                    {
+                        <code class="pref-key">••••••••••••••••••••••••••••••••••••••••••••</code>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="RevealKey">Show</button>
+                    }
+                </div>
+                @if (!_editKey)
+                {
+                    <div class="pref-row">
+                        <span class="pref-text">
+                            <span class="pref-title">Use a different private key</span>
+                            <span class="pref-summary">Paste a key you saved: your identity (key and node number) comes back</span>
+                        </span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _editKey = true">Paste key</button>
+                    </div>
+                }
+                else
+                {
+                    <div class="pref-row pref-row-stack">
+                        <span class="settings-warning">Your node number comes from the key (as on Meshtastic radios since firmware 2.8), so this device becomes the node that key belongs to: paste the key you saved to bring back your old identity. Anyone who has this key can read your direct messages and act as you on the relay.</span>
+                        <input type="password" class="form-control form-control-sm" placeholder="Private key (base64, 44 characters)" autocomplete="off"
+                               aria-label="Private key" @bind="_pasted" @bind:event="oninput" />
+                        <span class="pref-actions">
+                            <button type="button" class="btn btn-sm btn-danger" disabled="@(_busy || string.IsNullOrWhiteSpace(_pasted))" @onclick="ImportAsync">Use this key</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelImport">Cancel</button>
+                        </span>
+                    </div>
+                }
+            </ChildContent>
+            <Footer>Keep it secret and keep a copy somewhere safe: nobody, including the relay, can recover it. Anyone holding it can read your DMs and act as you on the relay.</Footer>
+        </PrefSection>
+
+        <PrefSection Title="Danger zone">
+            <ChildContent>
+                @if (!_confirm)
+                {
+                    <div class="pref-row">
+                        <span class="pref-text">
+                            <span class="pref-title">Regenerate identity</span>
+                            <span class="pref-summary">New node number and key pair</span>
+                        </span>
+                        <button type="button" class="btn btn-sm btn-outline-danger" @onclick="() => _confirm = true">Regenerate</button>
+                    </div>
+                }
+                else
+                {
+                    <div class="pref-row pref-row-stack">
+                        <span class="settings-warning">This device becomes a new node, with a new key and a new node number. Other people's conversations with you stay with your old node, which will no longer answer. The relay sees a new identity, so relay approval or admin access tied to your old key is lost. Copy your private key first if you may want this identity back. Continue?</span>
+                        <span class="pref-actions">
+                            <button type="button" class="btn btn-sm btn-danger" disabled="@_busy" @onclick="RegenerateAsync">Yes, regenerate</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _confirm = false">Cancel</button>
+                        </span>
+                    </div>
+                }
+            </ChildContent>
+        </PrefSection>
+
+        @if (_status is not null)
+        {
+            <div class="pref-status @(_error ? "text-danger" : "text-success")" role="status">@_status</div>
+        }
+    }
+</div>
+
+@code {
+    private MeshIdentity? _me;
+    private bool _confirm, _busy, _error, _reveal, _editKey;
+    private string _pasted = string.Empty;
+    private string? _status;
+    private readonly CancellationTokenSource _cts = new();
+
+    private string PrivateKey => _me is null ? "" : Convert.ToBase64String(_me.PrivateKey);
+    private string PublicKey => _me is null ? "" : Convert.ToBase64String(_me.PublicKey);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Identity.OnIdentityChanged += OnIdentity;
+        _me = await Identity.GetAsync(_cts.Token);
+    }
+
+    private void OnIdentity() => _ = InvokeAsync(() => { _me = Identity.Current; StateHasChanged(); });
+
+    private async Task RegenerateAsync()
+    {
+        _busy = true; _error = false; _status = null;
+        try
+        {
+            await Identity.RegenerateAsync(_cts.Token);
+            await Router.SendNodeInfoAsync(false, _cts.Token);
+            _status = "Identity regenerated and announced.";
+            _confirm = false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _error = true; _status = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private void CancelImport() { _editKey = false; _pasted = string.Empty; }
+
+    // The shown private key is in the page's text, where extensions and screenshots can read it: it hides itself again.
+    private static readonly TimeSpan RevealFor = TimeSpan.FromSeconds(30);
+    private int _revealCount;
+
+    private void RevealKey()
+    {
+        _reveal = true;
+        var shown = ++_revealCount;
+        _ = Task.Delay(RevealFor).ContinueWith(_ => InvokeAsync(() =>
+        {
+            if (shown != _revealCount || !_reveal) return;
+            _reveal = false;
+            StateHasChanged();
+        }), TaskScheduler.Default);
+    }
+
+    private void HideKey() { _reveal = false; _revealCount++; }
+
+    private async Task ImportAsync()
+    {
+        _busy = true; _error = false; _status = null;
+        try
+        {
+            // The identity change reconnects the client (the relay sees the new key); then we announce the new key.
+            await Identity.ImportPrivateKeyAsync(_pasted, _cts.Token);
+            await Router.SendNodeInfoAsync(false, _cts.Token);
+            _status = "Private key changed and announced.";
+            _editKey = false; _pasted = string.Empty; _reveal = false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A rejected key is not kept around in the page: paste it again.
+            _error = true; _status = ex.Message; _pasted = string.Empty;
+        }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        Identity.OnIdentityChanged -= OnIdentity;
+        _reveal = false; _pasted = string.Empty; _revealCount++;
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

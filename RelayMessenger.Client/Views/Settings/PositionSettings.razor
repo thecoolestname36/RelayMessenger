@@ -1,0 +1,184 @@
+@implements IDisposable
+@inject LocationSharingService Location
+
+<div class="pref-body">
+    <PrefSection Title="Sharing">
+        <ChildContent>
+            <label class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">Share my location</span>
+                    <span class="pref-summary">Watch this device's location and broadcast it to the mesh</span>
+                </span>
+                <span class="form-check form-switch pref-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" checked="@Location.IsSharing" @onchange="ToggleSharingAsync" />
+                </span>
+                <span class="pref-onoff">@(Location.IsSharing ? "On" : "Off")</span>
+            </label>
+            <div class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">Send now</span>
+                    <span class="pref-summary">Broadcast your current position once</span>
+                </span>
+                <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" @onclick="SendNowAsync"><i class="bi bi-geo-alt"></i> Send</button>
+            </div>
+        </ChildContent>
+    </PrefSection>
+
+    <PrefSection Title="Broadcast">
+        <ChildContent>
+            <label class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">Broadcast interval</span>
+                    <span class="pref-summary">The longest we go without broadcasting</span>
+                </span>
+                <span class="pref-number">
+                    <input type="number" min="@PositionBroadcastSettings.MinIntervalMinutes" max="@PositionBroadcastSettings.MaxIntervalMinutes"
+                           class="form-control form-control-sm" value="@Location.Settings.IntervalMinutes"
+                           @onchange="e => UpdateAsync(e, (s, v) => s with { IntervalMinutes = v })" />
+                    <span class="pref-unit">min</span>
+                </span>
+            </label>
+            <label class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">Smart position</span>
+                    <span class="pref-summary">Also broadcast as soon as you have moved far enough</span>
+                </span>
+                <span class="form-check form-switch pref-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" checked="@Location.Settings.SmartEnabled"
+                           @onchange="e => Location.UpdateSettingsAsync(Location.Settings with { SmartEnabled = e.Value is true })" />
+                </span>
+                <span class="pref-onoff">@(Location.Settings.SmartEnabled ? "On" : "Off")</span>
+            </label>
+            @if (Location.Settings.SmartEnabled)
+            {
+                <label class="pref-row pref-row-nested">
+                    <span class="pref-text">
+                        <span class="pref-title">Minimum distance</span>
+                        <span class="pref-summary">Movement that triggers a broadcast</span>
+                    </span>
+                    <span class="pref-number">
+                        <input type="number" min="@PositionBroadcastSettings.MinSmartDistanceMeters" max="@PositionBroadcastSettings.MaxSmartDistanceMeters"
+                               class="form-control form-control-sm" value="@Location.Settings.SmartMinDistanceMeters"
+                               @onchange="e => UpdateAsync(e, (s, v) => s with { SmartMinDistanceMeters = v })" />
+                        <span class="pref-unit">m</span>
+                    </span>
+                </label>
+                <label class="pref-row pref-row-nested">
+                    <span class="pref-text">
+                        <span class="pref-title">Minimum interval</span>
+                        <span class="pref-summary">Never more often than this</span>
+                    </span>
+                    <span class="pref-number">
+                        <input type="number" min="@PositionBroadcastSettings.MinSmartIntervalSeconds" max="@PositionBroadcastSettings.MaxSmartIntervalSeconds"
+                               class="form-control form-control-sm" value="@Location.Settings.SmartMinIntervalSeconds"
+                               @onchange="e => UpdateAsync(e, (s, v) => s with { SmartMinIntervalSeconds = v })" />
+                        <span class="pref-unit">s</span>
+                    </span>
+                </label>
+            }
+        </ChildContent>
+    </PrefSection>
+
+    <PrefSection Title="Status">
+        <ChildContent>
+            <div class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">Last fix</span>
+                    <span class="pref-summary">
+                        @Describe(Location.LatestFix, null)
+                        @if (Location.LatestFix is { } fix && Location.LastSent is { } sent)
+                        {
+                            <text> · @PositionBroadcastPolicy.DistanceMeters(sent, fix).ToString("F0") m from last sent</text>
+                        }
+                    </span>
+                </span>
+            </div>
+            <div class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">Last sent</span>
+                    <span class="pref-summary">
+                        @Describe(Location.LastSent, Location.LastSentUtc)
+                        @if (Location.LastSent is not null) { <text> · @ReasonText(Location.LastSendReason)</text> }
+                    </span>
+                </span>
+            </div>
+        </ChildContent>
+    </PrefSection>
+
+    @if (LocationHelp.UnavailableText(Location.Availability) is { } unavailable)
+    {
+        <div class="pref-status text-danger" role="alert" data-testid="position-unavailable">@unavailable</div>
+    }
+    else if (Location.IsBlocked)
+    {
+        <div class="pref-status text-danger" role="alert" data-testid="position-blocked">
+            <strong>@LocationHelp.BlockedTitle</strong> Allow it for this site, then switch sharing on again or tap the location icon in the header to try again.
+            <ul class="mb-0">
+                @foreach (var step in LocationHelp.BlockedSteps)
+                {
+                    <li>@step</li>
+                }
+            </ul>
+        </div>
+    }
+    else if ((_error ?? Location.LastError) is { } error)
+    {
+        <div class="pref-status text-danger" role="alert">@error</div>
+    }
+</div>
+
+@code {
+    private bool _busy;
+    private string? _error;
+    private readonly CancellationTokenSource _cts = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        Location.OnChanged += Refresh;
+        await Location.LoadAsync();
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task SendNowAsync()
+    {
+        _busy = true; _error = null;
+        try { await Location.SendOnceAsync(_cts.Token); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private async Task ToggleSharingAsync(ChangeEventArgs e)
+    {
+        _error = null;
+        // Straight from the tap: StartSharingAsync asks the browser for the location before awaiting anything else,
+        // so the permission prompt is raised inside the user gesture (iOS Safari, installed PWAs).
+        if (e.Value is true) await Location.StartSharingAsync(_cts.Token);
+        else await Location.StopSharingAsync();
+    }
+
+    /// <summary>Applies a numeric setting; the service clamps it into range and the input re-renders with the result.</summary>
+    private async Task UpdateAsync(ChangeEventArgs e, Func<PositionBroadcastSettings, int, PositionBroadcastSettings> apply)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var v)) return;
+        await Location.UpdateSettingsAsync(apply(Location.Settings, v));
+    }
+
+    private static string ReasonText(PositionSendReason reason) => reason switch
+    {
+        PositionSendReason.Initial => "sharing started",
+        PositionSendReason.Interval => "interval",
+        PositionSendReason.Moved => "moved",
+        _ => "sent manually",
+    };
+
+    private static string Describe(GeoPosition? p, DateTime? whenUtc)
+        => p is null ? "None yet" : $"{p.Latitude:F5}, {p.Longitude:F5}" + (whenUtc is { } w ? $" at {w.ToLocalTime():T}" : "");
+
+    public void Dispose()
+    {
+        Location.OnChanged -= Refresh;
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

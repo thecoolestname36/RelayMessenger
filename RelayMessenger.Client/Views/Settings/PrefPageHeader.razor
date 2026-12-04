@@ -1,0 +1,19 @@
+@* Title bar of a settings sub-page (channel list / editor): back arrow, title and, on the right, the page's actions
+   (the channel editor's Discard / Save). It stays at the top while the page scrolls. *@
+@inject AppNavigationState Nav
+
+<div class="pref-page-head">
+    <button type="button" class="pref-back" aria-label="Back" @onclick="Nav.CloseSettingsPage"><i class="bi bi-arrow-left"></i></button>
+    <h2 class="pref-page-title">@Title</h2>
+    @if (Actions is not null)
+    {
+        <div class="pref-page-actions">@Actions</div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+
+    /// <summary>Buttons on the right of the bar (optional).</summary>
+    [Parameter] public RenderFragment? Actions { get; set; }
+}

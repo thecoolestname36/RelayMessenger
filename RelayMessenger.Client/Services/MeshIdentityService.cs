@@ -1,0 +1,150 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services.Mesh;
+using RelayMessenger.Shared;
+
+namespace RelayMessenger.Client.Services;
+
+/// <summary>
+/// Loads/creates/persists this browser's Meshtastic node identity. The node number is never chosen: it is the CRC-32 of
+/// the public key (<see cref="MeshNodeNumber.FromPublicKey"/>), as Meshtastic firmware 2.8 numbers nodes. So a new key
+/// means a new node number, and restoring a saved private key restores the node number too (and the relay, which derives
+/// the node from the key it verifies, sees the same identity it may have approved).
+/// </summary>
+public sealed class MeshIdentityService
+{
+    private const string StorageKey = "mesh_identity";
+    private const int MaxLongName = 39;
+    private const int MaxShortName = 4;
+
+    private readonly IStorageInterop _storage;
+    private readonly ILogger<MeshIdentityService> _logger;
+    private readonly object _gate = new();
+    private Task<MeshIdentity>? _loadTask;
+
+    public MeshIdentityService(IStorageInterop storage, ILogger<MeshIdentityService> logger)
+    {
+        _storage = storage;
+        _logger = logger;
+    }
+
+    public MeshIdentity? Current { get; private set; }
+
+    public event Action? OnIdentityChanged;
+
+    /// <summary>The saved form: the private key and the names. The public key and the node number follow from the private key.</summary>
+    private sealed record StoredIdentity(string LongName, string ShortName, string PrivateKey);
+
+    public Task<MeshIdentity> GetAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            return _loadTask ??= LoadOrCreateAsync();
+        }
+    }
+
+    public async Task<MeshIdentity> RegenerateAsync(CancellationToken ct = default)
+    {
+        var identity = Generate();
+        await PersistAsync(identity);
+        SetCurrent(identity);
+        return identity;
+    }
+
+    public async Task<MeshIdentity> UpdateNamesAsync(string longName, string shortName, CancellationToken ct = default)
+    {
+        var current = await GetAsync(ct).ConfigureAwait(false);
+        longName = (longName ?? string.Empty).Trim();
+        shortName = (shortName ?? string.Empty).Trim();
+        if (longName.Length == 0 || longName.Length > MaxLongName)
+            throw new ArgumentException($"Long name must be 1-{MaxLongName} characters.", nameof(longName));
+        if (shortName.Length == 0 || shortName.Length > MaxShortName)
+            throw new ArgumentException($"Short name must be 1-{MaxShortName} characters.", nameof(shortName));
+
+        var updated = current with { LongName = longName, ShortName = shortName };
+        await PersistAsync(updated);
+        SetCurrent(updated);
+        return updated;
+    }
+
+    /// <summary>
+    /// Uses a private key pasted by the user (base64, 32 bytes, as the Meshtastic apps show it). The public key and the
+    /// node number follow from it (restoring a saved key restores the node); the names stay. Raises
+    /// <see cref="OnIdentityChanged"/> (the connection restarts, so the relay sees the new key). Throws
+    /// <see cref="ArgumentException"/> for a key that is not valid.
+    /// </summary>
+    public async Task<MeshIdentity> ImportPrivateKeyAsync(string base64PrivateKey, CancellationToken ct = default)
+    {
+        var current = await GetAsync(ct).ConfigureAwait(false);
+        var updated = MeshIdentity.FromPrivateKey(ParsePrivateKey(base64PrivateKey), current.LongName, current.ShortName);
+        if (!MeshNodeNumber.IsUsable(updated.NodeNum)) throw new ArgumentException("This key can't be used: its node number is reserved.", nameof(base64PrivateKey));
+        await PersistAsync(updated).ConfigureAwait(false);
+        SetCurrent(updated);
+        return updated;
+    }
+
+    /// <summary>Decodes a pasted private key: base64 of exactly 32 bytes, not all zero.</summary>
+    public static byte[] ParsePrivateKey(string? base64)
+    {
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String((base64 ?? string.Empty).Trim()); }
+        catch (FormatException) { throw new ArgumentException("That is not a base64 key.", nameof(base64)); }
+        if (bytes.Length != 32) throw new ArgumentException("A private key is 32 bytes (44 base64 characters).", nameof(base64));
+        if (bytes.All(b => b == 0)) throw new ArgumentException("That key is all zeros.", nameof(base64));
+        return bytes;
+    }
+
+    private async Task<MeshIdentity> LoadOrCreateAsync()
+    {
+        try
+        {
+            var json = await _storage.GetItemAsync(StorageKey).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(json))
+            {
+                var s = JsonSerializer.Deserialize<StoredIdentity>(json);
+                if (s is not null)
+                {
+                    var loaded = MeshIdentity.FromPrivateKey(ParsePrivateKey(s.PrivateKey), s.LongName, s.ShortName);
+                    if (MeshNodeNumber.IsUsable(loaded.NodeNum))
+                    {
+                        SetCurrent(loaded, raise: false);
+                        return loaded;
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            _logger.LogWarning(ex, "Stored mesh identity was unreadable; generating a new one");
+        }
+
+        var identity = Generate();
+        await PersistAsync(identity).ConfigureAwait(false);
+        SetCurrent(identity, raise: false);
+        return identity;
+    }
+
+    private static MeshIdentity Generate()
+    {
+        MeshIdentity id;
+        do id = MeshIdentity.FromPrivateKey(MeshCrypto.GenerateKeyPair().PrivateKey, string.Empty, string.Empty);
+        while (!MeshNodeNumber.IsUsable(id.NodeNum)); // a reserved number (about 1 in a billion): another key
+
+        var hex = $"{id.NodeNum:x8}"[^4..];
+        return id with { LongName = "Relay " + hex, ShortName = hex };
+    }
+
+    private async Task PersistAsync(MeshIdentity id)
+    {
+        var json = JsonSerializer.Serialize(new StoredIdentity(id.LongName, id.ShortName, Convert.ToBase64String(id.PrivateKey)));
+        await _storage.SetItemAsync(StorageKey, json).ConfigureAwait(false);
+    }
+
+    private void SetCurrent(MeshIdentity id, bool raise = true)
+    {
+        Current = id;
+        lock (_gate) { _loadTask = Task.FromResult(id); }
+        if (raise) OnIdentityChanged?.Invoke();
+    }
+}

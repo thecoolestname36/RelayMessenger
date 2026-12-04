@@ -1,0 +1,296 @@
+namespace RelayMessenger.Client.Services;
+
+/// <summary>Tabs of the single-page app shell (bottom navigation bar).</summary>
+public enum AppView
+{
+    Conversations,
+    Nodes,
+    Map,
+    Settings,
+    Connection,
+}
+
+/// <summary>The collapsible groups on the Settings page.</summary>
+public enum SettingsGroup
+{
+    User,
+    Security,
+    Channels,
+    Position,
+    History,
+    NodeDatabase,
+}
+
+/// <summary>Which screen the Settings tab shows: the accordion page, or the channel list / editor under it.</summary>
+public enum SettingsPage
+{
+    Root,
+    Channels,
+    Channel,
+}
+
+/// <summary>
+/// Identifies a conversation: a channel (by name) or a direct-message thread with a node.
+/// Exactly one of <see cref="Channel"/> / <see cref="DirectNode"/> is set.
+/// </summary>
+public sealed record ConversationKey(string? Channel, uint? DirectNode)
+{
+    public static ConversationKey ForChannel(string name) => new(name, null);
+    public static ConversationKey ForDirect(uint nodeNum) => new(null, nodeNum);
+    public bool IsDirect => DirectNode.HasValue;
+}
+
+/// <summary>One step of in-app navigation, for the browser's Back button (<see cref="BackNavigation"/>).</summary>
+public sealed record NavStep(AppView View, ConversationKey? Thread, uint? Node, SettingsPage SettingsPage, int? EditingChannel, AppView? SettingsReturnTo);
+
+/// <summary>
+/// UI navigation state shared by the shell and its views (scoped = one per browser tab).
+/// Views call <see cref="Navigate"/>, <see cref="OpenConversation"/> or <see cref="ShowOnMap"/> to
+/// cross-link (e.g. Nodes → "Message" opens a DM thread in Conversations).
+/// </summary>
+public sealed class AppNavigationState
+{
+    public AppView CurrentView { get; private set; } = AppView.Conversations;
+
+    /// <summary>The open conversation thread in the Conversations view; null shows the conversation list.</summary>
+    public ConversationKey? OpenThread { get; private set; }
+
+    /// <summary>A node the Map view should center on next time it is shown (consumed by the Map view).</summary>
+    public uint? MapFocusNode { get; private set; }
+
+    /// <summary>
+    /// Settings groups whose accordion is expanded. None at first, so Settings opens as a tidy list; the header's profile and
+    /// location buttons expand one (<see cref="OpenSettingsGroup"/>). Kept across tab switches; tapping the active Settings
+    /// tab collapses them all again.
+    /// </summary>
+    private readonly HashSet<SettingsGroup> _openSettingsGroups = [];
+
+    /// <summary>The screen the Settings tab shows. Kept when another tab is selected; tapping the active Settings tab resets it to <see cref="SettingsPage.Root"/>.</summary>
+    public SettingsPage SettingsPage { get; private set; } = SettingsPage.Root;
+
+    /// <summary>Index of the channel being edited on <see cref="SettingsPage.Channel"/>; null means a new channel.</summary>
+    public int? EditingChannel { get; private set; }
+
+    /// <summary>The tab a channel editor was opened from (e.g. Conversations); Back returns there. Null when opened from the channel list.</summary>
+    public AppView? SettingsReturnTo { get; private set; }
+
+    /// <summary>
+    /// The Map tab shows the conversations beside the map (stacked on phones, side by side on wide screens). The choice
+    /// itself is saved by <see cref="MapChatDock"/>; it lives here so a tap on the active Map tab knows what to reset.
+    /// </summary>
+    public bool MapChatDocked { get; private set; }
+
+    public event Action? OnChanged;
+
+    /// <summary>Where the user is now: tab, open thread, selected node and settings screen.</summary>
+    public NavStep Snapshot() => new(CurrentView, OpenThread, SelectedNode, SettingsPage, EditingChannel, SettingsReturnTo);
+
+    /// <summary>Goes back to an earlier <see cref="Snapshot"/> (the browser's Back button).</summary>
+    public void Restore(NavStep step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        CurrentView = step.View;
+        OpenThread = step.Thread;
+        SelectedNode = step.Node;
+        SettingsPage = step.SettingsPage;
+        EditingChannel = step.EditingChannel;
+        SettingsReturnTo = step.SettingsReturnTo;
+        OnChanged?.Invoke();
+    }
+
+    public bool IsSettingsGroupOpen(SettingsGroup group) => _openSettingsGroups.Contains(group);
+
+    public void ToggleSettingsGroup(SettingsGroup group)
+    {
+        if (!_openSettingsGroups.Remove(group)) _openSettingsGroups.Add(group);
+    }
+
+    /// <summary>
+    /// Cross-link to a tab (no tap on the nav bar): shows it and keeps whatever sub-screen it had.
+    /// </summary>
+    public void Navigate(AppView view)
+    {
+        if (CurrentView == view) return;
+        CurrentView = view;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// A nav bar tab was tapped (bottom bar or sidebar), as in a standard mobile tab bar. Tapping a different tab
+    /// only switches to it and keeps its sub-screen (open thread, selected node, Settings page, channel editor).
+    /// Tapping the tab that is already active resets it to its base screen: the conversation list, the node list
+    /// or Settings' main page with every accordion collapsed (the Map tab, with the chat docked on it, closes the open thread). Other tabs are untouched.
+    /// </summary>
+    public void SelectTab(AppView view)
+    {
+        if (CurrentView != view)
+        {
+            CurrentView = view;
+            OnChanged?.Invoke();
+            return;
+        }
+        var changed = false;
+        switch (view)
+        {
+            case AppView.Conversations when OpenThread is not null:
+            case AppView.Map when MapChatDocked && OpenThread is not null: // the docked chat shows the same thread
+                OpenThread = null;
+                changed = true;
+                break;
+            case AppView.Nodes when SelectedNode is not null:
+                SelectedNode = null;
+                changed = true;
+                break;
+            case AppView.Settings when SettingsPage != SettingsPage.Root || EditingChannel is not null || SettingsReturnTo is not null || _openSettingsGroups.Count > 0:
+                ResetSettingsRoute();
+                _openSettingsGroups.Clear();
+                changed = true;
+                break;
+        }
+        if (changed) OnChanged?.Invoke();
+    }
+
+    /// <summary>Settings → Channels: shows the list of channels.</summary>
+    public void OpenChannelList()
+    {
+        CurrentView = AppView.Settings;
+        SettingsPage = SettingsPage.Channels;
+        EditingChannel = null;
+        SettingsReturnTo = null;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Opens the editor for the channel at <paramref name="index"/> (or a new channel when null). From another tab
+    /// (Conversations) it remembers that tab so <see cref="CloseSettingsPage"/> goes back there; from the channel list it goes back to the list.
+    /// </summary>
+    public void OpenChannelEditor(int? index)
+    {
+        if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
+        SettingsReturnTo = CurrentView == AppView.Settings ? SettingsReturnTo : CurrentView;
+        CurrentView = AppView.Settings;
+        SettingsPage = SettingsPage.Channel;
+        EditingChannel = index;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>Back from a channel editor or the channel list (one level up, or to the tab the editor was opened from).</summary>
+    public void CloseSettingsPage()
+    {
+        if (SettingsPage == SettingsPage.Root) return;
+        if (SettingsPage == SettingsPage.Channel && SettingsReturnTo is { } back)
+        {
+            ResetSettingsRoute();
+            CurrentView = back;
+        }
+        else
+        {
+            SettingsPage = SettingsPage == SettingsPage.Channel ? SettingsPage.Channels : SettingsPage.Root;
+            EditingChannel = null;
+        }
+        OnChanged?.Invoke();
+    }
+
+    private void ResetSettingsRoute()
+    {
+        SettingsPage = SettingsPage.Root;
+        EditingChannel = null;
+        SettingsReturnTo = null;
+    }
+
+    /// <summary>A Settings group the page should scroll to once it is shown (consumed by that group's accordion).</summary>
+    public SettingsGroup? PendingSettingsFocus { get; private set; }
+
+    /// <summary>Shows Settings with <paramref name="group"/> expanded and scrolled into view (header shortcuts).</summary>
+    public void OpenSettingsGroup(SettingsGroup group)
+    {
+        _openSettingsGroups.Add(group);
+        ResetSettingsRoute();
+        CurrentView = AppView.Settings;
+        PendingSettingsFocus = group;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>True once if <paramref name="group"/> was asked to be scrolled to; the accordion then scrolls itself.</summary>
+    public bool ConsumeSettingsFocus(SettingsGroup group)
+    {
+        if (PendingSettingsFocus != group) return false;
+        PendingSettingsFocus = null;
+        return true;
+    }
+
+    /// <summary>Closes the open thread if it is the named channel (it was removed).</summary>
+    public void CloseConversationIfChannel(string name)
+    {
+        if (OpenThread?.Channel != name) return;
+        OpenThread = null;
+        OnChanged?.Invoke();
+    }
+
+    public void OpenConversation(ConversationKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        OpenThread = key;
+        CurrentView = AppView.Conversations;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>Opens a thread without leaving the current tab (the chat docked on the Map tab).</summary>
+    public void OpenConversationHere(ConversationKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (Equals(OpenThread, key)) return;
+        OpenThread = key;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>Docks the conversations on the Map tab, or takes them off it.</summary>
+    public void SetMapChatDocked(bool docked)
+    {
+        if (MapChatDocked == docked) return;
+        MapChatDocked = docked;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>Returns from a thread to the conversation list.</summary>
+    public void CloseConversation()
+    {
+        if (OpenThread is null) return;
+        OpenThread = null;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>The node whose details the Nodes view shows (null = the list only). Kept across tab switches.</summary>
+    public uint? SelectedNode { get; private set; }
+
+    /// <summary>Opens a node's details in the Nodes view.</summary>
+    public void OpenNode(uint nodeNum)
+    {
+        SelectedNode = nodeNum;
+        CurrentView = AppView.Nodes;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>Returns from a node's details to the node list.</summary>
+    public void CloseNode()
+    {
+        if (SelectedNode is null) return;
+        SelectedNode = null;
+        OnChanged?.Invoke();
+    }
+
+    public void ShowOnMap(uint nodeNum)
+    {
+        MapFocusNode = nodeNum;
+        CurrentView = AppView.Map;
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>Called by the Map view once it has centered on <see cref="MapFocusNode"/>.</summary>
+    public uint? ConsumeMapFocus()
+    {
+        var n = MapFocusNode;
+        MapFocusNode = null;
+        return n;
+    }
+}

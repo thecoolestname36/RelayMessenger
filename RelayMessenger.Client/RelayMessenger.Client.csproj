@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+  
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NoDefaultLaunchSettingsFile>true</NoDefaultLaunchSettingsFile>
+    <StaticWebAssetProjectMode>Default</StaticWebAssetProjectMode>
+    <RootNamespace>RelayMessenger.Client</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Resolves the #[.{fingerprint}] placeholder on Blazor's own script and fills the import map in index.html.
+         Our own css/js get ?v=<release version> after publish (build/CacheBusting.targets). -->
+    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
+    <!-- The release id: a UTC timestamp for Release builds, "dev" otherwise; CI may pass its own (-p:RelayReleaseVersion=...).
+         Shown in the Connection view, written to version.json and appended to our asset URLs. -->
+    <RelayReleaseVersion Condition="'$(RelayReleaseVersion)' == '' and '$(Configuration)' == 'Release'">$([System.DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))</RelayReleaseVersion>
+    <RelayReleaseVersion Condition="'$(RelayReleaseVersion)' == ''">dev</RelayReleaseVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Meshtastic" Version="2.0.8" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.0" />
+    <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
+    <PackageReference Include="QRCoder" Version="1.9.0" />
+    <!-- Pinned to clear CVE-2026-39959 (GHSA-xrw6-gwf8-vvr9); remove when Linux.Bluetooth/Meshtastic transitively bump Tmds.DBus past 0.92.0. -->
+    <PackageReference Include="Tmds.DBus" Version="0.95.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RelayMessenger.Shared\RelayMessenger.Shared.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Read at runtime by Services/AppVersion. -->
+    <AssemblyMetadata Include="RelayReleaseVersion" Value="$(RelayReleaseVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RelayMessenger.Client.UnitTests" />
+  </ItemGroup>
+
+  <!-- Release builds stamp wwwroot/version.json (git-ignored); the app polls it to offer "Update available". -->
+  <Target Name="WriteVersionFile" BeforeTargets="BeforeBuild" Condition="'$(Configuration)' == 'Release'">
+    <WriteLinesToFile File="wwwroot/version.json" Lines="{ &quot;version&quot;: &quot;$(RelayReleaseVersion)&quot; }" Overwrite="true" WriteOnlyWhenDifferent="false" />
+  </Target>
+
+  <Import Project="build/CacheBusting.targets" />
+
+</Project>

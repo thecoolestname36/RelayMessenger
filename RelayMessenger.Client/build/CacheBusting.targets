@@ -1,0 +1,35 @@
+<!--
+  Cache busting on publish: a release version in the query string.
+
+  Our own stylesheets and scripts are linked in index.html as `…?v={build-version}`. After publish,
+  `{build-version}` becomes the release version (`RelayReleaseVersion`, also written to version.json and shown in the app), so every
+  release gets new URLs for them and browsers download them again. index.html itself must be
+  served no-cache. Blazor's own files are handled by the SDK (hashed names via the import map).
+
+  The step also fails the publish if index.html would not start: the .NET 10.0.115 SDK can silently
+  publish the raw source index.html, with its #[.{fingerprint}] placeholder and import map unfilled.
+-->
+<Project>
+
+  <Target Name="RelayStampAssetVersion" AfterTargets="Publish">
+    <PropertyGroup>
+      <_RelayIndexHtml>$([MSBuild]::NormalizePath('$(PublishDir)', 'wwwroot', 'index.html'))</_RelayIndexHtml>
+      <_RelayIndexContent>$([System.IO.File]::ReadAllText('$(_RelayIndexHtml)'))</_RelayIndexContent>
+    </PropertyGroup>
+
+    <Error Condition="$(_RelayIndexContent.Contains('#[.{fingerprint}]'))"
+           Text="Published index.html still has an unresolved #[.{fingerprint}] placeholder, so the app would not start. Publish again from a clean output (delete obj/)." />
+    <Error Condition="$(_RelayIndexContent.Contains('&lt;script type=&quot;importmap&quot;&gt;&lt;/script&gt;'))"
+           Text="Published index.html has an empty import map, so Blazor could not load its runtime. Publish again from a clean output (delete obj/)." />
+    <Error Condition="!$(_RelayIndexContent.Contains('?v={build-version}&quot;'))"
+           Text="index.html links nothing with ?v={build-version}; add it to our own css/js links so releases bust caches." />
+
+    <WriteLinesToFile File="$(_RelayIndexHtml)"
+                      Lines="$([MSBuild]::Escape($(_RelayIndexContent.Replace('?v={build-version}&quot;', '?v=$(RelayReleaseVersion)&quot;').TrimEnd())))"
+                      Overwrite="true" WriteOnlyWhenDifferent="false" />
+    <!-- The SDK's precompressed copies are of the old text; hosts fall back to index.html itself. -->
+    <Delete Files="$(_RelayIndexHtml).br;$(_RelayIndexHtml).gz" />
+    <Message Importance="high" Text="Cache busting: index.html links ?v=$(RelayReleaseVersion)" />
+  </Target>
+
+</Project>

@@ -1,0 +1,42 @@
+@* Settings → Channels: the configured channels; tap one to edit it, or add a new one at the bottom. *@
+@implements IDisposable
+@inject ChannelService Channels
+@inject AppNavigationState Nav
+
+<div class="pref-body">
+    <PrefPageHeader Title="Channels" />
+    <PrefSection>
+        <ChildContent>
+            @for (var i = 0; i < Channels.Configs.Count; i++)
+            {
+                var idx = i;
+                var ch = Channels.Configs[idx];
+                var valid = ChannelService.TryValidate(ch, out var error);
+                <button type="button" class="pref-item pref-item-channel" @onclick="() => Nav.OpenChannelEditor(idx)">
+                    <ChannelBadge Index="idx" Psk="@ch.Psk" />
+                    <span class="pref-text">
+                        <span class="pref-title">@ch.Name@if (idx == 0) { <span class="pref-primary">Primary</span> }</span>
+                        <span class="pref-summary @(valid ? "" : "text-danger")">@(valid ? ChannelKey.Describe(ch.Psk) : error)</span>
+                    </span>
+                    <i class="bi bi-chevron-right pref-chevron"></i>
+                </button>
+            }
+            <button type="button" class="pref-item" @onclick="() => Nav.OpenChannelEditor(null)">
+                <span class="pref-icon"><i class="bi bi-plus-lg"></i></span>
+                <span class="pref-text"><span class="pref-title">Add channel</span></span>
+            </button>
+        </ChildContent>
+        <Footer>
+            Name and key must match the node's channel, which needs MQTT uplink and downlink on. "AQ==" is the default key (LongFast).
+            The primary channel is used for NodeInfo and position.
+        </Footer>
+    </PrefSection>
+</div>
+
+@code {
+    protected override void OnInitialized() => Channels.OnChannelsChanged += OnChannels;
+
+    private void OnChannels() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Channels.OnChannelsChanged -= OnChannels;
+}

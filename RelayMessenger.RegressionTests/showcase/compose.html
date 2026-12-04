@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<!-- The README showcase image: rendered by make-showcase.sh from the screenshots showcase.mjs takes (same folder). -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 1600px; height: 900px; overflow: hidden; }
+  body {
+    font-family: Inter, "Segoe UI", Roboto, "DejaVu Sans", Helvetica, Arial, sans-serif;
+    color: #eaf7ee;
+    background:
+      radial-gradient(900px 600px at 78% 40%, rgba(75, 224, 75, .16), transparent 70%),
+      radial-gradient(700px 500px at 8% 95%, rgba(31, 191, 110, .14), transparent 70%),
+      linear-gradient(135deg, #145a30 0%, #0a3a1d 45%, #06200f 100%);
+    position: relative;
+  }
+  /* a faint mesh of nodes and links behind everything */
+  .mesh { position: absolute; inset: 0; opacity: .22; }
+  .intro { position: absolute; left: 72px; top: 0; bottom: 0; width: 430px; display: flex; flex-direction: column; justify-content: center; }
+  .intro img { width: 104px; height: 104px; border-radius: 24px; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+  h1 { font-size: 46px; line-height: 1.05; margin: 28px 0 14px; letter-spacing: -.5px; color: #fff; }
+  .tag { font-size: 25px; line-height: 1.3; margin: 0 0 30px; color: #b9f0c8; font-weight: 600; }
+  ul { list-style: none; margin: 0; padding: 0; font-size: 19px; line-height: 1.35; }
+  li { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 14px; color: #dff3e5; }
+  li::before { content: ""; flex: 0 0 12px; height: 12px; margin-top: 7px; border-radius: 50%; background: #4be04b; box-shadow: 0 0 10px #4be04b; }
+  .phones { position: absolute; left: 540px; right: 40px; top: 0; bottom: 0; display: flex; gap: 22px; align-items: center; justify-content: center; }
+  figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  figure:nth-child(even) { transform: translateY(34px); }
+  figure:nth-child(odd) { transform: translateY(-20px); }
+  .phone { width: 228px; padding: 11px; border-radius: 34px; background: #0c0c0c; box-shadow: 0 24px 50px rgba(0,0,0,.5), 0 0 0 2px #2c2c2c inset; }
+  .phone img { display: block; width: 228px; border-radius: 22px; }
+  figcaption { font-size: 16px; font-weight: 600; color: #b9f0c8; letter-spacing: .3px; }
+</style>
+</head>
+<body>
+  <svg class="mesh" viewBox="0 0 1600 900" preserveAspectRatio="none">
+    <g stroke="#7dff9a" stroke-width="1.4" fill="none">
+      <path d="M60 120 L260 60 L420 170 L300 300 L60 120 M420 170 L620 90 M300 300 L180 470 L360 620 L300 300 M360 620 L120 760 M360 620 L560 840 M180 470 L40 560"/>
+      <path d="M1180 40 L1400 110 L1560 40 M1400 110 L1500 300 M1500 300 L1590 520 L1420 690 L1560 860 M1420 690 L1240 850"/>
+    </g>
+    <g fill="#9dffb3">
+      <circle cx="60" cy="120" r="5"/><circle cx="260" cy="60" r="5"/><circle cx="420" cy="170" r="6"/><circle cx="300" cy="300" r="5"/>
+      <circle cx="620" cy="90" r="4"/><circle cx="180" cy="470" r="5"/><circle cx="360" cy="620" r="6"/><circle cx="120" cy="760" r="4"/>
+      <circle cx="560" cy="840" r="4"/><circle cx="40" cy="560" r="4"/><circle cx="1180" cy="40" r="4"/><circle cx="1400" cy="110" r="6"/>
+      <circle cx="1560" cy="40" r="4"/><circle cx="1500" cy="300" r="5"/><circle cx="1590" cy="520" r="4"/><circle cx="1420" cy="690" r="6"/>
+      <circle cx="1560" cy="860" r="4"/><circle cx="1240" cy="850" r="4"/>
+    </g>
+  </svg>
+
+  <section class="intro">
+    <img src="icon-512.png" alt="">
+    <h1>RelayMessenger</h1>
+    <p class="tag">Your browser is a Meshtastic node.</p>
+    <ul>
+      <li>Channel chat and end-to-end encrypted direct messages</li>
+      <li>A live map of the mesh, with your own position</li>
+      <li>Talks to real radios through a thin MQTT relay</li>
+      <li>Nothing to install: a web app on phone or desktop</li>
+    </ul>
+  </section>
+
+  <section class="phones">
+    <figure><div class="phone"><img src="1-conversations.png" alt=""></div><figcaption>Conversations</figcaption></figure>
+    <figure><div class="phone"><img src="2-channel.png" alt=""></div><figcaption>Channels</figcaption></figure>
+    <figure><div class="phone"><img src="3-dm.png" alt=""></div><figcaption>Direct messages</figcaption></figure>
+    <figure><div class="phone"><img src="4-map.png" alt=""></div><figcaption>Node map</figcaption></figure>
+  </section>
+</body>
+</html>

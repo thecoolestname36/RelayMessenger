@@ -1,0 +1,31 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "build-all",
+            "type": "process",
+            "command": "dotnet",
+            "args": [
+                "build",
+                "${workspaceFolder}/RelayMessenger.sln",
+                "--nologo",
+                "-v",
+                "normal"
+            ],
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "test-all",
+            "type": "process",
+            "command": "dotnet",
+            "args": [
+                "test",
+                "${workspaceFolder}/RelayMessenger.sln",
+                "--nologo",
+                "-v",
+                "normal"
+            ],
+            "problemMatcher": "$msCompile"
+        }
+    ]
+}

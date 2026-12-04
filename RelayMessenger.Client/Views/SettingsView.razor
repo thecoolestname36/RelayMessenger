@@ -1,0 +1,97 @@
+@* Settings: one page of collapsible (accordion) groups (all collapsed at first; the header buttons expand one); Channels drills into a list and an editor. *@
+@implements IDisposable
+@inject MeshIdentityService Identity
+@inject ChannelService Channels
+@inject LocationSharingService Location
+@inject AppNavigationState Nav
+
+<div class="pref-view">
+@switch (Nav.SettingsPage)
+{
+    case SettingsPage.Channels:
+        <ChannelList />
+        break;
+    case SettingsPage.Channel:
+        <ChannelEditor @key="Nav.EditingChannel" />
+        break;
+    default:
+    <h2 class="pref-section-title">Node</h2>
+    <PrefAccordion Group="SettingsGroup.User" Icon="bi-person" Title="User" Summary="@UserSummary">
+        <UserSettings />
+    </PrefAccordion>
+    <PrefAccordion Group="SettingsGroup.Security" Icon="bi-shield-lock" Title="Security" Summary="Public key, regenerate identity">
+        <SecuritySettings />
+    </PrefAccordion>
+
+    <h2 class="pref-section-title">Mesh</h2>
+    @* Channels is a drill-down (list → editor), not an accordion, so other tabs can link straight to it. *@
+    <div class="pref-acc">
+        <button type="button" class="pref-acc-head pref-link" @onclick="Nav.OpenChannelList">
+            <span class="pref-icon"><i class="bi bi-broadcast"></i></span>
+            <span class="pref-text">
+                <span class="pref-title">Channels</span>
+                <span class="pref-summary">@ChannelsSummary</span>
+            </span>
+            <i class="bi bi-chevron-right pref-chevron"></i>
+        </button>
+    </div>
+    <PrefAccordion Group="SettingsGroup.Position" Icon="bi-geo-alt" Title="Position" Summary="@PositionSummary">
+        <PositionSettings />
+    </PrefAccordion>
+    <PrefAccordion Group="SettingsGroup.History" Icon="bi-clock-history" Title="History" Summary="@HistorySummary">
+        <HistorySettings />
+    </PrefAccordion>
+    <PrefAccordion Group="SettingsGroup.NodeDatabase" Icon="bi-database" Title="Node database" Summary="Clean up or reset the nodes this device knows">
+        <NodeDatabaseSettings />
+    </PrefAccordion>
+
+    <AppAbout />
+    break;
+}
+</div>
+
+@code {
+    private string UserSummary => Identity.Current is { } me ? $"{me.LongName} ({me.ShortName}) · {me.UserId}" : "Long name, short name, announce";
+
+    private string ChannelsSummary
+    {
+        get
+        {
+            var list = Channels.Configs;
+            if (list.Count == 0) return "None";
+            return list.Count == 1 ? $"{list[0].Name} (primary)" : $"{list[0].Name} (primary) + {list.Count - 1} more";
+        }
+    }
+
+    private string PositionSummary
+    {
+        get
+        {
+            if (!Location.IsSharing) return "Not sharing";
+            var s = Location.Settings;
+            return $"Sharing every {s.IntervalMinutes} min" + (s.SmartEnabled ? $" · smart ({s.SmartMinDistanceMeters} m)" : "");
+        }
+    }
+
+    private string HistorySummary => "Loads when you open a conversation; keep conversations on the relay";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Nav.OnChanged += Refresh;
+        Identity.OnIdentityChanged += Refresh;
+        Channels.OnChannelsChanged += Refresh;
+        Location.OnChanged += Refresh;
+        await Identity.GetAsync();
+        await Location.LoadAsync();
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Nav.OnChanged -= Refresh;
+        Identity.OnIdentityChanged -= Refresh;
+        Channels.OnChannelsChanged -= Refresh;
+        Location.OnChanged -= Refresh;
+    }
+}

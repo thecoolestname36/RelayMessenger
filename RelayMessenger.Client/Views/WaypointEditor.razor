@@ -1,0 +1,144 @@
+@* New / edit waypoint dialog (Meshtastic-style; no geofence). The parent decides what Send and Delete do. *@
+
+<div class="app-modal-backdrop" @onclick="CancelAsync">
+    <div class="wpe" role="dialog" aria-modal="true" aria-labelledby="wpe-title" @onclick:stopPropagation>
+        <h3 id="wpe-title" class="wpe-title">@(IsNew ? "New waypoint" : "Edit waypoint")</h3>
+
+        <div class="wpe-field wpe-name">
+            <input id="wpe-name" class="form-control" placeholder="Name" maxlength="@MessageRouterService.MaxWaypointNameBytes"
+                   @bind="_name" @bind:event="oninput" autocomplete="off" aria-label="Name" />
+            <button type="button" class="wpe-icon-btn @(_pickingIcon ? "open" : "")" title="Choose icon" aria-label="Icon @IconText(_icon), choose another"
+                    aria-expanded="@_pickingIcon" @onclick="() => _pickingIcon = !_pickingIcon">@IconText(_icon)</button>
+        </div>
+        @if (_pickingIcon)
+        {
+            <div class="wpe-icons" role="listbox" aria-label="Icon">
+                @foreach (var cp in Icons)
+                {
+                    <button type="button" role="option" aria-selected="@(cp == _icon)" class="wpe-icon @(cp == _icon ? "selected" : "")"
+                            @onclick="() => { _icon = cp; _pickingIcon = false; }">@IconText(cp)</button>
+                }
+            </div>
+        }
+        @if (NameTooLong) { <div class="wpe-hint wpe-warn">Name is too long; it will be shortened.</div> }
+
+        <div class="wpe-field">
+            <textarea class="form-control wpe-desc" placeholder="Message (optional)" rows="2" maxlength="@MessageRouterService.MaxWaypointDescriptionBytes"
+                      @bind="_description" @bind:event="oninput" aria-label="Message"></textarea>
+        </div>
+        @if (DescriptionTooLong) { <div class="wpe-hint wpe-warn">Message is too long; it will be shortened.</div> }
+
+        <label class="wpe-row form-switch">
+            <i class="bi bi-lock-fill"></i><span>Locked <small>Only you can change or delete it</small></span>
+            <input type="checkbox" role="switch" class="form-check-input wpe-switch" @bind="_locked" />
+        </label>
+        <label class="wpe-row form-switch">
+            <i class="bi bi-calendar3"></i><span>Expires</span>
+            <input type="checkbox" role="switch" class="form-check-input wpe-switch" checked="@_expires" @onchange="ToggleExpires" />
+        </label>
+        @if (_expires)
+        {
+            <input type="datetime-local" class="form-control wpe-when" aria-label="Expires at" @bind="_expiresLocal" @bind:format="yyyy-MM-ddTHH:mm" max="@MaxExpiryLocal" />
+        }
+
+        <div class="wpe-where"><i class="bi bi-geo-alt"></i> @Draft.Latitude.ToString("F5"), @Draft.Longitude.ToString("F5")</div>
+
+        @if (Error is not null) { <div class="wpe-hint wpe-error" role="alert">@Error</div> }
+
+        <div class="wpe-actions">
+            @if (CanDelete)
+            {
+                <button type="button" class="btn btn-link wpe-delete @(_confirmDelete ? "confirm" : "")" disabled="@Busy" @onclick="DeleteAsync">
+                    <i class="bi bi-trash"></i> @(_confirmDelete ? "Delete for all?" : "Delete")
+                </button>
+            }
+            <span class="wpe-spacer"></span>
+            <button type="button" class="btn btn-link wpe-cancel" disabled="@Busy" @onclick="CancelAsync">Cancel</button>
+            <button type="button" class="btn wpe-send" disabled="@(Busy || !CanSend)" @onclick="SendAsync">Send</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    /// <summary>Single code points only (a waypoint icon is one Unicode code point).</summary>
+    private static readonly int[] Icons =
+    [
+        0x1F4CD, 0x1F6A9, 0x2B50, 0x1F3E0, 0x26FA, 0x1F697, 0x1F6B2, 0x26FD,
+        0x1F374, 0x2615, 0x1F37A, 0x1F4A7, 0x1F525, 0x1F3E5, 0x1F691, 0x1F6D1,
+        0x1F332, 0x1F3A3, 0x1F415, 0x1F4F7, 0x1F4FB, 0x1F4E1, 0x1F50B, 0x1F527,
+        0x1F6BB, 0x1F3C1, 0x1F3AF, 0x2753,
+    ];
+
+    /// <summary>What to start from: position, and for an existing waypoint its current values.</summary>
+    [Parameter, EditorRequired] public WaypointDraft Draft { get; set; } = default!;
+    [Parameter] public bool IsNew { get; set; }
+    [Parameter] public bool CanDelete { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public EventCallback<WaypointDraft> OnSend { get; set; }
+    [Parameter] public EventCallback OnDelete { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private WaypointDraft? _loaded;
+    private string _name = "";
+    private string _description = "";
+    private int _icon = MessageRouterService.DefaultWaypointIcon;
+    private bool _locked;
+    private bool _expires;
+    private DateTime _expiresLocal;
+    private bool _pickingIcon;
+    private bool _confirmDelete; // Delete asks once more: it removes the waypoint from every map on the mesh
+
+    private bool CanSend => !string.IsNullOrWhiteSpace(_name);
+    // Limits are in bytes (firmware); maxlength only counts characters, so accented or non-Latin text can still be over.
+    private bool NameTooLong => System.Text.Encoding.UTF8.GetByteCount(_name.Trim()) > MessageRouterService.MaxWaypointNameBytes;
+    private bool DescriptionTooLong => System.Text.Encoding.UTF8.GetByteCount(_description.Trim()) > MessageRouterService.MaxWaypointDescriptionBytes;
+    private static readonly string MaxExpiryLocal = MessageRouterService.MaxWaypointExpiryUtc.ToLocalTime().AddDays(-1).ToString("yyyy-MM-ddT00:00");
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_loaded, Draft)) return; // keep what the user typed across re-renders
+        _loaded = Draft;
+        _name = Draft.Name;
+        _description = Draft.Description;
+        _icon = Draft.Icon > 0 ? Draft.Icon : MessageRouterService.DefaultWaypointIcon;
+        _locked = Draft.Locked;
+        _expires = Draft.ExpiresUtc is not null;
+        _expiresLocal = (Draft.ExpiresUtc is { } e ? DateTime.SpecifyKind(e, DateTimeKind.Utc).ToLocalTime() : DefaultExpiry());
+        _pickingIcon = false;
+        _confirmDelete = false;
+    }
+
+    // Eight hours out, as in the Meshtastic apps.
+    private static DateTime DefaultExpiry() => TrimSeconds(DateTime.Now.AddHours(8));
+    private static DateTime TrimSeconds(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, t.Minute, 0, t.Kind);
+
+    private void ToggleExpires(ChangeEventArgs e)
+    {
+        _expires = e.Value is true;
+        if (_expires && _expiresLocal <= DateTime.Now) _expiresLocal = DefaultExpiry();
+    }
+
+    private static string IconText(int cp) => MapOverlayBuilder.IconText(cp);
+
+    private Task SendAsync()
+    {
+        if (!CanSend) return Task.CompletedTask;
+        DateTime? expires = _expires ? DateTime.SpecifyKind(_expiresLocal, DateTimeKind.Local).ToUniversalTime() : null;
+        return OnSend.InvokeAsync(Draft with
+        {
+            Name = _name.Trim(),
+            Description = _description.Trim(),
+            Icon = _icon,
+            Locked = _locked,
+            ExpiresUtc = expires,
+        });
+    }
+
+    private Task DeleteAsync()
+    {
+        if (!_confirmDelete) { _confirmDelete = true; return Task.CompletedTask; }
+        return OnDelete.InvokeAsync();
+    }
+    private Task CancelAsync() => Busy ? Task.CompletedTask : OnCancel.InvokeAsync();
+}

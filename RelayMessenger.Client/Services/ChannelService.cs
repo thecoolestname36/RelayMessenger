@@ -1,0 +1,167 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services.Mesh;
+
+namespace RelayMessenger.Client.Services;
+
+/// <summary>How an offered channel (an invite link) compares with the saved ones.</summary>
+public enum ChannelMatch
+{
+    /// <summary>No saved channel has this name.</summary>
+    New,
+    /// <summary>The same name and key is already saved.</summary>
+    Joined,
+    /// <summary>A saved channel has this name with another key (threads are kept per name).</summary>
+    KeyDiffers,
+}
+
+/// <summary>A user-configured channel. <paramref name="Psk"/> is base64 ("AQ==" = default key, "" = no encryption).</summary>
+public sealed record ChannelConfig(string Name, string Psk);
+
+/// <summary>Stores and exposes the channels (name + PSK) this client listens and sends on.</summary>
+public sealed class ChannelService
+{
+    private const string StorageKey = "mesh_channels";
+    private readonly IStorageInterop _storage;
+    private readonly ILogger<ChannelService> _logger;
+    private IReadOnlyList<ChannelConfig> _configs = DefaultConfigs();
+    private IReadOnlyList<MeshChannel> _channels;
+
+    public ChannelService(IStorageInterop storage, ILogger<ChannelService> logger)
+    {
+        _storage = storage;
+        _logger = logger;
+        _channels = Expand(_configs);
+    }
+
+    public IReadOnlyList<ChannelConfig> Configs => _configs;
+    public IReadOnlyList<MeshChannel> Channels => _channels;
+    public MeshChannel? Primary => _channels.Count > 0 ? _channels[0] : null;
+
+    public event Action? OnChannelsChanged;
+
+    /// <summary>The Meshtastic default key (index 1), as used by LongFast.</summary>
+    public const string DefaultPsk = "AQ==";
+
+    private static List<ChannelConfig> DefaultConfigs() => [new ChannelConfig("LongFast", DefaultPsk)];
+
+    private static IReadOnlyList<MeshChannel> Expand(IEnumerable<ChannelConfig> configs)
+        => configs.Select(c => MeshChannel.FromBase64(c.Name, c.Psk)).ToList();
+
+    private Task? _loadTask;
+
+    /// <summary>Loads the saved channels once; later calls wait for the same load (an invite link needs them first).</summary>
+    public Task EnsureLoadedAsync() => _loadTask ??= LoadAsync();
+
+    public async Task LoadAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var json = await _storage.GetItemAsync(StorageKey).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(json))
+            {
+                var list = JsonSerializer.Deserialize<List<ChannelConfig>>(json);
+                if (list is { Count: > 0 } && list.All(c => TryValidate(c, out _)))
+                {
+                    Apply(list, raise: false);
+                    return;
+                }
+            }
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogWarning(ex, "Stored channels were unreadable; using defaults");
+        }
+        Apply(DefaultConfigs(), raise: false);
+    }
+
+    public async Task SaveAsync(IEnumerable<ChannelConfig> configs, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(configs);
+        var list = configs.Select(c => new ChannelConfig(c.Name.Trim(), c.Psk?.Trim() ?? string.Empty)).ToList();
+        if (list.Count == 0) throw new ArgumentException("At least one channel is required.", nameof(configs));
+        foreach (var c in list)
+        {
+            if (!TryValidate(c, out var error)) throw new ArgumentException($"Channel '{c.Name}': {error}", nameof(configs));
+        }
+        await _storage.SetItemAsync(StorageKey, JsonSerializer.Serialize(list)).ConfigureAwait(false);
+        Apply(list, raise: true);
+    }
+
+    /// <summary>How <paramref name="offered"/> compares with the saved channels (by name, then key bytes).</summary>
+    public ChannelMatch Match(ChannelConfig offered) => Match(_configs, offered);
+
+    public static ChannelMatch Match(IEnumerable<ChannelConfig> saved, ChannelConfig offered)
+    {
+        ArgumentNullException.ThrowIfNull(saved);
+        ArgumentNullException.ThrowIfNull(offered);
+        var name = offered.Name.Trim();
+        var same = saved.FirstOrDefault(c => c.Name == name);
+        if (same is null) return ChannelMatch.New;
+        return KeyBytes(same.Psk).AsSpan().SequenceEqual(KeyBytes(offered.Psk)) ? ChannelMatch.Joined : ChannelMatch.KeyDiffers;
+    }
+
+    /// <summary>
+    /// Joins channels from an invite: a new name is added after the others (never made primary); a saved name takes the
+    /// offered key. Nothing is saved when every channel is already joined.
+    /// </summary>
+    public async Task JoinAsync(IEnumerable<ChannelConfig> channels, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(channels);
+        var list = _configs.ToList();
+        var changed = false;
+        foreach (var c in channels)
+        {
+            var item = new ChannelConfig(c.Name.Trim(), c.Psk?.Trim() ?? string.Empty);
+            switch (Match(list, item))
+            {
+                case ChannelMatch.New:
+                    list.Add(item);
+                    changed = true;
+                    break;
+                case ChannelMatch.KeyDiffers:
+                    list[list.FindIndex(x => x.Name == item.Name)] = item;
+                    changed = true;
+                    break;
+            }
+        }
+        if (changed) await SaveAsync(list, ct).ConfigureAwait(false);
+    }
+
+    private static byte[] KeyBytes(string? psk)
+    {
+        try { return Convert.FromBase64String(psk?.Trim() ?? string.Empty); }
+        catch (FormatException) { return []; }
+    }
+
+    public static bool TryValidate(ChannelConfig c, out string? error)
+    {
+        error = null;
+        var name = c?.Name?.Trim();
+        if (string.IsNullOrEmpty(name)) { error = "Name is required."; return false; }
+        if (name.Length > 11) { error = "Name must be at most 11 characters."; return false; }
+        if (name.IndexOfAny(['/', '#', '+']) >= 0) { error = "Name must not contain '/', '#' or '+'."; return false; }
+
+        var psk = c!.Psk?.Trim() ?? string.Empty;
+        if (psk.Length == 0) return true;
+        try
+        {
+            var bytes = Convert.FromBase64String(psk);
+            if (bytes.Length is 0 or 1 or 16 or 32) return true;
+            error = "PSK must decode to 0, 1, 16 or 32 bytes.";
+        }
+        catch (FormatException)
+        {
+            error = "PSK is not valid base64.";
+        }
+        return false;
+    }
+
+    private void Apply(IReadOnlyList<ChannelConfig> list, bool raise)
+    {
+        _configs = list;
+        _channels = Expand(list);
+        if (raise) OnChannelsChanged?.Invoke();
+    }
+}

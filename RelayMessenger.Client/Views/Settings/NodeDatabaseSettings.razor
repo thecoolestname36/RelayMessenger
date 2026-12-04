@@ -1,0 +1,94 @@
+@inject NodeService Nodes
+@inject MeshIdentityService Identity
+
+@* Settings → Node database: Clean (nodes not heard for a while) and Reset (every node but this device), as in the
+   Meshtastic Android app. Chat is not touched. *@
+<div class="pref-body">
+    <PrefSection Title="Clean node database">
+        <ChildContent>
+            <div class="pref-row pref-row-stack">
+                <span class="pref-summary">Removes nodes you have not heard from for a while.</span>
+                <label class="pref-inline">Last heard more than
+                    <input type="number" class="form-control form-control-sm pref-days" min="@NodeService.MinCleanDays" max="3650" @bind="CleanDays" @bind:event="oninput" aria-label="Days" />
+                    days ago</label>
+                <label class="pref-inline"><input type="checkbox" @bind="_unknownOnly" /> Only unknown nodes (no name)</label>
+                <span class="pref-actions">
+                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@(CleanList().Count == 0)" @onclick="AskClean">Clean (@CleanList().Count)</button>
+                </span>
+            </div>
+        </ChildContent>
+        <Footer>At least @NodeService.MinCleanDays days. Your own node is never removed.</Footer>
+    </PrefSection>
+
+    <PrefSection Title="Reset node database">
+        <ChildContent>
+            <div class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">Reset</span>
+                    <span class="pref-summary">Removes every node except this device.</span>
+                </span>
+                <button type="button" class="btn btn-sm btn-outline-danger" @onclick="AskReset">Reset</button>
+            </div>
+        </ChildContent>
+        <Footer>Nodes return as their packets arrive again.</Footer>
+    </PrefSection>
+
+    @if (_status is not null)
+    {
+        <div class="pref-status text-success" role="status">@_status</div>
+    }
+</div>
+
+@if (_confirm is { } confirm)
+{
+    <div class="app-modal-backdrop" @onclick="() => _confirm = null">
+        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="node-db-confirm-title" @onclick:stopPropagation>
+            <h3 id="node-db-confirm-title">@confirm.Title</h3>
+            <p>@confirm.Body</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _confirm = null">Cancel</button>
+                <button type="button" class="btn btn-sm btn-danger" @onclick="RunConfirm">@confirm.Action</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private sealed record Confirm(string Title, string Body, string Action, Action Run);
+
+    private Confirm? _confirm;
+    private bool _unknownOnly;
+    private int _cleanDays = 30;
+    private string? _status;
+
+    private int CleanDays
+    {
+        get => _cleanDays;
+        set => _cleanDays = Math.Clamp(value, NodeService.MinCleanDays, 3650);
+    }
+
+    private uint? MyNode => Identity.Current?.NodeNum;
+
+    private IReadOnlyList<uint> CleanList() => Nodes.FindCleanable(_cleanDays, _unknownOnly, MyNode);
+
+    private void AskClean()
+    {
+        var n = CleanList().Count;
+        if (n == 0) return;
+        _confirm = new Confirm("Clean node database?",
+            $"This will remove {n} nodes from your database. This action cannot be undone. Chat is not touched.", "Clean",
+            () => _status = $"Removed {Nodes.CleanNodes(_cleanDays, _unknownOnly, MyNode)} nodes.");
+    }
+
+    private void AskReset()
+        => _confirm = new Confirm("Reset node database?",
+            "This removes every node from your database except this device. They return as their packets arrive again. Chat is not touched.", "Reset",
+            () => _status = $"Removed {Nodes.ResetNodes(MyNode)} nodes.");
+
+    private void RunConfirm()
+    {
+        var run = _confirm?.Run;
+        _confirm = null;
+        run?.Invoke();
+    }
+}

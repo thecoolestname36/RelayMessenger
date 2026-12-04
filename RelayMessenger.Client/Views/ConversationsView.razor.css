@@ -1,0 +1,123 @@
+/* Scoped to this view (Blazor CSS isolation); child components reach in through ::deep. */
+.conv-title, ::deep .conv-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-time, ::deep .conv-time { font-size: .72rem; color: var(--text-2); flex: 0 0 auto; }
+.conv-preview, ::deep .conv-preview { color: var(--text-2); font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-badge, ::deep .conv-badge { flex: 0 0 auto; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: var(--accent); color: var(--on-accent); font-size: .75rem; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.conv-thread, ::deep .conv-thread { height: 100%; display: flex; flex-direction: column; }
+.conv-header, ::deep .conv-header { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.conv-header-title, ::deep .conv-header-title { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+.conv-sub, ::deep .conv-sub { font-size: .75rem; color: var(--text-2); font-family: monospace; }
+.conv-back, ::deep .conv-back { border: 0; background: none; color: var(--text); font-size: 1.3rem; padding: 4px 8px; }
+.conv-messages, ::deep .conv-messages { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column-reverse; gap: 6px; padding: 12px; background: var(--app-bg); }
+.conv-bubble, ::deep .conv-bubble { max-width: 80%; padding: 6px 10px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); align-self: flex-start; }
+.conv-sender, ::deep .conv-sender { font-size: .72rem; font-weight: 700; color: var(--mesh-green-dark); }
+.conv-text, ::deep .conv-text { white-space: pre-wrap; word-break: break-word; }
+.conv-bubble .conv-time, ::deep .conv-bubble .conv-time { text-align: right; color: var(--text-2); }
+.conv-status, ::deep .conv-status { margin-left: 3px; font-size: .85rem; vertical-align: -1px; }
+.conv-status-btn { padding: 0; margin: 0; border: 0; background: none; color: inherit; line-height: 1; cursor: pointer; }
+.conv-status-queued, ::deep .conv-status-queued { color: #e6b84d; }
+.conv-composer, ::deep .conv-composer { flex: 0 0 auto; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--surface); }
+.conv-composer-row, ::deep .conv-composer-row { display: flex; gap: 8px; align-items: flex-end; }
+.conv-composer textarea, ::deep .conv-composer textarea { resize: none; max-height: 120px; }
+.conv-send, ::deep .conv-send { flex: 0 0 44px; height: 44px; border-radius: 50%; border: 0; background: var(--mesh-green); color: #000; font-size: 1.1rem; }
+.conv-send:disabled, ::deep .conv-send:disabled { opacity: .4; }
+.conv-counter, ::deep .conv-counter { font-size: .72rem; color: var(--text-2); text-align: right; }
+.conv-note, ::deep .conv-note { font-size: .8rem; color: #e6b84d; padding-bottom: 4px; }
+.conv-error, ::deep .conv-error { font-size: .8rem; color: #ff6b6b; padding-bottom: 4px; }
+.conv-bubble.out, ::deep .conv-bubble.out { align-self: flex-end; background: var(--mesh-green); border-color: var(--mesh-green); color: #000; }
+.conv-bubble.out .conv-time, ::deep .conv-bubble.out .conv-time { color: rgba(0,0,0,.62); }
+/* Queued (not yet handed to the relay): a dark clock and a faded bubble until it goes out. */
+.conv-bubble.out .conv-status-queued, ::deep .conv-bubble.out .conv-status-queued { color: #000; }
+.conv-status-failed, ::deep .conv-status-failed { color: #b00020; }
+.conv-bubble.out.queued, ::deep .conv-bubble.out.queued { opacity: .7; }
+.conv-counter.over, ::deep .conv-counter.over { color: #ff6b6b; }
+/* The list pane scrolls itself so the action button stays in its bottom-right corner. */
+.conv-list, ::deep .conv-list { position: relative; height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.conv-list-scroll, ::deep .conv-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 96px; }
+/* Section header: "Channels (2)" with a collapse chevron. */
+.conv-section, ::deep .conv-section { width: 100%; display: flex; align-items: center; justify-content: space-between; border: 0; background: none; color: var(--accent); font-size: .95rem; font-weight: 600; padding: 16px 20px 8px; cursor: pointer; }
+.conv-section i, ::deep .conv-section i { font-size: 1rem; }
+.conv-section:focus-visible, ::deep .conv-section:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; }
+/* Cards (Meshtastic-style): outlined and rounded; slot box, lock, name and time on top, the last message below. */
+.conv-cards, ::deep .conv-cards { display: flex; flex-direction: column; gap: 10px; padding: 0 12px 8px; }
+.conv-card, ::deep .conv-card { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px 12px; border: 1px solid #505050; border-radius: 14px; background: transparent; }
+.conv-card:hover, ::deep .conv-card:hover { background: var(--hover); border-color: #646464; }
+.conv-card.conv-active, ::deep .conv-card.conv-active { box-shadow: none; border-color: var(--accent); background: #262c26; }
+.conv-card-top, ::deep .conv-card-top { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.conv-card .conv-title, ::deep .conv-card .conv-title { flex: 1 1 auto; min-width: 0; font-size: 1.05rem; }
+.conv-card.unread .conv-title, ::deep .conv-card.unread .conv-title { color: var(--accent); }
+.conv-card .conv-preview, ::deep .conv-card .conv-preview { min-height: 1.3em; padding-left: 2px; color: var(--text); opacity: .85; font-size: .95rem; }
+.conv-slot, ::deep .conv-slot { flex: 0 0 auto; min-width: 44px; height: 30px; padding: 0 8px; border: 1px solid #5a5a5a; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: .95rem; }
+/* DM: filled with the node's map colour (NodeColors.Style sets --node-bg/--node-fg; fg is picked for contrast, so
+   dark colours stay readable), as in the Nodes list; unread adds a green ring. Grey without NodeInfo. */
+.conv-slot-node, ::deep .conv-slot-node { background: var(--node-bg); border-color: var(--node-bg); color: var(--node-fg); font-size: .85rem; font-weight: 700; }
+.conv-slot-node.solid, ::deep .conv-slot-node.solid { box-shadow: 0 0 0 2px var(--app-bg), 0 0 0 4px var(--accent); }
+.conv-slot-node.anon, ::deep .conv-slot-node.anon { background: #4a4a4a; border-color: #4a4a4a; color: var(--text); }
+.conv-key, ::deep .conv-key { flex: 0 0 auto; font-size: 1.15rem; }
+.conv-key-default, ::deep .conv-key-default { color: #e6a23c; }
+.conv-key-private, ::deep .conv-key-private { color: var(--accent); }
+.conv-key-none, ::deep .conv-key-none { color: #ff6b6b; }
+/* Floating action button with a speed-dial menu: a rounded square, round (×) while open; actions are green pills. */
+.conv-fab, ::deep .conv-fab { position: absolute; right: 16px; bottom: 16px; z-index: 5; display: flex; flex-direction: column; align-items: flex-end; gap: 14px; }
+.conv-fab-main, ::deep .conv-fab-main { position: relative; width: 60px; height: 60px; border: 0; border-radius: 18px; background: var(--accent-dim); color: #fff; font-size: 1.5rem; display: flex; align-items: center; justify-content: center; box-shadow: 0 3px 8px rgba(0,0,0,.45); cursor: pointer; transition: border-radius .15s ease, background .15s ease; }
+.conv-fab.open .conv-fab-main, ::deep .conv-fab.open .conv-fab-main { border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.conv-fab-main i, ::deep .conv-fab-main i { transition: transform .15s ease; }
+.conv-fab.open .conv-fab-main i, ::deep .conv-fab.open .conv-fab-main i { transform: rotate(45deg); }
+.conv-fab-main:hover, ::deep .conv-fab-main:hover, .conv-fab-action:hover, ::deep .conv-fab-action:hover { filter: brightness(1.1); }
+.conv-fab-main:focus-visible, ::deep .conv-fab-main:focus-visible, .conv-fab-action:focus-visible, ::deep .conv-fab-action:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.conv-fab-scrim, ::deep .conv-fab-scrim { position: fixed; inset: 0; z-index: -1; background: rgba(0,0,0,.35); }
+.conv-fab-menu, ::deep .conv-fab-menu { position: relative; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; animation: conv-fab-in .12s ease-out; }
+.conv-fab-action, ::deep .conv-fab-action { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 24px 0 20px; border: 0; border-radius: 28px; background: var(--accent-dim); color: #fff; font-weight: 600; font-size: 1rem; white-space: nowrap; box-shadow: 0 2px 6px rgba(0,0,0,.4); cursor: pointer; }
+.conv-fab-action i, ::deep .conv-fab-action i { font-size: 1.25rem; }
+@keyframes conv-fab-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+    .conv-fab-menu, ::deep .conv-fab-menu { animation: none; }
+    .conv-fab-main i, ::deep .conv-fab-main i { transition: none; }
+}
+.conv-icon-btn, ::deep .conv-icon-btn { flex: 0 0 auto; width: 36px; height: 36px; border: 0; border-radius: 50%; background: transparent; color: var(--text-2); font-size: 1.05rem; display: flex; align-items: center; justify-content: center; }
+.conv-icon-btn:hover, ::deep .conv-icon-btn:hover { background: var(--hover); color: var(--accent); }
+.conv-icon-btn:focus-visible, ::deep .conv-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Split view. Phones: one pane at a time. From 1024 px: the list on the left, the thread (or a placeholder) on the right. */
+.conv-split, ::deep .conv-split { height: 100%; }
+.conv-split.has-thread > .conv-list, ::deep .conv-split.has-thread > .conv-list { display: none; }
+.conv-empty, ::deep .conv-empty { display: none; }
+.conv-active, ::deep .conv-active { background: #2e2e2e; box-shadow: inset 3px 0 0 var(--accent); }
+.conv-active:hover, ::deep .conv-active:hover { background: var(--hover); }
+@media (min-width: 1024px) {
+    .conv-split, ::deep .conv-split { display: grid; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); }
+    .conv-split > .conv-list, ::deep .conv-split > .conv-list,
+    .conv-split.has-thread > .conv-list, ::deep .conv-split.has-thread > .conv-list { display: flex; height: 100%; border-right: 1px solid var(--line); }
+    .conv-split > .conv-thread, ::deep .conv-split > .conv-thread { min-height: 0; }
+    .conv-empty, ::deep .conv-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--text-2); }
+    .conv-empty i, ::deep .conv-empty i { font-size: 2.4rem; opacity: .5; }
+    /* The list is always beside the thread, so there is nothing to go back to. */
+    .conv-back, ::deep .conv-back { display: none; }
+}
+
+/* Storage notice under the thread header: small, calm, secondary colour. */
+.conv-storage, ::deep .conv-storage { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 4px 14px; font-size: .75rem; color: var(--text-2); border-bottom: 1px solid var(--line); }
+.conv-storage-text, ::deep .conv-storage-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-storage-info, ::deep .conv-storage-info { flex: 0 0 auto; border: 0; background: transparent; color: var(--text-2); padding: 2px 6px; font-size: .9rem; }
+.conv-keep, ::deep .conv-keep { flex: 0 0 auto; margin: 0; min-height: 0; padding-left: 2.5em; display: flex; align-items: center; }
+.conv-keep-actions, ::deep .conv-keep-actions { display: flex; gap: 8px; margin-top: 6px; }
+.conv-storage-warning, ::deep .conv-storage-warning { flex: 0 0 auto; padding: 6px 14px; font-size: .75rem; color: var(--text-2); background: var(--surface); border-bottom: 1px solid var(--line); }
+.conv-storage-error, ::deep .conv-storage-error { flex: 0 0 auto; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; padding: 4px 14px; font-size: .75rem; color: #e6b84d; }
+.conv-earlier, ::deep .conv-earlier { align-self: center; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: var(--text-2); padding: 4px 14px; font-size: .8rem; }
+.conv-earlier:hover:not(:disabled), ::deep .conv-earlier:hover:not(:disabled) { background: var(--hover); }
+/* "New on the relay": a small dot, distinct from the unread count badge. */
+.conv-activity, ::deep .conv-activity { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--accent); }
+
+/* Key mismatch in a DM header: amber like the Nodes list's warning, still a normal icon button. */
+.conv-key-mismatch { color: #ffc107; }
+
+/* Docked on the Map tab: a narrow pane beside or above the map, so at any width it is one pane at a time, as on a phone. */
+.conv-split.docked { display: block; }
+.conv-split.docked > .conv-list { display: flex; height: 100%; border-right: 0; }
+.conv-split.docked.has-thread > .conv-list { display: none; }
+.conv-split.docked > .conv-empty { display: none; }
+.conv-split.docked .conv-back { display: inline-block; }
+/* The map is the star: a smaller action button, and no room wasted below the last card. */
+.conv-split.docked .conv-fab { right: 12px; bottom: 12px; }
+.conv-split.docked .conv-fab-main { width: 48px; height: 48px; border-radius: 14px; font-size: 1.3rem; }
+.conv-split.docked .conv-list-scroll { padding-bottom: 72px; }
+.conv-split.docked .conv-fab.open .conv-fab-main { border-radius: 50%; }
