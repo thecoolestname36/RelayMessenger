@@ -1,6 +1,5 @@
 // MC: the Map tab can dock the conversations: above the map on a phone, left of it on a wide screen. Not offered on iOS.
-// The Google map itself needs a Maps key, which this stack has not: only the layout and the chat are checked here (the
-// node popup's Message button is a manual check, see REGRESSION.md).
+// The map itself (MapLibre, its markers, popups, layers) is checked in 11-map.mjs; here only the layout and the chat.
 import { open, ok, done, closeAll, sleep, A_URL } from './lib.mjs';
 
 const rect = (A, sel) => A.ev(`(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return null; const r=e.getBoundingClientRect(); return {l:r.left,t:r.top,r:r.right,b:r.bottom,w:r.width,h:r.height}})()`);

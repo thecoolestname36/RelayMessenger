@@ -1,42 +1,155 @@
-@* Settings → Channels: the configured channels; tap one to edit it, or add a new one at the bottom. *@
-@implements IDisposable
+@* Settings → Channels: the configured channels as outlined cards (the Conversations list look: slot box, lock, name,
+   and the key below). Tap one to edit it; "Add" on the right of the title bar adds one. Reorder as in the Meshtastic
+   app (press and hold a card, or its grip on the left: drag, or Arrow Up/Down on it: js/reorder.js); the first channel is
+   the primary one. Like every sub-page editor the new order is a draft until Save (title bar), and leaving with an
+   unsaved order asks "Discard changes?" (AppNavigationState.HasUnsavedEdits). *@
+@implements IAsyncDisposable
 @inject ChannelService Channels
 @inject AppNavigationState Nav
+@inject IJSRuntime JS
 
 <div class="pref-body">
-    <PrefPageHeader Title="Channels" />
-    <PrefSection>
-        <ChildContent>
-            @for (var i = 0; i < Channels.Configs.Count; i++)
-            {
-                var idx = i;
-                var ch = Channels.Configs[idx];
-                var valid = ChannelService.TryValidate(ch, out var error);
-                <button type="button" class="pref-item pref-item-channel" @onclick="() => Nav.OpenChannelEditor(idx)">
-                    <ChannelBadge Index="idx" Psk="@ch.Psk" />
-                    <span class="pref-text">
-                        <span class="pref-title">@ch.Name@if (idx == 0) { <span class="pref-primary">Primary</span> }</span>
-                        <span class="pref-summary @(valid ? "" : "text-danger")">@(valid ? ChannelKey.Describe(ch.Psk) : error)</span>
-                    </span>
-                    <i class="bi bi-chevron-right pref-chevron"></i>
-                </button>
-            }
-            <button type="button" class="pref-item" @onclick="() => Nav.OpenChannelEditor(null)">
-                <span class="pref-icon"><i class="bi bi-plus-lg"></i></span>
-                <span class="pref-text"><span class="pref-title">Add channel</span></span>
+    <span class="visually-hidden" role="status" aria-live="polite">@_announce</span>
+    <PrefPageHeader Title="Channels">
+        <Actions>
+            <button type="button" class="pref-page-btn" title="Add channel" aria-label="Add channel" data-testid="channel-add" @onclick="() => Nav.OpenChannelEditor(null)">
+                <i class="bi bi-plus-lg" aria-hidden="true"></i><span>Add</span>
             </button>
-        </ChildContent>
-        <Footer>
-            Name and key must match the node's channel, which needs MQTT uplink and downlink on. "AQ==" is the default key (LongFast).
-            The primary channel is used for NodeInfo and position.
-        </Footer>
-    </PrefSection>
+            <button type="button" class="pref-page-btn pref-page-btn-save" disabled="@(!Dirty)" data-testid="channel-order-save" @onclick="SaveAsync">
+                <i class="bi bi-check-lg" aria-hidden="true"></i><span>Save</span>
+            </button>
+        </Actions>
+    </PrefPageHeader>
+    <div class="chan-cards" @ref="_list">
+        @for (var k = 0; k < _order.Count; k++)
+        {
+            var slot = k;
+            var at = IndexOf(_order[slot]); // its index in the saved list
+            if (at < 0) continue;
+            var ch = Channels.Configs[at];
+            var valid = ChannelService.TryValidate(ch, out var error);
+            <div class="chan-row chan-card" data-ri="@slot" @key="_order[slot]">
+                <button type="button" class="chan-grip" data-handle title="Drag to reorder" aria-label="@($"Reorder {ch.Name}. Press Arrow Up or Arrow Down to move it.")">
+                    <i class="bi bi-grip-vertical" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="chan-card-main" @onclick="() => Nav.OpenChannelEditor(at)">
+                    <span class="chan-card-body">
+                    <span class="chan-card-top">
+                        <ChannelBadge Index="slot" Psk="@ch.Psk" />
+                        <span class="chan-name">@ch.Name</span>
+                        @if (slot == 0) { <span class="pref-primary">Primary</span> }
+                        @if (ch.SharesPosition) { <i class="bi bi-geo-alt-fill pos-icon on" title="@PositionChannelText.GoesOutHere(ch)" aria-label="Your position goes out on this channel" data-testid="channel-position-pin"></i> }
+                    </span>
+                    <span class="chan-card-sub @(valid ? "" : "text-danger")">@(valid ? ChannelKey.Describe(ch.Psk) : error)</span>
+                    </span>
+                    @* Opens the channel's settings: the chevron sits where the Settings rows have theirs. *@
+                    <span class="chan-card-go" aria-hidden="true"><i class="bi bi-chevron-right pref-chevron"></i></span>
+                </button>
+            </div>
+        }
+    </div>
+    @if (_status is not null)
+    {
+        <div class="pref-status text-danger" role="alert">@_status</div>
+    }
+    <p class="chan-cards-footer">
+        Name and key must match the node's channel, which needs MQTT uplink and downlink on. "AQ==" is the default key (LongFast).
+        The primary channel is used for NodeInfo. The pin marks the channel your position goes out on.
+        To reorder, drag a channel by its grip, or press and hold it (the first one is the primary), then tap Save.
+    </p>
 </div>
 
+<DiscardChangesDialog Message="The new channel order is not saved." />
+
 @code {
-    protected override void OnInitialized() => Channels.OnChannelsChanged += OnChannels;
+    private ElementReference _list;
+    private DotNetObjectReference<ChannelList>? _self;
+    private IJSObjectReference? _reorder;
+    private string _announce = "";
+    private string? _status;
+    // The draft order, as channel keys (the name, plus which copy of that name it is: names are unique in practice, but a
+    // duplicate from hand-edited storage must not make Blazor throw). Kept by key, so a channel added or removed elsewhere
+    // (an invite, another page) does not wipe an unsaved order.
+    private List<string> _order = new();
+    private Func<bool>? _guard;
 
-    private void OnChannels() => _ = InvokeAsync(StateHasChanged);
+    private static List<string> Keys(IReadOnlyList<ChannelConfig> list)
+        => list.Select((c, i) => $"{c.Name}\u0001{list.Take(i).Count(o => o.Name == c.Name)}").ToList();
 
-    public void Dispose() => Channels.OnChannelsChanged -= OnChannels;
+    private int IndexOf(string key) => Keys(Channels.Configs).IndexOf(key);
+
+    private bool Dirty => !_order.SequenceEqual(Keys(Channels.Configs));
+
+    protected override void OnInitialized()
+    {
+        Reset();
+        Channels.OnChannelsChanged += OnChannels;
+        _guard = () => Dirty;
+        Nav.HasUnsavedEdits = _guard;
+    }
+
+    private void Reset() => _order = Keys(Channels.Configs);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _self = DotNetObjectReference.Create(this);
+            _reorder = await JS.InvokeAsync<IJSObjectReference>("relayMessenger.reorder.attach", _list, _self);
+        }
+        catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
+    }
+
+    /// <summary>A drag (or press and hold, or an arrow key) ended on a new place (js/reorder.js): moves it in the draft.</summary>
+    [JSInvokable]
+    public Task OnMoved(int from, int to) => InvokeAsync(() =>
+    {
+        if (from < 0 || from >= _order.Count || to < 0 || to >= _order.Count || from == to) return;
+        var moved = _order[from];
+        _order.RemoveAt(from);
+        _order.Insert(to, moved);
+        var name = moved[..moved.IndexOf('\u0001')];
+        // Slot numbers count from 0 on screen (as on the radio), so the announcement does too. Render now: a call from
+        // JS does not re-render by itself, and reorder.js waits for this before taking the next arrow key.
+        _announce = (to == 0 ? $"{name} is now first, the primary channel." : $"{name} moved to slot {to}.") + " Tap Save to keep the order.";
+        StateHasChanged();
+    });
+
+    private async Task SaveAsync()
+    {
+        if (!Dirty) return;
+        var draft = _order;
+        var list = draft.Select(k => Channels.Configs[IndexOf(k)]).ToList();
+        try { await Channels.SaveAsync(list); }
+        catch (ArgumentException ex) { _status = ex.Message; return; }
+        Reset();
+        _status = null;
+        _announce = "Channel order saved.";
+    }
+
+    // Saved here or changed elsewhere: the draft keeps the channels that are still there in their draft order, and a new
+    // channel joins at the end (a rename counts as a new channel).
+    private void OnChannels() => _ = InvokeAsync(() =>
+    {
+        var now = Keys(Channels.Configs);
+        _order = _order.Where(now.Contains).Concat(now.Where(k => !_order.Contains(k))).ToList();
+        StateHasChanged();
+    });
+
+    public async ValueTask DisposeAsync()
+    {
+        Channels.OnChannelsChanged -= OnChannels;
+        if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null;
+        if (_reorder is not null)
+        {
+            try
+            {
+                await _reorder.InvokeVoidAsync("detach");
+                await _reorder.DisposeAsync();
+            }
+            catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or JSDisconnectedException or InvalidOperationException) { }
+        }
+        _self?.Dispose();
+    }
 }

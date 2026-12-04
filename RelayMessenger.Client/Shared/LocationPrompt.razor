@@ -1,18 +1,32 @@
 @implements IDisposable
 @inject LocationSharingService Location
+@inject ChannelService Channels
 
 @* First-run prompt in the banner area (Pages/Index.razor). Location sharing is never switched on by itself: a new user is
    told what it does and enables it with a tap. "Enable" starts the same sharing flow as Settings -> Position and calls the
    browser's geolocation straight from this click, because iOS Safari and installed PWAs only show the permission
-   prompt from a user gesture. Shown while sharing was never enabled and the prompt was not dismissed (dismissal is saved). *@
+   prompt from a user gesture. Shown whenever sharing is not working (never enabled, the browser would ask or denied, no fix) unless the user turned it off
+   themselves; "Not now" hides it for this visit only, so the next load shows it again. *@
 @if (Visible)
 {
     <section class="loc-prompt" aria-label="Share your location" data-testid="location-prompt">
         <i class="bi bi-geo-alt-fill loc-icon" aria-hidden="true"></i>
         <div class="loc-body">
             <p class="loc-text">
-                <strong class="loc-title">Share your location?</strong>
-                You'll show on the mesh map for everyone on your primary channel. Change it any time in Settings &rarr; Position.
+                @if (Failing)
+                {
+                    @* Sharing is on (saved earlier or from Settings) but not working: say so, and Try again restarts it as it is. *@
+                    <strong class="loc-title" data-testid="location-prompt-failing">Location sharing isn't working.</strong>
+                }
+                else
+                {
+                    <text><strong class="loc-title">Share your location?</strong>&#32;</text>
+                }
+                @if (!Failing && (Channels.PositionChannel ?? Channels.Configs.FirstOrDefault()) is { } pc)
+                {
+                    @* With no position channel yet, Enable picks the primary channel (LocationSharingService.StartSharingAsync). *@
+                    <span data-testid="location-prompt-channel">You'll show on the mesh map for everyone on "@pc.Name" (@PositionPrecision.Summary(pc.PositionPrecision, pc.Psk)). Change it any time in Settings &rarr; Position.</span>
+                }
             </p>
             @if (UnavailableText is { } unavailable)
             {
@@ -30,7 +44,7 @@
                     </ul>
                 </div>
             }
-            else if (_attempted && Location.LastError is { } error)
+            else if ((_attempted || Failing) && Location.LastError is { } error)
             {
                 <p class="loc-note loc-warn" role="alert">@error</p>
             }
@@ -50,10 +64,10 @@
                 else
                 {
                     <button type="button" class="btn btn-success loc-btn" disabled="@(_busy || Waiting)" @onclick="EnableAsync" data-testid="location-prompt-enable">
-                        @(_attempted && Location.LastError is not null ? "Try again" : "Enable")
+                        @((_attempted || Failing) && Location.LastError is not null ? "Try again" : "Enable")
                     </button>
                 }
-                <button type="button" class="btn btn-outline-secondary loc-btn" @onclick="DismissAsync" data-testid="location-prompt-dismiss">
+                <button type="button" class="btn btn-outline-secondary loc-btn" @onclick="Dismiss" data-testid="location-prompt-dismiss">
                     @(UnavailableText is not null ? "Dismiss" : "Not now")
                 </button>
             </div>
@@ -67,18 +81,18 @@
 
     private string? UnavailableText => LocationHelp.UnavailableText(Location.Availability);
 
+    // On, but failing (a watch timeout or an unavailable position), and not after a tap in this banner.
+    private bool Failing => !_attempted && Location.IsSharing && Location.LastError is not null;
+
     private bool Waiting => _attempted && Location.IsSharing && Location.LatestFix is null && Location.LastError is null;
 
-    /// <summary>
-    /// First run: sharing never enabled and not dismissed. After the user taps Enable it stays up until a fix arrives,
-    /// so a denial or error is explained here rather than lost.
-    /// </summary>
-    private bool Visible => Location.IsLoaded && !Location.PromptDismissed
-        && (!Location.EverEnabled || (_attempted && Location.Status != LocationStatus.Active));
+    /// <summary>Rules in <see cref="LocationSharingService.ShowPrompt"/>.</summary>
+    private bool Visible => Location.ShowPrompt(_attempted);
 
     protected override async Task OnInitializedAsync()
     {
         Location.OnChanged += Refresh;
+        Channels.OnChannelsChanged += Refresh;
         await Location.LoadAsync();
     }
 
@@ -101,7 +115,11 @@
         finally { _busy = false; }
     }
 
-    private Task DismissAsync() => Location.DismissPromptAsync();
+    private void Dismiss() => Location.DismissPrompt();
 
-    public void Dispose() => Location.OnChanged -= Refresh;
+    public void Dispose()
+    {
+        Location.OnChanged -= Refresh;
+        Channels.OnChannelsChanged -= Refresh;
+    }
 }

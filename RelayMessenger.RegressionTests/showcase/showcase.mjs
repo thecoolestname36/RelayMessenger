@@ -1,6 +1,6 @@
 // Stages a made-up mesh (channels, people, positions, DMs) on the local regression stack and screenshots the app for
 // the README showcase image. All names, keys and places are fictional; the position is a public park in Boulder, CO.
-// Run with showcase/make-showcase.sh (it starts the stack with GPU emulation so Google Maps draws its tiles).
+// Run with showcase/make-showcase.sh (the stack's default software WebGL lets MapLibre draw; the OpenFreeMap tiles come from the internet here).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -39,7 +39,7 @@ let p = await open(A_URL);
 await p.ev(`(()=>{const id=JSON.parse(localStorage.getItem('mesh_identity')); id.LongName='Bob'; id.ShortName='BOB';
   localStorage.setItem('mesh_identity', JSON.stringify(id));
   localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(channels))});
-  localStorage.setItem('location_prompt_dismissed', '1'); return true;})()`);
+  return true;})()`);
 await p.close();
 p = await open(A_URL);
 const origin = new URL(A_URL).origin;
@@ -48,6 +48,7 @@ await p.send('Emulation.setTimezoneOverride', { timezoneId: offset === 0 ? 'Etc/
 await p.send('Page.reload'); // the app reads its time zone when it starts
 await p.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
 await sleep(5000);
+await p.ev(`[...document.querySelectorAll('[data-testid=location-prompt-dismiss]')].forEach(b => b.click()); true`); // no first-run banner in the pictures
 await p.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });
 await p.send('Emulation.setGeolocationOverride', { latitude: me.lat, longitude: me.lon, accuracy: 8 });
 await p.ev(`document.querySelector('.app-bar .app-loc')?.click()`); // share location (the header icon turns it on)
@@ -65,7 +66,7 @@ const say = async t => {
   await sleep(300);
   await p.ev(`document.querySelector('.conv-send')?.click()`);
   // Wait until the bubble shows, so the next fake radio message really comes after it (the page is slow while the
-  // map renders with GPU emulation, and a reply's time is taken when the app handles the tap).
+  // map renders with software WebGL, and a reply's time is taken when the app handles the tap).
   await p.waitFor(`[...document.querySelectorAll('.conv-messages')].some(m => m.textContent.includes(${JSON.stringify(t)}))`, 15000);
   await sleep(6000);
 };

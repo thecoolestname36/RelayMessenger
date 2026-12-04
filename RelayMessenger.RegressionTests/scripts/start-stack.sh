@@ -27,8 +27,9 @@ echo $! > "$RUN/client.pid"
 
 CHROME="${CHROME:-$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)}"
 [ -n "$CHROME" ] || { echo "No Chromium found: set CHROME." >&2; exit 1; }
+# Software WebGL (SwiftShader): the map (MapLibre) needs WebGL 2, headless Chromium has no GPU. CHROME_GPU replaces the flags.
 # The profile lives in run/ (not /tmp): snap Chromium has its own private /tmp.
-setsid "$CHROME" --headless=new --no-sandbox ${CHROME_GPU:---disable-gpu} --remote-debugging-port="$CDP_PORT" --user-data-dir="$RUN/chrome-profile" about:blank > "$RUN/chrome.log" 2>&1 &
+setsid "$CHROME" --headless=new --no-sandbox ${CHROME_GPU:---use-angle=swiftshader --enable-unsafe-swiftshader} --remote-debugging-port="$CDP_PORT" --user-data-dir="$RUN/chrome-profile" about:blank > "$RUN/chrome.log" 2>&1 &
 echo $! > "$RUN/chrome.pid"
 
 for i in $(seq 1 120); do

@@ -1,0 +1,28 @@
+@* "Discard changes?" for a sub-page with a draft (channel editor, channel list): shown while AppNavigationState holds a
+   leave (Back, the browser's Back, a tab, a link) that would lose unsaved changes. Discard lets the leave go ahead;
+   Keep editing (or the backdrop) drops it. *@
+@implements IDisposable
+@inject AppNavigationState Nav
+
+@if (Nav.LeavePending)
+{
+    <div class="app-modal-backdrop" @onclick="Nav.CancelLeave">
+        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="discard-title" data-testid="discard-changes" @onclick:stopPropagation>
+            <h3 id="discard-title">Discard changes?</h3>
+            <p>@Message</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-outline-secondary" data-testid="discard-keep-editing" @onclick="Nav.CancelLeave">Keep editing</button>
+                <button type="button" class="btn btn-danger" data-testid="discard-confirm" @onclick="Nav.ConfirmLeave">Discard</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>What would be lost, one sentence: "Your changes to "LongFast" are not saved."</summary>
+    [Parameter, EditorRequired] public string Message { get; set; } = "";
+
+    protected override void OnInitialized() => Nav.OnChanged += Refresh;
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() => Nav.OnChanged -= Refresh;
+}

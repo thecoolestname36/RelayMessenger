@@ -25,12 +25,12 @@ Needs: .NET 10 SDK, Node 22+ (built-in `fetch` and `WebSocket`), Chromium (`chro
   2.8). `--channel <name>:<pskBase64>` sends on another channel than LongFast, `--short <name>` sets a NodeInfo short name.
 - `browser/lib.mjs`: DevTools helpers (`open`, `identity`, `access`, `nodeCards`, `openConversation`, `keepHistory`,
   `openAdmin`, `radio`, `ok`). `browser/NN-*.mjs`: the checks, in order (run-all.sh runs `[0-9][0-9]-*.mjs`).
-- `scripts/`: `start-stack.sh`, `stop-stack.sh`, `run-all.sh`. `CHROME_GPU` replaces `--disable-gpu` for Chromium (the
-  showcase passes SwiftShader flags so Google Maps draws its tiles).
+- `scripts/`: `start-stack.sh`, `stop-stack.sh`, `run-all.sh`. `CHROME_GPU` replaces the Chromium GPU flags (default: SwiftShader software WebGL, which the map needs; the
+  showcase passes the same flags).
 - `showcase/`: the README picture (`docs/images/showcase.png`). `make-showcase.sh` starts a fresh stack, `showcase.mjs`
   stages a made-up mesh (four channels, five fake radios around a public park in Boulder, CO, channel chatter and DMs,
-  replies typed as "Bob", DMs with "Alice"), takes phone screenshots, and `compose.html` lays them out. Needs the Google Maps key in the
-  client's `wwwroot/appsettings.Local.json`. Any node that is not part of the demo (a real browser left open on
+  replies typed as "Bob", DMs with "Alice"), takes phone screenshots, and `compose.html` lays them out. The map tiles come from OpenFreeMap over the
+  internet (no key; the regression run itself stubs them). Any node that is not part of the demo (a real browser left open on
   `localhost:5001` joins the local relay) is removed before the map is shot. Use made-up names and places only.
 - `run/` (git-ignored): the admin key, the relay state file (`leases.json`), logs, the browser profile, `results.log`.
 
@@ -46,6 +46,7 @@ Needs: .NET 10 SDK, Node 22+ (built-in `fetch` and `WebSocket`), Chromium (`chro
 - A real browser you have open on `localhost:5001` joins the test relay too and shows up as an extra node. Close it, or
   read node lists with that in mind.
 - Snap Chromium has a private `/tmp`: keep the profile under the repository (`run/chrome-profile`), as start-stack.sh does.
-- The app has no test hooks: scripts read what the UI shows. When the UI changes, fix the selector in `lib.mjs` or the
+- The app has no test hooks except `window.relayMessenger.meshMap.inspect()` (a read-only map snapshot, since a WebGL canvas
+  cannot be read): scripts otherwise read what the UI shows. When the UI changes, fix the selector in `lib.mjs` or the
   script, and keep the check's meaning; record a changed expectation in REGRESSION.md.
 - Context hygiene as everywhere: never read `bin/`, `obj/` or `run/chrome-profile/`.

@@ -2,7 +2,7 @@
 import { open, ok, done, closeAll, sleep, A_URL } from './lib.mjs';
 
 const origin = new URL(A_URL).origin;
-const fresh = `localStorage.removeItem('location_sharing'); localStorage.removeItem('location_prompt_dismissed'); true`;
+const fresh = `localStorage.removeItem('location_sharing'); true`;
 const icon = `document.querySelector('.app-bar .app-loc')`;
 const iconClass = A => A.ev(`${icon}?.className ?? ''`);
 const view = A => A.ev(`document.querySelector('.app-bar-title')?.textContent?.trim()`);
@@ -18,8 +18,9 @@ await A.send('Browser.resetPermissions');
 ok('LO.1 first run: the prompt offers sharing', /Share your location\?/.test(await prompt(A)) && /Enable/.test(await prompt(A)));
 ok('LO.2 first run: sharing is not on by itself', !(await sharingSaved(A)) && /idle/.test(await iconClass(A)), await iconClass(A));
 await A.clickExact('.app-banners button', 'Not now'); await sleep(500);
+ok('LO.3a "Not now" hides the banner for this visit', !/Share your location\?/.test(await prompt(A)));
 await A.close(); A = await open(A_URL);
-ok('LO.3 "Not now" is remembered across a reload', !/Share your location\?/.test(await prompt(A)));
+ok('LO.3 the next load asks again (nothing about "Not now" is saved)', /Share your location\?/.test(await prompt(A)));
 ok('LO.4 the icon says a tap shares the location', /Tap to share your location/.test(await A.ev(`${icon}?.title`)));
 
 await A.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });

@@ -79,6 +79,7 @@ window.relayMessenger.ui = {
         };
 
         await quietly(() => window.relayMessenger.layerStore?.close());
+        await quietly(() => window.relayMessenger.messageStore?.close());
         wipeStorage();
         // The app keeps running until the reload; make sure nothing it saves in the meantime survives.
         quietly(() => { Storage.prototype.setItem = function () { }; });

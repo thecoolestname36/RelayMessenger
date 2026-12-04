@@ -17,8 +17,10 @@ using RelayMessenger.Shared;
 //   text <from> <seed> <text>                           channel text on LongFast
 //   dm <from> <seed> <toHex> <toPublicKeyBase64> <text> PKI direct message sealed with the seed's key
 //   position <from> <seed> <lat> <lon>                  a position (decimal degrees) on LongFast
+//   neighbors <from> <seed> <nodeHex:snr>...            Neighbor Info: the nodes this radio hears, each with its SNR (dB)
 //
-// Options (anywhere after the command): --channel <name>:<pskBase64> sends nodeinfo / text / position on that channel
+// Options (anywhere after the command): --precision <bits> sets the position's precision bits (the map's privacy
+// circle); --channel <name>:<pskBase64> sends nodeinfo / text / position on that channel
 // instead of LongFast with the default key ("AQ=="); --short <name> sets the NodeInfo short name (default: the first
 // four characters of the long name).
 //
@@ -33,7 +35,7 @@ var options = new Dictionary<string, string>();
     var rest = new List<string>();
     for (var i = 0; i < args.Length; i++)
     {
-        if (args[i] is "--channel" or "--short" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
+        if (args[i] is "--channel" or "--short" or "--precision" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
         else rest.Add(args[i]);
     }
     args = rest.ToArray();
@@ -49,7 +51,7 @@ try
                 Console.WriteLine($"{Convert.ToBase64String(pub)} {Hex(MeshNodeNumber.FromPublicKey(pub))}");
                 return 0;
             }
-        case "nodeinfo" or "text" or "dm" or "position": return await PublishAsync(args, options);
+        case "nodeinfo" or "text" or "dm" or "position" or "neighbors": return await PublishAsync(args, options);
         default: return Usage();
     }
 }
@@ -61,7 +63,7 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> | position <from> <seed> <lat> <lon>  [--channel <name>:<pskBase64>] [--short <name>]");
+    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>...  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>]");
     return 2;
 }
 
@@ -73,6 +75,17 @@ static (byte[] Private, byte[] Public) SeededKey(string seed)
 {
     var priv = SHA256.HashData(Encoding.UTF8.GetBytes("relaymessenger-regression-radio-" + seed));
     return (priv, PKIEncryption.GetPublicKeyFromPrivateKey(priv));
+}
+
+static Data NeighborsData(string[] args, uint from)
+{
+    var info = new NeighborInfo { NodeId = from, NodeBroadcastIntervalSecs = 900 };
+    foreach (var spec in args.Skip(3))
+    {
+        var parts = spec.Split(':');
+        info.Neighbors.Add(new Neighbor { NodeId = Convert.ToUInt32(parts[0].TrimStart('!'), 16), Snr = float.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture) });
+    }
+    return new Data { Portnum = PortNum.NeighborinfoApp, Bitfield = 1, Payload = info.ToByteString() };
 }
 
 static int KeyGen(string[] args)
@@ -129,8 +142,10 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
                     LatitudeI = (int)Math.Round(double.Parse(Arg(args, 3), System.Globalization.CultureInfo.InvariantCulture) * 1e7),
                     LongitudeI = (int)Math.Round(double.Parse(Arg(args, 4), System.Globalization.CultureInfo.InvariantCulture) * 1e7),
                     Time = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    PrecisionBits = options.TryGetValue("precision", out var bits) ? uint.Parse(bits) : 0,
                 }.ToByteString(),
             },
+            "neighbors" => NeighborsData(args, from),
             _ => new Data { Portnum = PortNum.TextMessageApp, Bitfield = 1, Payload = ByteString.CopyFromUtf8(Arg(args, 3)) },
         };
         var (channelName, key) = Channel(options);

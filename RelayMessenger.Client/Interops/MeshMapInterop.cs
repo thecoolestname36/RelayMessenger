@@ -42,38 +42,36 @@ public sealed record MapMarker(
 /// <param name="Cached">The map reads the layer from the device cache (IndexedDB) instead of <paramref name="GeoJson"/>.</param>
 public sealed record MapLayerPayload(string Id, string Name, bool Visible, string? GeoJson, IReadOnlyList<KmlGroundOverlay>? Overlays, bool Cached = false);
 
-/// <summary>A location for the 3D camera (altitude in metres; null when unknown).</summary>
-public sealed record MapLocation(double Latitude, double Longitude, double? Altitude);
-
 /// <summary>
-/// Google Maps settings (appsettings section <see cref="SectionName"/>), also the options passed to the JS module.
-/// The key ships to the browser, so restrict it by HTTP referrer (and to the Maps JavaScript API) in Google Cloud.
+/// Map settings (appsettings section <see cref="SectionName"/>), also the options passed to the JS module.
+/// The default tiles come from OpenFreeMap: no API key and no usage limits. Any MapLibre style URL works,
+/// e.g. a self-hosted one.
 /// </summary>
-public sealed class GoogleMapsOptions
+public sealed class MapOptions
 {
-    public const string SectionName = "GoogleMaps";
+    public const string SectionName = "Map";
 
-    /// <summary>Maps JavaScript API key. The map cannot load without it.</summary>
-    public string ApiKey { get; set; } = string.Empty;
+    /// <summary>MapLibre style URL for the light theme.</summary>
+    public string StyleUrl { get; set; } = "https://tiles.openfreemap.org/styles/liberty";
 
-    /// <summary>Map ID (required for Advanced Markers). <c>DEMO_MAP_ID</c> works for development.</summary>
-    public string MapId { get; set; } = "DEMO_MAP_ID";
+    /// <summary>MapLibre style URL for the dark theme.</summary>
+    public string DarkStyleUrl { get; set; } = "https://tiles.openfreemap.org/styles/dark";
 }
 
 /// <summary>
-/// Wraps <c>wwwroot/js/googleMaps.js</c>. One map per app (the Map tab stays mounted). All calls are
+/// Wraps <c>wwwroot/js/meshMap.js</c>. One map per app (the Map tab stays mounted). All calls are
 /// no-ops until <see cref="InitializeAsync"/> succeeds; JS failures are logged, never thrown.
 /// </summary>
-public sealed class GoogleMapsInterop : IAsyncDisposable
+public sealed class MeshMapInterop : IAsyncDisposable
 {
     private readonly IJSRuntime _js;
-    private readonly ILogger<GoogleMapsInterop> _logger;
-    private readonly GoogleMapsOptions _options;
+    private readonly ILogger<MeshMapInterop> _logger;
+    private readonly MapOptions _options;
     private readonly object _gate = new();
     private Task<IJSObjectReference>? _initTask;
     private IJSObjectReference? _mapModule;
     private readonly HashSet<string> _layersInJs = new();
-    private DotNetObjectReference<GoogleMapsInterop>? _selfRef;
+    private DotNetObjectReference<MeshMapInterop>? _selfRef;
 
     /// <summary>The user asked for a node's details from its map popup ("Node details").</summary>
     public event Action<uint>? NodeDetailsRequested;
@@ -81,13 +79,19 @@ public sealed class GoogleMapsInterop : IAsyncDisposable
     [JSInvokable]
     public void OnOpenNode(uint nodeNum) => NodeDetailsRequested?.Invoke(nodeNum);
 
+    /// <summary>The map followed a system light/dark switch (no override saved): true = dark.</summary>
+    public event Action<bool>? ThemeChanged;
+
+    [JSInvokable]
+    public void OnThemeChanged(bool dark) => ThemeChanged?.Invoke(dark);
+
     /// <summary>The user chose "Message" in a node's map popup.</summary>
     public event Action<uint>? MessageRequested;
 
     [JSInvokable]
     public void OnMessageNode(uint nodeNum) => MessageRequested?.Invoke(nodeNum);
 
-    /// <summary>The user long-pressed (or right-clicked) the 2D map here: make a waypoint.</summary>
+    /// <summary>The user long-pressed (or right-clicked) the map here: make a waypoint.</summary>
     public event Action<double, double>? WaypointCreateRequested;
 
     /// <summary>The user chose "Edit" in a waypoint's popup.</summary>
@@ -99,11 +103,11 @@ public sealed class GoogleMapsInterop : IAsyncDisposable
     [JSInvokable]
     public void OnEditWaypoint(uint waypointId) => WaypointEditRequested?.Invoke(waypointId);
 
-    public GoogleMapsInterop(IJSRuntime js, ILogger<GoogleMapsInterop> logger, IOptions<GoogleMapsOptions>? options = null)
+    public MeshMapInterop(IJSRuntime js, ILogger<MeshMapInterop> logger, IOptions<MapOptions>? options = null)
     {
         _js = js;
         _logger = logger;
-        _options = options?.Value ?? new GoogleMapsOptions();
+        _options = options?.Value ?? new MapOptions();
     }
 
     public IJSObjectReference? MapModule => _mapModule;
@@ -111,7 +115,7 @@ public sealed class GoogleMapsInterop : IAsyncDisposable
     public bool IsInitialized => _mapModule is not null;
 
     /// <summary>
-    /// Waits for the Maps API and the <c>#map</c> element, then creates the map module.
+    /// Waits for the map library and the <c>#map</c> element, then creates the map module.
     /// Concurrent callers share one attempt; after a failure the next call retries.
     /// </summary>
     public async Task InitializeAsync()
@@ -119,7 +123,7 @@ public sealed class GoogleMapsInterop : IAsyncDisposable
         Task<IJSObjectReference> task;
         lock (_gate)
         {
-            task = _initTask ??= _js.InvokeAsync<IJSObjectReference>("relayMessenger.googleMaps.initSafe", _options).AsTask();
+            task = _initTask ??= _js.InvokeAsync<IJSObjectReference>("relayMessenger.meshMap.initSafe", _options).AsTask();
         }
 
         try
@@ -135,7 +139,7 @@ public sealed class GoogleMapsInterop : IAsyncDisposable
             {
                 if (ReferenceEquals(_initTask, task)) _initTask = null; // allow retry
             }
-            _logger.LogError(ex, "Failed to initialize Google Maps module.");
+            _logger.LogError(ex, "Failed to initialize map module.");
             throw;
         }
     }
@@ -182,33 +186,25 @@ public sealed class GoogleMapsInterop : IAsyncDisposable
     /// <summary>Pans to a node's marker (mine included), zooms in if needed and opens its info window.</summary>
     public Task FocusNodeAsync(uint id) => InvokeSafeAsync("focusNode", "focus node", id);
 
-    /// <summary>
-    /// Switches between the 2D map and the photorealistic 3D map (nodes with an altitude float at it).
-    /// With <paramref name="startAt"/> the 3D camera starts there (the user's location); otherwise it fits all nodes.
-    /// Returns false when 3D is unavailable (map not initialized, or the maps3d library failed to load).
-    /// </summary>
-    public async Task<bool> Set3DAsync(bool enabled, MapLocation? startAt = null)
-    {
-        var module = _mapModule;
-        if (module == null) return false;
-        try
-        {
-            return await module.InvokeAsync<bool>("set3d", enabled, startAt);
-        }
-        catch (JSDisconnectedException)
-        {
-            return false;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to switch 3D map {State}.", enabled ? "on" : "off");
-            return false;
-        }
-    }
-
     public Task SetCenter(double lat, double lng) => InvokeSafeAsync("setCenter", "set map center", lat, lng);
 
     public Task SetZoom(double zoom) => InvokeSafeAsync("setZoom", "set map zoom", zoom);
+
+    /// <summary>True when the map shows its dark style (the system setting, or the user's choice from the toolbar button).</summary>
+    public async Task<bool> IsDarkAsync()
+    {
+        if (_mapModule is not { } module) return false;
+        try { return await module.InvokeAsync<string>("getTheme") == "dark"; }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException) { return false; }
+    }
+
+    /// <summary>Flips the map between its light and dark style (saved on this device) and returns whether it is dark now.</summary>
+    public async Task<bool> ToggleDarkAsync()
+    {
+        if (_mapModule is not { } module) return false;
+        try { return await module.InvokeAsync<string>("toggleTheme") == "dark"; }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException) { return false; }
+    }
 
     private async Task InvokeSafeAsync(string method, string description, params object?[] args)
     {
@@ -248,7 +244,7 @@ public sealed class GoogleMapsInterop : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Error during Google Maps module disposal.");
+                _logger.LogWarning(ex, "Error during map module disposal.");
             }
         }
     }

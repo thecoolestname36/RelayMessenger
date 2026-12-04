@@ -23,7 +23,7 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
   - `Services/Mesh/MeshCrypto` + `MeshPacketCodec` handle Meshtastic crypto and `ServiceEnvelope`s.
   - `MeshIdentityService` and `ChannelService` keep the identity and channels in localStorage.
   - `NodeService` holds node and user state.
-  - Google Maps and Geolocation are reached via JS interop.
+  - The map (MapLibre GL with OpenFreeMap tiles) and Geolocation are reached via JS interop.
 - **Shared (`RelayMessenger.Shared`)**: `NodeStateModel`.
 - **UI**: a single page in the style of the Meshtastic Android app, with bottom tabs for Conversations, Nodes, Map, Settings and Connection. Connection has a live packet stream for debugging: decrypted packets in full, and undecryptable ones with their ciphertext truncated.
 

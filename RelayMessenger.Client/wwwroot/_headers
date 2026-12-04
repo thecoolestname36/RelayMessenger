@@ -14,3 +14,6 @@
   Cache-Control: no-cache
 /manifest.webmanifest
   Cache-Control: no-cache
+# Vendored libraries live in folders named by their version (lib/maplibre-gl-6.21.0/), so a file never changes in place.
+/lib/*
+  Cache-Control: public, max-age=31536000, immutable

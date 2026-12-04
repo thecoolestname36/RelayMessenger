@@ -7,17 +7,17 @@ using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
-public class GoogleMapsInteropTests
+public class MeshMapInteropTests
 {
     private readonly FakeJsObjectReference _module = new();
-    private readonly Mock<ILogger<GoogleMapsInterop>> _logger = new();
+    private readonly Mock<ILogger<MeshMapInterop>> _logger = new();
 
     private static MapMarker Marker(uint id) => new(id, "AB", "Alpha", 1.0, 2.0, null, 0);
 
     [Fact]
     public async Task Calls_WithoutInitializedModule_DoNotThrow()
     {
-        var interop = new GoogleMapsInterop(new FakeJsRuntime(), _logger.Object);
+        var interop = new MeshMapInterop(new FakeJsRuntime(), _logger.Object);
 
         await interop.SyncMarkersAsync([Marker(1)]);
         await interop.SetMeAsync(Marker(2));
@@ -34,7 +34,7 @@ public class GoogleMapsInteropTests
     [Fact]
     public async Task Calls_WithModule_InvokeJsFunctions()
     {
-        var interop = new GoogleMapsInterop(new FakeJsRuntime { Module = _module }, _logger.Object);
+        var interop = new MeshMapInterop(new FakeJsRuntime { Module = _module }, _logger.Object);
         await interop.InitializeAsync();
 
         await interop.SyncMarkersAsync([Marker(1)]);
@@ -50,7 +50,7 @@ public class GoogleMapsInteropTests
     [Fact]
     public void OnOpenNode_FromTheMap_RaisesNodeDetailsRequested()
     {
-        var interop = new GoogleMapsInterop(new FakeJsRuntime { Module = _module }, _logger.Object);
+        var interop = new MeshMapInterop(new FakeJsRuntime { Module = _module }, _logger.Object);
         uint? asked = null;
         interop.NodeDetailsRequested += n => asked = n;
 
@@ -62,7 +62,7 @@ public class GoogleMapsInteropTests
     [Fact]
     public void WaypointCallbacks_FromTheMap_RaiseTheirEvents()
     {
-        var interop = new GoogleMapsInterop(new FakeJsRuntime { Module = _module }, _logger.Object);
+        var interop = new MeshMapInterop(new FakeJsRuntime { Module = _module }, _logger.Object);
         (double, double)? at = null;
         uint? edit = null;
         interop.WaypointCreateRequested += (lat, lng) => at = (lat, lng);
@@ -76,29 +76,10 @@ public class GoogleMapsInteropTests
     }
 
     [Fact]
-    public async Task Set3DAsync_WithoutModule_ReturnsFalse()
-    {
-        var interop = new GoogleMapsInterop(new FakeJsRuntime(), _logger.Object);
-
-        Assert.False(await interop.Set3DAsync(true));
-    }
-
-    [Fact]
-    public async Task Set3DAsync_WithModule_InvokesSet3dAndReturnsJsResult()
-    {
-        _module.Results["set3d"] = true;
-        var interop = new GoogleMapsInterop(new FakeJsRuntime { Module = _module }, _logger.Object);
-        await interop.InitializeAsync();
-
-        Assert.True(await interop.Set3DAsync(true));
-        Assert.Equal(new[] { "setCallbacks", "set3d" }, _module.InvokedIdentifiers);
-    }
-
-    [Fact]
     public async Task InitializeAsync_CreatesModuleOnce_AndCachesIt()
     {
         var js = new FakeJsRuntime { Module = _module };
-        var interop = new GoogleMapsInterop(js, _logger.Object);
+        var interop = new MeshMapInterop(js, _logger.Object);
 
         await Task.WhenAll(interop.InitializeAsync(), interop.InitializeAsync());
         await interop.InitializeAsync();
@@ -108,23 +89,23 @@ public class GoogleMapsInteropTests
     }
 
     [Fact]
-    public async Task InitializeAsync_PassesMapIdOption()
+    public async Task InitializeAsync_PassesStyleUrlOptions()
     {
         var js = new FakeJsRuntime { Module = _module };
-        var interop = new GoogleMapsInterop(js, _logger.Object, Microsoft.Extensions.Options.Options.Create(new GoogleMapsOptions { MapId = "my-map-id", ApiKey = "k" }));
+        var interop = new MeshMapInterop(js, _logger.Object, Microsoft.Extensions.Options.Options.Create(new MapOptions { StyleUrl = "https://example.test/light", DarkStyleUrl = "https://example.test/dark" }));
 
         await interop.InitializeAsync();
 
-        var options = Assert.IsType<GoogleMapsOptions>(Assert.Single(js.LastArgs!));
-        Assert.Equal("my-map-id", options.MapId);
-        Assert.Equal("k", options.ApiKey);
+        var options = Assert.IsType<MapOptions>(Assert.Single(js.LastArgs!));
+        Assert.Equal("https://example.test/light", options.StyleUrl);
+        Assert.Equal("https://example.test/dark", options.DarkStyleUrl);
     }
 
     [Fact]
     public async Task InitializeAsync_AfterFailure_Retries()
     {
         var js = new FakeJsRuntime { Module = _module, FailuresBeforeSuccess = 1 };
-        var interop = new GoogleMapsInterop(js, _logger.Object);
+        var interop = new MeshMapInterop(js, _logger.Object);
 
         await Assert.ThrowsAsync<JSException>(interop.InitializeAsync);
         Assert.False(interop.IsInitialized);
@@ -173,7 +154,7 @@ public class FakeJsRuntime : IJSRuntime
         {
             InitCalls++;
             LastArgs = args;
-            if (FailuresBeforeSuccess-- > 0) throw new JSException("Timed out loading Google Maps.");
+            if (FailuresBeforeSuccess-- > 0) throw new JSException("Timed out loading the map.");
             if (Module is not null) return ValueTask.FromResult((T)(object)Module);
         }
         return ValueTask.FromResult(default(T)!);

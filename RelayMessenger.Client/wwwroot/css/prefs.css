@@ -23,12 +23,31 @@
 .pref-icon-index { font-weight: 700; font-size: .85rem; }
 .chan-slot { flex: 0 0 auto; min-width: 44px; height: 30px; padding: 0 8px; border: 1px solid #5a5a5a; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: .95rem; }
 .chan-slot.unread { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+/* Settings → Channels: outlined cards as in the Conversations list (ConversationsView.razor.css .conv-card), with a grip on
+   the left for reordering (js/reorder.js moves the .chan-row being dragged). */
+.chan-cards { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 8px; }
+.chan-card { display: flex; align-items: stretch; position: relative; border: 1px solid #505050; border-radius: 14px; background: var(--app-bg); }
+.chan-card:hover { background: var(--hover); border-color: #646464; }
+.chan-card-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: stretch; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; border-radius: 0 14px 14px 0; }
+.chan-card-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The card's text, then the chevron placed as on the Settings rows (.pref-acc-head / .pref-item): centred vertically,
+   14 px after the content and 16 px from the right edge. */
+.chan-card-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 0 12px 2px; }
+.chan-card-go { flex: 0 0 auto; display: flex; align-items: center; padding: 0 16px 0 14px; }
+.chan-card-top { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.chan-name { flex: 0 1 auto; min-width: 0; font-weight: 600; font-size: 1.05rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chan-card-top .pref-primary { margin-left: -4px; }
+.chan-card-sub { min-height: 1.3em; padding-left: 2px; color: var(--text); opacity: .85; font-size: .95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chan-cards-footer { margin: 4px 4px 0; font-size: .8rem; color: var(--text-2); }
+.chan-grip { flex: 0 0 auto; width: 36px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--text-2); font-size: 1.25rem; touch-action: none; cursor: grab; border-radius: 14px 0 0 14px; }
+.chan-grip:hover { color: var(--text); }
+.chan-grip:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.chan-row.reordering { background: var(--surface-2); border-color: var(--accent); box-shadow: 0 6px 18px rgba(0, 0, 0, .45); cursor: grabbing; }
+.reorder-active, .reorder-active * { user-select: none; -webkit-user-select: none; }
 .chan-key { flex: 0 0 auto; font-size: 1.15rem; }
 .chan-key-default { color: #e6a23c; }
 .chan-key-private { color: var(--accent); }
 .chan-key-none { color: #ff6b6b; }
-.pref-item-channel { gap: 12px; }
-.pref-item-channel .pref-title { font-size: 1.05rem; }
 .pref-primary { margin-left: 8px; padding: 1px 8px; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); font-size: .7rem; font-weight: 600; vertical-align: middle; }
 .pref-danger .pref-icon { background: #3d1a1a; color: #ff6b6b; }
 .pref-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -64,6 +83,24 @@
 .pref-link { width: 100%; border: 0; background: transparent; text-align: left; color: inherit; }
 .pref-page-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 6px 0 8px; background: var(--app-bg); }
 .pref-page-actions { flex: 0 0 auto; display: flex; gap: 8px; margin-left: auto; }
+/* A title-bar action (Channels → Add): outlined pill like the map toolbar buttons. */
+.pref-page-btn { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 17px; background: var(--surface); color: var(--text); font-size: .9rem; white-space: nowrap; }
+.pref-page-btn:hover { background: var(--hover); }
+.pref-page-btn .bi { color: var(--accent); }
+.pref-page-btn:disabled { opacity: .45; }
+.pref-page-btn[aria-pressed=true] { border-color: var(--accent); }
+/* Save / Add: the page's main action, filled green. */
+.pref-page-btn-save { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.pref-page-btn-save .bi { color: var(--on-accent); }
+.pref-page-btn-save:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+.pref-page-btn-save:disabled { background: var(--surface); border-color: var(--line); color: var(--text-2); opacity: 1; }
+.pref-page-btn-save:disabled .bi { color: var(--text-2); }
+.pref-page-btn-danger .bi { color: #ff6b6b; }
+/* Phones: secondary actions become round icon buttons (their names stay as aria-label / title), as in the map toolbar. */
+@media (max-width: 520px) {
+    .pref-page-btn:has(.pref-page-btn-label) { width: 36px; height: 36px; padding: 0; justify-content: center; border-radius: 50%; }
+    .pref-page-btn-label { display: none; }
+}
 .pref-back { border: 0; background: none; color: var(--text); font-size: 1.3rem; padding: 4px 8px 4px 0; }
 .pref-page-title { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 1.1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pref-warning { flex-direction: row; gap: 10px; align-items: flex-start; font-size: .82rem; color: #e6b84d; }

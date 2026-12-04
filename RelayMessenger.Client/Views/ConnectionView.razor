@@ -5,6 +5,8 @@
 @inject RelayHistoryService History
 @inject ChannelService Channels
 @inject NodeService Nodes
+@inject ConversationService Conversations
+@inject AppNavigationState Nav
 @inject Microsoft.Extensions.Options.IOptions<RelayMessenger.Client.Options.MqttOptions> MqttOptions
 
 @* Same card-and-row look as Settings (css/prefs.css). *@
@@ -83,6 +85,14 @@
         {
             <div><PacketStream /></div>
         }
+        @* As in the Meshtastic app, the full reset sits under Debug. *@
+        <button type="button" class="pref-row pref-link" data-testid="delete-all-messages" @onclick="AskDeleteAllMessages">
+            <span class="pref-icon"><i class="bi bi-trash3"></i></span>
+            <span class="pref-text">
+                <span class="pref-title">Delete all saved messages</span>
+                <span class="pref-summary">Empties every conversation on this device. Messages the relay keeps are not brought back.</span>
+            </span>
+        </button>
     </div>
 
 </div>
@@ -406,6 +416,16 @@
         });
         if (_adminError is null) _adminNote = $"Purged {count} packets.";
     }
+
+    private void AskDeleteAllMessages()
+        => _confirm = new Confirm("Delete all saved messages?",
+            "Every message in every conversation is deleted from this device, and direct message threads leave the list. Channels stay, empty. This can't be undone.",
+            "Delete all", async () =>
+            {
+                await Conversations.DeleteAllAsync();
+                // An open direct message thread must not stay open (it would come back into the list), as when one is deleted.
+                if (Nav.OpenThread is { DirectNode: not null }) Nav.CloseConversation();
+            });
 
     private void CloseConfirm() => _confirm = null;
 

@@ -20,7 +20,7 @@ public sealed record KmlGroundOverlay(string Name, double North, double South, d
 public sealed record KmlDocument(string Name, string GeoJson, int FeatureCount, IReadOnlyList<KmlGroundOverlay> Overlays);
 
 /// <summary>
-/// Converts KML/KMZ into GeoJSON that <c>google.maps.Data</c> can draw. Supports Point, LineString,
+/// Converts KML/KMZ into GeoJSON that the map's GeoJSON sources can draw. Supports Point, LineString,
 /// LinearRing, Polygon (with holes) and MultiGeometry placemarks, plus line/polygon/icon colours from
 /// styles (<c>Style</c>, <c>StyleMap</c> normal, <c>styleUrl</c>). Altitude, network links, ground overlays,
 /// models and tours are ignored. Descriptions are reduced to plain text.

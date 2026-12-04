@@ -26,21 +26,19 @@
    - **`MessageRouterService`**:
      - `StartAsync` (called from `MainLayout`) connects, subscribes `msh/{region}/2/e/#` and announces NODEINFO. It re-announces after reconnects, throttled.
      - Inbound: decode, dedupe by `(from, id)` (the same packet arrives via several gateways), ignore our own packets, then dispatch:
-       - Text → chat (`Messages`, `OnChatMessage`).
+       - Text → chat (`Messages`, `OnChatMessage`). Saved on the device and restored by `StartAsync` before it connects (see Conversations).
        - Position → `NodeService` (`/1e7`, drops missing/`(0,0)`).
        - NodeInfo → user directory (names, public key). Replies to `want_response`.
-     - Outbound: `SendTextAsync` (channel), `SendDirectTextAsync` (PKI; needs the recipient's NODEINFO key), `SendPositionAsync`, `SendNodeInfoAsync`.
+     - Outbound: `SendTextAsync` (channel), `SendDirectTextAsync` (PKI; needs the recipient's NODEINFO key), `SendPositionAsync` (only on the position channel, at its precision; nothing if none shares it), `SendNodeInfoAsync`.
    - **`NodeService`**: node positions with Last-Write-Wins, plus the user directory (`MeshUser`: names, public key, hardware).
    - **Interop**:
-     - `GoogleMapsInterop` + `js/googleMaps.js` (map, markers, "me" marker).
+     - `MeshMapInterop` + `js/meshMap.js` (MapLibre GL map, markers, "me" marker, layers).
      - `GeolocationInterop` + `js/geolocation.js` (browser Geolocation API; needs HTTPS or localhost).
      - `StorageInterop` (localStorage).
    - **UI**: a single page (`Pages/Index.razor`) modelled on the Meshtastic Android app: a top app bar, one view, and a bottom tab bar (`AppNavigationState`).
-     - **Conversations**: channels + DM threads with unread counts, then a chat thread (`ConversationService`).
+     - **Conversations**: channels + DM threads with unread counts, then a chat thread (`ConversationService`). Chat is kept on the device (IndexedDB, newest 500 per conversation, plain text; `MessageArchive`) and can be deleted per message, conversation or all; deleted history fetched from the relay later is dropped (`MessageTombstones`).
      - **Nodes**: known nodes (names, last heard, distance, key), with "Message" and "Show on map" actions.
-     - **Map**: Google Maps markers. The view is always mounted and only hidden.
-       - Street View shows node markers.
-       - A 3D toggle shows photorealistic 3D tiles, with nodes floating at their reported altitude (MSL) above a line to the ground.
+     - **Map**: MapLibre GL (vendored in `wwwroot/lib/`, loaded on first map use) with OpenFreeMap tiles, light/dark by system theme; styles set in `appsettings` `Map`. No API key and no third-party script. The view is always mounted and only hidden.
      - **Settings**:
        - user/identity;
        - channels editor;
@@ -78,6 +76,6 @@
 ## Open Items
 - End-to-end verification with a physical node (uplink → browser decrypt → map; browser → downlink → node) has not been done.
 - PKI packets are not signed (XEdDSA) yet; current firmware accepts unsigned packets.
-- Browser geolocation altitude is height above the WGS84 ellipsoid, while Meshtastic `Position.altitude` (and the 3D map's ABSOLUTE mode) is MSL.
+- Browser geolocation altitude is height above the WGS84 ellipsoid, while Meshtastic `Position.altitude` is MSL.
   - The browser's own shared altitude can be off by the geoid separation (about -20 to -35 m in the US).
   - Fixing it needs a geoid model (EGM96) or sending `altitude_hae` instead.

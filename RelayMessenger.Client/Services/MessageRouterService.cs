@@ -37,7 +37,7 @@ public sealed record WaypointDraft(uint Id, double Latitude, double Longitude, s
 /// </summary>
 public sealed class MessageRouterService
 {
-    private const int MaxMessages = 2000;
+    private const int MaxMessages = MessageArchive.MaxPerConversation; // per conversation, in memory and on disk
     private readonly Dictionary<uint, uint> _lastWaypointPacket = new(); // waypoint id -> packet id of our latest send of it
 
     /// <summary>Waypoint name and description limits in UTF-8 bytes (firmware buffers of 30 and 100, less the terminator).</summary>
@@ -64,8 +64,14 @@ public sealed class MessageRouterService
     private readonly NodeService _nodes;
     private readonly MeshIdentityService _identity;
     private readonly ChannelService _channels;
+
+    /// <summary>The channels, for position sharing's "which channel carries my position" questions.</summary>
+    public ChannelService Channels => _channels;
     private readonly ILogger<MessageRouterService> _logger;
     private readonly OutboundQueue _outbound;
+    private readonly MessageArchive? _archive;
+    private readonly HashSet<(uint From, uint Id)> _unsent = new(); // our messages that were still waiting when the page closed
+    private readonly HashSet<uint> _pendingIds = new();               // our messages not yet handed to the relay (saved as pending)
 
     private readonly object _inboxGate = new();
     private readonly Queue<Inbound> _inbox = new();
@@ -76,6 +82,7 @@ public sealed class MessageRouterService
     private readonly object _gate = new();
     private readonly List<ChatMessage> _messages = new();
     private readonly HashSet<(uint From, uint Id)> _messageKeys = new(); // chat dedupe, independent of the bounded _seen window
+    private readonly Dictionary<string, int> _counts = new(StringComparer.Ordinal); // messages held per conversation (MessageTombstones.ConversationId)
     private readonly HashSet<(uint, uint)> _seen = new();
     private readonly Queue<(uint, uint)> _seenOrder = new();
     private readonly Dictionary<uint, DateTime> _lastReplyTo = new();
@@ -88,8 +95,10 @@ public sealed class MessageRouterService
         MeshIdentityService identity,
         ChannelService channels,
         ILogger<MessageRouterService> logger,
-        OutboundQueue? outbound = null)
+        OutboundQueue? outbound = null,
+        MessageArchive? archive = null)
     {
+        _archive = archive;
         _mqtt = mqtt;
         _nodes = nodes;
         _identity = identity;
@@ -101,7 +110,7 @@ public sealed class MessageRouterService
 
         _mqtt.RawMessageReceived += OnRawMessage;
         _mqtt.OnConnectionStatusChanged += OnConnectionStatus;
-        _outbound.OnChanged += () => OnSendQueueChanged?.Invoke();
+        _outbound.OnChanged += OnOutboundChanged;
     }
 
     /// <summary>Raised when an outgoing packet is queued or handed to the relay.</summary>
@@ -111,7 +120,12 @@ public sealed class MessageRouterService
     public bool IsQueued(ChatMessage message) => message.IsOutgoing && _outbound.IsQueued(message.PacketId);
 
     /// <summary>True for an outgoing message that was given up and never reached the relay (see <see cref="OutboundQueue"/>).</summary>
-    public bool IsFailed(ChatMessage message) => message.IsOutgoing && _outbound.IsFailed(message.PacketId);
+    public bool IsFailed(ChatMessage message)
+    {
+        if (!message.IsOutgoing) return false;
+        if (_outbound.IsFailed(message.PacketId)) return true;
+        lock (_gate) { return _unsent.Contains((message.From, message.PacketId)); }
+    }
 
     /// <summary>Outgoing packets waiting to be handed to the relay.</summary>
     public int QueuedCount => _outbound.Count;
@@ -136,6 +150,9 @@ public sealed class MessageRouterService
     }
 
     public event Action<ChatMessage>? OnChatMessage;
+
+    /// <summary>Raised when messages were restored from this device or removed (deleted, trimmed, a channel removed).</summary>
+    public event Action? OnMessagesChanged;
     /// <summary>Every decoded inbound packet: topic, packet, and whether the relay sent it as stored history (a fetch) rather than live.</summary>
     public event Action<string, DecodedMeshPacket, bool>? OnPacketDecoded;
 
@@ -150,6 +167,8 @@ public sealed class MessageRouterService
         await _channels.EnsureLoadedAsync().ConfigureAwait(false);
         // The saved node database first: keys and removal times must be known before any packet is handled.
         await _nodes.LoadAsync().ConfigureAwait(false);
+        // The messages kept on this device, before anything is handled: threads, previews and unread counts are back at once.
+        await RestoreMessagesAsync().ConfigureAwait(false);
 
         try
         {
@@ -273,7 +292,7 @@ public sealed class MessageRouterService
         {
             // Our own packets come back from the relay (live echo, or history after a reload). Only our chat matters:
             // it restores our side of conversations. Duplicates of what we already show are dropped by AddMessage.
-            if (decoded.Data?.Portnum == PortNum.TextMessageApp) HandleOwnText(decoded, me);
+            if (decoded.Data?.Portnum == PortNum.TextMessageApp) HandleOwnText(decoded, me, replayed);
             // Our waypoints come back the same way after a reload (history), so they stay on the map.
             else if (decoded.Data?.Portnum == PortNum.WaypointApp) HandleOwnWaypoint(decoded);
             return;
@@ -295,7 +314,7 @@ public sealed class MessageRouterService
         switch (data.Portnum)
         {
             case PortNum.TextMessageApp:
-                HandleText(decoded, me);
+                HandleText(decoded, me, replayed);
                 break;
             case PortNum.PositionApp:
                 HandlePosition(decoded);
@@ -358,7 +377,7 @@ public sealed class MessageRouterService
         }
     }
 
-    private void HandleText(DecodedMeshPacket decoded, MeshIdentity? me)
+    private void HandleText(DecodedMeshPacket decoded, MeshIdentity? me, bool replayed)
     {
         var packet = decoded.Packet;
         var broadcast = packet.To == MeshPacketCodec.BroadcastAddress;
@@ -372,7 +391,7 @@ public sealed class MessageRouterService
             IsDirect: !broadcast,
             IsOutgoing: false,
             PacketTime(decoded));
-        AddMessage(msg);
+        AddMessage(msg, replayed);
     }
 
     private void HandlePosition(DecodedMeshPacket decoded)
@@ -430,7 +449,7 @@ public sealed class MessageRouterService
 
     internal static DateTime PacketTime(DecodedMeshPacket decoded) => PacketTime(decoded.Packet, decoded.RelayTimeUtc);
 
-    private void HandleOwnText(DecodedMeshPacket decoded, MeshIdentity me)
+    private void HandleOwnText(DecodedMeshPacket decoded, MeshIdentity me, bool replayed)
     {
         var packet = decoded.Packet;
         var broadcast = packet.To == MeshPacketCodec.BroadcastAddress;
@@ -440,7 +459,7 @@ public sealed class MessageRouterService
             broadcast ? decoded.ChannelName : null,
             IsDirect: !broadcast,
             IsOutgoing: true,
-            PacketTime(decoded)));
+            PacketTime(decoded)), replayed);
     }
 
     private void HandleNeighborInfo(DecodedMeshPacket decoded)
@@ -548,44 +567,149 @@ public sealed class MessageRouterService
         }
     }
 
-    private void AddMessage(ChatMessage msg)
+    private void AddMessage(ChatMessage msg, bool replayed = false, bool pending = false)
     {
+        // Deleted on this device: history or another copy must not bring it back.
+        if (_archive?.Tombstones.IsHidden(msg, replayed) == true) return;
+        List<ChatMessage> trimmed;
+        ChatMessage? delivered = null;
         lock (_gate)
         {
-            // The same message can arrive twice (live echo, replay overlap after a long gap): keep one.
-            if (!_messageKeys.Add((msg.From, msg.PacketId))) return;
-            // Keep the list in time order (history and live traffic can interleave).
-            var i = _messages.Count;
-            while (i > 0 && _messages[i - 1].TimestampUtc > msg.TimestampUtc) i--;
-            _messages.Insert(i, msg);
-            while (_messages.Count > MaxMessages) RemoveAtLocked(0);
+            if (_messageKeys.Add((msg.From, msg.PacketId)))
+            {
+                InsertLocked(msg);
+                if (pending) _pendingIds.Add(msg.PacketId);
+                trimmed = TrimLocked(msg);
+            }
+            // The same message can arrive twice (live echo, replay overlap after a long gap): keep one. A relay copy of
+            // our message that came back as "not sent" (the page closed before "sent" was saved) shows it did go out.
+            else if (msg.IsOutgoing && _unsent.Remove((msg.From, msg.PacketId)))
+            {
+                delivered = _messages.Find(m => m.From == msg.From && m.PacketId == msg.PacketId);
+                trimmed = [];
+            }
+            else return;
         }
+        if (delivered is not null)
+        {
+            _archive?.Save(delivered, false);
+            OnSendQueueChanged?.Invoke(); // the bubble is no longer "Not sent"
+            return;
+        }
+        if (trimmed.Count > 0) _archive?.Remove(trimmed);
+        if (trimmed.Contains(msg)) return; // older than the newest kept ones of its conversation
+        _archive?.Save(msg, pending);
         OnChatMessage?.Invoke(msg);
+    }
+
+    /// <summary>Keeps the list in time order (history and live traffic can interleave). Call under <c>_gate</c>.</summary>
+    private void InsertLocked(ChatMessage msg)
+    {
+        var i = _messages.Count;
+        while (i > 0 && _messages[i - 1].TimestampUtc > msg.TimestampUtc) i--;
+        _messages.Insert(i, msg);
+        var id = MessageTombstones.ConversationId(msg);
+        _counts[id] = _counts.GetValueOrDefault(id) + 1;
+    }
+
+    private static bool SameConversation(ChatMessage a, ChatMessage b)
+        => a.IsDirect == b.IsDirect && (a.IsDirect
+            ? (a.IsOutgoing ? a.To : a.From) == (b.IsOutgoing ? b.To : b.From)
+            : a.Channel == b.Channel);
+
+    /// <summary>Drops the oldest messages of <paramref name="msg"/>'s conversation beyond the cap. Call under <c>_gate</c>.</summary>
+    private List<ChatMessage> TrimLocked(ChatMessage msg)
+    {
+        var count = _counts.GetValueOrDefault(MessageTombstones.ConversationId(msg));
+        if (count <= MaxMessages) return [];
+        var removed = new List<ChatMessage>();
+        for (var i = 0; count > MaxMessages && i < _messages.Count;)
+        {
+            if (!SameConversation(_messages[i], msg)) { i++; continue; }
+            removed.Add(_messages[i]);
+            RemoveAtLocked(i);
+            count--;
+        }
+        return removed;
+    }
+
+    private async Task RestoreMessagesAsync()
+    {
+        if (_archive is null) return;
+        var snapshot = await _archive.LoadAsync().ConfigureAwait(false);
+        lock (_gate)
+        {
+            foreach (var m in snapshot.Messages)
+            {
+                if (!_messageKeys.Add((m.From, m.PacketId))) continue;
+                InsertLocked(m);
+            }
+            foreach (var k in snapshot.Unsent) _unsent.Add((k.From, k.Id));
+        }
+        if (snapshot.Messages.Count > 0) OnMessagesChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// A sent message stops being "pending" in the saved copy once it left the queue (handed to the relay); one given up
+    /// stays pending, so it also comes back as not sent.
+    /// </summary>
+    private void OnOutboundChanged()
+    {
+        if (_archive is not null)
+        {
+            uint[] ids;
+            lock (_gate) { ids = _pendingIds.ToArray(); }
+            var done = ids.Where(id => !_outbound.IsQueued(id) && !_outbound.IsFailed(id)).ToList();
+            if (done.Count > 0)
+            {
+                List<ChatMessage> sent;
+                lock (_gate)
+                {
+                    foreach (var id in done) _pendingIds.Remove(id);
+                    sent = _messages.Where(m => m.IsOutgoing && done.Contains(m.PacketId)).ToList();
+                }
+                foreach (var m in sent) _archive.Save(m, false);
+            }
+        }
+        OnSendQueueChanged?.Invoke();
     }
 
     /// <summary>Deletes the chat held for a channel (by name). Returns how many messages were removed.</summary>
     public int RemoveChannelMessages(string channelName)
     {
         ArgumentNullException.ThrowIfNull(channelName);
+        return RemoveMessages(m => !m.IsDirect && m.Channel == channelName).Count;
+    }
+
+    /// <summary>Removes the messages <paramref name="match"/> picks, here and from this device's saved copy. Returns them.</summary>
+    public IReadOnlyList<ChatMessage> RemoveMessages(Func<ChatMessage, bool> match)
+    {
+        ArgumentNullException.ThrowIfNull(match);
+        var removed = new List<ChatMessage>();
         lock (_gate)
         {
-            var removed = 0;
             for (var i = _messages.Count - 1; i >= 0; i--)
             {
-                var m = _messages[i];
-                if (m.IsDirect || m.Channel != channelName) continue;
+                if (!match(_messages[i])) continue;
+                removed.Add(_messages[i]);
                 RemoveAtLocked(i);
-                removed++;
             }
-            return removed;
         }
+        if (removed.Count == 0) return removed;
+        _archive?.Remove(removed);
+        OnMessagesChanged?.Invoke();
+        return removed;
     }
 
     private void RemoveAtLocked(int index)
     {
         var m = _messages[index];
         _messages.RemoveAt(index);
+        var id = MessageTombstones.ConversationId(m);
+        if (_counts.GetValueOrDefault(id) <= 1) _counts.Remove(id); else _counts[id]--;
         _messageKeys.Remove((m.From, m.PacketId));
+        _unsent.Remove((m.From, m.PacketId));
+        if (m.IsOutgoing) _pendingIds.Remove(m.PacketId);
     }
 
     // ---- Outbound ----
@@ -603,7 +727,7 @@ public sealed class MessageRouterService
         var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel, MeshPacketCodec.TextData(text));
         // Shown first, then queued: the bubble is marked pending until the packet is handed to the relay.
         AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, MeshPacketCodec.BroadcastAddress, me.LongName, text,
-            channel.Name, false, true, RelayNowUtc));
+            channel.Name, false, true, RelayNowUtc), pending: true);
         _outbound.Enqueue(publish, OutboundKind.Text);
     }
 
@@ -615,7 +739,7 @@ public sealed class MessageRouterService
             ?? throw new InvalidOperationException($"No public key known for {MeshPacketCodec.FormatNodeId(to)}; wait for its NODEINFO");
 
         var publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, to, key, MeshPacketCodec.TextData(text));
-        AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, to, me.LongName, text, null, true, true, RelayNowUtc));
+        AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, to, me.LongName, text, null, true, true, RelayNowUtc), pending: true);
         _outbound.Enqueue(publish, OutboundKind.Text);
     }
 
@@ -637,29 +761,46 @@ public sealed class MessageRouterService
                 _nodes.GetPublicKey(message.To) ?? throw new InvalidOperationException($"No public key known for {MeshPacketCodec.FormatNodeId(message.To)}; wait for its NODEINFO"),
                 data)
             : MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), data);
+        ChatMessage now;
         lock (_gate)
         {
             var i = _messages.FindIndex(m => m.From == message.From && m.PacketId == message.PacketId);
             if (i < 0) return false;
             _messageKeys.Remove((message.From, message.PacketId));
-            _messages[i] = _messages[i] with { PacketId = publish.Packet.Id };
+            _unsent.Remove((message.From, message.PacketId));
+            _pendingIds.Remove(message.PacketId);
+            var resent = _messages[i] with { PacketId = publish.Packet.Id };
+            _messages[i] = resent;
             _messageKeys.Add((message.From, publish.Packet.Id));
+            _pendingIds.Add(resent.PacketId);
+            now = resent;
         }
+        _archive?.Remove([message]);
+        _archive?.Save(now, true);
         _outbound.ForgetFailed(message.PacketId);
         _outbound.Enqueue(publish, OutboundKind.Text); // raises OnSendQueueChanged: the bubble shows queued again
         return true;
     }
 
-    public async Task SendPositionAsync(double latitude, double longitude, int? altitudeMeters = null, CancellationToken ct = default)
+    /// <summary>
+    /// Sends our position on the channel that carries it (<see cref="ChannelService.PositionChannel"/>), rounded to that
+    /// channel's precision as Meshtastic firmware does, and shows it on our map. Returns false, sending nothing, when no
+    /// channel shares our position.
+    /// </summary>
+    public async Task<bool> SendPositionAsync(double latitude, double longitude, int? altitudeMeters = null, CancellationToken ct = default)
     {
         ValidatePoint(latitude, longitude);
 
+        if (_channels.PositionChannel is not { } config) return false;
+        var channel = ResolveChannel(config.Name);
+        var bits = PositionPrecision.WireBits(config);
+        if (bits <= 0) return false;
+
         var me = await _identity.GetAsync(ct).ConfigureAwait(false);
-        var channel = ResolveChannel(null);
         var now = DateTimeOffset.UtcNow;
 
         var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel,
-            MeshPacketCodec.PositionData(latitude, longitude, altitudeMeters, now));
+            MeshPacketCodec.PositionData(latitude, longitude, altitudeMeters, now, bits));
         _outbound.Enqueue(publish, OutboundKind.Position);
 
         _nodes.UpdateLocalNodeList(new NodeStateModel
@@ -669,11 +810,13 @@ public sealed class MessageRouterService
             Latitude = latitude,
             Longitude = longitude,
             AltitudeMeters = altitudeMeters ?? 0,
+            PrecisionBits = bits,
             LastSeen = now.UtcDateTime,
             Timestamp = now.UtcDateTime,
             Region = _mqtt.Region,
             GatewayId = me.UserId,
         }, channel.Name);
+        return true;
     }
 
     public async Task SendNodeInfoAsync(bool wantResponse = false, CancellationToken ct = default)
@@ -810,7 +953,7 @@ public sealed class MessageRouterService
     }
 
     /// <summary>Now on the relay's clock: how our own messages are stamped (see <see cref="IMqttService.RelayClockOffset"/>).</summary>
-    private DateTime RelayNowUtc => DateTime.UtcNow + _mqtt.RelayClockOffset;
+    public DateTime RelayNowUtc => DateTime.UtcNow + _mqtt.RelayClockOffset;
 
     private MeshChannel ResolveChannel(string? name)
     {

@@ -19,7 +19,7 @@
 <PageTitle>RelayMessenger · @Title(Nav.CurrentView)</PageTitle>
 
 @* Phone: top app bar + bottom tabs. Tablet and desktop (768 px and up, css/app.css): a left sidebar instead, an icon
-   rail on tablets and the full sidebar from 1200 px; the chevron overrides that and is remembered (nav_sidebar). *@
+   rail on tablets and the full sidebar from 1200 px; the sidebar button in the logo header overrides that and is remembered (nav_sidebar). *@
 <div class="app-shell @SidebarClass">
     <nav class="app-side" aria-label="Main">
         <div class="app-side-head">
@@ -30,7 +30,7 @@
             </span>
             <button type="button" class="app-side-toggle" aria-label="@(_sidebar == "collapsed" ? "Expand" : "Collapse") the sidebar"
                     data-tip="Expand" @onclick="ToggleSidebarAsync">
-                <i class="bi bi-chevron-left"></i>
+                <i class="bi bi-layout-sidebar-inset" aria-hidden="true"></i>
             </button>
         </div>
 
@@ -126,7 +126,7 @@
         }
         </div>
         }
-        @* The map stays mounted so Google Maps keeps its state; it is only hidden. With the chat docked (the map's Chat
+        @* The map stays mounted so the map keeps its state; it is only hidden. With the chat docked (the map's Chat
            button) the conversations sit above the map on phones and left of it on wide screens; they are mounted only
            while the Map tab shows, so a thread is open in one place at a time. *@
         <div class="app-map-host @(Nav.CurrentView == AppView.Map ? "" : "app-hidden")">
@@ -167,7 +167,7 @@
                     @* The conversations are docked on the map: a tiny chat bubble on the icon says the two are joined. *@
                     <span class="app-tab-joined bi bi-chat-fill" aria-hidden="true"></span>
                 }
-                <span>@Title(tab.View)</span>
+                <span class="app-tab-label">@Title(tab.View)</span>
             </button>
         }
     </nav>
@@ -185,7 +185,7 @@
     private static readonly Tab[] Tabs =
     [
         new(AppView.Conversations, "bi-chat-left-text", "bi-chat-left-text-fill"),
-        new(AppView.Nodes, "bi-people", "bi-people-fill"),
+        new(AppView.Nodes, "mi-nodes", "mi-nodes"), // the Meshtastic Android nodes icon (app.css)
         new(AppView.Map, "bi-map", "bi-map-fill"),
         new(AppView.Settings, "bi-gear", "bi-gear-fill"),
         new(AppView.Connection, "bi-wifi", "bi-wifi"),

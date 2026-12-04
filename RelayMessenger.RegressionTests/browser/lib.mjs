@@ -33,9 +33,9 @@ export function done() { process.exit(failures ? 1 : 0); }
 export async function open(url, { app = true } = {}) {
   const t = await (await fetch(`${CDP}/json/new?${encodeURIComponent(url)}`, { method: 'PUT' })).json();
   const ws = new WebSocket(t.webSocketDebuggerUrl);
-  let id = 0; const pending = {};
+  let id = 0; const pending = {}; const listeners = {};
   const send = (method, params = {}) => new Promise(r => { const i = ++id; pending[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
-  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pending[m.id]) pending[m.id](m.result ?? m.error); };
+  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pending[m.id]) pending[m.id](m.result ?? m.error); else if (m.method) for (const f of listeners[m.method] ?? []) f(m.params); };
   await new Promise(r => ws.onopen = r);
   await send('Emulation.setDeviceMetricsOverride', { width: 412, height: 892, deviceScaleFactor: 1, mobile: true });
   const ev = async x => (await send('Runtime.evaluate', { expression: x, returnByValue: true, awaitPromise: true }))?.result?.value;
@@ -43,6 +43,8 @@ export async function open(url, { app = true } = {}) {
     ev,
     /** A raw DevTools call on this tab (e.g. Browser.setPermission, Emulation.setGeolocationOverride). */
     send,
+    /** Subscribes to a DevTools event (e.g. 'Fetch.requestPaused'). */
+    on: (method, f) => { (listeners[method] ??= []).push(f); },
     /** Visible text. Collapsed sections are not in it: use all() for those. */
     text: () => ev('document.body.innerText'),
     all: () => ev('document.body.textContent'),
@@ -58,6 +60,48 @@ export async function open(url, { app = true } = {}) {
   await page.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
   await sleep(5000); // connect, identity check and first NodeInfo
   return page;
+}
+
+/** The minimal MapLibre style the map tests serve for the map's style URLs: version 8, one background layer. */
+export const stubStyle = background => JSON.stringify({ version: 8, name: 'stub', sources: {}, layers: [{ id: 'background', type: 'background', paint: { 'background-color': background } }] });
+
+/**
+ * Keeps a tab off the internet. Every request that is not to this machine is intercepted (DevTools Fetch domain): the
+ * style URLs on tiles.openfreemap.org get a minimal style (the light and dark ones differ in their background colour),
+ * anything else on that host a 404, any other outside host is refused. Returns { external } with every outside URL
+ * asked for, so a script can show that nothing left the machine.
+ */
+export async function stubMapHost(p, { light = '#e8e0d0', dark = '#101820' } = {}) {
+  const external = [];
+  const local = u => /^(https?|wss?):\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(u) || /^(data|blob|about|chrome|devtools):/.test(u);
+  const styles = { '/styles/liberty': light, '/styles/dark': dark };
+  p.on('Fetch.requestPaused', async ({ requestId, request }) => {
+    if (local(request.url)) return p.send('Fetch.continueRequest', { requestId });
+    external.push(request.url);
+    const url = new URL(request.url);
+    const cors = [{ name: 'Access-Control-Allow-Origin', value: '*' }];
+    if (url.hostname === 'tiles.openfreemap.org') {
+      const bg = styles[url.pathname];
+      if (bg) return p.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [...cors, { name: 'Content-Type', value: 'application/json' }], body: Buffer.from(stubStyle(bg)).toString('base64') });
+      return p.send('Fetch.fulfillRequest', { requestId, responseCode: 404, responseHeaders: cors, body: '' });
+    }
+    return p.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+  });
+  await p.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+  return { external };
+}
+
+/**
+ * Makes the tab record the URL of every resource it loads from now on (window.__res), then reloads it. The page's own
+ * resource timing buffer holds only 250 entries, fewer than the app's files; an observer is not limited that way.
+ */
+export async function watchResources(p) {
+  await p.send('Page.enable');
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__res = []; new PerformanceObserver(l => l.getEntries().forEach(e => window.__res.push(e.name))).observe({ type: 'resource' });` });
+  await p.send('Page.reload');
+  await p.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
+  await sleep(5000);
+  return () => p.ev(`window.__res`);
 }
 
 /** Closes every tab, so no session from an earlier script stays connected with an old identity. */
