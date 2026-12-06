@@ -67,6 +67,7 @@
     {
         get
         {
+            if (Channels.PositionChannel is null) return PositionChannelText.NoChannel;
             if (!Location.IsSharing) return "Not sharing";
             var s = Location.Settings;
             return $"Sharing every {s.IntervalMinutes} min" + (s.SmartEnabled ? $" · smart ({s.SmartMinDistanceMeters} m)" : "");

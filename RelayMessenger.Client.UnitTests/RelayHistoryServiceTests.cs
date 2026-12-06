@@ -25,7 +25,7 @@ public class RelayHistoryServiceTests
         _storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string k) => _store.GetValueOrDefault(k));
         _storage.Setup(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>())).Returns((string k, string v) => { _store[k] = v; return Task.CompletedTask; });
         _identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
-        _channels = new ChannelService(_storage.Object, NullLogger<ChannelService>.Instance);
+        _channels = TestChannels.WithLongFast(_storage.Object);
         _mqtt.SetupGet(m => m.IsConnected).Returns(true);
         _mqtt.SetupGet(m => m.RelayAccess).Returns(() => _access);
         _mqtt.Setup(m => m.SendRelayRequestAsync(It.IsAny<RelayRequest>(), It.IsAny<CancellationToken>()))

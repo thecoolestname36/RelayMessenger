@@ -31,6 +31,64 @@ public sealed class MeshIdentityService
 
     public MeshIdentity? Current { get; private set; }
 
+    private const string ParticipatingKey = "mesh_participating";
+    // null result = the read failed: not cached, so the next call reads again.
+    private Task<bool?>? _participatingRead;
+    // Serializes MarkParticipatingAsync so that only one caller sees the change from false to true (and announces).
+    private readonly SemaphoreSlim _markGate = new(1, 1);
+
+    /// <summary>True once it is known that this browser has not announced itself yet (false while still unknown): the header shows a warning then.</summary>
+    public bool NotAnnounced { get; private set; }
+
+    public event Action? OnParticipatingChanged;
+
+    /// <summary>
+    /// Whether this browser has taken part in the mesh yet: sent a message, a position or announced itself on purpose. Until
+    /// then it only listens (no NodeInfo), so a browser that is just looking adds no noise to the network. Saved, so a
+    /// reload keeps it; a new key or new names do not reset it.
+    /// </summary>
+    public async Task<bool> IsParticipatingAsync()
+    {
+        Task<bool?> read;
+        lock (_gate) { read = _participatingRead ??= ReadParticipatingAsync(); }
+        var participating = await read.ConfigureAwait(false);
+        if (participating is { } known) return known;
+        lock (_gate) { if (_participatingRead == read) _participatingRead = null; }
+        return false;
+    }
+
+    private async Task<bool?> ReadParticipatingAsync()
+    {
+        bool participating;
+        try { participating = await _storage.GetItemAsync(ParticipatingKey).ConfigureAwait(false) == "1"; }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Unknown, not "no": no warning, and the next call reads again.
+            _logger.LogWarning(ex, "Reading the participation flag failed");
+            return null;
+        }
+        NotAnnounced = !participating;
+        OnParticipatingChanged?.Invoke();
+        return participating;
+    }
+
+    /// <summary>Records that this browser now takes part in the mesh. True only for the first caller (it announces itself then), also when several send at once.</summary>
+    public async Task<bool> MarkParticipatingAsync()
+    {
+        await _markGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (await IsParticipatingAsync().ConfigureAwait(false)) return false;
+            lock (_gate) { _participatingRead = Task.FromResult<bool?>(true); }
+        }
+        finally { _markGate.Release(); }
+        NotAnnounced = false;
+        OnParticipatingChanged?.Invoke();
+        try { await _storage.SetItemAsync(ParticipatingKey, "1").ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the participation flag failed"); }
+        return true;
+    }
+
     public event Action? OnIdentityChanged;
 
     /// <summary>The saved form: the private key and the names. The public key and the node number follow from the private key.</summary>

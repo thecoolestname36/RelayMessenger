@@ -1,65 +1,80 @@
-@* Settings → Channels → one channel (or a new one). Edits a draft; Save writes it, Discard / Back drops it. *@
+@* Settings → Channels → one channel (or a new one). Explicit save, like every sub-page editor: name, key and the
+   position controls are a draft until Save (a new channel: Add), on the right of the title bar with Make primary (a
+   toggle in the draft: the channel moves to slot 0 when saved) and Remove (acts at once, after a confirm). Save checks the name (unique: threads are keyed by name) and the
+   key, saves and goes back. Leaving with unsaved changes (Back, the browser's Back, a tab) asks "Discard changes?"
+   (AppNavigationState.HasUnsavedEdits). What a save will do (a rename, taking the position over) is said beforehand. *@
+@implements IDisposable
 @using System.Security.Cryptography
 @inject ChannelService Channels
 @inject ConversationService Conversations
 @inject AppNavigationState Nav
 
 <div class="pref-body">
-    <PrefPageHeader Title="@(_isNew ? "New channel" : _original!.Name)">
+    <PrefPageHeader Title="@(Current?.Name ?? "New channel")">
         <Actions>
-            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Nav.CloseSettingsPage">Discard</button>
-            <button type="button" class="btn btn-sm btn-success" disabled="@(!CanSave)" @onclick="SaveAsync">Save</button>
+            @if (Current is null)
+            {
+                <button type="button" class="pref-page-btn pref-page-btn-save" disabled="@(_nameText.Trim().Length == 0)" data-testid="channel-save" @onclick="SaveAsync">
+                    <i class="bi bi-check-lg" aria-hidden="true"></i><span>Add</span>
+                </button>
+            }
+            else
+            {
+                @if (Index != 0)
+                {
+                    <button type="button" class="pref-page-btn" title="@(_primary ? "Will become the primary channel when saved" : "Make primary")" aria-label="Make primary" aria-pressed="@(_primary ? "true" : "false")"
+                            data-testid="channel-make-primary" @onclick="() => _primary = !_primary">
+                        <i class="bi @(_primary ? "bi-star-fill" : "bi-star")" aria-hidden="true"></i><span class="pref-page-btn-label">Make primary</span>
+                    </button>
+                }
+                <button type="button" class="pref-page-btn pref-page-btn-save" disabled="@(!Dirty)" data-testid="channel-save" @onclick="SaveAsync">
+                    <i class="bi bi-check-lg" aria-hidden="true"></i><span>Save</span>
+                </button>
+                <button type="button" class="pref-page-btn pref-page-btn-danger" title="Remove" aria-label="Remove" data-testid="channel-remove"
+                        disabled="@(Channels.Configs.Count <= 1)" @onclick="() => _confirmRemove = true">
+                    <i class="bi bi-trash" aria-hidden="true"></i><span class="pref-page-btn-label">Remove</span>
+                </button>
+            }
         </Actions>
     </PrefPageHeader>
     <PrefSection>
         <ChildContent>
             <label class="pref-field">
                 <span class="pref-title">Name</span>
-                <input class="form-control" placeholder="e.g. LongFast" maxlength="11" value="@_draft.Name"
-                       @oninput="() => _nameTyped = true"
-                       @onchange="e => Edit(_draft with { Name = e.Value?.ToString() ?? string.Empty })" />
+                <input class="form-control" placeholder="e.g. LongFast" maxlength="@ChannelService.MaxNameLength" @bind="_nameText" @bind:event="oninput" @bind:after="() => _nameError = null" data-testid="channel-name"
+                       aria-describedby="channel-name-count" @onchange="_ => _nameError = NameProblem(_nameText.Trim())" />
+                @* Live "N/11" under the field, as the Meshtastic Android app's channel editor shows it. *@
+                <span class="pref-field-foot">
+                    @if (_nameError is not null) { <span class="pref-summary text-danger" role="alert" data-testid="channel-name-error">@_nameError</span> }
+                    <span class="pref-count" id="channel-name-count" data-testid="channel-name-count">@_nameText.Length/@ChannelService.MaxNameLength</span>
+                </span>
             </label>
             <label class="pref-field">
                 <span class="pref-title">Key (PSK, base64)</span>
                 <span class="pref-psk">
-                    <input class="form-control settings-mono" type="@(_reveal ? "text" : "password")" value="@_draft.Psk"
-                           @onchange="e => Edit(_draft with { Psk = e.Value?.ToString() ?? string.Empty })" />
+                    <input class="form-control settings-mono" type="@(_reveal ? "text" : "password")" @bind="_keyText" @bind:event="oninput" @bind:after="() => _keyError = null" data-testid="channel-key"
+                           @onchange="_ => _keyError = KeyProblem(_keyText.Trim())" />
                     <button type="button" class="btn btn-outline-secondary" title="Show/hide" aria-label="Show or hide key" @onclick="() => _reveal = !_reveal"><i class="bi @(_reveal ? "bi-eye-slash" : "bi-eye")"></i></button>
                 </span>
-                <span class="pref-summary @(ShownProblem is null ? "" : "text-danger")">@(ShownProblem ?? ChannelKey.Describe(_draft.Psk))</span>
+                <span class="pref-summary @(_keyError is null ? "" : "text-danger")">@(_keyError ?? ChannelKey.Describe(_keyText.Trim()))</span>
             </label>
             <div class="pref-field">
                 <div class="pref-actions">
-                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => Generate(16)">New AES-128 key</button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => Generate(32)">New AES-256 key</button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => Edit(_draft with { Psk = ChannelService.DefaultPsk })">Default key</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => SetKey(Generate(16))">New AES-128 key</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => SetKey(Generate(32))">New AES-256 key</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => SetKey(ChannelService.DefaultPsk)">Default key</button>
                 </div>
             </div>
-            @if (Renamed)
+            <PositionPrecisionEditor @ref="_position" Channel="Draft" ChannelIndex="@(Current is null ? Channels.Configs.Count : Index)" SwitchNote="@SwitchNote" OnChanged="OnPositionChanged" />
+            @if (RenamedFrom is { } old)
             {
-                <div class="pref-field pref-warning" role="note">
+                <div class="pref-field pref-warning" role="note" data-testid="channel-rename-note">
                     <i class="bi bi-exclamation-triangle"></i>
-                    Messages are kept per channel name. After renaming, this thread starts empty; the old name's messages stay in memory but are no longer shown.
+                    Messages are kept per channel name. After renaming, this thread starts empty; "@old" messages stay saved on this device, out of sight, and come back if you rename it back.
                 </div>
             }
-            <div class="pref-field">
-                <div class="pref-actions">
-                    @if (!IsPrimary)
-                    {
-                        <button type="button" class="btn btn-sm btn-link" @onclick="() => { _makePrimary = !_makePrimary; _status = null; }">
-                            <i class="bi @(_makePrimary ? "bi-star-fill" : "bi-star")"></i> @(_makePrimary ? "Will be primary (undo)" : "Make primary")
-                        </button>
-                    }
-                    @if (!_isNew)
-                    {
-                        <button type="button" class="btn btn-sm btn-link text-danger" disabled="@(Channels.Configs.Count <= 1)" @onclick="() => _confirmRemove = true">
-                            <i class="bi bi-trash"></i> Remove
-                        </button>
-                    }
-                </div>
-            </div>
         </ChildContent>
-        <Footer>The primary channel is used for NodeInfo and position.</Footer>
+        <Footer>The primary channel is used for NodeInfo. Changes are kept when you tap @(Current is null ? "Add" : "Save").</Footer>
     </PrefSection>
 
     @if (_status is not null)
@@ -68,112 +83,166 @@
     }
 </div>
 
-@if (_confirmRemove)
+@if (_confirmRemove && Current is { } removing)
 {
     <div class="app-modal-backdrop" @onclick="() => _confirmRemove = false">
         <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="remove-title" @onclick:stopPropagation>
-            <h3 id="remove-title">Remove "@_original!.Name"?</h3>
+            <h3 id="remove-title">Remove "@removing.Name"?</h3>
             <p>
                 Its key is deleted from this device@(MessageCount > 0 ? $" and its {MessageCount} stored message{(MessageCount == 1 ? "" : "s")} are deleted" : "").
                 This can't be undone.
             </p>
             <div class="app-modal-actions">
                 <button type="button" class="btn btn-outline-secondary" @onclick="() => _confirmRemove = false">Cancel</button>
-                <button type="button" class="btn btn-danger" @onclick="RemoveAsync">Remove</button>
+                <button type="button" class="btn btn-danger" data-testid="channel-remove-confirm" @onclick="RemoveAsync">Remove</button>
             </div>
         </div>
     </div>
 }
 
+<DiscardChangesDialog Message="@(Current is null ? "This new channel is not saved." : $"Your changes to \"{Current.Name}\" are not saved.")" />
+
 @code {
-    private ChannelConfig? _original;
-    private ChannelConfig _draft = new("", ChannelService.DefaultPsk);
-    private bool _isNew, _reveal, _makePrimary, _confirmRemove, _changed;
-    private int _index;
-    private string? _status;
+    private string? _savedName; // the saved channel being edited (null for a new one)
+    private string _nameText = "", _keyText = ChannelService.DefaultPsk;
+    // The position controls' draft: on/off here and this channel's remembered precision.
+    private bool _shares;
+    private int _bits = PositionPrecision.DefaultBits;
+    // Make primary is part of the draft too (the channel moves to slot 0 when saved), so the editor never moves under its own index.
+    private bool _primary;
+    private bool _reveal, _confirmRemove;
+    private string? _status, _nameError, _keyError;
+    private PositionPrecisionEditor? _position;
+    private Func<bool>? _guard;
 
-    private bool IsPrimary => !_isNew && _index == 0;
-    private bool Renamed => !_isNew && _original!.Name != _draft.Name.Trim();
-    private int MessageCount => _original is null ? 0 : Conversations.GetMessages(ConversationKey.ForChannel(_original.Name)).Count;
+    private ChannelConfig? Current => _savedName is null ? null : Channels.Configs.FirstOrDefault(c => c.Name == _savedName);
+    private int Index => _savedName is null ? -1 : Channels.Configs.ToList().FindIndex(c => c.Name == _savedName);
+    private int MessageCount => Current is null ? 0 : Conversations.GetMessages(ConversationKey.ForChannel(Current.Name)).Count;
 
-    /// <summary>Why the draft cannot be saved (invalid fields or a name another channel already uses), or null.</summary>
-    private string? Problem
-    {
-        get
-        {
-            if (!ChannelService.TryValidate(_draft, out var error)) return error;
-            var name = _draft.Name.Trim();
-            for (var i = 0; i < Channels.Configs.Count; i++)
-            {
-                if (!_isNew && i == _index) continue;
-                if (Channels.Configs[i].Name == name) return "Another channel already uses this name.";
-            }
-            return null;
-        }
-    }
+    // The key the position controls judge by (precise needs a key of its own): the typed one when it is valid.
+    private string DraftKey => KeyProblem(_keyText.Trim()) is null ? _keyText.Trim() : Current?.Psk ?? ChannelService.DefaultPsk;
+    private ChannelConfig Draft => new(_nameText.Trim().Length > 0 ? _nameText.Trim() : "New channel", DraftKey, _bits, _shares);
 
-    private bool _nameTyped;
+    private bool Dirty => Current is { } c
+        ? _nameText.Trim() != c.Name || _keyText.Trim() != c.Psk || _shares != c.SharesPosition || _bits != c.PositionPrecision || (_primary && Index > 0)
+        : _nameText.Trim().Length > 0 || _keyText.Trim() != ChannelService.DefaultPsk || _shares || _bits != PositionPrecision.DefaultBits;
 
-    /// <summary>
-    /// <see cref="Problem"/> as shown: a new channel's empty name is not called an error before anything was typed in
-    /// it (Save stays disabled meanwhile).
-    /// </summary>
-    private string? ShownProblem => _isNew && !_nameTyped && string.IsNullOrWhiteSpace(_draft.Name) ? null : Problem;
+    private string? RenamedFrom => Current is { } c && _nameText.Trim().Length > 0 && _nameText.Trim() != c.Name ? c.Name : null;
 
-    private bool CanSave => (_isNew || _changed || _makePrimary) && Problem is null;
+    // Said before saving: turning position on here moves it off the channel that has it now.
+    private string? SwitchNote => _shares && Current?.SharesPosition != true && Channels.PositionChannel is { } p && p.Name != _savedName
+        ? $"Saving moves your position here from \"{p.Name}\"."
+        : null;
 
     protected override void OnInitialized()
     {
         if (Nav.EditingChannel is { } i && i < Channels.Configs.Count)
         {
-            _index = i;
-            _original = Channels.Configs[i];
-            _draft = _original;
+            var c = Channels.Configs[i];
+            _savedName = c.Name;
+            _nameText = c.Name;
+            _keyText = c.Psk;
+            _shares = c.SharesPosition;
+            _bits = c.PositionPrecision;
         }
-        else
+        _guard = () => Dirty;
+        Nav.HasUnsavedEdits = _guard;
+        Channels.OnChannelsChanged += OnChannels;
+    }
+
+    private void OnChannels() => _ = InvokeAsync(StateHasChanged);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Opened from a channel's location button or a position picker: bring the Position section into view.
+        if (Nav.FocusPositionSection && _position is not null)
         {
-            _isNew = true;
+            Nav.FocusPositionSection = false;
+            await _position.FocusAsync();
         }
     }
 
-    private void Edit(ChannelConfig c) { _draft = c; _changed = true; _status = null; }
+    private string? NameProblem(string name)
+    {
+        if (!ChannelService.TryValidate(new ChannelConfig(name, ChannelService.DefaultPsk), out var error)) return error;
+        foreach (var c in Channels.Configs)
+            if (c.Name == name && c.Name != _savedName) return "Another channel already uses this name.";
+        return null;
+    }
 
-    private void Generate(int bytes) => Edit(_draft with { Psk = Convert.ToBase64String(RandomNumberGenerator.GetBytes(bytes)) });
+    private static string? KeyProblem(string key)
+        => ChannelService.TryValidate(new ChannelConfig("x", key), out var error) ? null : error;
+
+    private static string Generate(int bytes) => Convert.ToBase64String(RandomNumberGenerator.GetBytes(bytes));
+
+    private void SetKey(string key)
+    {
+        _keyText = key;
+        _keyError = null;
+    }
+
+    private void OnPositionChanged(ChannelConfig changed)
+    {
+        _shares = changed.SharesPosition;
+        _bits = changed.PositionPrecision;
+    }
 
     private async Task SaveAsync()
     {
-        if (Problem is not null) return;
+        var name = _nameText.Trim();
+        var key = _keyText.Trim();
+        _nameError = NameProblem(name);
+        _keyError = KeyProblem(key);
+        if (_nameError is not null || _keyError is not null) return;
         var list = Channels.Configs.ToList();
-        var item = _draft with { Name = _draft.Name.Trim(), Psk = _draft.Psk?.Trim() ?? string.Empty };
-        int at;
-        if (_isNew) { list.Add(item); at = list.Count - 1; }
-        else { list[_index] = item; at = _index; }
-        if (_makePrimary && at != 0) { list.RemoveAt(at); list.Insert(0, item); }
-        try
+        int index;
+        if (Current is { } c)
         {
-            await Channels.SaveAsync(list);
-            Nav.CloseSettingsPage();
+            index = Index;
+            list[index] = c with { Name = name, Psk = key, PositionPrecision = _bits, SharesPosition = _shares };
         }
-        catch (ArgumentException ex) { _status = ex.Message; }
+        else
+        {
+            list.Add(new ChannelConfig(name, key, _bits, _shares));
+            index = list.Count - 1;
+        }
+        if (_shares) list = ChannelService.WithPosition(list, index); // one channel at a time
+        if (_primary && index > 0)
+        {
+            var item = list[index];
+            list.RemoveAt(index);
+            list.Insert(0, item);
+        }
+        try { await Channels.SaveAsync(list); } // re-applies the precision cap for the key
+        catch (ArgumentException ex) { _status = ex.Message; return; }
+        _status = null;
+        _savedName = name;
+        Leave();
     }
 
     private async Task RemoveAsync()
     {
-        if (_isNew || _original is null) return;
+        if (Current is null) return;
+        var removed = Current.Name;
         var list = Channels.Configs.ToList();
-        list.RemoveAt(_index);
-        try
-        {
-            await Channels.SaveAsync(list);
-        }
-        catch (ArgumentException ex)
-        {
-            _confirmRemove = false;
-            _status = ex.Message;
-            return;
-        }
-        Conversations.ForgetChannel(_original.Name);
-        Nav.CloseConversationIfChannel(_original.Name);
+        list.RemoveAt(Index);
+        try { await Channels.SaveAsync(list); }
+        catch (ArgumentException ex) { _status = ex.Message; _confirmRemove = false; return; }
+        Conversations.ForgetChannel(removed);
+        Nav.CloseConversationIfChannel(removed);
+        Leave();
+    }
+
+    // Saved or removed: nothing left to lose, so going back is not asked about.
+    private void Leave()
+    {
+        if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null;
         Nav.CloseSettingsPage();
+    }
+
+    public void Dispose()
+    {
+        Channels.OnChannelsChanged -= OnChannels;
+        if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null;
     }
 }

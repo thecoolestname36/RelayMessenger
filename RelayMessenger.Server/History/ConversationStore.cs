@@ -7,7 +7,7 @@ namespace RelayMessenger.Server.History;
 
 /// <summary>One stored packet: the raw, still-encrypted <c>ServiceEnvelope</c> exactly as it was published.</summary>
 /// <param name="Trusted">Set once, when the packet arrived, from the delivering session; it decides what is removed first when full.</param>
-public sealed record StoredPacket(string Topic, byte[] Payload, DateTime ReceivedUtc, uint From, uint Id, ConversationId Conversation, bool Trusted);
+public sealed record StoredPacket(string Topic, byte[] Payload, DateTime ReceivedUtc, uint From, uint Id, ConversationId Conversation, bool Trusted, bool Background = false);
 
 /// <summary>
 /// In-memory store of encrypted mesh packets, one bucket per conversation, for the conversations the relay was asked to
@@ -107,7 +107,7 @@ public sealed class ConversationStore
             if (id != 0 && !_keys.Add((from, id))) return false;
 
             if (!_buckets.TryGetValue(conversation, out var bucket)) _buckets[conversation] = bucket = new Bucket();
-            var entry = new Entry(new StoredPacket(topic, payload, now, from, id, conversation, trusted));
+            var entry = new Entry(new StoredPacket(topic, payload, now, from, id, conversation, trusted, MeshEnvelope.IsBackground(payload)));
             entry.InAll.Value = entry;
             entry.InSender.Value = entry;
             bucket.All.AddLast(entry.InAll);
@@ -157,7 +157,7 @@ public sealed class ConversationStore
     /// <paramref name="ownerKey"/> (canonical base64, only for a proven identity) decides <c>Mine</c>; the caller supplies the
     /// asker's <paramref name="request"/> state because requests live outside the store. <c>Newer</c> leaves out packets
     /// from <paramref name="ownNode"/> (the asker's own node, only for a proven identity): your own messages are never news
-    /// to you, so they never light an activity dot.
+    /// to you, so they never light an activity dot; neither does background traffic (NodeInfo, positions), which is not a message.
     /// </summary>
     public ConversationStatus Status(ConversationId id, DateTime? seenUtc, string? ownerKey = null, string? request = null, uint? ownNode = null)
     {
@@ -174,7 +174,7 @@ public sealed class ConversationStore
                 for (var n = bucket.All.Last; n is not null && newer < MaxNewer; n = n.Previous)
                 {
                     if (seenUtc is { } seen && n.Value.Packet.ReceivedUtc <= seen) break;
-                    if (n.Value.Packet.From != ownNode) newer++;
+                    if (n.Value.Packet.From != ownNode && !n.Value.Packet.Background) newer++;
                 }
             }
             return new ConversationStatus(id.ToString(), stored, kept, newer, newest, mine, request);

@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8" />
     <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0b5a1a" />
+    <meta name="theme-color" content="#2b2b2b" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <base href="/" />
     <link rel="preload" id="webassembly" />
@@ -23,7 +23,7 @@
     <!-- Splash while the app downloads; Blazor replaces it on start. Styles: .app-splash in css/app.css. -->
     <div id="app">
         <div class="app-splash" role="status">
-            <img class="app-splash-icon" src="icon-192.png" alt="" width="96" height="96" />
+            <img class="app-splash-icon" src="icon-512.png" alt="" width="96" height="96" />
             <div class="app-splash-name">RelayMessenger</div>
             <div class="app-splash-bar" aria-hidden="true"><span></span><i class="app-splash-pulses"></i></div>
             <span class="visually-hidden">Loading…</span>
@@ -65,9 +65,12 @@
             cycle();
         })();
     </script>
-    <script src="js/googleMaps.js?v={build-version}"></script>
+    <script src="js/meshMap.js?v={build-version}"></script>
     <script src="js/geolocation.js?v={build-version}"></script>
     <script src="js/layerStore.js?v={build-version}"></script>
+    <script src="js/messageStore.js?v={build-version}"></script>
+    <script src="js/gestures.js?v={build-version}"></script>
+    <script src="js/reorder.js?v={build-version}"></script>
     <script src="js/ui.js?v={build-version}"></script>
     <script src="js/history.js?v={build-version}"></script>
     <script src="js/tabLock.js?v={build-version}"></script>

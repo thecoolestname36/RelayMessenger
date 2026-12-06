@@ -19,18 +19,18 @@
 <PageTitle>RelayMessenger · @Title(Nav.CurrentView)</PageTitle>
 
 @* Phone: top app bar + bottom tabs. Tablet and desktop (768 px and up, css/app.css): a left sidebar instead, an icon
-   rail on tablets and the full sidebar from 1200 px; the chevron overrides that and is remembered (nav_sidebar). *@
+   rail on tablets and the full sidebar from 1200 px; the sidebar button in the logo header overrides that and is remembered (nav_sidebar). *@
 <div class="app-shell @SidebarClass">
     <nav class="app-side" aria-label="Main">
         <div class="app-side-head">
-            <img class="app-side-logo" src="icon-192.png" alt="" width="40" height="40" />
+            <img class="app-side-logo" src="icon-512.png" alt="" width="40" height="40" />
             <span class="app-side-brand">
                 <span class="app-side-name">RelayMessenger</span>
                 <span class="app-side-sub">Meshtastic · @Mqtt.Region</span>
             </span>
             <button type="button" class="app-side-toggle" aria-label="@(_sidebar == "collapsed" ? "Expand" : "Collapse") the sidebar"
                     data-tip="Expand" @onclick="ToggleSidebarAsync">
-                <i class="bi bi-chevron-left"></i>
+                <i class="bi bi-layout-sidebar-inset" aria-hidden="true"></i>
             </button>
         </div>
 
@@ -48,7 +48,7 @@
             {
                 <button type="button" class="app-side-item app-side-me" data-tip="@me.LongName" title="@me.UserId · open your user settings"
                         @onclick="() => Nav.OpenSettingsGroup(SettingsGroup.User)">
-                    <span class="app-avatar app-avatar-node solid app-side-avatar" style="@NodeColors.Style(me.NodeNum)">@me.ShortName</span>
+                    <span class="app-avatar app-avatar-node solid app-side-avatar" style="@NodeColors.Style(me.NodeNum)">@me.ShortName@if (Identity.NotAnnounced){<i class="bi bi-exclamation-circle-fill app-node-warn" aria-hidden="true" title="Not announced to the mesh yet"></i>}</span>
                     <span class="app-side-label app-side-me-text">
                         <span class="app-side-me-name">@me.LongName</span>
                         <span class="app-side-sub">@me.UserId</span>
@@ -60,7 +60,7 @@
 
     <header class="app-bar">
         <span class="app-bar-brand">
-            <img class="app-bar-logo" src="icon-192.png" alt="RelayMessenger" width="36" height="36" />
+            <img class="app-bar-logo" src="icon-512.png" alt="RelayMessenger" width="31" height="31" />
             <span class="app-bar-title">@Title(Nav.CurrentView)</span>
         </span>
         <span class="app-bar-status">
@@ -69,8 +69,10 @@
             </button>
             @if (Identity.Current is { } self)
             {
-                <button type="button" class="app-bar-btn app-bar-node" aria-label="Your profile: @self.ShortName" title="@self.UserId · open your user settings"
-                        @onclick="() => Nav.OpenSettingsGroup(SettingsGroup.User)">@self.ShortName</button>
+                <button type="button" class="app-bar-btn app-bar-node @(Identity.NotAnnounced ? "unannounced" : "")" data-testid="header-node"
+                        aria-label="@(Identity.NotAnnounced ? $"Your profile: {self.ShortName}. Not announced to the mesh yet." : $"Your profile: {self.ShortName}")"
+                        title="@(Identity.NotAnnounced ? $"{self.UserId} · not announced to the mesh yet, open your user settings" : $"{self.UserId} · open your user settings")"
+                        @onclick="() => Nav.OpenSettingsGroup(SettingsGroup.User)">@self.ShortName@if (Identity.NotAnnounced){<i class="bi bi-exclamation-circle-fill app-node-warn" aria-hidden="true"></i>}</button>
             }
         </span>
     </header>
@@ -126,7 +128,7 @@
         }
         </div>
         }
-        @* The map stays mounted so Google Maps keeps its state; it is only hidden. With the chat docked (the map's Chat
+        @* The map stays mounted so the map keeps its state; it is only hidden. With the chat docked (the map's Chat
            button) the conversations sit above the map on phones and left of it on wide screens; they are mounted only
            while the Map tab shows, so a thread is open in one place at a time. *@
         <div class="app-map-host @(Nav.CurrentView == AppView.Map ? "" : "app-hidden")">
@@ -167,7 +169,7 @@
                     @* The conversations are docked on the map: a tiny chat bubble on the icon says the two are joined. *@
                     <span class="app-tab-joined bi bi-chat-fill" aria-hidden="true"></span>
                 }
-                <span>@Title(tab.View)</span>
+                <span class="app-tab-label">@Title(tab.View)</span>
             </button>
         }
     </nav>
@@ -185,7 +187,7 @@
     private static readonly Tab[] Tabs =
     [
         new(AppView.Conversations, "bi-chat-left-text", "bi-chat-left-text-fill"),
-        new(AppView.Nodes, "bi-people", "bi-people-fill"),
+        new(AppView.Nodes, "mi-nodes", "mi-nodes"), // the Meshtastic Android nodes icon (app.css)
         new(AppView.Map, "bi-map", "bi-map-fill"),
         new(AppView.Settings, "bi-gear", "bi-gear-fill"),
         new(AppView.Connection, "bi-wifi", "bi-wifi"),
@@ -315,6 +317,7 @@
         LocationStatus.Error => $"Location problem: {Location.LastError}. Open position settings.",
         LocationStatus.Blocked => "Location is blocked. Tap to allow it again.",
         _ when Location.TapStartsSharing => "Location sharing is off. Tap to share your location.",
+        _ when Location.Availability == LocationAvailability.Available && Location.PermissionState != "denied" => "Location is not shared yet. Open position settings to turn it on.",
         _ => "Location sharing is off. Open position settings.",
     };
 
@@ -339,6 +342,8 @@
     {
         Nav.OnChanged += Refresh;
         Identity.OnIdentityChanged += Refresh;
+        Identity.OnParticipatingChanged += Refresh;
+        _ = Identity.IsParticipatingAsync(); // read the flag: raises the event that shows or hides the "not announced" mark
         Mqtt.OnConnectionStatusChanged += HandleConnection;
         Updates.OnChanged += Refresh;
         Location.OnChanged += Refresh;
@@ -405,6 +410,7 @@
     {
         Nav.OnChanged -= Refresh;
         Identity.OnIdentityChanged -= Refresh;
+        Identity.OnParticipatingChanged -= Refresh;
         Mqtt.OnConnectionStatusChanged -= HandleConnection;
         Updates.OnChanged -= Refresh;
         Location.OnChanged -= Refresh;

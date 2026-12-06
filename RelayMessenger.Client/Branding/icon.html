@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <!-- Draws one install icon from artwork.png; make-icons.sh renders it with headless Chromium for each size and kind.
      ?size=<px>&kind=any|maskable|apple
-       any:      rounded tile with transparent corners (browsers, desktops), the artwork nearly fills it
+       any:      the bare circles on transparency, no tile and no border (the same look as favicon.png): the app bar, the loading
+                 page, the PWA splash screen and desktop installs
        apple:    opaque full square (iOS rounds it itself and fills transparency with black)
        maskable: opaque full square, the artwork inside the 80% safe-zone circle (Android launchers crop it) -->
 <html>
@@ -14,6 +15,8 @@
   /* A gentle inset shadow instead of a border: the edge darkens a little, so the tile reads as a surface. */
   .tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit;
                  box-shadow: inset 0 0 calc(var(--s) * .05) rgba(0, 0, 0, .45), inset 0 0 0 calc(var(--s) * .006) rgba(255, 255, 255, .08); }
+  .tile.bare { background: none; }
+  .tile.bare::after { display: none; }
   .tile img { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
 </style>
 </head>
@@ -24,11 +27,11 @@
   const size = Number(q.get('size') || 512), kind = q.get('kind') || 'any';
   // How much of the tile the artwork's square takes, leaving a margin of tile around the circles. Its farthest point
   // is 0.556 of its width from the centre, so maskable's 0.58 sits well inside the safe zone (a circle of radius 0.40).
-  const art = { any: 0.72, apple: 0.70, maskable: 0.58 }[kind];
+  const art = { any: 1, apple: 0.70, maskable: 0.58 }[kind];
   const tile = document.querySelector('.tile'), img = document.querySelector('img');
   tile.style.setProperty('--s', size + 'px');
   tile.style.width = tile.style.height = size + 'px';
-  tile.style.borderRadius = kind === 'any' ? (size * 0.2) + 'px' : '0';
+  if (kind === 'any') tile.classList.add('bare');
   img.style.width = img.style.height = (size * art) + 'px';
 </script>
 </body>

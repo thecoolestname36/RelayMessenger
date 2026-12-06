@@ -2,7 +2,7 @@
   Cache busting on publish: a release version in the query string.
 
   Our own stylesheets and scripts are linked in index.html as `…?v={build-version}`. After publish,
-  `{build-version}` becomes the release version (`RelayReleaseVersion`, also written to version.json and shown in the app), so every
+  `{build-version}` becomes the release version (`RelayReleaseVersion`, shown in the app), so every
   release gets new URLs for them and browsers download them again. index.html itself must be
   served no-cache. Blazor's own files are handled by the SDK (hashed names via the import map).
 

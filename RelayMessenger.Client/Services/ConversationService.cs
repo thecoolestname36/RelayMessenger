@@ -21,16 +21,56 @@ public sealed class ConversationService : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<ConversationKey, DateTime> _readMarkers = new();
     private readonly HashSet<uint> _openedThreads = new();
+    private readonly MessageArchive? _archive;
 
-    public ConversationService(MessageRouterService router, ChannelService channels, NodeService nodes)
+    public ConversationService(MessageRouterService router, ChannelService channels, NodeService nodes, MessageArchive? archive = null)
     {
+        _archive = archive;
         _router = router;
         _channels = channels;
         _nodes = nodes;
         _router.OnChatMessage += HandleChat;
         _router.OnSendQueueChanged += HandleChanged;
+        _router.OnMessagesChanged += HandleChanged;
         _channels.OnChannelsChanged += HandleChanged;
         _nodes.OnNodesUpdated += HandleChanged;
+        if (_archive is not null)
+        {
+            // The saved read markers: what was read stays read after a reload.
+            if (_archive.IsLoaded) ApplyReadMarkers(); else _archive.Loaded += OnArchiveLoaded;
+        }
+    }
+
+    private void OnArchiveLoaded()
+    {
+        ApplyReadMarkers();
+        OnChanged?.Invoke();
+    }
+
+    private void ApplyReadMarkers()
+    {
+        if (_archive is null) return;
+        lock (_gate)
+        {
+            foreach (var (id, ms) in _archive.ReadMarkers)
+            {
+                if (MessageTombstones.KeyOf(id) is not { } key) continue;
+                var t = DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
+                if (!_readMarkers.TryGetValue(key, out var cur) || t > cur) _readMarkers[key] = t;
+            }
+        }
+    }
+
+    private void SaveReadMarkers()
+    {
+        if (_archive is null) return;
+        Dictionary<string, long> snapshot;
+        lock (_gate)
+        {
+            snapshot = _readMarkers.ToDictionary(p => MessageTombstones.ConversationId(p.Key),
+                p => new DateTimeOffset(DateTime.SpecifyKind(p.Value, DateTimeKind.Utc)).ToUnixTimeMilliseconds());
+        }
+        _archive.SaveReadMarkers(snapshot);
     }
 
     public event Action? OnChanged;
@@ -66,7 +106,7 @@ public sealed class ConversationService : IDisposable
             changed = latest > current;
             if (changed) _readMarkers[key] = latest;
         }
-        if (changed) OnChanged?.Invoke();
+        if (changed) { SaveReadMarkers(); OnChanged?.Invoke(); }
     }
 
     public IReadOnlyList<ConversationSummary> GetConversations()
@@ -108,9 +148,72 @@ public sealed class ConversationService : IDisposable
         if (_channels.Configs.Any(c => c.Name == name)) return 0;
         var removed = _router.RemoveChannelMessages(name);
         lock (_gate) { _readMarkers.Remove(ConversationKey.ForChannel(name)); }
+        SaveReadMarkers();
         OnChanged?.Invoke();
         return removed;
     }
+
+    // ---- Deleting (as in the Meshtastic app): gone on this device, and relay history or a re-sent copy must not bring it back ----
+
+    /// <summary>
+    /// Deletes conversations: a DM thread disappears from the list, a channel's thread is emptied (the channel stays).
+    /// Returns the number of messages deleted.
+    /// </summary>
+    public int DeleteConversations(IEnumerable<ConversationKey> keys)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        var set = keys.ToHashSet();
+        if (set.Count == 0) return 0;
+        var removed = _router.RemoveMessages(m => set.Contains(KeyOf(m)));
+        var upTo = _router.RelayNowUtc;
+        if (removed.Count > 0 && removed.Max(m => m.TimestampUtc) > upTo) upTo = removed.Max(m => m.TimestampUtc);
+        lock (_gate)
+        {
+            foreach (var k in set)
+            {
+                _readMarkers.Remove(k);
+                if (k.DirectNode is { } n) _openedThreads.Remove(n);
+            }
+        }
+        if (_archive is not null)
+        {
+            foreach (var k in set) _archive.Tombstones.DeleteConversation(k, upTo);
+            SaveReadMarkers();
+        }
+        OnChanged?.Invoke();
+        return removed.Count;
+    }
+
+    /// <summary>Deletes single messages. Returns how many were deleted.</summary>
+    public int DeleteMessages(IEnumerable<ChatMessage> messages)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        var keys = messages.Select(m => (m.From, m.PacketId)).ToHashSet();
+        if (keys.Count == 0) return 0;
+        var removed = _router.RemoveMessages(m => keys.Contains((m.From, m.PacketId)));
+        _archive?.Tombstones.AddMessages(keys);
+        OnChanged?.Invoke();
+        return removed.Count;
+    }
+
+    /// <summary>Deletes every message and every DM thread; channels stay, empty. Returns how many messages were deleted.</summary>
+    public async Task<int> DeleteAllAsync()
+    {
+        var removed = _router.RemoveMessages(_ => true);
+        lock (_gate) { _readMarkers.Clear(); _openedThreads.Clear(); }
+        if (_archive is not null)
+        {
+            var upTo = _router.RelayNowUtc;
+            if (removed.Count > 0 && removed.Max(m => m.TimestampUtc) > upTo) upTo = removed.Max(m => m.TimestampUtc);
+            _archive.Tombstones.DeleteAll(upTo);
+            await _archive.ClearAsync().ConfigureAwait(false);
+        }
+        OnChanged?.Invoke();
+        return removed.Count;
+    }
+
+    private static ConversationKey KeyOf(ChatMessage m)
+        => m.IsDirect ? ConversationKey.ForDirect(m.IsOutgoing ? m.To : m.From) : ConversationKey.ForChannel(m.Channel ?? "");
 
     public string TitleFor(uint nodeNum) => _nodes.DisplayName(nodeNum);
 
@@ -141,6 +244,8 @@ public sealed class ConversationService : IDisposable
     {
         _router.OnChatMessage -= HandleChat;
         _router.OnSendQueueChanged -= HandleChanged;
+        _router.OnMessagesChanged -= HandleChanged;
+        if (_archive is not null) _archive.Loaded -= OnArchiveLoaded;
         _channels.OnChannelsChanged -= HandleChanged;
         _nodes.OnNodesUpdated -= HandleChanged;
     }

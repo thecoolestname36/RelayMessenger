@@ -62,7 +62,6 @@ certificate.pfx
 # Local, uncommitted client settings overrides (e.g. the Google Maps API key)
 **/wwwroot/appsettings.Local.json
 RelayMessenger.Server/appsettings.Local.json
-RelayMessenger.Client/wwwroot/version.json
 RelayMessenger.Server/leases.json
 RelayMessenger.Server/leases.json.bad
 RelayMessenger.Server/leases.json.tmp

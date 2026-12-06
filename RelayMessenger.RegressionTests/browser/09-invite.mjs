@@ -66,10 +66,9 @@ B = await open(new URL(B_URL).origin + '/#channel=%25%25');
 ok('IN.9 a damaged link shows "Can\'t read this invite"', await B.waitFor(`!!document.querySelector('[data-testid=invite-error]')`, 15000));
 await B.clickExact('[data-testid=invite-error] button', 'Close'); await sleep(500);
 
-// "+" → Join from a link reads a Meshtastic link (the default LongFast one: already joined, so it just opens).
+// "Join link" (top of the list) reads a Meshtastic link (the default LongFast one: already joined, so it just opens).
 await B.tab('Conversations');
-await B.ev(`document.querySelector('.conv-fab-main')?.click()`); await sleep(500);
-await B.clickText('.conv-fab-action', 'Join from a link'); await sleep(500);
+await B.ev(`document.querySelector('[data-testid=conv-join-link]')?.click()`); await sleep(500);
 await B.ev(`(()=>{const a=document.querySelector('[data-testid=import-dialog] textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(a, 'https://meshtastic.org/e/#CgMSAQESBggBQANIAQ'); a.dispatchEvent(new Event('input',{bubbles:true})); return true;})()`);
 await sleep(300);
 await B.clickExact('[data-testid=import-dialog] button', 'Continue'); await sleep(1500);

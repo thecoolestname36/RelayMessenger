@@ -25,9 +25,10 @@ public class LocationSharingServiceTests
     public LocationSharingServiceTests()
     {
         _mqtt.SetupGet(m => m.Region).Returns("US");
+        TestChannels.AlreadyParticipating(_storage);
         var nodes = new NodeService(NullLogger<NodeService>.Instance);
         var identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
-        var channels = new ChannelService(_storage.Object, NullLogger<ChannelService>.Instance);
+        var channels = TestChannels.WithLongFast(_storage.Object);
         _router = new MessageRouterService(_mqtt.Object, nodes, identity, channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
         _service = new LocationSharingService(new GeolocationInterop(_js), _router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time);
     }
@@ -149,30 +150,22 @@ public class LocationSharingServiceTests
 
         Assert.False(_service.IsSharing);
         Assert.True(_service.IsLoaded);
-        Assert.True(_service.ShouldOfferSharing);
+        Assert.True(_service.ShowPrompt(false));
         Assert.False(_js.WatchStarted);
         _storage.Verify(s => s.SetItemAsync("location_sharing", It.IsAny<string>()), Times.Never);
     }
 
     [Fact]
-    public async Task DismissPrompt_IsSaved_AndHidesTheOffer()
+    public async Task DismissPrompt_HidesTheBannerForThisVisitOnly_NothingIsSaved()
     {
         await _service.LoadAsync();
-        await _service.DismissPromptAsync();
+        Assert.True(_service.ShowPrompt(false));
 
-        Assert.False(_service.ShouldOfferSharing);
-        _storage.Verify(s => s.SetItemAsync("location_prompt_dismissed", "1"), Times.Once);
-    }
+        _service.DismissPrompt();
 
-    [Fact]
-    public async Task LoadAsync_RestoresPromptDismissal()
-    {
-        _storage.Setup(s => s.GetItemAsync("location_prompt_dismissed")).ReturnsAsync("1");
-
-        await _service.LoadAsync();
-
-        Assert.True(_service.PromptDismissed);
-        Assert.False(_service.ShouldOfferSharing);
+        Assert.False(_service.ShowPrompt(false));
+        _storage.Verify(s => s.SetItemAsync(It.Is<string>(k => k.Contains("dismiss")), It.IsAny<string>()), Times.Never);
+        // the next load (a new service) asks again: see LoadAsync_FirstRun_NeverStartsSharing_AndOffersThePrompt
     }
 
     [Fact]
@@ -180,13 +173,13 @@ public class LocationSharingServiceTests
     {
         await _service.LoadAsync();
         await _service.StartSharingAsync();
-        Assert.True(_service.ShouldOfferSharing); // nothing has worked yet
+        Assert.True(_service.ShowPrompt(attempted: true)); // nothing has worked yet
         await _service.OnFixAsync(Home);
         await _service.StopSharingAsync();
 
         Assert.False(_service.IsSharing);
         Assert.True(_service.EverEnabled);
-        Assert.False(_service.ShouldOfferSharing);
+        Assert.False(_service.ShowPrompt(false));
         _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"EverEnabled\":true"))), Times.AtLeastOnce);
     }
 
@@ -218,7 +211,7 @@ public class LocationSharingServiceTests
 
         Assert.Equal(LocationStatus.Blocked, _service.Status);
         Assert.False(_service.EverEnabled);
-        Assert.True(_service.ShouldOfferSharing);
+        Assert.True(_service.ShowPrompt(false));
         _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"Enabled\":true") || j.Contains("\"EverEnabled\":true"))), Times.Never);
         await _service.StopSharingAsync();
     }
@@ -233,7 +226,7 @@ public class LocationSharingServiceTests
 
         Assert.False(_service.IsSharing);
         Assert.False(_service.EverEnabled);
-        Assert.True(_service.ShouldOfferSharing);
+        Assert.True(_service.ShowPrompt(false));
         Assert.NotNull(_service.LastError);
         _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"Enabled\":true"))), Times.Never);
     }
@@ -254,9 +247,9 @@ public class LocationSharingServiceTests
     }
 
     [Theory]
-    [InlineData("prompt", true)]       // never answered: the tap raises the browser's prompt
+    [InlineData("prompt", false)]      // never answered: the tap opens the Position settings, it does not raise the browser's prompt
     [InlineData("granted", true)]
-    [InlineData("unsupported", true)]  // no Permissions API (Safari): asking is the only way to find out
+    [InlineData("unsupported", false)] // no Permissions API (Safari) and never enabled here: not approved as far as we know
     [InlineData("denied", false)]      // blocked: the tap re-asks instead (RetryPermissionAsync)
     [InlineData("insecure", false)]    // plain http: no geolocation, the tap opens the settings that explain it
     [InlineData("unavailable", false)]
@@ -267,6 +260,16 @@ public class LocationSharingServiceTests
         await _service.RefreshPermissionAsync();
 
         Assert.Equal(expected, _service.TapStartsSharing);
+    }
+
+    [Fact]
+    public async Task TapStartsSharing_WithoutAPermissionsApi_OnlyAfterItWorkedHereBefore()
+    {
+        _js.Permission = "unsupported";
+        _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":false,\"EverEnabled\":true}");
+        await _service.LoadAsync();
+        await _service.RefreshPermissionAsync();
+        Assert.True(_service.TapStartsSharing);
     }
 
     [Fact]
@@ -317,6 +320,157 @@ public class LocationSharingServiceTests
     }
 
     [Fact]
+    public async Task LoadAsync_SavedOn_ButTheBrowserWouldAsk_DoesNotStart_AndKeepsAskingWithTheBanner()
+    {
+        _js.Permission = "prompt"; // a one-time grant ended or the site was reset
+        var order = new List<string>();
+        _js.OnInvoke = id => order.Add(id);
+        _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":true,\"EverEnabled\":true}");
+
+        await _service.LoadAsync();
+
+        Assert.DoesNotContain("relayMessenger.geolocation.watchPosition", order); // no browser prompt on load
+        Assert.False(_service.IsSharing);
+        Assert.True(_service.ShowPrompt(false));
+        _storage.Verify(s => s.SetItemAsync("location_sharing", It.IsAny<string>()), Times.Never); // still saved as on
+    }
+
+    [Fact]
+    public async Task Enabling_WithNoPositionChannel_PicksNoChannel()
+    {
+        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, SharesPosition: false), new("Other", "AQ==", 12, SharesPosition: false) });
+        Assert.Null(_router.Channels.PositionChannel);
+
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        try
+        {
+            Assert.Null(_router.Channels.PositionChannel);
+            Assert.True(_service.IsSharing);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task ResumingASavedOn_PicksNoChannel()
+    {
+        _js.Permission = "granted";
+        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, SharesPosition: false) });
+        _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":true,\"EverEnabled\":true}");
+
+        await _service.LoadAsync();
+        try { Assert.Null(_router.Channels.PositionChannel); }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task AnOptOut_IsSaved_KeepsTheBannerAway_UntilSharingIsTurnedOnAgain()
+    {
+        _js.Permission = "granted";
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        await _service.StopSharingAsync(); // the Settings switch, with no fix ever
+
+        _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"OptedOut\":true"))), Times.Once);
+        Assert.False(_service.ShowPrompt(false));
+
+        // a later visit: still opted out
+        _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":false,\"EverEnabled\":false,\"OptedOut\":true}");
+        var next = new LocationSharingService(new GeolocationInterop(_js), _router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time);
+        await next.LoadAsync();
+        Assert.False(next.ShowPrompt(false));
+
+        // the icon or the switch turns it on: the opt-out is cleared and saved at once
+        _js.Permission = "denied";
+        await next.StartSharingAsync();
+        try
+        {
+            Assert.False(next.OptedOut);
+            _storage.Verify(s => s.SetItemAsync("location_sharing", It.Is<string>(j => j.Contains("\"OptedOut\":false") && j.Contains("\"Enabled\":false"))), Times.AtLeastOnce);
+        }
+        finally { await next.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task TurningOnAgain_AfterAnOptOut_ClearsItAndPicksNoChannel()
+    {
+        _js.Permission = "granted";
+        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, SharesPosition: false) });
+        _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":false,\"EverEnabled\":true,\"OptedOut\":true}");
+        await _service.LoadAsync();
+        var writes = new List<string>();
+        _storage.Setup(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .Callback<string, string>((k, v) => writes.Add(k == "location_sharing" && v.Contains("\"OptedOut\":false") ? "optin" : k))
+            .Returns(Task.CompletedTask);
+
+        await _service.StartSharingAsync();
+        try
+        {
+            Assert.Contains("optin", writes);
+            Assert.DoesNotContain("mesh_channels", writes);
+            Assert.Null(_router.Channels.PositionChannel);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task SharingOn_WithNoPositionChannelChosen_IsNotNagged_AndARestartKeepsTheChoice()
+    {
+        _js.Permission = "granted";
+        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, SharesPosition: false) }); // None chosen (or never set): set before sharing starts, or its first send could win the race
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.OnFixAsync(Home);
+            await WaitUntilAsync(() => _service.LastError == NoPositionChannelException.Text);
+
+            Assert.False(_service.ShowPrompt(false)); // their choice: the header icon and Settings say so
+            Assert.True(_service.ShowPrompt(true));
+
+            await _service.StartSharingAsync(); // a restart of sharing that is on
+            Assert.Null(_router.Channels.PositionChannel);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task AFailedResume_ShowsTheBanner_UntilAFixArrives()
+    {
+        _js.Permission = "granted";
+        _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":true,\"EverEnabled\":true}");
+        await _service.LoadAsync();
+        try
+        {
+            Assert.False(_service.ShowPrompt(false)); // searching: nothing has failed yet
+            _js.WatchError!("Timed out waiting for a location fix.");
+            Assert.True(_service.ShowPrompt(false));
+            _js.WatchError!("Location permission denied.");
+            Assert.True(_service.ShowPrompt(false));
+
+            await _service.OnFixAsync(Home);
+
+            Assert.False(_service.ShowPrompt(false));
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task LoadAsync_SavedOn_AndGranted_StillResumes()
+    {
+        _js.Permission = "granted";
+        _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":true,\"EverEnabled\":true}");
+
+        await _service.LoadAsync();
+        try
+        {
+            Assert.True(_service.IsSharing);
+            Assert.False(_service.ShowPrompt(false));
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
     public async Task LoadAsync_UserDisabledSharing_StaysOff()
     {
         _js.Permission = "granted";
@@ -336,7 +490,7 @@ public class LocationSharingServiceTests
         });
         var router = new MessageRouterService(_mqtt.Object, new NodeService(NullLogger<NodeService>.Instance),
             new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance),
-            new ChannelService(_storage.Object, NullLogger<ChannelService>.Instance), NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
+            TestChannels.WithLongFast(_storage.Object), NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
         var service = new LocationSharingService(new GeolocationInterop(_js), router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time, options);
 
         Assert.Equal(new PositionBroadcastSettings(10, false, 250, 60), service.Settings);
@@ -425,6 +579,19 @@ public class LocationSharingServiceTests
 
         Assert.False(await _service.RetryPermissionAsync());
         Assert.Equal(LocationStatus.Blocked, _service.Status);
+    }
+
+    [Fact]
+    public async Task DenialReported_OnlyAfterARequestIsRefused_NotFromTheStateAtLoad()
+    {
+        _js.Permission = "denied";
+        await _service.RefreshPermissionAsync();
+        Assert.True(_service.IsBlocked);
+        Assert.False(_service.DenialReported);
+
+        _js.FailWith = "Location permission denied.";
+        await _service.RetryPermissionAsync();
+        Assert.True(_service.DenialReported);
     }
 
     [Fact]

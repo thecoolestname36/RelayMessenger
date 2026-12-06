@@ -179,7 +179,7 @@ public class ChannelJoinTests
     public ChannelJoinTests()
     {
         _storage.Setup(s => s.SetItemAsync("mesh_channels", It.IsAny<string>())).Callback<string, string>((_, v) => _saved = v).Returns(Task.CompletedTask);
-        _channels = new ChannelService(_storage.Object, NullLogger<ChannelService>.Instance);
+        _channels = TestChannels.WithLongFast(_storage.Object);
     }
 
     [Fact]

@@ -22,8 +22,9 @@ public class MessageRouterServiceTests
     public MessageRouterServiceTests()
     {
         _mqtt.SetupGet(m => m.Region).Returns("US");
+        TestChannels.AlreadyParticipating(_storage); // tests of the silent start reset this
         _identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
-        _channels = new ChannelService(_storage.Object, NullLogger<ChannelService>.Instance);
+        _channels = TestChannels.WithLongFast(_storage.Object);
         _router = new MessageRouterService(_mqtt.Object, _nodes, _identity, _channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
         _router.InboundSlice = TimeSpan.MaxValue; // handle each raised packet synchronously
     }
@@ -38,6 +39,110 @@ public class MessageRouterServiceTests
     private void Raise(string topic, byte[] payload) => _mqtt.Raise(m => m.RawMessageReceived += null, new object[] { topic, payload, null!, false }); // no relay time, live
 
     private static MeshIdentity Other() => MeshPacketCodecTests.NewIdentity();
+
+    private void NotYetParticipating() => _storage.Setup(s => s.GetItemAsync("mesh_participating")).ReturnsAsync((string?)null);
+
+    private int Published(string topicPart = "/LongFast/")
+        => _mqtt.Invocations.Count(i => i.Method.Name == nameof(IMqttService.PublishAsync) && ((string)i.Arguments[0]).Contains(topicPart));
+
+    private static bool IsNodeInfo(MeshChannel chan, Moq.IInvocation i)
+        => MeshPacketCodec.TryDecode((byte[])i.Arguments[1], [chan])?.Data?.Portnum == PortNum.NodeinfoApp;
+
+    [Fact]
+    public async Task StartAsync_BeforeTheUserHasSentAnything_StaysSilent()
+    {
+        NotYetParticipating();
+        await StartAsync();
+        Assert.True(_router.IsStarted);
+        Assert.Equal(0, Published());
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true); // a reconnect stays silent too
+        Assert.Equal(0, Published());
+    }
+
+    [Fact]
+    public async Task FirstText_AnnouncesNodeInfoFirst_ThenOnlyTheTexts()
+    {
+        NotYetParticipating();
+        await StartAsync();
+        await _router.SendTextAsync("hello");
+        await _router.SendTextAsync("again");
+        var sent = _mqtt.Invocations.Where(i => i.Method.Name == nameof(IMqttService.PublishAsync)).ToList();
+        Assert.Equal(3, sent.Count);
+        Assert.True(IsNodeInfo(_chan, sent[0]));
+        Assert.False(IsNodeInfo(_chan, sent[1]));
+        Assert.False(IsNodeInfo(_chan, sent[2]));
+        _storage.Verify(s => s.SetItemAsync("mesh_participating", "1"), Times.Once);
+    }
+
+    [Fact]
+    public async Task NotAnnounced_IsKnownFromTheSavedFlag_AndClearsWithTheFirstSend()
+    {
+        NotYetParticipating();
+        var changes = 0;
+        _identity.OnParticipatingChanged += () => changes++;
+        Assert.False(_identity.NotAnnounced); // unknown until read: no flash of a warning
+        await _identity.IsParticipatingAsync();
+        Assert.True(_identity.NotAnnounced);
+        await StartAsync();
+        await _router.SendTextAsync("hi");
+        Assert.False(_identity.NotAnnounced);
+        Assert.Equal(2, changes);
+    }
+
+    [Fact]
+    public async Task MarkParticipating_CalledTogether_IsFirstForOnlyOneCaller()
+    {
+        var read = new TaskCompletionSource<string?>();
+        _storage.Setup(s => s.GetItemAsync("mesh_participating")).Returns(read.Task);
+        var first = _identity.MarkParticipatingAsync();
+        var second = _identity.MarkParticipatingAsync();
+        read.SetResult(null); // both started while the saved flag was still being read
+        var results = await Task.WhenAll(first, second);
+        Assert.Equal(1, results.Count(r => r));
+        _storage.Verify(s => s.SetItemAsync("mesh_participating", "1"), Times.Once);
+    }
+
+    [Fact]
+    public async Task AFailedReadOfTheFlag_IsNotCached_AndShowsNoWarning()
+    {
+        _storage.Setup(s => s.GetItemAsync("mesh_participating")).ThrowsAsync(new InvalidOperationException("storage"));
+        Assert.False(await _identity.IsParticipatingAsync());
+        Assert.False(_identity.NotAnnounced); // unknown, not "not announced"
+        TestChannels.AlreadyParticipating(_storage);
+        Assert.True(await _identity.IsParticipatingAsync()); // read again, not the cached failure
+    }
+
+    [Fact]
+    public async Task FirstPosition_AnnouncesNodeInfoFirst()
+    {
+        NotYetParticipating();
+        await StartAsync();
+        Assert.True(await _router.SendPositionAsync(47.6, -122.3));
+        var sent = _mqtt.Invocations.Where(i => i.Method.Name == nameof(IMqttService.PublishAsync)).ToList();
+        Assert.Equal(2, sent.Count);
+        Assert.True(IsNodeInfo(_chan, sent[0]));
+    }
+
+    [Fact]
+    public async Task APositionWithNoChannelToShareOn_DoesNotAnnounce()
+    {
+        NotYetParticipating();
+        await StartAsync();
+        await _channels.SetPositionAsync(null);
+        Assert.False(await _router.SendPositionAsync(47.6, -122.3));
+        Assert.Equal(0, Published());
+    }
+
+    [Fact]
+    public async Task NodeInfoRequest_FromAnotherNode_IsNotAnswered_BeforeParticipating()
+    {
+        NotYetParticipating();
+        await StartAsync();
+        var other = Other();
+        var req = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.NodeInfoData(other, wantResponse: true));
+        Raise($"msh/US/2/e/LongFast/{other.UserId}", req.Payload);
+        Assert.Equal(0, Published());
+    }
 
     [Fact]
     public async Task StartAsync_ConnectsSubscribesAndAnnounces()

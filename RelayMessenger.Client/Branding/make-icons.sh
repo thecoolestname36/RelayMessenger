@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates the install icons in wwwroot/ from artwork.png (the three circles on transparency, the same drawing as
-# favicon.png, which is not regenerated: the browser tab keeps the bare circles). Needs headless Chromium.
+# favicon.png, which is not regenerated). The "any" icons are the bare circles like favicon.png; the maskable and Apple icons
+# are a tile, because Android launchers and iOS need an opaque square. Needs headless Chromium.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WWW="$HERE/../wwwroot"

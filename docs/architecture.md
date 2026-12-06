@@ -22,25 +22,23 @@
      - Inbound: tries every configured channel whose hash matches; PKI uses the sender key from cached NODEINFO.
      - Also provides `TEXT_MESSAGE_APP` / `POSITION_APP` / `NODEINFO_APP` payload helpers.
    - **`MeshIdentityService`**: this browser's node identity, stored in localStorage `mesh_identity`. It holds the X25519 private key and the long/short name; the public key follows from the private key and the node number is `crc32(public key)` (`MeshNodeNumber`, as Meshtastic firmware 2.8). Generated on first run; regenerating or pasting a key makes this browser that key's node.
-   - **`ChannelService`**: channel list (name + base64 PSK, default `LongFast` / `AQ==`), stored in localStorage `mesh_channels`. The first channel is primary.
+   - **`ChannelService`**: channel list (name + base64 PSK, default `Default` / `AQ==`, position off), stored in localStorage `mesh_channels`. The first channel is primary.
    - **`MessageRouterService`**:
-     - `StartAsync` (called from `MainLayout`) connects, subscribes `msh/{region}/2/e/#` and announces NODEINFO. It re-announces after reconnects, throttled.
+     - `StartAsync` (called from `MainLayout`) connects and subscribes `msh/{region}/2/e/#`. It sends NODEINFO only once the browser takes part (its first text, DM, position or waypoint, or an explicit "Announce node"), then announces on each start and after reconnects, throttled. A browser that has sent nothing stays silent, and does not answer NodeInfo requests either.
      - Inbound: decode, dedupe by `(from, id)` (the same packet arrives via several gateways), ignore our own packets, then dispatch:
-       - Text → chat (`Messages`, `OnChatMessage`).
+       - Text → chat (`Messages`, `OnChatMessage`). Saved on the device and restored by `StartAsync` before it connects (see Conversations).
        - Position → `NodeService` (`/1e7`, drops missing/`(0,0)`).
        - NodeInfo → user directory (names, public key). Replies to `want_response`.
-     - Outbound: `SendTextAsync` (channel), `SendDirectTextAsync` (PKI; needs the recipient's NODEINFO key), `SendPositionAsync`, `SendNodeInfoAsync`.
+     - Outbound: `SendTextAsync` (channel), `SendDirectTextAsync` (PKI; needs the recipient's NODEINFO key), `SendPositionAsync` (only on the position channel, at its precision; nothing if none shares it), `SendNodeInfoAsync`.
    - **`NodeService`**: node positions with Last-Write-Wins, plus the user directory (`MeshUser`: names, public key, hardware).
    - **Interop**:
-     - `GoogleMapsInterop` + `js/googleMaps.js` (map, markers, "me" marker).
+     - `MeshMapInterop` + `js/meshMap.js` (MapLibre GL map, markers, "me" marker, layers).
      - `GeolocationInterop` + `js/geolocation.js` (browser Geolocation API; needs HTTPS or localhost).
      - `StorageInterop` (localStorage).
    - **UI**: a single page (`Pages/Index.razor`) modelled on the Meshtastic Android app: a top app bar, one view, and a bottom tab bar (`AppNavigationState`).
-     - **Conversations**: channels + DM threads with unread counts, then a chat thread (`ConversationService`).
+     - **Conversations**: channels + DM threads with unread counts, then a chat thread (`ConversationService`). Chat is kept on the device (IndexedDB, newest 500 per conversation, plain text; `MessageArchive`) and can be deleted per message, conversation or all; deleted history fetched from the relay later is dropped (`MessageTombstones`).
      - **Nodes**: known nodes (names, last heard, distance, key), with "Message" and "Show on map" actions.
-     - **Map**: Google Maps markers. The view is always mounted and only hidden.
-       - Street View shows node markers.
-       - A 3D toggle shows photorealistic 3D tiles, with nodes floating at their reported altitude (MSL) above a line to the ground.
+     - **Map**: MapLibre GL (vendored in `wwwroot/lib/`, loaded on first map use) with OpenFreeMap tiles, light/dark by system theme; styles set in `appsettings` `Map`. No API key and no third-party script. The view is always mounted and only hidden.
      - **Settings**:
        - user/identity;
        - channels editor;
@@ -55,7 +53,7 @@
   - **Web client**: `wss://…/msh`, set only in appsettings `MqttSettings:BrokerUrl` (empty in the committed file, the deployment's git-ignored `wwwroot/appsettings.Local.json` supplies it); Development uses `ws://127.0.0.1:5000/msh`.
 - Enable uplink **and** downlink on the channel.
 - Channel name + PSK must match a channel configured in Settings → Channels.
-- DMs to the browser need the node to have received the browser's NODEINFO (public key). DMs from the browser need the node's NODEINFO.
+- DMs to the browser need the node to have received the browser's NODEINFO (public key), which is sent with the browser's first message or position, so nobody can DM a browser that has not taken part yet. DMs from the browser need the node's NODEINFO.
 
 ## Data Consistency Model: Last-Write-Wins (LWW)
 `NodeService` uses timestamp-based LWW via `ConcurrentDictionary.AddOrUpdate`:
@@ -78,6 +76,6 @@
 ## Open Items
 - End-to-end verification with a physical node (uplink → browser decrypt → map; browser → downlink → node) has not been done.
 - PKI packets are not signed (XEdDSA) yet; current firmware accepts unsigned packets.
-- Browser geolocation altitude is height above the WGS84 ellipsoid, while Meshtastic `Position.altitude` (and the 3D map's ABSOLUTE mode) is MSL.
+- Browser geolocation altitude is height above the WGS84 ellipsoid, while Meshtastic `Position.altitude` is MSL.
   - The browser's own shared altitude can be off by the geoid separation (about -20 to -35 m in the US).
   - Fixing it needs a geoid model (EGM96) or sending `altitude_hae` instead.

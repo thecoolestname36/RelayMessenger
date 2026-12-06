@@ -22,12 +22,18 @@ window.relayMessenger.ui = {
         return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     },
 
-    // Calls ref.OnAppVisible() each time the page comes back to the foreground (an installed app resumed, a tab switched
-    // back to). Pages/Index.razor uses it to look for a new release (Services/UpdateCheckService).
+    // Calls ref.OnAppVisible() each time the page comes back to the foreground: an installed app resumed, a tab switched
+    // back to, a window clicked back into focus, a page restored from the back/forward cache or thawed by the browser.
+    // Pages/Index.razor uses it to look for a new release (Services/UpdateCheckService, which skips repeats within 30 s,
+    // so several of these firing together cost one request).
     onVisible: function (ref) {
-        document.addEventListener('visibilitychange', function () {
+        const notify = function () {
             if (document.visibilityState === 'visible') ref.invokeMethodAsync('OnAppVisible').catch(function () { });
-        });
+        };
+        document.addEventListener('visibilitychange', notify);
+        document.addEventListener('resume', notify);
+        window.addEventListener('focus', notify);
+        window.addEventListener('pageshow', function (e) { if (e.persisted) notify(); });
     },
 
     // Channel share (Conversations → thread → share): the system share sheet where there is one (phones, some desktops).
@@ -79,6 +85,7 @@ window.relayMessenger.ui = {
         };
 
         await quietly(() => window.relayMessenger.layerStore?.close());
+        await quietly(() => window.relayMessenger.messageStore?.close());
         wipeStorage();
         // The app keeps running until the reload; make sure nothing it saves in the meantime survives.
         quietly(() => { Storage.prototype.setItem = function () { }; });

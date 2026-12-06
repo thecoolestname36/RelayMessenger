@@ -59,7 +59,7 @@ public sealed class LayerStoreInterop(IJSRuntime js) : ILayerStore
 /// Parsing a large KMZ takes seconds in WebAssembly (and blocks the page), so a packaged layer is parsed once and kept
 /// in IndexedDB, keyed by the file's version (its ETag or Last-Modified, else the app release); a changed file is parsed again.
 /// Each layer's on/off state is saved per device (localStorage). Until the user changes it, a packaged layer uses its
-/// manifest <c>visible</c> (default off) and an imported layer is on. Layers are 2D overlays (not shown in the 3D view).
+/// manifest <c>visible</c> (default off) and an imported layer is on. Layers are 2D overlays.
 /// </summary>
 public sealed class MapLayerService
 {

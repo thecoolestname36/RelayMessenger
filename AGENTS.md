@@ -63,6 +63,15 @@ dotnet test RelayMessenger.Server.UnitTests/RelayMessenger.Server.UnitTests.cspr
 - Integration decision: in-process MQTT broker acceptable; server/client contract is the subject under test (not HTTP/MQTT itself).
 - Canonical UI decision: drop `Components/`, keep `Pages/` + `Shared/`.
 
+## Reference Code (local checkouts)
+Read these before guessing protocol or app behaviour; the README lists them, with their GitHub remotes, for attribution.
+- `~/git/meshtastic/protobufs`: wire format (`mqtt.proto` `ServiceEnvelope`, `mesh.proto`, `channel.proto`).
+- `~/git/meshtastic/c-sharp`: the `Meshtastic` NuGet source (generated types, `PKIEncryption`).
+- `~/git/meshtastic/mqtt`, `~/git/meshtastic/dotnet-MQTTNet`: Meshtastic's MQTT topic and broker conventions.
+- `~/git/meshtastic/Meshtastic-Android`: reference for UI and behaviour (channels, position precision, conversations, icons).
+- `~/git/meshtastic/web`: the Meshtastic web client.
+- `~/git/dotnet/MQTTnet`: MQTTnet source (server, client, WebSocket transport).
+
 ## Area Agent Context Files
 
 - `RelayMessenger.Server/AGENTS.md` - server gateway area context.

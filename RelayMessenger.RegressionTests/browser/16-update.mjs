@@ -1,0 +1,58 @@
+// UP: the "new version available" banner. The app compares the release stamp (?v=) in a freshly fetched index.html with the
+// release compiled into the running build, each time it comes back to the foreground (visibilitychange, focus, a
+// back/forward-cache restore, resume), at most once per 30 s. The stack's client is built as release 20000101000000
+// (start-stack.sh); the index.html fetches are answered here (DevTools Fetch domain) so the "served" release can change.
+import { open, ok, done, closeAll, sleep, A_URL } from './lib.mjs';
+
+const RUNNING = '20000101000000', NEWER = '20300101000000';
+const GAP_MS = 31000; // UpdateCheckService.MinGap (30 s) plus a margin
+
+await closeAll();
+const A = await open(A_URL);
+
+await A.tab('Settings');
+const foot = await A.all();
+ok('UP.0 the stack runs the stamped release', foot.includes(`Version ${RUNNING}`), foot.match(/Version\s+\S+/)?.[0]);
+await A.tab('Conversations');
+
+// Serve index.html?t=… with the chosen release stamp, and count how often the app asks.
+let served = RUNNING, asked = 0;
+A.on('Fetch.requestPaused', async ({ requestId, request }) => {
+  asked++;
+  const body = `<!DOCTYPE html><html><head><link rel="stylesheet" href="css/app.css?v=${served}" /></head><body></body></html>`;
+  await A.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'text/html' }], body: Buffer.from(body).toString('base64') });
+});
+await A.send('Fetch.enable', { patterns: [{ urlPattern: '*index.html?t=*', requestStage: 'Request' }] });
+
+const banner = () => A.ev(`document.querySelector('.app-update-banner')?.textContent.trim() ?? ''`);
+const fire = js => A.ev(`(${js}, true)`);
+/** Waits out the minimum gap, fires one foreground event, and returns how many index.html requests it caused. */
+const after = async js => { await sleep(GAP_MS); const before = asked; await fire(js); await sleep(1500); return asked - before; };
+
+ok('UP.1 visible and nothing to report: no banner', (await banner()) === '');
+
+let n = await after(`document.dispatchEvent(new Event('visibilitychange'))`);
+ok('UP.2 the tab becomes visible again: one check, same release, no banner', n === 1 && (await banner()) === '', `requests ${n}`);
+
+// A page restored from the back/forward cache checks; an ordinary pageshow (first load) does not.
+await sleep(GAP_MS);
+let before = asked; await fire(`window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }))`); await sleep(1500);
+ok('UP.3 a normal pageshow does not check', asked === before, `requests ${asked - before}`);
+before = asked; await fire(`window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))`); await sleep(1500);
+ok('UP.3b a page restored from the back/forward cache checks', asked - before === 1, `requests ${asked - before}`);
+
+n = await after(`document.dispatchEvent(new Event('resume'))`);
+ok('UP.4 a frozen page is resumed: one check', n === 1, `requests ${n}`);
+
+// Several events at once (visibility + focus) cost one request, and a newer release shows the banner.
+served = NEWER;
+await sleep(GAP_MS);
+before = asked;
+await fire(`(window.dispatchEvent(new Event('focus')), document.dispatchEvent(new Event('visibilitychange')))`);
+const shown = await A.waitFor(`document.querySelector('.app-update-banner') !== null`, 10000);
+ok('UP.5 the window is focused and a newer release is served: the banner appears', shown, await banner());
+ok('UP.5b focus and visibility together cost one request', asked - before === 1, `requests ${asked - before}`);
+ok('UP.5c the banner offers a reload', /new version is available/i.test(await banner()));
+
+await A.close();
+done();

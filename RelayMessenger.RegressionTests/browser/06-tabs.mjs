@@ -18,6 +18,7 @@ await sleep(4000);
 await second.tab('Settings');
 const name = 'Tab ' + Date.now().toString(36).slice(-4);
 await second.ev(`(()=>{const i=[...document.querySelectorAll('label.pref-field')].find(l=>l.textContent.includes('Long name')).querySelector('input'); i.focus(); i.value=${JSON.stringify(name)}; i.dispatchEvent(new Event('input',{bubbles:true})); i.dispatchEvent(new Event('change',{bubbles:true})); i.blur();})()`);
+await second.ev(`document.querySelector('[data-testid=user-names-save]').click()`); // saving the names is explicit now
 await sleep(2000);
 const saved = JSON.parse(await second.ev(`localStorage.getItem('mesh_identity')`));
 ok('TB.6 the active tab saved the new name', saved.LongName === name, saved.LongName);

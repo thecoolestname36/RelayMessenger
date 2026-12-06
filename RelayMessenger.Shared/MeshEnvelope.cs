@@ -92,6 +92,38 @@ public static class MeshEnvelope
         return true;
     }
 
+    /// <summary>
+    /// True when the packet's plaintext <c>priority</c> says it is background traffic (Meshtastic's MIN and BACKGROUND:
+    /// NodeInfo, position and telemetry broadcasts), not a message someone wrote. The relay cannot read the payload, so
+    /// this header is all it has to keep such packets from lighting a conversation's activity dot. Never throws.
+    /// </summary>
+    public static bool IsBackground(ReadOnlySpan<byte> payload)
+    {
+        const int MeshPacketField = 1, PriorityField = 11, BackgroundPriority = 10;
+        var pos = 0;
+        ReadOnlySpan<byte> packet = default;
+        while (pos < payload.Length)
+        {
+            if (!TryReadVarint(payload, ref pos, out var tag)) return false;
+            if ((int)(tag & 7) == 2)
+            {
+                if (!TryReadVarint(payload, ref pos, out var len) || len > (ulong)(payload.Length - pos)) return false;
+                if ((tag >> 3) == MeshPacketField) packet = payload.Slice(pos, (int)len);
+                pos += (int)len;
+            }
+            else if (!TrySkip(payload, ref pos, (int)(tag & 7))) return false;
+        }
+        pos = 0;
+        while (pos < packet.Length)
+        {
+            if (!TryReadVarint(packet, ref pos, out var tag)) return false;
+            if ((tag >> 3) == PriorityField && (int)(tag & 7) == 0)
+                return TryReadVarint(packet, ref pos, out var priority) && priority is >= 1 and <= BackgroundPriority;
+            if (!TrySkip(packet, ref pos, (int)(tag & 7))) return false;
+        }
+        return false;
+    }
+
     private static bool TrySkip(ReadOnlySpan<byte> data, ref int pos, int wireType)
     {
         switch (wireType)

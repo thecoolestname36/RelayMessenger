@@ -29,8 +29,8 @@ public static class SendStatusText
     public static string Text(SendStatus status) => status switch
     {
         SendStatus.Queued => "Waiting to go to the relay. It goes out as soon as the send rate and the connection allow.",
-        SendStatus.Failed => "The relay did not take this message, so it never reached the mesh.",
-        _ => "The relay took this message and passed it on to the mesh.",
+        SendStatus.Failed => "The relay did not take this message.",
+        _ => "The relay sent this message.",
     };
 
     /// <summary>Only a message that was not sent can be resent (Android: only an error status is retryable).</summary>

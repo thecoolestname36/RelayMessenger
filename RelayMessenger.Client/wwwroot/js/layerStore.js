@@ -31,7 +31,7 @@ window.relayMessenger.layerStore = (function () {
         getAll: () => run('readonly', s => s.getAll()),
         put: (layer) => run('readwrite', s => s.put(layer)),
         remove: (id) => run('readwrite', s => s.delete(id)),
-        // The whole cached entry, for the map (googleMaps.js syncLayers); never sent to .NET.
+        // The whole cached entry, for the map (meshMap.js syncLayers); never sent to .NET.
         getCached: async (id) => (await run('readonly', s => s.get(id), CACHE)) ?? null,
         // Only what .NET needs; the GeoJSON stays on the JS side (deserializing it in .NET took seconds).
         getCachedInfo: async (id) => {

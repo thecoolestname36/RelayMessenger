@@ -1,16 +1,17 @@
 namespace RelayMessenger.Client.Services;
 
 /// <summary>
-/// Tells the open app when a newer release has been published. Release builds write <c>version.json</c>; the value seen
-/// at start-up is remembered, and the file is read again each time the app comes back to the foreground
+/// Tells the open app when a newer release has been published. Every release stamps its asset links in <c>index.html</c> with <c>?v={release}</c>; that stamp is compared
+/// with the release compiled into the running build (<see cref="AppVersion.Current"/>, never a value fetched at start-up:
+/// a resumed old build would otherwise adopt the new version as its own) and read each time the app comes back to the foreground
 /// (<see cref="CheckOnVisibleAsync"/>, from <c>relayMessenger.ui.onVisible</c> in <c>Pages/Index.razor</c>): an installed
 /// app resumed on a phone, or a tab switched back to. There is no timer: a page on screen the whole time finds out when
 /// it is next brought back, and a fresh load is always the newest release anyway (<c>index.html</c> is not cached).
-/// Without the file (dev builds) nothing is reported.
+/// Dev builds ("dev") report nothing.
 /// </summary>
 public sealed class UpdateCheckService
 {
-    internal const string VersionFile = "version.json";
+    internal const string IndexFile = "index.html";
 
     /// <summary>Foreground checks closer together than this are skipped (switching tabs back and forth).</summary>
     internal static readonly TimeSpan MinGap = TimeSpan.FromSeconds(30);
@@ -19,13 +20,14 @@ public sealed class UpdateCheckService
     private readonly ILogger<UpdateCheckService> _logger;
     private readonly TimeProvider _clock;
     private bool _started;
-    private string? _loadedVersion;
+    private readonly string _runningVersion;
     private DateTimeOffset? _lastCheck;
 
     public UpdateCheckService(HttpClient http, ILogger<UpdateCheckService> logger) : this(http, logger, TimeProvider.System) { }
 
-    internal UpdateCheckService(HttpClient http, ILogger<UpdateCheckService> logger, TimeProvider clock)
+    internal UpdateCheckService(HttpClient http, ILogger<UpdateCheckService> logger, TimeProvider clock, string? runningVersion = null)
     {
+        _runningVersion = runningVersion ?? AppVersion.Current;
         _http = http;
         _logger = logger;
         _clock = clock;
@@ -35,7 +37,7 @@ public sealed class UpdateCheckService
 
     public event Action? OnChanged;
 
-    /// <summary>Reads the running release's version once (the baseline).</summary>
+    /// <summary>Checks once at start-up: a build that was served stale can already be behind.</summary>
     public void Start()
     {
         if (_started) return;
@@ -56,14 +58,13 @@ public sealed class UpdateCheckService
         _lastCheck = _clock.GetUtcNow();
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"{VersionFile}?t={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{IndexFile}?t={DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
             request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true, NoStore = true };
             using var response = await _http.SendAsync(request);
             if (!response.IsSuccessStatusCode) return;
             var version = ParseVersion(await response.Content.ReadAsStringAsync());
             if (version == null) return;
-            if (_loadedVersion == null) { _loadedVersion = version; return; }
-            if (version != _loadedVersion && !UpdateAvailable)
+            if (version != _runningVersion && _runningVersion != "dev" && !UpdateAvailable)
             {
                 UpdateAvailable = true;
                 OnChanged?.Invoke();
@@ -75,15 +76,8 @@ public sealed class UpdateCheckService
         }
     }
 
-    // A static host may answer a missing file with the SPA fallback page, so anything that is not our JSON is ignored.
-    internal static string? ParseVersion(string body)
-    {
-        try
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(body);
-            return doc.RootElement.TryGetProperty("version", out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : null;
-        }
-        catch (System.Text.Json.JsonException) { return null; }
-    }
+    private static readonly System.Text.RegularExpressions.Regex Stamp = new(@"\?v=([0-9A-Za-z._-]+)""", System.Text.RegularExpressions.RegexOptions.Compiled);
 
+    // The release stamp of our own asset links; a page without one (a host's error page, a dev index) is ignored.
+    internal static string? ParseVersion(string body) => Stamp.Match(body) is { Success: true } m ? m.Groups[1].Value : null;
 }

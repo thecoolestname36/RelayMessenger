@@ -1,5 +1,5 @@
 /* Scoped to this view (Blazor CSS isolation); child components reach in through ::deep. Cards and rows come from css/prefs.css. */
-.conn-status { display: flex; align-items: center; gap: 14px; margin: 4px 0 0; padding: 14px 16px; border-radius: 6px; border: 1px solid transparent; }
+.conn-status { display: flex; align-items: center; gap: 14px; margin: 0; padding: 14px 16px; border-radius: 6px 6px 0 0; border: 0; }
 .conn-status-icon { font-size: 1.8rem; flex: 0 0 auto; }
 .conn-status-text { font-size: 1.2rem; font-weight: 600; }
 .conn-status-sub { font-size: .8rem; opacity: .8; }

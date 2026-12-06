@@ -74,6 +74,14 @@ public sealed class BackNavigation : IAsyncDisposable
             return;
         }
         if (depth == current) return;
+        if (_nav.WouldLoseEdits(_steps[depth]))
+        {
+            // Back from the channel editor with unsaved changes: stay (put the browser back on our entry) and ask first.
+            // "Discard" then takes the same step back again, with the draft dropped.
+            _ = Safe(_history.GoAsync(current - depth));
+            _nav.RequestLeave(() => _ = Safe(_history.GoAsync(depth - current)));
+            return;
+        }
         _steps.RemoveRange(depth + 1, current - depth);
         _restoring = true;
         try { _nav.Restore(_steps[^1]); }

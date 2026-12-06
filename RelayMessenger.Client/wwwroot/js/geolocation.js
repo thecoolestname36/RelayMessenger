@@ -57,7 +57,14 @@ window.relayMessenger.geolocation = {
         });
     },
 
+    _watches: {},
+    _nextWatch: 1,
+
     // Called straight from a user gesture when the user turns sharing on, so it can raise the permission prompt.
+    // Some browsers (Firefox for Android) end a watch after "position unavailable" or a timeout and never deliver a fix
+    // again, even once the user has switched device location on. So after such an error the watch is registered again,
+    // on a timer and as soon as the page is visible again (the user is back from the device's location settings).
+    // A denial is final and is not retried.
     watchPosition: function (dotNetRef) {
         const geo = window.relayMessenger.geolocation;
         const tell = (method, ...args) => {
@@ -65,20 +72,40 @@ window.relayMessenger.geolocation = {
         };
         const why = geo._unavailable();
         if (why) { tell('OnPositionError', why); return -1; }
-        try {
-            // A long timeout: a watch's timeout also fires while waiting for the first fix, and would show an error
-            // for a user who is just slow to answer the prompt.
-            return navigator.geolocation.watchPosition(
-                pos => {
-                    const p = geo._toPlain(pos);
-                    tell('OnPosition', p.latitude, p.longitude, p.altitude, p.accuracy ?? 0);
-                },
-                err => tell('OnPositionError', geo._message(err)),
-                { enableHighAccuracy: true, timeout: 60000, maximumAge: 10000 });
-        } catch (e) {
-            tell('OnPositionError', geo._message({ code: 2, message: e && e.message }));
-            return -1;
-        }
+
+        const w = { native: null, timer: null, stopped: false, onVisible: null };
+        const start = () => {
+            if (w.stopped) return;
+            clearTimeout(w.timer);
+            w.timer = null;
+            if (w.native !== null) { try { navigator.geolocation.clearWatch(w.native); } catch { } w.native = null; }
+            try {
+                // A long timeout: a watch's timeout also fires while waiting for the first fix, and would show an error
+                // for a user who is just slow to answer the prompt.
+                w.native = navigator.geolocation.watchPosition(
+                    pos => {
+                        const p = geo._toPlain(pos);
+                        tell('OnPosition', p.latitude, p.longitude, p.altitude, p.accuracy ?? 0);
+                    },
+                    err => {
+                        tell('OnPositionError', geo._message(err));
+                        if (err && err.code === 1) return;
+                        clearTimeout(w.timer);
+                        w.timer = setTimeout(start, 10000);
+                    },
+                    { enableHighAccuracy: true, timeout: 60000, maximumAge: 10000 });
+            } catch (e) {
+                tell('OnPositionError', geo._message({ code: 2, message: e && e.message }));
+                w.timer = setTimeout(start, 10000);
+            }
+        };
+        w.onVisible = () => { if (document.visibilityState === 'visible' && w.timer !== null) start(); };
+        document.addEventListener('visibilitychange', w.onVisible);
+        window.addEventListener('focus', w.onVisible);
+        start();
+        const id = geo._nextWatch++;
+        geo._watches[id] = w;
+        return id;
     },
 
     // 'granted' | 'prompt' | 'denied' | 'unsupported' (no Permissions API for geolocation, or it threw, as Safari can)
@@ -96,6 +123,13 @@ window.relayMessenger.geolocation = {
     },
 
     clearWatch: function (id) {
-        if (navigator.geolocation && id !== null && id >= 0) navigator.geolocation.clearWatch(id);
+        const w = window.relayMessenger.geolocation._watches[id];
+        if (!w) return;
+        delete window.relayMessenger.geolocation._watches[id];
+        w.stopped = true;
+        clearTimeout(w.timer);
+        document.removeEventListener('visibilitychange', w.onVisible);
+        window.removeEventListener('focus', w.onVisible);
+        if (w.native !== null && navigator.geolocation) navigator.geolocation.clearWatch(w.native);
     }
 };

@@ -84,6 +84,7 @@ public class MeshPacketCodecTests
         var u = User.Parser.ParseFrom(d2.Data!.Payload);
         Assert.Equal(me.PublicKey, u.PublicKey.ToByteArray());
         Assert.Equal(me.UserId, u.Id);
+        Assert.Equal(Config.Types.DeviceConfig.Types.Role.ClientMute, u.Role); // a browser never rebroadcasts
     }
 
     [Fact]

@@ -95,6 +95,103 @@ public sealed class AppNavigationState
         SettingsPage = step.SettingsPage;
         EditingChannel = step.EditingChannel;
         SettingsReturnTo = step.SettingsReturnTo;
+        _shown = Snapshot();
+        _discardUntil = 0; // the confirmed leave arrived
+        OnChanged?.Invoke();
+    }
+
+    // ---- Unsaved edits: a sub-page editor with a draft (the channel editor) is never left silently. ----
+
+    // The screen last shown (null until the first change): what a blocked change returns to.
+    private NavStep? _shown;
+    private Action? _pendingLeave;
+    // "Discard" lets exactly the confirmed leave through. It is open for a few seconds, not "until cleared", so a leave that
+    // never arrives (the browser's Back dropped) leaves the page guarded as before.
+    private long _discardUntil;
+    private bool Discarding => Environment.TickCount64 < _discardUntil;
+
+    /// <summary>Set by an open editor with a draft (true = it has unsaved changes); cleared when it goes away.</summary>
+    public Func<bool>? HasUnsavedEdits { get; set; }
+
+    /// <summary>A change would have left the editor with unsaved changes: the editor asks "Discard changes?".</summary>
+    public bool LeavePending => _pendingLeave is not null;
+
+    /// <summary>Whether going to <paramref name="target"/> would leave the channel editor or list while it has unsaved changes.</summary>
+    public bool WouldLoseEdits(NavStep target) => LeavesDirtyEditor(_shown ?? Snapshot(), target);
+
+    /// <summary>Holds a leave until the user answers "Discard changes?" (the browser's Back, see <see cref="BackNavigation"/>).</summary>
+    public void RequestLeave(Action leave)
+    {
+        _pendingLeave = leave ?? throw new ArgumentNullException(nameof(leave));
+        OnChanged?.Invoke();
+    }
+
+    /// <summary>"Discard": the draft is dropped and the held change goes ahead.</summary>
+    public void ConfirmLeave()
+    {
+        var leave = _pendingLeave;
+        _pendingLeave = null;
+        _discardUntil = Environment.TickCount64 + 3000;
+        if (leave is not null) leave();
+        else OnChanged?.Invoke();
+        // Left the channel pages: nothing is guarded any more (their Dispose also clears it). A leave that is still on its way
+        // (the browser's Back) is ended by Restore.
+        if (CurrentView != AppView.Settings || SettingsPage is not (SettingsPage.Channel or SettingsPage.Channels))
+        {
+            HasUnsavedEdits = null;
+            _discardUntil = 0;
+        }
+    }
+
+    /// <summary>"Keep editing": the held change is dropped.</summary>
+    public void CancelLeave()
+    {
+        if (_pendingLeave is null) return;
+        _pendingLeave = null;
+        OnChanged?.Invoke();
+    }
+
+    // A sub-page with a draft (the channel editor, or the channel list's order) is being left.
+    private bool LeavesDirtyEditor(NavStep from, NavStep to)
+        => from.View == AppView.Settings && from.SettingsPage is SettingsPage.Channel or SettingsPage.Channels
+           && (to.View != AppView.Settings || to.SettingsPage != from.SettingsPage || to.EditingChannel != from.EditingChannel)
+           && !Discarding
+           && HasUnsavedEdits?.Invoke() == true;
+
+    private void SetStep(NavStep step)
+    {
+        CurrentView = step.View;
+        OpenThread = step.Thread;
+        SelectedNode = step.Node;
+        SettingsPage = step.SettingsPage;
+        EditingChannel = step.EditingChannel;
+        SettingsReturnTo = step.SettingsReturnTo;
+    }
+
+    // Every in-app change ends here: one that would leave the editor's unsaved changes is held (the screen stays)
+    // until the user answers "Discard changes?".
+    private void Changed()
+    {
+        var now = Snapshot();
+        if (_shown is { } shown && LeavesDirtyEditor(shown, now))
+        {
+            SetStep(shown);
+            // The change set some side state before it got here (a node to focus on the map, a settings group to scroll to):
+            // it is set aside while the change is held and comes back only if the user discards.
+            var (mapFocus, settingsFocus, positionFocus) = (MapFocusNode, PendingSettingsFocus, FocusPositionSection);
+            MapFocusNode = null;
+            PendingSettingsFocus = null;
+            FocusPositionSection = false;
+            _pendingLeave = () =>
+            {
+                (MapFocusNode, PendingSettingsFocus, FocusPositionSection) = (mapFocus, settingsFocus, positionFocus);
+                SetStep(now);
+                Changed();
+            };
+            OnChanged?.Invoke();
+            return;
+        }
+        _shown = now;
         OnChanged?.Invoke();
     }
 
@@ -112,7 +209,7 @@ public sealed class AppNavigationState
     {
         if (CurrentView == view) return;
         CurrentView = view;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     /// <summary>
@@ -126,7 +223,7 @@ public sealed class AppNavigationState
         if (CurrentView != view)
         {
             CurrentView = view;
-            OnChanged?.Invoke();
+            Changed();
             return;
         }
         var changed = false;
@@ -147,7 +244,7 @@ public sealed class AppNavigationState
                 changed = true;
                 break;
         }
-        if (changed) OnChanged?.Invoke();
+        if (changed) Changed();
     }
 
     /// <summary>Settings → Channels: shows the list of channels.</summary>
@@ -157,21 +254,26 @@ public sealed class AppNavigationState
         SettingsPage = SettingsPage.Channels;
         EditingChannel = null;
         SettingsReturnTo = null;
-        OnChanged?.Invoke();
+        Changed();
     }
+
+    /// <summary>Set when the channel editor is opened to its Position section; the editor consumes it after it first renders.</summary>
+    public bool FocusPositionSection { get; set; }
 
     /// <summary>
     /// Opens the editor for the channel at <paramref name="index"/> (or a new channel when null). From another tab
-    /// (Conversations) it remembers that tab so <see cref="CloseSettingsPage"/> goes back there; from the channel list it goes back to the list.
+    /// (Conversations) it remembers that tab so <see cref="CloseSettingsPage"/> goes back there; from the channel list it
+    /// goes back to the list. <paramref name="focusPosition"/> scrolls to its Position section.
     /// </summary>
-    public void OpenChannelEditor(int? index)
+    public void OpenChannelEditor(int? index, bool focusPosition = false)
     {
+        FocusPositionSection = focusPosition;
         if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
         SettingsReturnTo = CurrentView == AppView.Settings ? SettingsReturnTo : CurrentView;
         CurrentView = AppView.Settings;
         SettingsPage = SettingsPage.Channel;
         EditingChannel = index;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     /// <summary>Back from a channel editor or the channel list (one level up, or to the tab the editor was opened from).</summary>
@@ -188,7 +290,7 @@ public sealed class AppNavigationState
             SettingsPage = SettingsPage == SettingsPage.Channel ? SettingsPage.Channels : SettingsPage.Root;
             EditingChannel = null;
         }
-        OnChanged?.Invoke();
+        Changed();
     }
 
     private void ResetSettingsRoute()
@@ -208,7 +310,7 @@ public sealed class AppNavigationState
         ResetSettingsRoute();
         CurrentView = AppView.Settings;
         PendingSettingsFocus = group;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     /// <summary>True once if <paramref name="group"/> was asked to be scrolled to; the accordion then scrolls itself.</summary>
@@ -224,7 +326,7 @@ public sealed class AppNavigationState
     {
         if (OpenThread?.Channel != name) return;
         OpenThread = null;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     public void OpenConversation(ConversationKey key)
@@ -232,7 +334,7 @@ public sealed class AppNavigationState
         ArgumentNullException.ThrowIfNull(key);
         OpenThread = key;
         CurrentView = AppView.Conversations;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     /// <summary>Opens a thread without leaving the current tab (the chat docked on the Map tab).</summary>
@@ -241,7 +343,7 @@ public sealed class AppNavigationState
         ArgumentNullException.ThrowIfNull(key);
         if (Equals(OpenThread, key)) return;
         OpenThread = key;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     /// <summary>Docks the conversations on the Map tab, or takes them off it.</summary>
@@ -249,7 +351,7 @@ public sealed class AppNavigationState
     {
         if (MapChatDocked == docked) return;
         MapChatDocked = docked;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     /// <summary>Returns from a thread to the conversation list.</summary>
@@ -257,7 +359,7 @@ public sealed class AppNavigationState
     {
         if (OpenThread is null) return;
         OpenThread = null;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     /// <summary>The node whose details the Nodes view shows (null = the list only). Kept across tab switches.</summary>
@@ -268,7 +370,7 @@ public sealed class AppNavigationState
     {
         SelectedNode = nodeNum;
         CurrentView = AppView.Nodes;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     /// <summary>Returns from a node's details to the node list.</summary>
@@ -276,14 +378,14 @@ public sealed class AppNavigationState
     {
         if (SelectedNode is null) return;
         SelectedNode = null;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     public void ShowOnMap(uint nodeNum)
     {
         MapFocusNode = nodeNum;
         CurrentView = AppView.Map;
-        OnChanged?.Invoke();
+        Changed();
     }
 
     /// <summary>Called by the Map view once it has centered on <see cref="MapFocusNode"/>.</summary>

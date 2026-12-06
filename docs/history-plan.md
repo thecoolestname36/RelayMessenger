@@ -329,7 +329,7 @@ If the admin has never exchanged DMs with Alice, the line reads "No key on recor
 
 - **The channel hash is one byte.** A different channel with the same name and a matching hash (1 in 256) would also be stored. That's harmless, because its packets are encrypted with a key nobody here has.
 - **Legitimate anonymous users' packets** go first under storage pressure. Nothing is removed until storage is full.
-- **Identity keys live in localStorage.** Anything that can read the page's storage can take them. The page loads one outside script (Google Maps).
+- **Identity keys live in localStorage.** Anything that can read the page's storage can take them. The page loads no third-party script (the map's styles, tiles and glyphs come from OpenFreeMap as data).
 - **Pending access requests** are lost on a relay restart. The user asks again.
 - **`leases.json` on the server** has to survive deploys (it isn't in the build output) and should be backed up with the server.
 - **Activity dots** can't tell chat from position or telemetry traffic.

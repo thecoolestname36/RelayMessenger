@@ -1,7 +1,9 @@
 @implements IDisposable
 @inject LocationSharingService Location
+@inject ChannelService Channels
 
 <div class="pref-body">
+    @if (_picking) { <PositionChannelPicker OnClose="() => _picking = false" /> }
     <PrefSection Title="Sharing">
         <ChildContent>
             <label class="pref-row">
@@ -14,6 +16,21 @@
                 </span>
                 <span class="pref-onoff">@(Location.IsSharing ? "On" : "Off")</span>
             </label>
+            <button type="button" class="pref-item" data-testid="position-channel-row" @onclick="() => _picking = true">
+                <span class="pref-icon"><i class="bi @(Channels.PositionChannel is null ? "bi-geo-alt pos-icon" : "bi-geo-alt-fill pos-icon on")"></i></span>
+                <span class="pref-text">
+                    <span class="pref-title">Channel</span>
+                    @if (Channels.PositionChannel is { } pc)
+                    {
+                        <span class="pref-summary" data-testid="position-channel-summary">@PositionChannelText.Row(pc)</span>
+                    }
+                    else
+                    {
+                        <span class="pref-summary text-danger" data-testid="position-channel-summary">@PositionChannelText.NoChannel: tap to pick one</span>
+                    }
+                </span>
+                <i class="bi bi-chevron-right pref-chevron"></i>
+            </button>
             <div class="pref-row">
                 <span class="pref-text">
                     <span class="pref-title">Send now</span>
@@ -21,6 +38,26 @@
                 </span>
                 <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" @onclick="SendNowAsync"><i class="bi bi-geo-alt"></i> Send</button>
             </div>
+            @if (LocationHelp.UnavailableText(Location.Availability) is { } unavailable)
+            {
+                <div class="pref-status pref-status-in text-danger" role="alert" data-testid="position-unavailable">@unavailable</div>
+            }
+            else if (Location.IsBlocked)
+            {
+                <div class="pref-status pref-status-in text-danger" role="alert" data-testid="position-blocked">
+                    <strong>@LocationHelp.BlockedTitle</strong> Allow it for this site, then switch sharing on again or tap the location icon in the header to try again.
+                    <ul class="mb-0">
+                        @foreach (var step in LocationHelp.BlockedSteps)
+                        {
+                            <li>@step</li>
+                        }
+                    </ul>
+                </div>
+            }
+            else if ((_error ?? Location.LastError) is { } error && error != NoPositionChannelException.Text)
+            {
+                <div class="pref-status pref-status-in text-danger" role="alert">@error</div>
+            }
         </ChildContent>
     </PrefSection>
 
@@ -104,37 +141,17 @@
             </div>
         </ChildContent>
     </PrefSection>
-
-    @if (LocationHelp.UnavailableText(Location.Availability) is { } unavailable)
-    {
-        <div class="pref-status text-danger" role="alert" data-testid="position-unavailable">@unavailable</div>
-    }
-    else if (Location.IsBlocked)
-    {
-        <div class="pref-status text-danger" role="alert" data-testid="position-blocked">
-            <strong>@LocationHelp.BlockedTitle</strong> Allow it for this site, then switch sharing on again or tap the location icon in the header to try again.
-            <ul class="mb-0">
-                @foreach (var step in LocationHelp.BlockedSteps)
-                {
-                    <li>@step</li>
-                }
-            </ul>
-        </div>
-    }
-    else if ((_error ?? Location.LastError) is { } error)
-    {
-        <div class="pref-status text-danger" role="alert">@error</div>
-    }
 </div>
 
 @code {
-    private bool _busy;
+    private bool _busy, _picking;
     private string? _error;
     private readonly CancellationTokenSource _cts = new();
 
     protected override async Task OnInitializedAsync()
     {
         Location.OnChanged += Refresh;
+        Channels.OnChannelsChanged += Refresh;
         await Location.LoadAsync();
     }
 
@@ -178,6 +195,7 @@
     public void Dispose()
     {
         Location.OnChanged -= Refresh;
+        Channels.OnChannelsChanged -= Refresh;
         _cts.Cancel();
         _cts.Dispose();
     }

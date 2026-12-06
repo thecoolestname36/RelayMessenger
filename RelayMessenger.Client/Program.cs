@@ -16,14 +16,15 @@ builder.RootComponents.Add<HeadOutlet>("head::after");
 // Add services to the container.
 
 builder.Services.AddScoped<IStorageInterop, StorageInterop>();
-// Optional, git-ignored local overrides (wwwroot/appsettings.Local.json), e.g. the Google Maps API key.
+// Optional, git-ignored local overrides (wwwroot/appsettings.Local.json), e.g. a custom map style URL.
 // Deployments write the same file (or a real appsettings.json) at publish time. Missing is fine.
 await LoadOptionalLocalSettingsAsync(builder);
 
 // Settings come from wwwroot/appsettings*.json via the options pattern (see Options/).
 builder.Services.AddOptions<MqttOptions>().Bind(builder.Configuration.GetSection(MqttOptions.SectionName));
 builder.Services.AddOptions<LocationSharingOptions>().Bind(builder.Configuration.GetSection(LocationSharingOptions.SectionName));
-builder.Services.AddOptions<GoogleMapsOptions>().Bind(builder.Configuration.GetSection(GoogleMapsOptions.SectionName));
+builder.Services.AddOptions<DefaultChannelOptions>().Bind(builder.Configuration.GetSection(DefaultChannelOptions.SectionName));
+builder.Services.AddOptions<MapOptions>().Bind(builder.Configuration.GetSection(MapOptions.SectionName));
 
 // Web clients connect over MQTT-over-WebSocket. Radios use the same WebSocket through the Meshtastic phone app, or the
 // broker's TCP listener on the home network (MqttSettings:DeviceServer; empty = not offered).
@@ -48,6 +49,9 @@ builder.Services.AddScoped<ChannelService>();
 builder.Services.AddScoped<ChannelInvites>();
 // Paces every publish to the relay's rate limit (RelayProtocol); the router sends through it.
 builder.Services.AddScoped<OutboundQueue>(sp => new OutboundQueue(sp.GetRequiredService<IMqttService>(), sp.GetRequiredService<ILogger<OutboundQueue>>()));
+// Chat kept on this device (IndexedDB), with what was deleted; the router restores it before it connects.
+builder.Services.AddScoped<IMessageStore, MessageStoreInterop>();
+builder.Services.AddScoped<MessageArchive>();
 builder.Services.AddScoped<MessageRouterService>();
 builder.Services.AddScoped<ConversationService>();
 // History on request: summary on connect, fetch when a thread or the map opens (see docs/history-plan.md).
@@ -64,13 +68,20 @@ builder.Services.AddScoped<RelayHistoryService>(sp =>
     // A DM from someone new that the relay stored while we were away gets its thread (and so its dot and history).
     history.DirectConversationsFound += peers =>
     {
-        foreach (var peer in peers) conversations.EnsureThread(ConversationKey.ForDirect(peer));
+        var archive = sp.GetRequiredService<MessageArchive>();
+        // A thread the user deleted stays away, unless the relay stored a message newer than the deletion (written while
+        // we were away; live traffic brings it back by itself).
+        foreach (var peer in peers)
+        {
+            var key = ConversationKey.ForDirect(peer);
+            if (!archive.Tombstones.StaysDeleted(key, history.GetStatus(key)?.NewestMs)) conversations.EnsureThread(key);
+        }
     };
     return history;
 });
 builder.Services.AddScoped<GeolocationInterop>();
 builder.Services.AddScoped<LocationSharingService>();
-builder.Services.AddScoped<GoogleMapsInterop>();
+builder.Services.AddScoped<MeshMapInterop>();
 builder.Services.AddScoped(_ => new HttpClient { BaseAddress = new Uri(builder.HostEnvironment.BaseAddress) });
 builder.Services.AddScoped<ILayerStore, LayerStoreInterop>();
 builder.Services.AddScoped<MapLayerService>();

@@ -26,6 +26,8 @@ public static class RelayGuards
     public static void Attach(MqttServer server, PublishRateLimiter limiter, RelayAuthOptions auth, RelayAdminOptions admin, RelayStateStore state, int devicePort, ILogger logger)
     {
         var adminKeys = admin.ParseKeys(logger);
+        // Public keys are not secret; the count and node numbers let an operator see which config the running relay loaded.
+        logger.LogInformation("Relay admin keys loaded: {Count} (nodes {Nodes}).", adminKeys.Count, string.Join(", ", adminKeys.Select(k => MeshNodeNumber.FromPublicKey(k).ToString("x8"))));
 
         server.ValidatingConnectionAsync += async e =>
         {

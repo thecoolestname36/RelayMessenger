@@ -440,7 +440,7 @@ public class NodeDatabaseTests
             Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
                 .Callback<string, byte[], CancellationToken>((t, p, _) => Sent.Add((t, p))).Returns(Task.CompletedTask);
             Identity = new MeshIdentityService(Storage.Object, NullLogger<MeshIdentityService>.Instance);
-            Channels = new ChannelService(Storage.Object, NullLogger<ChannelService>.Instance);
+            Channels = TestChannels.WithLongFast(Storage.Object);
             Router = new MessageRouterService(Mqtt.Object, Nodes, Identity, Channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(Mqtt.Object, interval: TimeSpan.Zero))
             { InboundSlice = TimeSpan.MaxValue };
         }

@@ -207,13 +207,18 @@ public static class MeshPacketCodec
         Payload = ByteString.CopyFromUtf8(text),
     };
 
-    /// <summary>POSITION_APP payload from decimal degrees (stored as degrees * 1e7).</summary>
-    public static Data PositionData(double latitude, double longitude, int? altitudeMeters = null, DateTimeOffset? time = null)
+    /// <summary>
+    /// POSITION_APP payload from decimal degrees (stored as degrees * 1e7). With <paramref name="precisionBits"/> below 32
+    /// the coordinates are rounded to that many bits, centred in their cell, as Meshtastic firmware does, and
+    /// <c>precision_bits</c> is set (32 = full precision).
+    /// </summary>
+    public static Data PositionData(double latitude, double longitude, int? altitudeMeters = null, DateTimeOffset? time = null, int precisionBits = 32)
     {
         var pos = new Position
         {
-            LatitudeI = (int)Math.Round(latitude * 1e7),
-            LongitudeI = (int)Math.Round(longitude * 1e7),
+            LatitudeI = PositionPrecision.Truncate((int)Math.Round(latitude * 1e7), precisionBits),
+            LongitudeI = PositionPrecision.Truncate((int)Math.Round(longitude * 1e7), precisionBits),
+            PrecisionBits = (uint)Math.Clamp(precisionBits, 0, 32),
             Time = (uint)(time ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds(),
             LocationSource = Position.Types.LocSource.LocExternal,
         };
@@ -239,6 +244,7 @@ public static class MeshPacketCodec
             LongName = me.LongName,
             ShortName = me.ShortName,
             HwModel = HardwareModel.Portduino,
+            Role = Config.Types.DeviceConfig.Types.Role.ClientMute, // a browser never rebroadcasts
             PublicKey = ByteString.CopyFrom(me.PublicKey),
         }.ToByteString(),
     };

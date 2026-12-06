@@ -5,24 +5,25 @@
 @inject RelayHistoryService History
 @inject ChannelService Channels
 @inject NodeService Nodes
+@inject ConversationService Conversations
+@inject AppNavigationState Nav
 @inject Microsoft.Extensions.Options.IOptions<RelayMessenger.Client.Options.MqttOptions> MqttOptions
 
 @* Same card-and-row look as Settings (css/prefs.css). *@
 <div class="pref-view">
-    <div class="conn-status @StatusClass" role="status">
-        <i class="bi @StatusIcon conn-status-icon"></i>
-        <span class="pref-text">
-            <span class="conn-status-text">@StatusText</span>
-            <span class="conn-status-sub">@StatusDetail</span>
-        </span>
-        <button type="button" class="btn btn-sm conn-reconnect" disabled="@(_reconnecting || Mqtt.IsConnecting)" @onclick="ReconnectAsync">
-            <i class="bi bi-arrow-repeat"></i> Reconnect
-        </button>
-    </div>
-    @if (_error is not null) { <div class="conn-error">@_error</div> }
-
     <h2 class="pref-section-title">Relay</h2>
     <div class="pref-box">
+        <div class="conn-status @StatusClass" role="status">
+            <i class="bi @StatusIcon conn-status-icon"></i>
+            <span class="pref-text">
+                <span class="conn-status-text">@StatusText</span>
+                <span class="conn-status-sub">@StatusDetail</span>
+            </span>
+            <button type="button" class="btn btn-sm conn-reconnect" disabled="@(_reconnecting || Mqtt.IsConnecting)" @onclick="ReconnectAsync">
+                <i class="bi bi-arrow-repeat"></i> Reconnect
+            </button>
+        </div>
+        @if (_error is not null) { <div class="conn-error">@_error</div> }
         <InfoRow Icon="bi-hdd-network" Title="Broker" Value="@(Mqtt.BrokerUrl)" />
         <InfoRow Icon="bi-person-badge" Title="Relay access" Value="@HistoryNotice.AccessText(History.Access)" Mono="false" />
         <InfoRow Icon="bi-globe2" Title="Region" Value="@($"{Mqtt.Region} · root topic msh/{Mqtt.Region}")" />
@@ -83,6 +84,14 @@
         {
             <div><PacketStream /></div>
         }
+        @* As in the Meshtastic app, the full reset sits under Debug. *@
+        <button type="button" class="pref-row pref-link" data-testid="delete-all-messages" @onclick="AskDeleteAllMessages">
+            <span class="pref-icon"><i class="bi bi-trash3"></i></span>
+            <span class="pref-text">
+                <span class="pref-title">Delete all saved messages</span>
+                <span class="pref-summary">Empties every conversation on this device. Messages the relay keeps are not brought back.</span>
+            </span>
+        </button>
     </div>
 
 </div>
@@ -406,6 +415,16 @@
         });
         if (_adminError is null) _adminNote = $"Purged {count} packets.";
     }
+
+    private void AskDeleteAllMessages()
+        => _confirm = new Confirm("Delete all saved messages?",
+            "Every message in every conversation is deleted from this device, and direct message threads leave the list. Channels stay, empty. This can't be undone.",
+            "Delete all", async () =>
+            {
+                await Conversations.DeleteAllAsync();
+                // An open direct message thread must not stay open (it would come back into the list), as when one is deleted.
+                if (Nav.OpenThread is { DirectNode: not null }) Nav.CloseConversation();
+            });
 
     private void CloseConfirm() => _confirm = null;
 

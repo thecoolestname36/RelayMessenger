@@ -22,7 +22,7 @@ public class ConversationServiceTests
     {
         _mqtt.SetupGet(m => m.Region).Returns("US");
         var identity = _identityService = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
-        _channels = new ChannelService(_storage.Object, NullLogger<ChannelService>.Instance);
+        _channels = TestChannels.WithLongFast(_storage.Object);
         _router = new MessageRouterService(_mqtt.Object, _nodes, identity, _channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
         _router.InboundSlice = TimeSpan.MaxValue; // handle each raised packet synchronously
         _svc = new ConversationService(_router, _channels, _nodes);

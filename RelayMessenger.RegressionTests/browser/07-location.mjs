@@ -2,7 +2,7 @@
 import { open, ok, done, closeAll, sleep, A_URL } from './lib.mjs';
 
 const origin = new URL(A_URL).origin;
-const fresh = `localStorage.removeItem('location_sharing'); localStorage.removeItem('location_prompt_dismissed'); true`;
+const fresh = `localStorage.removeItem('location_sharing'); true`;
 const icon = `document.querySelector('.app-bar .app-loc')`;
 const iconClass = A => A.ev(`${icon}?.className ?? ''`);
 const view = A => A.ev(`document.querySelector('.app-bar-title')?.textContent?.trim()`);
@@ -18,12 +18,19 @@ await A.send('Browser.resetPermissions');
 ok('LO.1 first run: the prompt offers sharing', /Share your location\?/.test(await prompt(A)) && /Enable/.test(await prompt(A)));
 ok('LO.2 first run: sharing is not on by itself', !(await sharingSaved(A)) && /idle/.test(await iconClass(A)), await iconClass(A));
 await A.clickExact('.app-banners button', 'Not now'); await sleep(500);
+ok('LO.3a "Not now" hides the banner for this visit', !/Share your location\?/.test(await prompt(A)));
 await A.close(); A = await open(A_URL);
-ok('LO.3 "Not now" is remembered across a reload', !/Share your location\?/.test(await prompt(A)));
-ok('LO.4 the icon says a tap shares the location', /Tap to share your location/.test(await A.ev(`${icon}?.title`)));
+ok('LO.3 the next load asks again (nothing about "Not now" is saved)', /Share your location\?/.test(await prompt(A)));
+ok('LO.4 not shared yet: the icon says so, not that a tap shares', /not shared yet/i.test(await A.ev(`${icon}?.title`)), await A.ev(`${icon}?.title`));
+await A.tab('Conversations');
+await A.ev(`${icon}.click()`); await sleep(1200);
+ok('LO.4b tapping it before the browser allowed location opens the Position settings and starts nothing', await view(A) === 'Settings' && /Share my location/.test(await A.all()) && !(await sharingSaved(A)) && /idle/.test(await iconClass(A)), `${await view(A)} ${await iconClass(A)}`);
+ok('LO.4d Position settings list Share my location before the Channel row', await A.ev(`(() => { const share = [...document.querySelectorAll('.pref-row')].find(r => r.textContent.includes('Share my location')); const chan = document.querySelector('[data-testid=position-channel-row]'); return !!share && !!chan && !!(share.compareDocumentPosition(chan) & Node.DOCUMENT_POSITION_FOLLOWING); })()`));
 
 await A.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });
 await A.send('Emulation.setGeolocationOverride', { latitude: 39.9990, longitude: -105.2830, accuracy: 10 });
+await A.send('Page.reload'); await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(4000); // the app reads the permission at load (a grant belongs to the tab, so not a new one)
+ok('LO.4c once allowed, the icon says a tap shares the location', /Tap to share your location/.test(await A.ev(`${icon}?.title`)), await A.ev(`${icon}?.title`));
 await A.tab('Conversations');
 await A.ev(`${icon}.click()`);
 const on = await A.waitFor(`/\\b(ok|wait)\\b/.test(${icon}.className)`, 15000);
@@ -40,6 +47,7 @@ const blocked = await A.waitFor(`/blocked/.test(${icon}.className)`, 15000);
 ok('LO.7 a blocked browser: the tap asks, and the icon shows Blocked', blocked, await iconClass(A));
 await A.ev(`${icon}.click()`); await sleep(1500);
 ok('LO.8 tapping Blocked asks again, then shows how to allow it', await view(A) === 'Settings' && /Location is blocked for this site/.test(await A.all()), await view(A));
+ok('LO.8b the blocked help sits at the bottom of the Sharing section, under Send now (not after Last sent)', await A.ev(`(() => { const help = document.querySelector('[data-testid=position-blocked]'); const sec = help?.closest('.pref-section'); const send = [...(sec?.querySelectorAll('.pref-row') ?? [])].find(r => r.textContent.includes('Send now')); return !!help && !!send && !!(send.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING) && !sec.textContent.includes('Last sent'); })()`));
 
 await A.send('Browser.resetPermissions');
 await A.send('Emulation.clearGeolocationOverride');

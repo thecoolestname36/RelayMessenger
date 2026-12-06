@@ -2,7 +2,7 @@ namespace RelayMessenger.Client.Services;
 
 /// <summary>
 /// A node's colour, as in Meshtastic-Android <c>NodeColors.nodeColorsFromNum</c>: the background is the node number's
-/// low 24 bits as RGB, the text black or white by perceived brightness. <c>googleMaps.js</c> <c>nodeColors()</c> uses
+/// low 24 bits as RGB, the text black or white by perceived brightness. <c>meshMap.js</c> <c>nodeColors()</c> uses
 /// the same formula, so list avatars match the map chips.
 /// </summary>
 public static class NodeColors

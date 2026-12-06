@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Rebuilds the README showcase image (docs/images/showcase.png): a fresh local stack with GPU emulation (so Google Maps
-# draws tiles; needs the Maps key in the client's git-ignored wwwroot/appsettings.Local.json), the made-up mesh from
+# Rebuilds the README showcase image (docs/images/showcase.png): a fresh local stack with software WebGL (so the
+# MapLibre map draws; the OpenFreeMap tiles are fetched from the internet, no key needed), the made-up mesh from
 # showcase.mjs, then compose.html rendered by headless Chromium. Everything else stays in run/ (git-ignored).
 set -euo pipefail
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"

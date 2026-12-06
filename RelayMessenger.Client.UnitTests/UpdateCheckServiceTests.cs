@@ -15,10 +15,12 @@ public class UpdateCheckServiceTests
             => Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(Body) });
     }
 
+    private static string Page(string v) => $"<html><link rel=\"stylesheet\" href=\"css/app.css?v={v}\" /></html>";
+
     private static (UpdateCheckService, Handler) Create()
     {
         var h = new Handler();
-        return (new UpdateCheckService(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, NullLogger<UpdateCheckService>.Instance), h);
+        return (new UpdateCheckService(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, NullLogger<UpdateCheckService>.Instance, TimeProvider.System, "1"), h);
     }
 
     [Fact]
@@ -28,12 +30,12 @@ public class UpdateCheckServiceTests
         var raised = 0;
         svc.OnChanged += () => raised++;
 
-        h.Body = """{ "version": "1" }""";
+        h.Body = Page("1");
         await svc.CheckAsync();
         await svc.CheckAsync();
         Assert.False(svc.UpdateAvailable);
 
-        h.Body = """{ "version": "2" }""";
+        h.Body = Page("2");
         await svc.CheckAsync();
         await svc.CheckAsync();
         Assert.True(svc.UpdateAvailable);
@@ -43,11 +45,11 @@ public class UpdateCheckServiceTests
     [Theory]
     [InlineData("<!DOCTYPE html><html></html>")]
     [InlineData("")]
-    [InlineData("{}")]
+    [InlineData("<link href=\"app.css?v={build-version}\" />")]
     public async Task MissingOrFallbackFile_IsIgnored(string body)
     {
         var (svc, h) = Create();
-        h.Body = """{ "version": "1" }""";
+        h.Body = Page("1");
         await svc.CheckAsync();
         h.Body = body;
         await svc.CheckAsync();
@@ -63,12 +65,12 @@ public class UpdateCheckServiceTests
     [Fact]
     public async Task Foreground_FindsANewRelease_AtMostOncePerGap()
     {
-        var h = new Handler { Body = """{ "version": "1" }""" };
+        var h = new Handler { Body = Page("1") };
         var clock = new Clock();
-        var svc = new UpdateCheckService(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, NullLogger<UpdateCheckService>.Instance, clock);
+        var svc = new UpdateCheckService(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, NullLogger<UpdateCheckService>.Instance, clock, "1");
         await svc.CheckAsync(); // start-up: the baseline
 
-        h.Body = """{ "version": "2" }""";
+        h.Body = Page("2");
         clock.Now += TimeSpan.FromSeconds(5);
         await svc.CheckOnVisibleAsync();
         Assert.False(svc.UpdateAvailable); // too soon after the last check: skipped
@@ -81,9 +83,9 @@ public class UpdateCheckServiceTests
     [Fact]
     public async Task Foreground_WithNoNewRelease_ReportsNothing()
     {
-        var h = new Handler { Body = """{ "version": "1" }""" };
+        var h = new Handler { Body = Page("1") };
         var clock = new Clock();
-        var svc = new UpdateCheckService(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, NullLogger<UpdateCheckService>.Instance, clock);
+        var svc = new UpdateCheckService(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, NullLogger<UpdateCheckService>.Instance, clock, "1");
         await svc.CheckAsync();
         clock.Now += TimeSpan.FromMinutes(5);
         await svc.CheckOnVisibleAsync();
@@ -95,6 +97,25 @@ public class UpdateCheckServiceTests
     {
         var (svc, h) = Create();
         h.Status = HttpStatusCode.NotFound;
+        await svc.CheckAsync();
+        Assert.False(svc.UpdateAvailable);
+    }
+
+    [Fact]
+    public async Task OldBuild_FirstSeeingTheNewVersion_StillReportsAnUpdate()
+    {
+        // The first fetch happens after the deploy: the running build must not adopt the served version as its own.
+        var (svc, h) = Create();
+        h.Body = Page("2");
+        await svc.CheckAsync();
+        Assert.True(svc.UpdateAvailable);
+    }
+
+    [Fact]
+    public async Task DevBuild_NeverReportsAnUpdate()
+    {
+        var h = new Handler { Body = Page("2") };
+        var svc = new UpdateCheckService(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, NullLogger<UpdateCheckService>.Instance, TimeProvider.System, "dev");
         await svc.CheckAsync();
         Assert.False(svc.UpdateAvailable);
     }

@@ -13,7 +13,7 @@ namespace RelayMessenger.Server.UnitTests;
 /// <summary>Hand-encoded ServiceEnvelopes with the plain fields the relay reads (channel name and hash, from, to, id).</summary>
 internal static class HistoryEnvelope
 {
-    public static byte[] Build(uint from, uint id, string channelId = "LongFast", byte channelHash = 8, uint to = 0xFFFFFFFF)
+    public static byte[] Build(uint from, uint id, string channelId = "LongFast", byte channelHash = 8, uint to = 0xFFFFFFFF, uint priority = 0)
     {
         var packet = new List<byte>();
         packet.Add(0x0D); packet.AddRange(Fixed32(from));              // from = 1
@@ -23,6 +23,7 @@ internal static class HistoryEnvelope
         packet.Add(0x35); packet.AddRange(Fixed32(id));                // id = 6
         packet.Add(0x40); packet.AddRange(Varint(1));                  // rx_time-ish varint (field 8) to be skipped
         packet.Add(0x59); packet.AddRange(new byte[8]);                // a fixed64 (field 11) to be skipped
+        if (priority != 0) { packet.Add(0x58); packet.AddRange(Varint(priority)); } // priority = 11 (a varint; the fixed64 above is another tag)
 
         var env = new List<byte> { 0x0A };                             // packet = 1
         env.AddRange(Varint((uint)packet.Count));
@@ -273,6 +274,20 @@ public sealed class ConversationStoreTests : IDisposable
         Assert.Equal(new DateTimeOffset(T(-1)).ToUnixTimeMilliseconds(), st.NewestMs);
         Assert.Equal(3, s.Status(Fast, T(-10 + 6)).Newer); // after packet 7's time: 8, 9, 10
         Assert.Equal(0, s.Status(Fast, T(0)).Newer);
+    }
+
+    [Theory]
+    [InlineData(0u, 1)]    // UNSET: what the web client sends
+    [InlineData(64u, 1)]   // DEFAULT: a text message
+    [InlineData(70u, 1)]   // RELIABLE
+    [InlineData(10u, 0)]   // BACKGROUND: NodeInfo, position, telemetry
+    [InlineData(1u, 0)]    // MIN
+    public void Status_BackgroundTraffic_DoesNotCountAsNewer(uint priority, int expectedNewer)
+    {
+        var s = Create(kept: Fast);
+        Assert.True(s.Add(Topic, HistoryEnvelope.Build(0x200, 1, priority: priority), trusted: true));
+        Assert.Equal(expectedNewer, s.Status(Fast, null).Newer);
+        Assert.Single(s.Fetch(Fast, null, null, 10, out _)); // still stored and fetchable: only the dot ignores it
     }
 
     [Fact]

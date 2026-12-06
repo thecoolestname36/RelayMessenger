@@ -31,9 +31,9 @@
 .conv-status-failed, ::deep .conv-status-failed { color: #b00020; }
 .conv-bubble.out.queued, ::deep .conv-bubble.out.queued { opacity: .7; }
 .conv-counter.over, ::deep .conv-counter.over { color: #ff6b6b; }
-/* The list pane scrolls itself so the action button stays in its bottom-right corner. */
+/* The list pane scrolls itself below its top row of actions (.conv-toolbar) or the selection bar, which stay in place. */
 .conv-list, ::deep .conv-list { position: relative; height: 100%; display: flex; flex-direction: column; min-height: 0; }
-.conv-list-scroll, ::deep .conv-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 96px; }
+.conv-list-scroll, ::deep .conv-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 16px; }
 /* Section header: "Channels (2)" with a collapse chevron. */
 .conv-section, ::deep .conv-section { width: 100%; display: flex; align-items: center; justify-content: space-between; border: 0; background: none; color: var(--accent); font-size: .95rem; font-weight: 600; padding: 16px 20px 8px; cursor: pointer; }
 .conv-section i, ::deep .conv-section i { font-size: 1rem; }
@@ -57,23 +57,6 @@
 .conv-key-default, ::deep .conv-key-default { color: #e6a23c; }
 .conv-key-private, ::deep .conv-key-private { color: var(--accent); }
 .conv-key-none, ::deep .conv-key-none { color: #ff6b6b; }
-/* Floating action button with a speed-dial menu: a rounded square, round (×) while open; actions are green pills. */
-.conv-fab, ::deep .conv-fab { position: absolute; right: 16px; bottom: 16px; z-index: 5; display: flex; flex-direction: column; align-items: flex-end; gap: 14px; }
-.conv-fab-main, ::deep .conv-fab-main { position: relative; width: 60px; height: 60px; border: 0; border-radius: 18px; background: var(--accent-dim); color: #fff; font-size: 1.5rem; display: flex; align-items: center; justify-content: center; box-shadow: 0 3px 8px rgba(0,0,0,.45); cursor: pointer; transition: border-radius .15s ease, background .15s ease; }
-.conv-fab.open .conv-fab-main, ::deep .conv-fab.open .conv-fab-main { border-radius: 50%; background: var(--accent); color: var(--on-accent); }
-.conv-fab-main i, ::deep .conv-fab-main i { transition: transform .15s ease; }
-.conv-fab.open .conv-fab-main i, ::deep .conv-fab.open .conv-fab-main i { transform: rotate(45deg); }
-.conv-fab-main:hover, ::deep .conv-fab-main:hover, .conv-fab-action:hover, ::deep .conv-fab-action:hover { filter: brightness(1.1); }
-.conv-fab-main:focus-visible, ::deep .conv-fab-main:focus-visible, .conv-fab-action:focus-visible, ::deep .conv-fab-action:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-.conv-fab-scrim, ::deep .conv-fab-scrim { position: fixed; inset: 0; z-index: -1; background: rgba(0,0,0,.35); }
-.conv-fab-menu, ::deep .conv-fab-menu { position: relative; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; animation: conv-fab-in .12s ease-out; }
-.conv-fab-action, ::deep .conv-fab-action { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 24px 0 20px; border: 0; border-radius: 28px; background: var(--accent-dim); color: #fff; font-weight: 600; font-size: 1rem; white-space: nowrap; box-shadow: 0 2px 6px rgba(0,0,0,.4); cursor: pointer; }
-.conv-fab-action i, ::deep .conv-fab-action i { font-size: 1.25rem; }
-@keyframes conv-fab-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) {
-    .conv-fab-menu, ::deep .conv-fab-menu { animation: none; }
-    .conv-fab-main i, ::deep .conv-fab-main i { transition: none; }
-}
 .conv-icon-btn, ::deep .conv-icon-btn { flex: 0 0 auto; width: 36px; height: 36px; border: 0; border-radius: 50%; background: transparent; color: var(--text-2); font-size: 1.05rem; display: flex; align-items: center; justify-content: center; }
 .conv-icon-btn:hover, ::deep .conv-icon-btn:hover { background: var(--hover); color: var(--accent); }
 .conv-icon-btn:focus-visible, ::deep .conv-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -117,7 +100,23 @@
 .conv-split.docked > .conv-empty { display: none; }
 .conv-split.docked .conv-back { display: inline-block; }
 /* The map is the star: a smaller action button, and no room wasted below the last card. */
-.conv-split.docked .conv-fab { right: 12px; bottom: 12px; }
-.conv-split.docked .conv-fab-main { width: 48px; height: 48px; border-radius: 14px; font-size: 1.3rem; }
-.conv-split.docked .conv-list-scroll { padding-bottom: 72px; }
-.conv-split.docked .conv-fab.open .conv-fab-main { border-radius: 50%; }
+
+/* Selection (long-press or right-click, as in the Meshtastic app): a bar with the count and Delete, and marked cards and bubbles. */
+.conv-card, ::deep .conv-card { -webkit-touch-callout: none; user-select: none; touch-action: pan-y; }
+.conv-bubble, ::deep .conv-bubble { -webkit-touch-callout: none; touch-action: pan-y; }
+.conv-bubble.selecting, ::deep .conv-bubble.selecting { user-select: none; }
+.conv-selbar, ::deep .conv-selbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface); min-height: 53px; }
+.conv-selbar-thread, ::deep .conv-selbar-thread { position: absolute; top: 0; left: 0; right: 0; z-index: 4; }
+.conv-thread, ::deep .conv-thread { position: relative; }
+.conv-selbar-count, ::deep .conv-selbar-count { flex: 1 1 auto; font-weight: 600; }
+.conv-selbar-delete, ::deep .conv-selbar-delete { color: #ff6b6b; }
+.conv-check, ::deep .conv-check { flex: 0 0 auto; font-size: 1.25rem; color: var(--text-2); }
+.conv-card.selected, ::deep .conv-card.selected { border-color: var(--accent); background: #262c26; }
+.conv-card.selected .conv-check, ::deep .conv-card.selected .conv-check { color: var(--accent); }
+.conv-bubble.selected, ::deep .conv-bubble.selected { box-shadow: 0 0 0 3px var(--accent); }
+
+.conv-pill, ::deep .conv-pill { width: 56px; border-radius: 18px; gap: 6px; border: 1px solid var(--line); background: var(--surface); } /* outlined: one button, two icons */
+.conv-pill .bi, ::deep .conv-pill .bi { font-size: 1rem; }
+
+/* The list's action row (Join link, Add) at the top, on the right; the selection bar replaces it while selecting. */
+.conv-toolbar, ::deep .conv-toolbar { flex: 0 0 auto; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px 4px; }
