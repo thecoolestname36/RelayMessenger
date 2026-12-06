@@ -1,0 +1,18 @@
+@* One read-only row in a Settings-style card (.pref-box): icon, title, value; optional content on the right. *@
+<div class="pref-row">
+    <span class="pref-icon"><i class="bi @Icon"></i></span>
+    <span class="pref-text">
+        <span class="pref-title">@Title</span>
+        <span class="@(Mono ? "pref-value" : "pref-summary")">@Value</span>
+    </span>
+    @ChildContent
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Icon { get; set; } = "";
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public string? Value { get; set; }
+    /// <summary>Show the value in the monospace style (ids, topics, coordinates).</summary>
+    [Parameter] public bool Mono { get; set; } = true;
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

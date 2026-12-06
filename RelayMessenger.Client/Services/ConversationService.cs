@@ -1,0 +1,252 @@
+namespace RelayMessenger.Client.Services;
+
+/// <summary>One row of the conversation list.</summary>
+public sealed record ConversationSummary(
+    ConversationKey Key,
+    string Title,
+    string? Subtitle,
+    DateTime? LastMessageUtc,
+    int UnreadCount,
+    bool CanSend);
+
+/// <summary>
+/// Builds the conversation list (channels + direct-message threads) from <see cref="MessageRouterService"/>
+/// messages and keeps in-memory read markers so unread counts survive tab switches.
+/// </summary>
+public sealed class ConversationService : IDisposable
+{
+    private readonly MessageRouterService _router;
+    private readonly ChannelService _channels;
+    private readonly NodeService _nodes;
+    private readonly object _gate = new();
+    private readonly Dictionary<ConversationKey, DateTime> _readMarkers = new();
+    private readonly HashSet<uint> _openedThreads = new();
+    private readonly MessageArchive? _archive;
+
+    public ConversationService(MessageRouterService router, ChannelService channels, NodeService nodes, MessageArchive? archive = null)
+    {
+        _archive = archive;
+        _router = router;
+        _channels = channels;
+        _nodes = nodes;
+        _router.OnChatMessage += HandleChat;
+        _router.OnSendQueueChanged += HandleChanged;
+        _router.OnMessagesChanged += HandleChanged;
+        _channels.OnChannelsChanged += HandleChanged;
+        _nodes.OnNodesUpdated += HandleChanged;
+        if (_archive is not null)
+        {
+            // The saved read markers: what was read stays read after a reload.
+            if (_archive.IsLoaded) ApplyReadMarkers(); else _archive.Loaded += OnArchiveLoaded;
+        }
+    }
+
+    private void OnArchiveLoaded()
+    {
+        ApplyReadMarkers();
+        OnChanged?.Invoke();
+    }
+
+    private void ApplyReadMarkers()
+    {
+        if (_archive is null) return;
+        lock (_gate)
+        {
+            foreach (var (id, ms) in _archive.ReadMarkers)
+            {
+                if (MessageTombstones.KeyOf(id) is not { } key) continue;
+                var t = DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
+                if (!_readMarkers.TryGetValue(key, out var cur) || t > cur) _readMarkers[key] = t;
+            }
+        }
+    }
+
+    private void SaveReadMarkers()
+    {
+        if (_archive is null) return;
+        Dictionary<string, long> snapshot;
+        lock (_gate)
+        {
+            snapshot = _readMarkers.ToDictionary(p => MessageTombstones.ConversationId(p.Key),
+                p => new DateTimeOffset(DateTime.SpecifyKind(p.Value, DateTimeKind.Utc)).ToUnixTimeMilliseconds());
+        }
+        _archive.SaveReadMarkers(snapshot);
+    }
+
+    public event Action? OnChanged;
+
+    public int TotalUnread => GetConversations().Sum(c => c.UnreadCount);
+
+    public IReadOnlyList<ChatMessage> GetMessages(ConversationKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return Filter(_router.Messages, key).ToList();
+    }
+
+    /// <summary>Makes a DM thread appear in the list even before it has messages.</summary>
+    public void EnsureThread(ConversationKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (key.DirectNode is not { } n) return;
+        bool added;
+        lock (_gate) { added = _openedThreads.Add(n); }
+        if (added) OnChanged?.Invoke();
+    }
+
+    public void MarkRead(ConversationKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        // Received messages only: unread counts compare received messages with the marker, and our own message (stamped
+        // by another clock than the gateways') must not move it past a reply that has not been seen yet.
+        var latest = GetMessages(key).Where(m => !m.IsOutgoing).Select(m => m.TimestampUtc).DefaultIfEmpty(DateTime.MinValue).Max();
+        bool changed;
+        lock (_gate)
+        {
+            _readMarkers.TryGetValue(key, out var current);
+            changed = latest > current;
+            if (changed) _readMarkers[key] = latest;
+        }
+        if (changed) { SaveReadMarkers(); OnChanged?.Invoke(); }
+    }
+
+    public IReadOnlyList<ConversationSummary> GetConversations()
+    {
+        var all = _router.Messages;
+        var result = new List<ConversationSummary>();
+
+        foreach (var cfg in _channels.Configs)
+        {
+            var key = ConversationKey.ForChannel(cfg.Name);
+            result.Add(Summarize(key, cfg.Name, Filter(all, key).ToList(), canSend: true));
+        }
+
+        var nodes = new HashSet<uint>();
+        lock (_gate) { nodes.UnionWith(_openedThreads); }
+        foreach (var m in all.Where(m => m.IsDirect))
+        {
+            var peer = m.IsOutgoing ? m.To : m.From;
+            nodes.Add(peer);
+        }
+
+        var dms = nodes.Select(n =>
+        {
+            var key = ConversationKey.ForDirect(n);
+            return Summarize(key, TitleFor(n), Filter(all, key).ToList(), _nodes.GetPublicKey(n) is not null);
+        }).OrderByDescending(s => s.LastMessageUtc ?? DateTime.MinValue).ThenBy(s => s.Title, StringComparer.Ordinal);
+
+        result.AddRange(dms);
+        return result;
+    }
+
+    /// <summary>
+    /// Deletes a removed channel's messages and read marker. Does nothing while another configured channel still
+    /// uses the name (threads are keyed by name). Returns the number of messages deleted.
+    /// </summary>
+    public int ForgetChannel(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        if (_channels.Configs.Any(c => c.Name == name)) return 0;
+        var removed = _router.RemoveChannelMessages(name);
+        lock (_gate) { _readMarkers.Remove(ConversationKey.ForChannel(name)); }
+        SaveReadMarkers();
+        OnChanged?.Invoke();
+        return removed;
+    }
+
+    // ---- Deleting (as in the Meshtastic app): gone on this device, and relay history or a re-sent copy must not bring it back ----
+
+    /// <summary>
+    /// Deletes conversations: a DM thread disappears from the list, a channel's thread is emptied (the channel stays).
+    /// Returns the number of messages deleted.
+    /// </summary>
+    public int DeleteConversations(IEnumerable<ConversationKey> keys)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        var set = keys.ToHashSet();
+        if (set.Count == 0) return 0;
+        var removed = _router.RemoveMessages(m => set.Contains(KeyOf(m)));
+        var upTo = _router.RelayNowUtc;
+        if (removed.Count > 0 && removed.Max(m => m.TimestampUtc) > upTo) upTo = removed.Max(m => m.TimestampUtc);
+        lock (_gate)
+        {
+            foreach (var k in set)
+            {
+                _readMarkers.Remove(k);
+                if (k.DirectNode is { } n) _openedThreads.Remove(n);
+            }
+        }
+        if (_archive is not null)
+        {
+            foreach (var k in set) _archive.Tombstones.DeleteConversation(k, upTo);
+            SaveReadMarkers();
+        }
+        OnChanged?.Invoke();
+        return removed.Count;
+    }
+
+    /// <summary>Deletes single messages. Returns how many were deleted.</summary>
+    public int DeleteMessages(IEnumerable<ChatMessage> messages)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        var keys = messages.Select(m => (m.From, m.PacketId)).ToHashSet();
+        if (keys.Count == 0) return 0;
+        var removed = _router.RemoveMessages(m => keys.Contains((m.From, m.PacketId)));
+        _archive?.Tombstones.AddMessages(keys);
+        OnChanged?.Invoke();
+        return removed.Count;
+    }
+
+    /// <summary>Deletes every message and every DM thread; channels stay, empty. Returns how many messages were deleted.</summary>
+    public async Task<int> DeleteAllAsync()
+    {
+        var removed = _router.RemoveMessages(_ => true);
+        lock (_gate) { _readMarkers.Clear(); _openedThreads.Clear(); }
+        if (_archive is not null)
+        {
+            var upTo = _router.RelayNowUtc;
+            if (removed.Count > 0 && removed.Max(m => m.TimestampUtc) > upTo) upTo = removed.Max(m => m.TimestampUtc);
+            _archive.Tombstones.DeleteAll(upTo);
+            await _archive.ClearAsync().ConfigureAwait(false);
+        }
+        OnChanged?.Invoke();
+        return removed.Count;
+    }
+
+    private static ConversationKey KeyOf(ChatMessage m)
+        => m.IsDirect ? ConversationKey.ForDirect(m.IsOutgoing ? m.To : m.From) : ConversationKey.ForChannel(m.Channel ?? "");
+
+    public string TitleFor(uint nodeNum) => _nodes.DisplayName(nodeNum);
+
+    public string TitleFor(ConversationKey key) => key.DirectNode is { } n ? TitleFor(n) : key.Channel ?? "";
+
+    private ConversationSummary Summarize(ConversationKey key, string title, List<ChatMessage> msgs, bool canSend)
+    {
+        var last = msgs.Count > 0 ? msgs[^1] : null;
+        DateTime marker;
+        lock (_gate) { _readMarkers.TryGetValue(key, out marker); }
+        var unread = msgs.Count(m => !m.IsOutgoing && m.TimestampUtc > marker);
+        var subtitle = last is null ? null : $"{(last.IsOutgoing ? "You" : _nodes.GetUser(last.From)?.LongName is { Length: > 0 } n ? n : last.FromName)}: {last.Text}";
+        return new ConversationSummary(key, title, subtitle, last?.TimestampUtc, unread, canSend);
+    }
+
+    private static IEnumerable<ChatMessage> Filter(IEnumerable<ChatMessage> all, ConversationKey key)
+    {
+        if (key.DirectNode is { } n)
+            return all.Where(m => m.IsDirect && (m.From == n || m.To == n));
+        return all.Where(m => !m.IsDirect && m.Channel == key.Channel);
+    }
+
+    private void HandleChat(ChatMessage _) => OnChanged?.Invoke();
+
+    private void HandleChanged() => OnChanged?.Invoke();
+
+    public void Dispose()
+    {
+        _router.OnChatMessage -= HandleChat;
+        _router.OnSendQueueChanged -= HandleChanged;
+        _router.OnMessagesChanged -= HandleChanged;
+        if (_archive is not null) _archive.Loaded -= OnArchiveLoaded;
+        _channels.OnChannelsChanged -= HandleChanged;
+        _nodes.OnNodesUpdated -= HandleChanged;
+    }
+}

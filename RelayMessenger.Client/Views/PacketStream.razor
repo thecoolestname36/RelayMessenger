@@ -1,0 +1,94 @@
+@* Live stream of received mesh packets for Settings → Debug.
+   Subscribes only while rendered; nothing is captured when the stream is closed or the view is left.
+   Shows every packet the router decodes, including history this tab fetched from the relay (same path), tagged "history".
+   Held in this tab's memory only (last 100). *@
+@implements IDisposable
+@inject MessageRouterService Router
+@inject NodeService Nodes
+
+<div class="settings-row settings-actions">
+    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _paused = !_paused">
+        <i class="bi @(_paused ? "bi-play-fill" : "bi-pause-fill")"></i> @(_paused ? "Resume" : "Pause")
+    </button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Clear"><i class="bi bi-trash"></i> Clear</button>
+    <span class="small text-muted">@(_paused ? "paused" : "live")</span>
+</div>
+<ul class="app-list settings-mono">
+    @if (_entries.Count == 0)
+    {
+        <li class="settings-packet text-muted small">Waiting for packets...</li>
+    }
+    @foreach (var e in _entries)
+    {
+        <li class="settings-packet" @onclick="() => ToggleExpand(e)">
+            <div class="small">
+                <span class="text-muted">@e.TimeUtc.ToLocalTime().ToString("T")</span>
+                <strong>@e.Port</strong>
+                @if (!e.IsDecoded)
+                {
+                    <i class="bi bi-lock-fill text-warning" title="Could not decrypt (no matching channel key or not addressed to us)"></i>
+                }
+                @e.From@(e.FromName.Length > 0 ? $" ({e.FromName})" : "") &rarr; @e.To@(e.ToName.Length > 0 ? $" ({e.ToName})" : "")
+                <span class="badge bg-secondary">@e.Channel</span>
+                @if (e.Replayed)
+                {
+                    <span class="badge packet-history" title="Stored history this tab loaded from the relay, not live traffic">history</span>
+                }
+            </div>
+            <div class="small">@e.Summary</div>
+            @if (_expanded.Contains(e))
+            {
+                <div class="small text-muted">
+                    id @e.PacketId.ToString("x8") hop @e.HopLimit/@e.HopStart snr @e.RxSnr rssi @e.RxRssi gw @e.Gateway<br />@e.Topic
+                </div>
+                <pre class="settings-hex">@e.DataText</pre>
+                @if (e.RawHex.Length > 0)
+                {
+                    <pre class="settings-hex">@e.RawHex</pre>
+                }
+            }
+        </li>
+    }
+</ul>
+
+@code {
+    /// <summary>Only what is on screen: older entries scroll off, nothing is persisted.</summary>
+    private const int MaxVisible = 100;
+
+    private readonly List<PacketLogEntry> _entries = new();
+    private readonly HashSet<PacketLogEntry> _expanded = new();
+    private bool _paused;
+
+    protected override void OnInitialized() => Router.OnPacketDecoded += OnPacket;
+
+    private void OnPacket(string topic, DecodedMeshPacket packet, bool replayed)
+    {
+        if (_paused) return;
+        var entry = PacketFormatter.Format(topic, packet, Name, replayed);
+        _ = InvokeAsync(() =>
+        {
+            _entries.Insert(0, entry);
+            if (_entries.Count > MaxVisible)
+            {
+                foreach (var old in _entries.Skip(MaxVisible)) _expanded.Remove(old);
+                _entries.RemoveRange(MaxVisible, _entries.Count - MaxVisible);
+            }
+            StateHasChanged();
+        });
+    }
+
+    private string Name(uint node) => Nodes.GetUser(node)?.LongName ?? "";
+
+    private void Clear()
+    {
+        _entries.Clear();
+        _expanded.Clear();
+    }
+
+    private void ToggleExpand(PacketLogEntry e)
+    {
+        if (!_expanded.Add(e)) _expanded.Remove(e);
+    }
+
+    public void Dispose() => Router.OnPacketDecoded -= OnPacket;
+}

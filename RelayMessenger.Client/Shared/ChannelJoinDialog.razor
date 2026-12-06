@@ -1,0 +1,120 @@
+@* Asks before joining the channels of an invite link (Services/ChannelInvites). Already joined: opens the thread, no question. *@
+@implements IDisposable
+@inject ChannelInvites Invites
+@inject ChannelService Channels
+@inject AppNavigationState Nav
+
+@if (Invites.Error is { } error)
+{
+    <div class="app-modal-backdrop" @onclick="Invites.Dismiss">
+        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="invite-title" @onclick:stopPropagation data-testid="invite-error">
+            <h3 id="invite-title">Can't read this invite</h3>
+            <p>@error</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Invites.Dismiss">Close</button>
+            </div>
+        </div>
+    </div>
+}
+else if (Invites.Pending is { Count: > 0 } offered)
+{
+    var rows = offered.Select(c => (Channel: c, Match: Channels.Match(c))).ToList();
+    var replaces = rows.Count(r => r.Match == ChannelMatch.KeyDiffers);
+    var single = rows.Count == 1 ? rows[0] : default;
+    <div class="app-modal-backdrop" @onclick="Invites.Dismiss">
+        <div class="app-modal invite-modal" role="alertdialog" aria-modal="true" aria-labelledby="invite-title" @onclick:stopPropagation data-testid="invite-dialog">
+            @if (rows.Count == 1)
+            {
+                <h3 id="invite-title">@(single.Match == ChannelMatch.KeyDiffers ? $"Replace the key of \"{single.Channel.Name}\"?" : $"Join \"{single.Channel.Name}\"?")</h3>
+                <p class="invite-key"><i class="bi @LockIcon(single.Channel.Psk)"></i> @ChannelKey.Describe(single.Channel.Psk)</p>
+                @if (single.Match == ChannelMatch.KeyDiffers)
+                {
+                    <p>You already have a channel named "@single.Channel.Name" with a different key. Joining replaces your key with the one in the link, so you only read people who use the new key.</p>
+                }
+                else
+                {
+                    <p>You'll see its messages and can send on it. It is added after your other channels.</p>
+                }
+            }
+            else
+            {
+                <h3 id="invite-title">Join @rows.Count channels?</h3>
+                <ul class="invite-list">
+                    @foreach (var (c, match) in rows)
+                    {
+                        <li>
+                            <strong>@c.Name</strong> · @ChannelKey.Describe(c.Psk)
+                            @if (match == ChannelMatch.Joined) { <span class="invite-note">already joined</span> }
+                            else if (match == ChannelMatch.KeyDiffers) { <span class="invite-note invite-warn">replaces your key</span> }
+                        </li>
+                    }
+                </ul>
+                @if (replaces > 0)
+                {
+                    <p>You already have @(replaces == 1 ? "a channel" : $"{replaces} channels") by these names with a different key; joining uses the key in the link.</p>
+                }
+            }
+            @if (_error is not null) { <p class="text-danger" role="alert">@_error</p> }
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Invites.Dismiss">Cancel</button>
+                <button type="button" class="btn btn-sm btn-success" disabled="@_busy" @onclick="() => JoinAsync(offered)">
+                    @(rows.Count == 1 && single.Match == ChannelMatch.KeyDiffers ? "Replace key" : "Join")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _busy;
+    private string? _error;
+
+    // The Conversations list's lock (Shared/ChannelBadge): red open = no key, amber open = a one-byte default key, green closed = its own key.
+    private static string LockIcon(string psk)
+    {
+        int length;
+        try { length = string.IsNullOrWhiteSpace(psk) ? 0 : Convert.FromBase64String(psk.Trim()).Length; }
+        catch (FormatException) { length = 0; }
+        return length switch
+        {
+            0 => "bi-unlock-fill chan-key chan-key-none",
+            1 => "bi-unlock-fill chan-key chan-key-default",
+            _ => "bi-lock-fill chan-key chan-key-private",
+        };
+    }
+
+    protected override void OnInitialized()
+    {
+        Invites.OnChanged += OnInvite;
+        OnInvite();
+    }
+
+    private void OnInvite() => _ = InvokeAsync(() =>
+    {
+        _error = null;
+        // Nothing to ask when every channel is already joined: just open it.
+        if (Invites.Pending is { Count: > 0 } offered && offered.All(c => Channels.Match(c) == ChannelMatch.Joined))
+        {
+            var first = offered[0].Name;
+            Invites.Dismiss();
+            Nav.OpenConversation(ConversationKey.ForChannel(first));
+        }
+        StateHasChanged();
+    });
+
+    private async Task JoinAsync(IReadOnlyList<ChannelConfig> offered)
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            await Channels.JoinAsync(offered);
+            Invites.Dismiss();
+            Nav.OpenConversation(ConversationKey.ForChannel(offered[0].Name.Trim()));
+        }
+        catch (ArgumentException ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    public void Dispose() => Invites.OnChanged -= OnInvite;
+}

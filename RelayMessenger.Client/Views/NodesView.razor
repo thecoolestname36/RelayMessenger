@@ -1,0 +1,498 @@
+@* Nodes: the list and a node's details. Like Conversations, both panes are rendered: phones show one at a time (tap a
+   node, Back to the list); from 1024 px they sit side by side (NodesView.razor.css). The selection lives in
+   AppNavigationState.SelectedNode so it survives tab switches. *@
+@implements IDisposable
+@inject NodeService Nodes
+@inject MeshIdentityService Identity
+@inject MessageRouterService Router
+@inject AppNavigationState Nav
+@inject ILogger<NodesView> Logger
+
+@{ var sel = Nav.SelectedNode is { } sn ? _all.FirstOrDefault(r => r.NodeNum == sn) : null; }
+<div class="nodes-split @(sel is null ? "" : "has-node")">
+    <div class="nodes-list">
+        <div class="nodes-header">
+            @{ var now = DateTime.UtcNow; }
+            <div class="nodes-stats" aria-live="polite">
+                <span><b>@_all.Count(r => !r.IsMe && r.LastHeard is { } h && now - h < OnlineWindow)</b> online</span>
+                <span><b>@_rows.Count</b> shown</span>
+                <span><b>@_all.Count</b> total</span>
+            </div>
+            <div class="nodes-search">
+                <i class="bi bi-search"></i>
+                <input type="search" class="form-control" placeholder="Filter" aria-label="Filter nodes by name or id"
+                       @bind="Search" @bind:event="oninput" />
+            </div>
+            @if (_status is not null)
+            {
+                <div class="pref-status @(_statusError ? "text-danger" : "text-success")" role="status">@_status</div>
+            }
+        </div>
+
+        @if (_rows.Count == 0)
+        {
+            <div class="nodes-none">@(string.IsNullOrWhiteSpace(_search) ? "No nodes heard yet. Nodes appear as their positions and names arrive." : "No nodes match your filter.")</div>
+        }
+        else
+        {
+            @* This device first, then the most recently heard (Rebuild orders them). *@
+            <ul class="app-list node-cards">
+                @foreach (var r in _rows) { @NodeRow(r, sel) }
+            </ul>
+        }
+    </div>
+
+    @if (sel is null)
+    {
+        <div class="nodes-empty">
+            <i class="bi bi-broadcast-pin"></i>
+            <span>Choose a node</span>
+        </div>
+    }
+    else
+    {
+        <div class="node-detail">
+            <div class="node-detail-bar">
+                <button type="button" class="node-back" aria-label="Back to nodes" @onclick="Nav.CloseNode"><i class="bi bi-arrow-left"></i></button>
+                <span class="node-detail-bar-title">@sel.LongName</span>
+            </div>
+            <div class="pref-view node-detail-body">
+                <div class="node-hero">
+                    <div class="app-avatar app-avatar-node solid node-hero-avatar @(sel.IsMe ? "node-avatar-me" : "")" style="@NodeColors.Style(sel.NodeNum)">@sel.Short</div>
+                    <h2 class="node-hero-name">@sel.LongName</h2>
+                    <div class="node-hero-sub">@sel.Short · <span class="node-id">@sel.HexId</span>@(HwLabel(sel.HwModel) is { } hwl ? $" · {hwl}" : "")</div>
+                    <div class="node-tags">
+                        @if (sel.IsMe) { <span class="node-tag node-tag-me"><i class="bi bi-person-fill"></i> You</span> }
+                        <span class="node-tag"><i class="bi bi-clock"></i> @(sel.IsMe ? "This device" : $"Heard {sel.LastHeardText}")</span>
+                        @if (sel.Mismatch) { <span class="node-tag node-tag-warn"><i class="bi bi-exclamation-triangle-fill"></i> Public key mismatch</span> }
+                        @if (sel.PublicKey is not null) { <span class="node-tag node-tag-ok"><i class="bi bi-lock-fill"></i> Encrypted DMs</span> }
+                        else { <span class="node-tag node-tag-warn"><i class="bi bi-unlock"></i> No public key yet</span> }
+                    </div>
+                    <div class="node-actions">
+                        @if (!sel.IsMe)
+                        {
+                            <button type="button" class="btn btn-success" disabled="@(sel.PublicKey is null)"
+                                    title="@(sel.PublicKey is null ? "Needs this node's public key (waiting for its NodeInfo)" : null)"
+                                    @onclick="() => Nav.OpenConversation(ConversationKey.ForDirect(sel.NodeNum))">
+                                <i class="bi bi-chat-left-text"></i> Message
+                            </button>
+                        }
+                        <button type="button" class="btn btn-outline-success" disabled="@(sel.Position is null)"
+                                title="@(sel.Position is null ? "No position known" : null)" @onclick="() => Nav.ShowOnMap(sel.NodeNum)">
+                            <i class="bi bi-geo-alt"></i> Show on map
+                        </button>
+                        @if (!sel.IsMe)
+                        {
+                            <button type="button" class="btn btn-outline-secondary" disabled="@_busy" @onclick="() => RequestUserInfoAsync(sel.NodeNum)"
+                                    title="Send your NodeInfo to this node and ask it to answer with its own">
+                                <i class="bi bi-person-lines-fill"></i> Request user info
+                            </button>
+                            <button type="button" class="btn btn-outline-danger" @onclick="() => AskRemove(sel)"><i class="bi bi-trash"></i> Remove node</button>
+                        }
+                    </div>
+                    @if (sel.Mismatch)
+                    {
+                        <div class="node-mismatch" role="alert">
+                            <b><i class="bi bi-exclamation-triangle-fill"></i> Public key mismatch</b>
+                            <span>The public key does not match the recorded key. You may remove the node and let it exchange keys again, but this may indicate a more serious security problem. Contact the user through another trusted channel, to determine if the key change was due to a factory reset or other intentional action.</span>
+                        </div>
+                    }
+                </div>
+
+                <h2 class="pref-section-title">Position</h2>
+                @if (sel.Position is { } p)
+                {
+                    <div class="pref-box">
+                        <InfoRow Icon="bi-geo-alt" Title="Coordinates" Value="@($"{p.Latitude:F5}, {p.Longitude:F5}")" />
+                        @* Meshtastic sends 0 when the node has no altitude. *@
+                        <InfoRow Icon="bi-arrow-up" Title="Altitude" Value="@(p.AltitudeMeters == 0 ? "Not reported" : $"{p.AltitudeMeters:F0} m above sea level")" Mono="false" />
+                        @if (sel.DistanceText is not null)
+                        {
+                            <InfoRow Icon="bi-compass" Title="From you" Value="@sel.DistanceText" Mono="false" />
+                        }
+                        <InfoRow Icon="bi-clock-history" Title="Reported" Value="@Absolute(p.LastSeen)" Mono="false" />
+                    </div>
+                }
+                else
+                {
+                    <div class="pref-box"><InfoRow Icon="bi-geo-alt" Title="No position known" Value="This node has not shared its position yet." Mono="false" /></div>
+                }
+
+                @if (!sel.IsMe && (RoleLabel(sel.Role) is not null || sel.Telemetry is not null || sel.Hops is not null))
+                {
+                    var st = sel.Telemetry;
+                    <h2 class="pref-section-title">Device</h2>
+                    <div class="pref-box">
+                        @if (RoleLabel(sel.Role) is { } rl) { <InfoRow Icon="@RoleIcon(sel.Role)" Title="Role" Value="@rl" Mono="false" /> }
+                        @if (st?.BatteryLevel is { } sbl)
+                        {
+                            <InfoRow Icon="@(sbl > 100 ? "bi-plug" : "bi-battery-half")" Title="Power"
+                                     Value="@((sbl > 100 ? "External power" : $"{sbl}% battery") + (st.Voltage is { } sv ? $" · {sv:0.00} V" : ""))" Mono="false" />
+                        }
+                        else if (st?.Voltage is { } sv2) { <InfoRow Icon="bi-lightning-charge" Title="Power" Value="@($"{sv2:0.00} V")" Mono="false" /> }
+                        @if (st?.ChannelUtilization is { } scu) { <InfoRow Icon="bi-reception-3" Title="Channel use" Value="@($"{scu:0.0}% (busy airtime it hears)")" Mono="false" /> }
+                        @if (st?.AirUtilTx is { } sau) { <InfoRow Icon="bi-activity" Title="Air use" Value="@($"{sau:0.0}% (its own transmit time, last hour)")" Mono="false" /> }
+                        @if (sel.Hops is { } sh) { <InfoRow Icon="bi-diagram-3" Title="Hops away" Value="@(sh.Hops == 0 ? "Direct (0 hops)" : sh.Hops.ToString())" Mono="false" /> }
+                        @if (st is not null) { <InfoRow Icon="bi-clock-history" Title="Telemetry reported" Value="@Absolute(st.ReceivedUtc)" Mono="false" /> }
+                    </div>
+                }
+
+                @if (sel.Position is { } rp && !sel.IsMe)
+                {
+                    <h2 class="pref-section-title">Radio</h2>
+                    <div class="pref-box">
+                        <InfoRow Icon="bi-reception-4" Title="SNR / RSSI" Value="@(rp.Snr == 0 && rp.Rssi == 0 ? "Not reported" : $"{rp.Snr} dB / {rp.Rssi} dBm")" Mono="false" />
+                        @if (!string.IsNullOrWhiteSpace(rp.GatewayId) && rp.GatewayId != "default-gw")
+                        {
+                            <InfoRow Icon="bi-router" Title="Heard via gateway" Value="@rp.GatewayId" />
+                        }
+                    </div>
+                }
+
+                @{ var neighbours = Neighbours(sel.NodeNum); }
+                @if (neighbours.Count > 0)
+                {
+                    <h2 class="pref-section-title">Neighbours</h2>
+                    <div class="pref-box">
+                        @foreach (var n in neighbours)
+                        {
+                            <button type="button" class="pref-item" @onclick="() => Nav.OpenNode(n.Node)">
+                                <span class="app-avatar app-avatar-node solid node-mini-avatar" style="@NodeColors.Style(n.Node)">@ShortOf(n.Node)</span>
+                                <span class="pref-text">
+                                    <span class="pref-title">@Nodes.DisplayName(n.Node)</span>
+                                    <span class="pref-summary">SNR @n.Snr.ToString("F1") dB · @RelativeTime(n.ReceivedUtc, DateTime.UtcNow)</span>
+                                </span>
+                                <i class="bi bi-chevron-right pref-chevron"></i>
+                            </button>
+                        }
+                    </div>
+                    <div class="pref-footnote">From NeighborInfo reports: nodes this one hears, or that hear it, directly over radio.</div>
+                }
+
+                <h2 class="pref-section-title">Security</h2>
+                <div class="pref-box">
+                    <InfoRow Icon="bi-key" Title="@(sel.Mismatch ? "Recorded public key" : "Public key")" Value="@(sel.PublicKey is { } k ? Fingerprint(k) + "…" : "Not received yet")" Mono="@(sel.PublicKey is not null)" />
+                    @if (sel.Offered is { } offered)
+                    {
+                        <InfoRow Icon="bi-exclamation-triangle" Title="Different key seen" Value="@(Fingerprint(offered) + "…")" />
+                    }
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@if (_confirm is { } confirm)
+{
+    <div class="app-modal-backdrop" @onclick="() => _confirm = null">
+        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="nodes-confirm-title" @onclick:stopPropagation>
+            <h3 id="nodes-confirm-title">@confirm.Title</h3>
+            <p>@confirm.Body</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _confirm = null">Cancel</button>
+                <button type="button" class="btn btn-sm btn-danger" @onclick="RunConfirm">@confirm.Action</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private sealed record Confirm(string Title, string Body, string Action, Action Run);
+
+    private Confirm? _confirm;
+    private bool _busy, _statusError;
+    private string? _status;
+
+    private void AskRemove(Row r)
+        => _confirm = new Confirm("Remove node?",
+            "This node will be removed from your list until your node receives data from it again.", "Remove",
+            () => { Nodes.RemoveNode(r.NodeNum); Nav.CloseNode(); });
+
+    private void RunConfirm()
+    {
+        var run = _confirm?.Run;
+        _confirm = null;
+        run?.Invoke();
+    }
+
+    private async Task RequestUserInfoAsync(uint node)
+    {
+        _busy = true;
+        try
+        {
+            await Router.RequestUserInfoAsync(node);
+            _status = "User info requested. The node's answer arrives if it hears us."; _statusError = false;
+            _statusNode = node;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            _status = ex.Message; _statusError = true; _statusNode = node;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Requesting user info failed.");
+            _status = "Could not send the request. Try again."; _statusError = true; _statusNode = node;
+        }
+        finally { _busy = false; }
+    }
+
+    private sealed record Row(
+        uint NodeNum, string Short, string LongName, string HexId, string HwModel, byte[]? PublicKey,
+        DateTime? LastHeard, string LastHeardText, NodeStateModel? Position, bool IsMe, string? DistanceText,
+        string Role = "", NodeTelemetry? Telemetry = null, NodeHops? Hops = null, bool Mismatch = false, byte[]? Offered = null);
+
+    /// <summary>Heard within this long counts as online (as in the Meshtastic app).</summary>
+    private static readonly TimeSpan OnlineWindow = TimeSpan.FromHours(2);
+
+    private sealed record Neighbour(uint Node, float Snr, DateTime ReceivedUtc);
+
+    private List<Row> _all = new();
+    private List<Row> _rows = new();
+    private string _search = string.Empty;
+
+    private string Search
+    {
+        get => _search;
+        set { _search = value ?? string.Empty; Filter(); }
+    }
+
+    // A Meshtastic-style node card: short-name chip, lock, name and last heard; then whatever the node has reported
+    // (power, altitude, hops, distance, channel and air use); then hardware, role and id.
+    private RenderFragment NodeRow(Row r, Row? sel) => __builder =>
+    {
+        var active = sel?.NodeNum == r.NodeNum;
+        var t = r.Telemetry;
+        var hasMetrics = t is not null || r.Hops is not null || r.DistanceText is not null || (r.Position is { } p0 && p0.AltitudeMeters != 0);
+        <li class="app-list-item node-card @(active ? "nodes-active" : "") @(r.IsMe ? "node-card-me" : "")" @key="r.NodeNum" role="button" tabindex="0"
+            style="@NodeColors.Style(r.NodeNum)" aria-current="@(active ? "true" : null)" @onclick="() => Nav.OpenNode(r.NodeNum)" @onkeydown="e => OnKey(e, r.NodeNum)">
+            <div class="node-card-top">
+                @* The node's map colour, as on its map chip and in DMs. *@
+                <span class="node-chip">@r.Short</span>
+                @if (r.IsMe)
+                {
+                    <i class="bi bi-person-check-fill node-key node-key-ok" role="img" aria-label="This device" title="This device"></i>
+                }
+                else if (r.Mismatch)
+                {
+                    <i class="bi bi-exclamation-triangle-fill node-key node-key-warn" role="img" aria-label="Public key mismatch" title="Public key mismatch: the key differs from the recorded one"></i>
+                }
+                else if (r.PublicKey is not null)
+                {
+                    <i class="bi bi-lock-fill node-key node-key-ok" role="img" aria-label="Public key known" title="Public key known: direct messages are encrypted"></i>
+                }
+                else
+                {
+                    <i class="bi bi-unlock-fill node-key" role="img" aria-label="No public key yet" title="No public key yet: wait for its NODEINFO to send a direct message"></i>
+                }
+                <div class="node-main">
+                    <div class="node-name">@r.LongName</div>
+                    <div class="node-heard"><i class="bi bi-broadcast" aria-hidden="true"></i> @r.LastHeardText</div>
+                </div>
+            </div>
+            @if (hasMetrics)
+            {
+                <div class="node-metrics">
+                    @if (t?.BatteryLevel is > 100)
+                    {
+                        <span class="node-metric"><i class="bi bi-plug-fill"></i><b>PWR</b>@(t.Voltage is { } pv ? $" {pv:0.00} V" : "")</span>
+                    }
+                    else if (t?.BatteryLevel is { } bl)
+                    {
+                        <span class="node-metric"><i class="bi @(bl >= 75 ? "bi-battery-full" : bl >= 25 ? "bi-battery-half" : "bi-battery") @(bl < 25 ? "node-low" : "")"></i><b>@bl%</b>@(t.Voltage is { } bv ? $" {bv:0.00} V" : "")</span>
+                    }
+                    @if (r.Position is { AltitudeMeters: not 0 } ap)
+                    {
+                        <span class="node-metric" title="Altitude"><i class="bi bi-triangle"></i><span class="node-metric-label">Altitude</span> <b>@Math.Round(ap.AltitudeMeters) m MSL</b></span>
+                    }
+                    @if (r.Hops is { } hops)
+                    {
+                        <span class="node-metric"><i class="bi bi-diagram-3"></i>@(hops.Hops == 0 ? "Direct" : "Hops away") @if (hops.Hops > 0) { <b>@hops.Hops</b> }</span>
+                    }
+                    @if (r.DistanceText is not null)
+                    {
+                        <span class="node-metric node-metric-dist"><i class="bi bi-compass"></i><b>@r.DistanceText</b></span>
+                    }
+                    @if (t?.ChannelUtilization is { } cu)
+                    {
+                        <span class="node-metric"><i class="bi bi-reception-3"></i>ChUtil <b>@cu.ToString("0.0")%</b></span>
+                    }
+                    @if (t?.AirUtilTx is { } au)
+                    {
+                        <span class="node-metric"><i class="bi bi-activity"></i>AirUtil <b>@au.ToString("0.0")%</b></span>
+                    }
+                </div>
+            }
+            <div class="node-card-foot">
+                @if (HwLabel(r.HwModel) is { } hw) { <span class="node-foot-item"><i class="bi bi-cpu"></i>@hw</span> }
+                @if (RoleLabel(r.Role) is { } role) { <span class="node-foot-item"><i class="bi @RoleIcon(r.Role)"></i>@role</span> }
+                <span class="node-foot-item node-id"><i class="bi bi-fingerprint"></i>@r.HexId</span>
+            </div>
+        </li>
+    };
+
+    /// <summary>"HeltecV3" → "HELTEC_V3", as the Meshtastic app shows the hardware model; nothing for unset.</summary>
+    private static string? HwLabel(string hw)
+    {
+        if (string.IsNullOrWhiteSpace(hw) || hw == "Unset") return null;
+        var sb = new System.Text.StringBuilder(hw.Length + 4);
+        for (var i = 0; i < hw.Length; i++)
+        {
+            if (i > 0 && char.IsUpper(hw[i]) && (char.IsLower(hw[i - 1]) || char.IsDigit(hw[i - 1]))) sb.Append('_');
+            sb.Append(char.ToUpperInvariant(hw[i]));
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>"ClientMute" → "Client Mute"; nothing when the node has not said.</summary>
+    private static string? RoleLabel(string role)
+        => string.IsNullOrWhiteSpace(role) ? null : System.Text.RegularExpressions.Regex.Replace(role, "(?<=[a-z])(?=[A-Z])", " ");
+
+    private static string RoleIcon(string role) => role switch
+    {
+        "Router" or "RouterClient" or "Repeater" or "RouterLate" => "bi-router",
+        "ClientMute" => "bi-volume-mute",
+        "ClientBase" => "bi-house-door",
+        "ClientHidden" => "bi-eye-slash",
+        "Tracker" or "TakTracker" or "LostAndFound" => "bi-geo-alt",
+        "Sensor" => "bi-thermometer-half",
+        "Tak" => "bi-shield",
+        _ => "bi-person",
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        // The saved node database loads before the first list is built (the router also loads it at start-up).
+        await Nodes.LoadAsync();
+        Rebuild();
+    }
+
+    protected override void OnInitialized()
+    {
+        // Node updates come in bursts during a catch-up: rebuild a few times a second, not per packet.
+        _throttle = new RefreshThrottle(() => InvokeAsync(() => { Rebuild(); StateHasChanged(); }));
+        Nodes.OnNodesUpdated += _throttle.Request;
+        Identity.OnIdentityChanged += OnChanged;
+        Nav.OnChanged += OnNav;
+        Rebuild();
+    }
+
+    private RefreshThrottle? _throttle;
+
+    private void OnChanged() => _ = InvokeAsync(() => { Rebuild(); StateHasChanged(); });
+
+    private uint? _statusNode;
+
+    // The "user info requested" line belongs to the node it was asked for: it goes when another node (or the list) shows.
+    private void OnNav() => _ = InvokeAsync(() =>
+    {
+        if (Nav.SelectedNode != _statusNode) { _status = null; _statusError = false; }
+        StateHasChanged();
+    });
+
+    private void OnKey(KeyboardEventArgs e, uint n)
+    {
+        if (e.Key is "Enter" or " ") Nav.OpenNode(n);
+    }
+
+    private void Rebuild()
+    {
+        var me = Identity.Current;
+        var users = Nodes.GetUsers().ToDictionary(u => u.NodeNum);
+        var positions = Nodes.GetNodes().ToDictionary(n => n.Id);
+        var ids = new HashSet<uint>(users.Keys);
+        ids.UnionWith(positions.Keys);
+        if (me is not null) ids.Add(me.NodeNum);
+
+        NodeStateModel? myPos = me is not null && positions.TryGetValue(me.NodeNum, out var mp) && HasPos(mp) ? mp : null;
+        var now = DateTime.UtcNow;
+        var rows = new List<Row>();
+        foreach (var id in ids)
+        {
+            users.TryGetValue(id, out var user);
+            positions.TryGetValue(id, out var pos);
+            var isMe = me is not null && me.NodeNum == id;
+            var hex = $"!{id:x8}";
+
+            var longName = isMe && me is not null ? me.LongName
+                : !string.IsNullOrWhiteSpace(user?.LongName) ? user!.LongName
+                : !string.IsNullOrWhiteSpace(pos?.Name) && pos!.Name != "Unknown" ? pos.Name
+                : hex;
+            var shortName = isMe && me is not null ? me.ShortName
+                : !string.IsNullOrWhiteSpace(user?.ShortName) ? user!.ShortName
+                : hex[^4..];
+
+            DateTime? heard = null;
+            if (user is not null && user.LastSeenUtc != default) heard = user.LastSeenUtc;
+            if (pos is not null && pos.LastSeen != default && (heard is null || pos.LastSeen > heard)) heard = pos.LastSeen;
+
+            var posOrNull = pos is not null && HasPos(pos) ? pos : null;
+            string? dist = null;
+            if (!isMe && myPos is not null && posOrNull is not null)
+            {
+                var (km, bearing) = GeoFormat.Between(myPos.Latitude, myPos.Longitude, posOrNull.Latitude, posOrNull.Longitude);
+                dist = GeoFormat.Distance(km, bearing);
+            }
+
+            var key = isMe ? me!.PublicKey : user?.PublicKey;
+            rows.Add(new Row(id, shortName, longName, hex, user?.HwModel ?? string.Empty,
+                key is { Length: > 0 } ? key : null, heard,
+                isMe ? "This device" : RelativeTime(heard, now), posOrNull, isMe, dist,
+                user?.Role ?? string.Empty, Nodes.GetTelemetry(id), isMe ? null : Nodes.GetHops(id),
+                !isMe && Nodes.HasKeyMismatch(id), isMe ? null : Nodes.GetOfferedKey(id)));
+        }
+
+        _all = rows.OrderByDescending(r => r.IsMe)
+                   .ThenByDescending(r => r.LastHeard ?? DateTime.MinValue)
+                   .ThenBy(r => r.NodeNum)
+                   .ToList();
+        Filter();
+    }
+
+    private void Filter()
+    {
+        var q = _search.Trim();
+        _rows = q.Length == 0 ? _all
+            : _all.Where(r => r.LongName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                              || r.Short.Contains(q, StringComparison.OrdinalIgnoreCase)
+                              || r.HexId.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>Nodes linked to <paramref name="node"/> by NeighborInfo, either direction; the newest report per node.</summary>
+    private List<Neighbour> Neighbours(uint node)
+        => Nodes.GetLinks()
+            .Where(l => l.From == node || l.To == node)
+            .Select(l => new Neighbour(l.From == node ? l.To : l.From, l.Snr, l.ReceivedUtc))
+            .Where(n => n.Node != node)
+            .GroupBy(n => n.Node)
+            .Select(g => g.OrderByDescending(n => n.ReceivedUtc).First())
+            .OrderByDescending(n => n.Snr)
+            .ToList();
+
+    private string ShortOf(uint node)
+        => Nodes.GetUser(node)?.ShortName is { Length: > 0 } s ? s : $"{node:x8}"[^4..];
+
+    private static bool HasPos(NodeStateModel n) => !(n.Latitude == 0 && n.Longitude == 0);
+
+    private static string Absolute(DateTime utc)
+        => utc == default ? "Unknown" : $"{utc.ToLocalTime():g} ({RelativeTime(utc, DateTime.UtcNow)})";
+
+    private static string RelativeTime(DateTime? t, DateTime now)
+    {
+        if (t is null) return "never";
+        var d = now - t.Value;
+        if (d.TotalSeconds < 60) return "just now";
+        if (d.TotalMinutes < 60) return $"{(int)d.TotalMinutes} min ago";
+        if (d.TotalHours < 24) return $"{(int)d.TotalHours} h ago";
+        return $"{(int)d.TotalDays} d ago";
+    }
+
+    private static string Fingerprint(byte[] key)
+        => Convert.ToBase64String(key, 0, Math.Min(8, key.Length));
+
+    public void Dispose()
+    {
+        if (_throttle is { } t) { Nodes.OnNodesUpdated -= t.Request; t.Dispose(); }
+        Identity.OnIdentityChanged -= OnChanged;
+        Nav.OnChanged -= OnNav;
+    }
+}

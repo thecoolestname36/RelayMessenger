@@ -1,0 +1,123 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Options;
+using RelayMessenger.Client.Services;
+using Xunit;
+
+namespace RelayMessenger.Client.UnitTests;
+
+/// <summary>The operator's starting channel (appsettings DefaultChannel): used on a first run, never over saved channels.</summary>
+public class ChannelDefaultsTests
+{
+    private const string Key16 = "AAECAwQFBgcICQoLDA0ODw==";
+    private readonly Mock<IStorageInterop> _storage = new();
+    private string? _saved;
+
+    private ChannelService New(string? stored, DefaultChannelOptions? configured = null)
+    {
+        _saved = stored;
+        _storage.Setup(s => s.GetItemAsync("mesh_channels")).ReturnsAsync(() => _saved);
+        _storage.Setup(s => s.SetItemAsync("mesh_channels", It.IsAny<string>())).Callback<string, string>((_, v) => _saved = v).Returns(Task.CompletedTask);
+        return new ChannelService(_storage.Object, NullLogger<ChannelService>.Instance, Microsoft.Extensions.Options.Options.Create(configured ?? new DefaultChannelOptions()));
+    }
+
+    [Fact]
+    public async Task NothingConfigured_StartsWithDefault_NotSharingPosition()
+    {
+        var c = New(null);
+        await c.LoadAsync();
+        Assert.Equal(["Default"], c.Configs.Select(x => x.Name));
+        Assert.Equal("AQ==", c.Configs[0].Psk);
+        Assert.False(c.Configs[0].SharesPosition);
+        Assert.Null(c.PositionChannel);
+    }
+
+    [Fact]
+    public async Task FirstRun_StartsWithTheConfiguredChannel_InPlaceOfLongFast()
+    {
+        var c = New(null, new DefaultChannelOptions { Name = " Local ", Psk = Key16, SharesPosition = true, PositionPrecision = 13 });
+        await c.LoadAsync();
+        Assert.Equal(["Local"], c.Configs.Select(x => x.Name));
+        Assert.Equal("Local", c.Primary?.Name);
+        Assert.Equal(Key16, c.Configs[0].Psk);
+        Assert.Equal(13, c.Configs[0].PositionPrecision);
+        Assert.Equal("Local", c.PositionChannel?.Name);
+    }
+
+    [Fact]
+    public void Constructed_ShowsTheConfiguredChannel_BeforeTheSavedOnesLoad()
+    {
+        var c = New(null, new DefaultChannelOptions { Name = "Local", Psk = Key16 });
+        Assert.Equal("Local", c.Configs[0].Name);
+    }
+
+    [Fact]
+    public async Task PositionSharing_IsOffUnlessSet()
+    {
+        var c = New(null, new DefaultChannelOptions { Name = "Local", Psk = Key16 });
+        await c.LoadAsync();
+        Assert.Null(c.PositionChannel);
+    }
+
+    [Fact]
+    public async Task SavedChannels_AlwaysWinOverTheConfiguration()
+    {
+        var c = New("""[{"Name":"Mine","Psk":"AQ==","PositionPrecision":13,"SharesPosition":false}]""", new DefaultChannelOptions { Name = "Local", Psk = Key16 });
+        await c.LoadAsync();
+        Assert.Equal(["Mine"], c.Configs.Select(x => x.Name));
+    }
+
+    [Fact]
+    public async Task UnreadableSavedChannels_FallBackToTheConfiguration()
+    {
+        var c = New("not json", new DefaultChannelOptions { Name = "Local", Psk = Key16 });
+        await c.LoadAsync();
+        Assert.Equal(["Local"], c.Configs.Select(x => x.Name));
+    }
+
+    [Theory]
+    [InlineData("Bad", "not base64!")]
+    [InlineData("A/B", "AQ==")]
+    public async Task InvalidChannel_IsIgnored_LongFastStarts(string name, string psk)
+    {
+        var c = New(null, new DefaultChannelOptions { Name = name, Psk = psk });
+        await c.LoadAsync();
+        Assert.Equal(["Default"], c.Configs.Select(x => x.Name));
+    }
+
+    [Fact]
+    public async Task NothingConfigured_AddingAChannel_Saves()
+    {
+        var c = New(null);
+        await c.LoadAsync();
+        await c.SaveAsync([.. c.Configs, new ChannelConfig("MediumFast", "AQ==")]);
+        Assert.Equal(["Default", "MediumFast"], c.Configs.Select(x => x.Name));
+    }
+
+    [Fact]
+    public async Task ATooLongName_IsCutTo11Characters_NotIgnored()
+    {
+        var c = New(null, new DefaultChannelOptions { Name = "BoulderCountyMesh", Psk = Key16 });
+        await c.LoadAsync();
+        Assert.Equal(["BoulderCoun"], c.Configs.Select(x => x.Name));
+        Assert.Equal(Key16, c.Configs[0].Psk);
+    }
+
+    [Fact]
+    public async Task AddingAChannel_AfterATooLongConfiguredName_Saves()
+    {
+        var c = New(null, new DefaultChannelOptions { Name = "DefaultChannel", Psk = "AQ==" });
+        await c.LoadAsync();
+        await c.SaveAsync([.. c.Configs, new ChannelConfig("MediumFast", "AQ==")]);
+        Assert.Equal(["DefaultChan", "MediumFast"], c.Configs.Select(x => x.Name));
+    }
+
+    [Fact]
+    public async Task PrecisionIsCappedForTheKey()
+    {
+        var c = New(null, new DefaultChannelOptions { Name = "Pub", Psk = "AQ==", SharesPosition = true, PositionPrecision = 19 });
+        await c.LoadAsync();
+        Assert.Equal(PositionPrecision.Normalize(19, "AQ=="), c.Configs[0].PositionPrecision);
+    }
+}

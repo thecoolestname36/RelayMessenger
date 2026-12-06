@@ -1,0 +1,63 @@
+@* A copy button that answers in place: the icon turns into "✓ Copied" (green) for 2 s, or "Couldn't copy" (red) when the
+   browser refuses, so the feedback is where the user is looking. Uses relayMessenger.ui.copyText (js/ui.js), which also
+   works over plain HTTP. *@
+@implements IDisposable
+@inject IJSRuntime JS
+
+<button type="button" class="btn btn-sm copy-btn @StateClass" title="@(_state == CopyState.Idle ? Label : null)" aria-label="@AriaText" @onclick="CopyAsync">
+    @switch (_state)
+    {
+        case CopyState.Copied:
+            <i class="bi bi-check2" aria-hidden="true"></i><span>Copied</span>
+            break;
+        case CopyState.Failed:
+            <i class="bi bi-x-lg" aria-hidden="true"></i><span>Couldn't copy</span>
+            break;
+        default:
+            <i class="bi bi-clipboard" aria-hidden="true"></i>
+            break;
+    }
+</button>
+
+@code {
+    private enum CopyState { Idle, Copied, Failed }
+
+    /// <summary>What is copied.</summary>
+    [Parameter, EditorRequired] public string Text { get; set; } = "";
+
+    /// <summary>Tooltip and accessible name, e.g. "Copy node ID".</summary>
+    [Parameter] public string Label { get; set; } = "Copy";
+
+    private CopyState _state;
+    private int _ticket;
+    private readonly CancellationTokenSource _cts = new();
+
+    private string StateClass => _state switch
+    {
+        CopyState.Copied => "copied",
+        CopyState.Failed => "failed",
+        _ => "btn-outline-secondary",
+    };
+
+    private string AriaText => _state switch
+    {
+        CopyState.Copied => "Copied",
+        CopyState.Failed => "Couldn't copy",
+        _ => Label,
+    };
+
+    private async Task CopyAsync()
+    {
+        bool ok;
+        try { ok = await JS.InvokeAsync<bool>("relayMessenger.ui.copyText", Text); }
+        catch (Microsoft.JSInterop.JSException) { ok = false; }
+        _state = ok ? CopyState.Copied : CopyState.Failed;
+        var ticket = ++_ticket;
+        StateHasChanged();
+        try { await Task.Delay(ok ? 2000 : 3000, _cts.Token); }
+        catch (OperationCanceledException) { return; }
+        if (ticket == _ticket) _state = CopyState.Idle;
+    }
+
+    public void Dispose() { _cts.Cancel(); _cts.Dispose(); }
+}

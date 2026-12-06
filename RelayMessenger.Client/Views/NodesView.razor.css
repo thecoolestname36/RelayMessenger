@@ -1,0 +1,75 @@
+/* Scoped to this view (Blazor CSS isolation); child components reach in through ::deep. Cards come from css/prefs.css. */
+.nodes-split, ::deep .nodes-split { height: 100%; }
+.nodes-split.has-node > .nodes-list, ::deep .nodes-split.has-node > .nodes-list { display: none; }
+.nodes-empty, ::deep .nodes-empty { display: none; }
+
+/* List: Meshtastic-style node cards. */
+.nodes-header, ::deep .nodes-header { position: sticky; top: 0; z-index: 2; background: var(--app-bg); padding: 10px 12px 10px; }
+.nodes-stats, ::deep .nodes-stats { display: flex; gap: 18px; padding: 0 8px 8px; color: var(--text-2); font-size: .9rem; }
+.nodes-stats b, ::deep .nodes-stats b { color: var(--text); font-weight: 600; }
+.nodes-search, ::deep .nodes-search { position: relative; }
+.nodes-search i, ::deep .nodes-search i { position: absolute; left: 18px; top: 50%; transform: translateY(-50%); color: var(--text-2); font-size: 1.05rem; }
+.nodes-search input, ::deep .nodes-search input { height: 48px; padding-left: 48px; border-radius: 24px; background: var(--surface); border-color: var(--line); }
+.nodes-none, ::deep .nodes-none { padding: 8px 20px 16px; color: var(--text-2); font-size: .85rem; }
+.node-cards, ::deep .node-cards { container-type: inline-size; display: flex; flex-direction: column; gap: 10px; padding: 2px 12px 16px; }
+.node-card, ::deep .node-card { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 14px; border: 1px solid #4a4a4a; border-radius: 14px; background: var(--surface); }
+.node-card:hover, ::deep .node-card:hover { background: var(--hover); border-color: #5c5c5c; }
+/* This device: outlined in its own colour, as the Meshtastic app does. */
+.node-card-me, ::deep .node-card-me { border-color: var(--node-bg); box-shadow: inset 0 0 0 1px var(--node-bg); }
+.node-card.nodes-active, ::deep .node-card.nodes-active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: #262c26; }
+.node-card-top, ::deep .node-card-top { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.node-chip, ::deep .node-chip { flex: 0 0 auto; min-width: 64px; height: 34px; padding: 0 10px; border-radius: 9px; background: var(--node-bg); color: var(--node-fg); font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.node-key, ::deep .node-key { flex: 0 0 auto; font-size: 1.2rem; color: var(--text-2); }
+.node-key-ok, ::deep .node-key-ok { color: var(--accent); }
+.node-main, ::deep .node-main { flex: 1 1 auto; min-width: 0; }
+.node-name, ::deep .node-name { font-size: 1.05rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node-heard, ::deep .node-heard { font-size: .85rem; color: var(--text-2); }
+.node-heard i, ::deep .node-heard i { margin-right: 2px; }
+.node-metrics, ::deep .node-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; font-size: .85rem; color: var(--text-2); }
+.node-metric, ::deep .node-metric { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node-metric b, ::deep .node-metric b { color: var(--text); font-weight: 600; }
+.node-metric i, ::deep .node-metric i { flex: 0 0 auto; font-size: .95rem; }
+.node-metric-dist b, ::deep .node-metric-dist b { color: var(--accent); }
+.node-low, ::deep .node-low { color: #ff6b6b; }
+/* Narrow list (the side-by-side layout): keep the altitude value, drop its label (the icon and tooltip remain). */
+@container (max-width: 380px) {
+    .node-metric-label, ::deep .node-metric-label { display: none; }
+}
+.node-card-foot, ::deep .node-card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; padding-top: 10px; border-top: 1px solid #444; font-size: .82rem; color: var(--text); }
+.node-foot-item, ::deep .node-foot-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.node-foot-item i, ::deep .node-foot-item i { color: var(--text-2); }
+.node-id, ::deep .node-id { font-family: ui-monospace, Menlo, Consolas, monospace; }
+
+/* Details */
+.app-avatar.node-avatar-me, ::deep .app-avatar.node-avatar-me { box-shadow: 0 0 0 2px var(--app-bg), 0 0 0 4px var(--mesh-green-dark); }
+.node-detail, ::deep .node-detail { min-height: 100%; display: flex; flex-direction: column; }
+.node-detail-bar, ::deep .node-detail-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--app-bg); border-bottom: 1px solid var(--line); }
+.node-back, ::deep .node-back { border: 0; background: none; color: var(--text); font-size: 1.3rem; padding: 4px 8px; }
+.node-detail-bar-title, ::deep .node-detail-bar-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-detail-body, ::deep .node-detail-body { flex: 1 1 auto; }
+.node-hero, ::deep .node-hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 12px 0 8px; }
+.node-hero-avatar, ::deep .node-hero-avatar { flex: 0 0 72px; width: 72px; height: 72px; font-size: 1.05rem; margin-bottom: 4px; }
+.node-hero-name, ::deep .node-hero-name { margin: 0; font-size: 1.3rem; font-weight: 600; overflow-wrap: anywhere; }
+.node-hero-sub, ::deep .node-hero-sub { color: var(--text-2); font-size: .85rem; }
+.node-tags, ::deep .node-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 4px; }
+.node-tag, ::deep .node-tag { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); color: var(--text-2); font-size: .75rem; }
+.node-tag-me, ::deep .node-tag-me, .node-tag-ok, ::deep .node-tag-ok { color: var(--accent); border-color: #2c5a33; background: #1a2e1d; }
+.node-tag-warn, ::deep .node-tag-warn { color: #e6b84d; border-color: #5c4b1c; background: #2e2715; }
+.node-actions, ::deep .node-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.node-mini-avatar, ::deep .node-mini-avatar { flex: 0 0 32px; width: 32px; height: 32px; font-size: .62rem; }
+
+/* Side by side from 1024 px: the list on the left, the details (or a placeholder) on the right. */
+@media (min-width: 1024px) {
+    .nodes-split, ::deep .nodes-split { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); }
+    .nodes-split > .nodes-list, ::deep .nodes-split > .nodes-list,
+    .nodes-split.has-node > .nodes-list, ::deep .nodes-split.has-node > .nodes-list { display: block; height: 100%; overflow-y: auto; border-right: 1px solid var(--line); }
+    .node-detail, ::deep .node-detail { height: 100%; min-height: 0; overflow-y: auto; }
+    .node-detail-bar, ::deep .node-detail-bar { display: none; }
+    .nodes-empty, ::deep .nodes-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--text-2); }
+    .nodes-empty i, ::deep .nodes-empty i { font-size: 2.4rem; opacity: .5; }
+}
+
+/* Key mismatch: Android's warning in details, a triangle in the list. */
+.node-key-warn, ::deep .node-key-warn { color: #e6b84d; }
+.node-mismatch, ::deep .node-mismatch { display: flex; flex-direction: column; gap: 4px; margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; text-align: left; font-size: .85rem; color: #e6b84d; border: 1px solid #5c4b1c; background: #2e2715; }
+.node-mismatch span, ::deep .node-mismatch span { color: var(--text); }

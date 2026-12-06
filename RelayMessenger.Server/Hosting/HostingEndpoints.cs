@@ -1,0 +1,79 @@
+using System.Net;
+using Microsoft.AspNetCore.Http;
+
+namespace RelayMessenger.Server.Hosting;
+
+/// <summary>One configured Kestrel endpoint (<c>Kestrel:Endpoints:{Name}</c>), as far as the relay needs to know it.</summary>
+public sealed record HostedEndpoint(string Name, string Scheme, string Host, int Port)
+{
+    /// <summary>The named endpoint that carries raw MQTT for radios; every other endpoint is the web endpoint (HTTP + <c>/msh</c>).</summary>
+    public bool IsRadio => string.Equals(Name, HostingEndpoints.RadioEndpointName, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsHttps => string.Equals(Scheme, "https", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True for <c>localhost</c> and loopback IP addresses; <c>*</c>, <c>+</c> and LAN addresses are reachable from the network.</summary>
+    public bool IsLoopback => Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || (IPAddress.TryParse(Host, out var ip) && IPAddress.IsLoopback(ip));
+}
+
+/// <summary>
+/// Reads the standard Kestrel endpoint settings (<c>Kestrel:Endpoints</c>) so the relay can classify radio connections
+/// and log what it listens on. Kestrel itself binds the endpoints and does all TLS (certificates, reload); this class
+/// only reads the same configuration, it never opens a socket or touches a certificate.
+/// </summary>
+public static class HostingEndpoints
+{
+    /// <summary>Name of the Kestrel endpoint that speaks raw MQTT to radios. Without it there is no radio listener.</summary>
+    public const string RadioEndpointName = "Radio";
+
+    public static IReadOnlyList<HostedEndpoint> Read(IConfiguration configuration)
+    {
+        var list = new List<HostedEndpoint>();
+        foreach (var section in configuration.GetSection("Kestrel:Endpoints").GetChildren())
+        {
+            var url = section["Url"];
+            if (string.IsNullOrWhiteSpace(url)) continue; // Kestrel itself rejects an endpoint without a Url
+            list.Add(Parse(section.Key, url));
+        }
+        return list;
+    }
+
+    /// <summary>The port of the radio endpoint, or -1 when none is configured (<see cref="Read"/> already refused an unusable URL).</summary>
+    public static int RadioPort(IReadOnlyList<HostedEndpoint> endpoints)
+        => endpoints.FirstOrDefault(e => e.IsRadio)?.Port ?? -1;
+
+    /// <summary>
+    /// Reads one endpoint URL with Kestrel's own parser (<see cref="BindingAddress.Parse"/>), so the relay understands it
+    /// exactly as Kestrel binds it: wildcard hosts (<c>*</c>, <c>+</c>), IPv6 in brackets, and the scheme's default port
+    /// when none is given (80 for http, 443 for https). Throws with a clear message for a URL Kestrel cannot use, or a
+    /// radio endpoint without a TCP port (a Unix socket), so a typo stops the relay at start-up instead of silently
+    /// misclassifying radios as browsers.
+    /// </summary>
+    public static HostedEndpoint Parse(string name, string url)
+    {
+        BindingAddress? address = null;
+        try { address = BindingAddress.Parse(url.Trim()); }
+        catch (FormatException) { }
+        var scheme = address?.Scheme.ToLowerInvariant();
+        var isRadio = string.Equals(name, RadioEndpointName, StringComparison.OrdinalIgnoreCase);
+        // Kestrel's parser is lenient: "http://*:abc" reads as host "*:abc" on port 80. A colon outside IPv6 brackets is a typo.
+        var badHost = address is null || address.Host.Length == 0 || (!address.IsUnixPipe && address.Host.Contains(':') && !address.Host.StartsWith('['));
+        if (address is null || badHost || scheme is not ("http" or "https") || (isRadio && (address.IsUnixPipe || address.Port <= 0)))
+            throw new InvalidOperationException(
+                $"Kestrel endpoint '{name}' has an unusable Url '{url}': use http://host[:port] or https://host[:port] (host may be *, localhost or an IP address).");
+        return new HostedEndpoint(name, scheme!, address.Host.Trim('[', ']'), address.Port);
+    }
+
+    /// <summary>Logs one line per endpoint, and a warning for each web endpoint that browsers on the network can reach over plain HTTP.</summary>
+    public static void Log(IReadOnlyList<HostedEndpoint> endpoints, ILogger logger)
+    {
+        if (endpoints.Count == 0) logger.LogWarning("No Kestrel endpoints configured (Kestrel:Endpoints): the relay listens on the ASP.NET Core default URLs.");
+        foreach (var e in endpoints)
+        {
+            logger.LogInformation("Endpoint {Name}: {Scheme} on {Address}:{Port} ({Kind}{Tls})", e.Name, e.Scheme, e.Host, e.Port,
+                e.IsRadio ? "radio, raw MQTT" : "web, HTTP + /msh WebSocket", e.IsHttps ? ", TLS" : "");
+            if (!e.IsRadio && !e.IsHttps && !e.IsLoopback)
+                logger.LogWarning("Web endpoint {Name} ({Address}:{Port}) is reachable from the network over plain HTTP: browsers on https pages need wss, " +
+                                  "so put TLS on this endpoint (https Url + Certificate) or a proxy in front of it.", e.Name, e.Host, e.Port);
+        }
+    }
+}

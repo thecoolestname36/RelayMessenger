@@ -1,0 +1,227 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace RelayMessenger.Shared;
+
+/// <summary>
+/// Operation names for relay requests on <see cref="RelayProtocol.RequestTopic"/>. The answer to a request carries the same
+/// <c>op</c> and <c>id</c>; <see cref="Status"/> is a push with no id. These are relay control messages, not mesh data, and
+/// never use <c>msh/</c> topics (the protobuf-only rule covers <c>msh/</c>).
+/// </summary>
+public static class RelayOps
+{
+    /// <summary>
+    /// Request: <see cref="RelayRequest.Conversations"/> (+ optional <see cref="RelayRequest.SeenMs"/>). Answer:
+    /// <see cref="RelayResponse.Statuses"/>, one per named conversation, <c>Newer</c> counted after that conversation's seen time.
+    /// </summary>
+    public const string Summary = "history.summary";
+
+    /// <summary>
+    /// Request: <see cref="RelayRequest.Conversation"/>, optional <see cref="RelayRequest.SinceMs"/> (only packets stored
+    /// after it) and <see cref="RelayRequest.BeforeMs"/> (only packets stored before it), <see cref="RelayRequest.Limit"/>.
+    /// The relay picks the newest packets that match (at most Limit), delivers them oldest first on their original
+    /// <c>msh/</c> topics (flagged replay, with relay time) into this session only, then answers with
+    /// <see cref="RelayResponse.Count"/>, <see cref="RelayResponse.More"/> (older matching packets remain),
+    /// <see cref="RelayResponse.OldestMs"/>/<see cref="RelayResponse.NewestMs"/> of the page and <see cref="RelayResponse.Status"/>.
+    /// One fetch at a time per session (a second one gets <see cref="RelayErrors.Busy"/>).
+    /// </summary>
+    public const string Fetch = "history.fetch";
+
+    /// <summary>
+    /// Request: <see cref="RelayRequest.Conversation"/>, or none to stop watching. Answer: <see cref="RelayResponse.Status"/>.
+    /// Afterwards the relay pushes <see cref="Status"/> whenever that conversation's stored state changes (one per session).
+    /// </summary>
+    public const string Watch = "history.watch";
+
+    /// <summary>Push (no id): <see cref="RelayResponse.Status"/> of the watched conversation changed.</summary>
+    public const string Status = "history.status";
+
+    /// <summary>
+    /// Approved or admin only. Request: <see cref="RelayRequest.Conversation"/> (a DM must include the requester's own node).
+    /// Starts keeping it for this identity. Answer: its <see cref="RelayResponse.Status"/>.
+    /// </summary>
+    public const string LeaseAdd = "lease.add";
+
+    /// <summary>Request: <see cref="RelayRequest.Conversation"/>. Withdraws this identity's lease. Answer: its <see cref="RelayResponse.Status"/>.</summary>
+    public const string LeaseRemove = "lease.remove";
+
+    /// <summary>Withdraws every lease of this identity (before "Erase and reinstall"). Answer: <see cref="RelayResponse.Count"/> withdrawn.</summary>
+    public const string LeaseRemoveAll = "lease.remove-all";
+
+    /// <summary>This identity's leases. Answer: <see cref="RelayResponse.Leases"/>.</summary>
+    public const string LeaseList = "lease.list";
+
+    /// <summary>
+    /// A proven but not approved identity asks the admin. Request: <see cref="RelayRequest.Conversation"/> and
+    /// <see cref="RelayRequest.Label"/> (the user's name). One pending request per identity (a new one replaces it).
+    /// Answer: its <see cref="RelayResponse.Status"/> (with <c>Request</c> = pending), or <see cref="RelayErrors.Busy"/> when the list is full.
+    /// </summary>
+    public const string AccessRequest = "access.request";
+
+    /// <summary>Admin only. Answer: <see cref="RelayResponse.Admin"/>.</summary>
+    public const string AdminList = "admin.list";
+
+    /// <summary>Admin only. Request: <see cref="RelayRequest.Key"/> of a pending request. Approves that identity and creates the lease it asked for.</summary>
+    public const string AdminApprove = "admin.approve";
+
+    /// <summary>Admin only. Request: <see cref="RelayRequest.Key"/> of a pending request. The requester sees "not approved".</summary>
+    public const string AdminDeny = "admin.deny";
+
+    /// <summary>Admin only. Request: <see cref="RelayRequest.Key"/> of an approved identity. Removes the approval and its leases.</summary>
+    public const string AdminRevoke = "admin.revoke";
+
+    /// <summary>
+    /// Admin only. Request: <see cref="RelayRequest.Conversation"/> and optionally <see cref="RelayRequest.Key"/> (one owner's
+    /// lease; without it every lease on that conversation). Answer: <see cref="RelayResponse.Count"/> cleared.
+    /// </summary>
+    public const string AdminClearLease = "admin.clear-lease";
+
+    /// <summary>Admin only. Drops every pending access request. Answer: <see cref="RelayResponse.Count"/>.</summary>
+    public const string AdminClearRequests = "admin.clear-requests";
+
+    /// <summary>
+    /// Push (no id) to every connected admin session when the pending access requests change (a new request, approve,
+    /// deny, clear, or a keep that resolved some). <see cref="RelayResponse.Count"/> = requests now pending. Admins
+    /// refresh their list from <see cref="AdminList"/>.
+    /// </summary>
+    public const string AdminChanged = "admin.changed";
+
+    /// <summary>Admin only. Request: a channel <see cref="RelayRequest.Conversation"/>. Answer: its <see cref="RelayResponse.Status"/>.</summary>
+    public const string AdminKeep = "admin.keep";
+
+    /// <summary>Admin only. Request: a channel <see cref="RelayRequest.Conversation"/>. Stops keeping it (its packets are deleted when nothing keeps it).</summary>
+    public const string AdminUnkeep = "admin.unkeep";
+
+    /// <summary>Admin only. Request: <see cref="RelayRequest.Conversation"/>, or none for everything. Answer: <see cref="RelayResponse.Count"/> packets deleted.</summary>
+    public const string AdminPurge = "admin.purge";
+}
+
+/// <summary>Values of <see cref="RelayResponse.Error"/>.</summary>
+public static class RelayErrors
+{
+    public const string BadRequest = "bad-request";
+    public const string Forbidden = "forbidden";
+    public const string Busy = "busy";
+    public const string Unknown = "unknown-op";
+}
+
+/// <summary>Values of the CONNACK <see cref="RelayProtocol.AccessProperty"/>.</summary>
+public static class RelayAccess
+{
+    public const string Admin = "admin";
+    public const string Approved = "approved";
+    public const string Anonymous = "anonymous";
+}
+
+/// <summary>A relay request (JSON). Only the fields its <see cref="Op"/> uses are set.</summary>
+public sealed record RelayRequest
+{
+    public required string Op { get; init; }
+
+    /// <summary>Chosen by the client; echoed in the answer.</summary>
+    public string? Id { get; init; }
+
+    /// <summary><see cref="RelayOps.Summary"/>: conversations (text form of <see cref="ConversationId"/>).</summary>
+    public string[]? Conversations { get; init; }
+
+    /// <summary><see cref="RelayOps.Summary"/>: per conversation, the newest relay time (Unix ms) this device has seen there.</summary>
+    public Dictionary<string, long>? SeenMs { get; init; }
+
+    /// <summary>The one conversation a fetch, watch or admin request is about.</summary>
+    public string? Conversation { get; init; }
+
+    public long? SinceMs { get; init; }
+    public long? BeforeMs { get; init; }
+    public int? Limit { get; init; }
+
+    /// <summary>Admin ops on a person: their public key (base64).</summary>
+    public string? Key { get; init; }
+
+    /// <summary><see cref="RelayOps.AccessRequest"/>: the requester's name as shown to the admin (at most 40 characters kept).</summary>
+    public string? Label { get; init; }
+}
+
+/// <summary>A relay answer or push (JSON).</summary>
+public sealed record RelayResponse
+{
+    public required string Op { get; init; }
+    public string? Id { get; init; }
+
+    /// <summary>Null on success; one of <see cref="RelayErrors"/> otherwise.</summary>
+    public string? Error { get; init; }
+
+    public ConversationStatus[]? Statuses { get; init; }
+    public ConversationStatus? Status { get; init; }
+    public int? Count { get; init; }
+    public bool? More { get; init; }
+    public long? OldestMs { get; init; }
+    public long? NewestMs { get; init; }
+    public AdminOverview? Admin { get; init; }
+
+    /// <summary><see cref="RelayOps.LeaseList"/>: this identity's leased conversations (text form).</summary>
+    public string[]? Leases { get; init; }
+}
+
+/// <summary>
+/// What the relay holds for one conversation. <paramref name="Stored"/>: kept or leased (history is being stored).
+/// <paramref name="Kept"/>: an admin keeps it. <paramref name="Newer"/>: stored packets after the asker's seen time
+/// (a summary's activity dot; capped at 999). <paramref name="NewestMs"/>: relay time of its newest stored packet.
+/// </summary>
+/// <paramref name="Mine"/>: the asking identity holds a lease on it. <paramref name="Request"/>: the asking identity's
+/// access request for it, <see cref="RelayRequestStates.Pending"/> or <see cref="RelayRequestStates.Denied"/> (null when none).
+public sealed record ConversationStatus(string Conversation, bool Stored, bool Kept, int Newer, long? NewestMs,
+    bool Mine = false, string? Request = null);
+
+/// <summary>Values of <see cref="ConversationStatus.Request"/>.</summary>
+public static class RelayRequestStates
+{
+    public const string Pending = "pending";
+    public const string Denied = "denied";
+}
+
+/// <summary>The Admin section's data.</summary>
+public sealed record AdminOverview(int MaxPackets, int TotalPackets, KeptChannelInfo[] Kept, ConversationUsage[] Usage,
+    AccessRequestInfo[]? Requests = null, ApprovedInfo[]? Approved = null, LeaseInfo[]? Leases = null);
+
+/// <summary>A pending access request: who (key base64, node <c>!xxxxxxxx</c> derived from the key, label), for what, when (Unix ms).</summary>
+public sealed record AccessRequestInfo(string Key, string Node, string Label, string Conversation, long AtMs);
+
+/// <summary>An approved identity: who approved it and when, and how many leases it holds.</summary>
+public sealed record ApprovedInfo(string Key, string Node, string Label, string By, long AtMs, int Leases);
+
+/// <summary>A lease: the conversation, its owner (node and key) and when it started.</summary>
+public sealed record LeaseInfo(string Conversation, string Owner, string OwnerKey, long AtMs);
+
+/// <summary>A kept channel: who (admin node id, e.g. <c>!0a0b0c0d</c>) kept it and when (Unix ms).</summary>
+public sealed record KeptChannelInfo(string Conversation, string By, long AtMs);
+
+/// <summary>Storage used by one conversation: packets, of which untrusted, and the stored time range (Unix ms).</summary>
+public sealed record ConversationUsage(string Conversation, int Packets, int Untrusted, long? OldestMs, long? NewestMs);
+
+/// <summary>The one JSON shape for relay requests and answers (camelCase, nulls left out).</summary>
+public static class RelayJson
+{
+    // Source-generated metadata: works in trimmed builds (the published web client) and where reflection-based
+    // serialization is switched off, so these types can never lose their properties to the trimmer.
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        TypeInfoResolver = RelayJsonContext.Default,
+    };
+
+    public static byte[] Serialize<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, Options);
+
+    /// <summary>Parses JSON; null for malformed input or a missing required field (never throws).</summary>
+    public static T? Deserialize<T>(ReadOnlySpan<byte> utf8) where T : class
+    {
+        try { return JsonSerializer.Deserialize<T>(utf8, Options); }
+        catch (JsonException) { return null; }
+        catch (NotSupportedException) { return null; }
+    }
+}
+
+/// <summary>Compile-time JSON metadata for the relay messages (see <see cref="RelayJson.Options"/>).</summary>
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(RelayRequest))]
+[JsonSerializable(typeof(RelayResponse))]
+internal sealed partial class RelayJsonContext : JsonSerializerContext;

@@ -1,0 +1,30 @@
+@* A channel's slot box (0 = primary, as on the radio) and its encryption lock, as the Conversations list shows them.
+   Styles (.chan-slot, .chan-key*) are global in css/prefs.css. *@
+<span class="chan-slot @(Unread ? "unread" : "")">@Index</span>
+<i class="bi @_lock.Icon chan-key @_lock.Css" role="img" aria-label="@_lock.Text" title="@_lock.Text"></i>
+
+@code {
+    private readonly record struct LockInfo(string Icon, string Css, string Text);
+
+    /// <summary>The slot (0 = primary); null for a channel no longer in the list (the box stays, empty).</summary>
+    [Parameter, EditorRequired] public int? Index { get; set; }
+
+    /// <summary>Fills the slot box with the accent colour (the Conversations list marks unread channels this way).</summary>
+    [Parameter] public bool Unread { get; set; }
+
+    /// <summary>The channel's base64 PSK; decides the lock.</summary>
+    [Parameter] public string? Psk { get; set; }
+
+    private LockInfo _lock => KeyLength(Psk) switch
+    {
+        0 => new LockInfo("bi-unlock-fill", "chan-key-none", "Not encrypted"),
+        1 => new LockInfo("bi-unlock-fill", "chan-key-default", "Default key: anyone on the mesh can read this channel"),
+        _ => new LockInfo("bi-lock-fill", "chan-key-private", "Encrypted with this channel's own key"),
+    };
+
+    private static int KeyLength(string? psk)
+    {
+        try { return string.IsNullOrWhiteSpace(psk) ? 0 : Convert.FromBase64String(psk.Trim()).Length; }
+        catch (FormatException) { return 0; }
+    }
+}

@@ -1,0 +1,4 @@
+/* Same size as the icon-only button it starts as; it widens a little for the words. */
+.copy-btn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; transition: background-color .15s, color .15s; }
+.copy-btn.copied { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.copy-btn.failed { background: #3d1a1a; border-color: #ff6b6b; color: #ff6b6b; font-weight: 600; }

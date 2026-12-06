@@ -1,0 +1,24 @@
+@inherits LayoutComponentBase
+@inject MessageRouterService Router
+@inject LocationSharingService LocationSharing
+@inject ILogger<MainLayout> Logger
+
+@Body
+
+@code {
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            // Connects, subscribes msh/{region}/2/e/# and announces NODEINFO; idempotent.
+            await Router.StartAsync();
+            // Resumes periodic location sharing if it was enabled in a previous session.
+            await LocationSharing.LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to start background services.");
+        }
+    }
+}

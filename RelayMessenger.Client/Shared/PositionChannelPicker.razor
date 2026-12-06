@@ -1,0 +1,83 @@
+@* Picks the channel our position goes out on (one at a time) or none. Used by Settings → Position and the location banner.
+   A choice is saved at once. Not a NavStep. *@
+@implements IDisposable
+@inject ChannelService Channels
+@inject AppNavigationState Nav
+
+<div class="app-modal-backdrop" @onclick="Close">
+    <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="poschan-pick-title" @onclick:stopPropagation data-testid="position-channel-picker">
+        <h3 id="poschan-pick-title">Position channel</h3>
+        <p>Your position goes out on one channel at a time. Each channel keeps its own precision.</p>
+        @if (_notice is not null)
+        {
+            <p class="pos-notice" role="status" data-testid="position-picker-notice">@_notice</p>
+        }
+        <div class="pos-radio-list" role="radiogroup" aria-label="Position channel">
+            @for (var i = 0; i < Channels.Configs.Count; i++)
+            {
+                var idx = i;
+                var ch = Channels.Configs[idx];
+                <label class="pos-radio">
+                    <input type="radio" name="position-channel" checked="@(Channels.PositionIndex == idx)" data-testid="@($"position-pick-{idx}")" @onchange="() => ChooseAsync(idx)" />
+                    <span class="pref-text">
+                        <span class="pref-title">@ch.Name@if (idx == 0) { <span class="pref-primary">Primary</span> }</span>
+                        <span class="pref-summary">@(Channels.PositionIndex == idx ? PositionPrecision.Summary(ch.PositionPrecision, ch.Psk) : "Would go out " + PositionPrecision.Mode(ch.PositionPrecision, ch.Psk))</span>
+                    </span>
+                </label>
+                @if (Channels.PositionIndex == idx)
+                {
+                    @* Precision is set in the editor while position is on there (Android), so only the sharing channel offers it. *@
+                    <button type="button" class="btn btn-sm btn-link pos-precision-link" data-testid="@($"position-precision-{idx}")" @onclick="() => Precision(idx)">Change precision…</button>
+                }
+            }
+            <label class="pos-radio">
+                <input type="radio" name="position-channel" checked="@(Channels.PositionIndex is null)" data-testid="position-pick-none" @onchange="ChooseNoneAsync" />
+                <span class="pref-text">
+                    <span class="pref-title">None</span>
+                    <span class="pref-summary">Don't share my position on any channel</span>
+                </span>
+            </label>
+        </div>
+        @if (Channels.PositionIndex is { } selected && selected != 0)
+        {
+            <p class="pref-summary" data-testid="position-picker-map-note">@PositionChannelText.PrimaryOnlyOnMap</p>
+        }
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-success" data-testid="position-picker-done" @onclick="Close">Done</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private string? _notice;
+
+    protected override void OnInitialized() => Channels.OnChannelsChanged += Changed;
+
+    private void Changed() => _ = InvokeAsync(StateHasChanged);
+
+    private Task Close() => OnClose.InvokeAsync();
+
+    private async Task ChooseAsync(int index)
+    {
+        if (Channels.PositionIndex == index) return;
+        var from = Channels.PositionChannel?.Name;
+        await Channels.SetPositionAsync(index);
+        _notice = PositionChannelText.Switched(Channels.Configs[index].Name, from) + ". " + PositionChannelText.GoesOutAs(Channels.Configs[index]);
+    }
+
+    private async Task ChooseNoneAsync()
+    {
+        await Channels.SetPositionAsync(null);
+        _notice = PositionChannelText.NoChannel;
+    }
+
+    private async Task Precision(int index)
+    {
+        await Close();
+        Nav.OpenChannelEditor(index, focusPosition: true);
+    }
+
+    public void Dispose() => Channels.OnChannelsChanged -= Changed;
+}
