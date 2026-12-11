@@ -31,7 +31,7 @@ const dmId = (a, b) => { const [lo, hi] = [hexNode(a), hexNode(b)].sort((x, y) =
 const relayLog = () => { try { return fs.readFileSync(path.join(RUN, 'relay.log'), 'utf8'); } catch { return ''; } };
 const convCards = async p => { await p.tab('Conversations'); return p.ev(`[...document.querySelectorAll('.conv-card')].map(c => c.innerText.replace(/\\n/g, ' | '))`); };
 const setValue = (p, sel, v) => p.ev(`(()=>{const i=document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
-const ringShows = p => p.ev(`!!document.querySelector('.conn-glyph .conn-ring')`);
+const ringShows = p => p.ev(`!!document.querySelector('.conn-glyph .conn-sync')`);
 /** Closes the tab, runs `during` while the app is away, reopens it and waits until the sync says it is up to date. */
 async function whileAway(during) {
   await A.close(); await sleep(1500);
@@ -90,7 +90,7 @@ await throttleCpu(A, RATE); // the tab stays slow across the reload; the stream 
 await A.send('Page.reload');
 await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 120000);
 await A.tab('Conversations');
-const streaming = await A.waitFor(`!!document.querySelector('.conn-glyph .conn-ring')`, 120000);
+const streaming = await A.waitFor(`!!document.querySelector('.conn-glyph .conn-sync')`, 120000);
 const live = `live ${TAG}`;
 const sentAt = Date.now();
 radio('text', 'canon', 'hs25live', live, ...on(BKEY, BIG));

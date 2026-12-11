@@ -11,7 +11,7 @@ public sealed record HistorySyncRow(HistorySyncState State, string Text, string?
 
 /// <summary>
 /// The wording and small decisions behind the sync UI (docs/history-sync-plan.md §6 "One place for sync state": the
-/// Connection icon's ring and one Connection tab row), kept out of the Razor files so they are unit-tested.
+/// Connection icon's sync arrows and one Connection tab row), kept out of the Razor files so they are unit-tested.
 /// </summary>
 public static class HistorySyncText
 {
@@ -19,8 +19,8 @@ public static class HistorySyncText
     public const string Loading = "Loading history…";
     public const string Failed = "Couldn't load history.";
 
-    /// <summary>How long a stream runs before the Connection icon's ring shows, so a short stream shows nothing.</summary>
-    public static readonly TimeSpan RingDelay = TimeSpan.FromMilliseconds(400);
+    /// <summary>How long a stream runs before the Connection icon turns into the sync arrows, so a short stream shows nothing.</summary>
+    public static readonly TimeSpan LoadingDelay = TimeSpan.FromMilliseconds(400);
 
     /// <summary>
     /// The row for the current state, or null while not connected (there is nothing to sync with, and Reconnect is
@@ -52,9 +52,9 @@ public static class HistorySyncText
     };
 
     /// <summary>
-    /// Whether the Connection icon's ring shows: a stream has been running for <see cref="RingDelay"/>. <paramref name="streamingSinceUtc"/>
+    /// Whether the Connection icon turns into the sync arrows: a stream has been running for <see cref="LoadingDelay"/>. <paramref name="streamingSinceUtc"/>
     /// is when the shell first saw it running (null when it is not).
     /// </summary>
-    public static bool RingShown(DateTime? streamingSinceUtc, DateTime nowUtc)
-        => streamingSinceUtc is { } since && nowUtc - since >= RingDelay;
+    public static bool LoadingShown(DateTime? streamingSinceUtc, DateTime nowUtc)
+        => streamingSinceUtc is { } since && nowUtc - since >= LoadingDelay;
 }

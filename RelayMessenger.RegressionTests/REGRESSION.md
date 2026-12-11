@@ -171,7 +171,7 @@ layers, Message from a popup) is `11-map`.
 | MC.11 | Reload | Still docked |
 | MC.12 | Chat button again | Chat gone, saved off |
 | MC.13 | iOS user agent, saved "docked" | No button, nothing docked, no mark |
-| MC.14 | (removed) | The "Loading history" banner is gone (history streams in the background; progress is the Connection icon's ring and the Connection tab's sync row), so there is nothing to overlay; the number is not reused |
+| MC.14 | (removed) | The "Loading history" banner is gone (history streams in the background; progress is the Connection icon's sync arrows and the Connection tab's sync row), so there is nothing to overlay; the number is not reused |
 | MC.15 | 1700 px wide, Conversations | The page fills the content width (no empty side bands) |
 
 ## 09-invite: channel invite links (`browser/09-invite.mjs`)
@@ -391,7 +391,7 @@ re-streaming a channel, to exercise the per-connection guard. IDs are `HS.S*` be
 | HS.S1 | A NodeInfo sent while the tab was closed | On the Nodes tab after reopening, with no thread or map opened first |
 | HS.S2 | A first DM from a stranger (its NodeInfo, older, never seen live; the DM leased by the admin) | Arrives through the stream and shows in Conversations (name from the NodeInfo, the text as preview) |
 | HS.S3 | 66 DMs from 66 new senders, each newer than its sender's NodeInfo (so the stream brings every DM first and holds it for the key) | All 66 shown: none dropped by the router's 64 hold cap |
-| HS.S4 | 8,000 texts stored (`HS_FILL`) while the tab is closed; the tab reloads at 6x CPU throttle (`HS_THROTTLE`), and while the stream runs (the Connection ring shows) a live text is sent | The live text shows on the large channel's card within 8 s (including about 1 s for the radio tool to start) and the stream was still running when it did |
+| HS.S4 | 8,000 texts stored (`HS_FILL`) while the tab is closed; the tab reloads at 6x CPU throttle (`HS_THROTTLE`), and while the stream runs (the Connection icon's sync arrows show) a live text is sent | The live text shows on the large channel's card within 8 s (including about 1 s for the radio tool to start) and the stream was still running when it did |
 | HS.S4b | Afterwards | The sync says "Up to date" again (the hole completes) |
 | HS.S5 | Eight channel joins in a row (each a new `history.stream`) and thread opens | The app stays connected and synced (Admin), and the relay log has no `History guard` line |
 | HS.S6 | `webstream` on the small channel (under the per-request allowance), 14 starts | Never disconnected |
@@ -408,7 +408,7 @@ Release build: no freeze over about 100 ms, every tap answered within about 200 
 | ID | Step | Expected |
 |---|---|---|
 | UR.0–2 | Setup | A is the admin, seven conversations are kept, a live text from the script's radio arrives |
-| UR.3 | The tab comes back | The app starts, connects, and the ring shows the stream |
+| UR.3 | The tab comes back | The app starts, connects, and the sync arrows show the stream |
 | UR.4 | Main-thread long tasks during the stream | None over 300 ms |
 | UR.5 | The probes | At least 5 tab switches, 2 thread opens and 6 scrolls fell within the stream |
 | UR.6–8 | Tab switches, opening a thread, scrolling | Each answered within 300 ms |
@@ -652,7 +652,7 @@ packets pass, then everything from the relay is held, so a history stream stays 
 `visibilitychange` / `online` events the app listens for, or a DevTools freeze.
 
 Changed with history sync: the map no longer loads history of its own, so the old map loading bar and "Loading history"
-banner checks (RC.7, RC.7b, RC.7c) now check the one place sync shows (the Connection icon's ring and the Connection tab's
+banner checks (RC.7, RC.7b, RC.7c) now check the one place sync shows (the Connection icon's sync arrows and the Connection tab's
 row) and that the Map tab shows nothing extra; RC.9 is new.
 
 | ID | Check | Expected |
@@ -665,9 +665,9 @@ row) and that the Map tab shows nothing extra; RC.9 is new.
 | RC.4 | Same, and the app comes back while it hangs | The old attempt is abandoned; connected at once |
 | RC.5 | Page frozen for 40 s, then thawed | Connected within seconds |
 | RC.6 | A fresh load that cannot reach the relay; the network comes back (`online`) | Connected at once |
-| RC.7 | The app is away while radios send, then wakes with its stream held mid-way | The Connection icon has its ring and says "Loading history"; the sync row says loading |
+| RC.7 | The app is away while radios send, then wakes with its stream held mid-way | The Connection icon turns into the sync arrows and says "Loading history"; the sync row says loading |
 | RC.7b | Same, on the Map tab | No loading bar and no banner there, and the map stage does not move |
-| RC.7c | The stream ends | The row says "Up to date", the ring goes, the map never moved |
+| RC.7c | The stream ends | The row says "Up to date", the sync arrows go, the map never moved |
 | RC.8 | The first connect of a load hangs | Connects after the 20 s limit, and a radio's message then arrives (start-up finished and subscribed) |
 | RC.9.0 / RC.9.1 | A radio sends two texts and a heartbeat text (70 s later); the app is cut off (Debug packet stream open), three texts and a NodeInfo are sent while it is away; it comes back | Away, then connected again |
 | RC.9a | The Debug packet stream (shows every packet the relay streamed, tagged "history") | Holds the three missed texts and the NodeInfo |
@@ -705,26 +705,34 @@ it gets. Not covered: a real radio stopping its retries (check by hand).
 | DA.2 | A's thread | Shows the message |
 | DA.3 | The relay keeps the conversation; A is closed, the radio sends another, A opens | A shows it; no acknowledgment (it came from history) |
 
-## 23-send-pulse: the Connection icon pulses on every sent packet (`browser/23-send-pulse.mjs`)
+## 23-send-pulse: the light in the Connection icon (`browser/23-send-pulse.mjs`)
 
-As the Meshtastic Android app does, each mesh packet the browser sends (`IMqttService.OnPublished`) ripples two green rings
-out of the Connection icon. Relay requests (history) do not pulse; that, and no pulse when a publish fails, is unit-tested
-(`MqttService_RelayTests`).
+Light runs through the icon for each mesh packet: up for one the browser sent, down for a live one that came in
+(`IMqttService.OnActivity`, `relayMessenger.connLight` in `ui.js`, drawn by `Shared/ConnLight`); nothing shows when idle. Relay
+requests, their answers and streamed history light nothing (unit-tested, `MqttService_RelayTests`). While history streams the
+sync arrows (`.conn-sync`) replace the WiFi icon (21-reconnect, 25-history-sync). A recorder in the page notes each run as it
+starts. How it looks (smooth glow, no hard edges) is for the eye.
 
 | ID | Check | Expected |
 |---|---|---|
-| SP.1 | Send a message (phone) | A new `.conn-pulse` in the bottom tabs' Connection icon, both rings animating |
-| SP.1b | Same | The ring is the accent green; `aria-hidden` |
-| SP.2 | About a second later | The pulse element is removed from the page, no animation left |
-| SP.2b | Hide the bottom tabs and show them again (what the on-screen keyboard does) | No pulse plays: it is not mistaken for a send |
-| SP.3 | Send another | A new pulse element (a new `@key`), animating again |
-| SP.4 | Same at 1000 px | The tablet rail's Connection icon pulses |
-| SP.5 | Same at 1400 px | The desktop sidebar's Connection icon pulses |
-| SP.6 | `prefers-reduced-motion: reduce`, send | The pulse is hidden, nothing animates |
+| SP.1 | Send a message (phone) | Light runs up through the icon in the bottom tabs |
+| SP.1b | Look at it | Drawn exactly over the WiFi symbol; the icon centred in its tab and level with the others; `aria-hidden` |
+| SP.1c | A radio sends a text | Light runs down, none up |
+| SP.1d | 40 packets from a radio within a few seconds | A run is never cut short: the next starts after it ended |
+| SP.2 | A few seconds later | Nothing shows, no animation left |
+| SP.2c | Received, stopped at four moments | The arcs light from the top down, then only the dot stays lit |
+| SP.2d | Sent, stopped at four moments | The arcs light from the dot up, then the glow lifts off the top |
+| SP.2e | Both with the sync arrows showing (class set by the script) | The light rests in, or rises out of, their empty middle; no arcs, no dot |
+| SP.2f | Another received packet while the dot is lit | The dot stays lit |
+| SP.2g | Reduced motion | Nothing moves: the lit dot shows and fades |
+| SP.2b | Hide the bottom tabs and show them again (what the on-screen keyboard does) | Nothing lights |
+| SP.3 | Send another | The light runs again |
+| SP.4 | Same at 1000 px | In the tablet rail, inside the rail |
+| SP.5 | Same at 1400 px | In the desktop sidebar, clear of the label |
 | SP.7 | Location granted, tap the Off location pin (sharing starts, first fix broadcast) | A soft glow (`.loc-pulse`, animation `loc-pulse`) runs out of the app bar's location pin |
 | SP.8 | Inspect it | No border (not a ring): a green box-shadow from `rgba(75,224,75,.35)` spreading 12 px to transparent; `aria-hidden` |
 | SP.9 | Wait | It runs once (~1.2 s) and is gone |
-| SP.10 | Send a text message | The Connection icon pulses, the location pin does not |
+| SP.10 | Send a text message | The light runs up, the location pin does not glow |
 | SP.11 | Sharing off, 1400 px, Settings → Position → Send now | The sidebar's location pin glows |
 
 ## 24-tablet-layout: small tablets in portrait get the sidebar (`browser/24-tablet-layout.mjs`)

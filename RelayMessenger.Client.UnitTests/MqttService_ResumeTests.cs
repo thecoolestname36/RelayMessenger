@@ -170,7 +170,7 @@ public class MqttService_ResumeTests : IAsyncDisposable
         _clients[0].Mock.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
             .Returns(new TaskCompletionSource<MqttClientPublishResult>().Task);
         var published = 0;
-        _service.OnPublished += () => published++;
+        _service.OnActivity += k => { if (k == LinkActivity.Sent) published++; };
 
         await Assert.ThrowsAsync<PublishUnconfirmedException>(() => _service.PublishAsync("msh/US/2/e/LongFast/!1", [1]));
 

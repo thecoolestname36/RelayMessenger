@@ -28,7 +28,7 @@
         <InfoRow Icon="bi-hdd-network" Title="Broker" Value="@(Mqtt.BrokerUrl)" />
         @if (HistorySyncText.Row(Mqtt.IsConnected, Sync.IsStreaming, Sync.LastError, Sync.IsPending) is { } sync)
         {
-            @* History sync state in one place (the Connection icon's ring is the other): up to date, loading, or failed with Retry. *@
+            @* History sync state in one place (the Connection icon's sync arrows are the other): up to date, loading, or failed with Retry. *@
             <div class="pref-row conn-sync" role="status" aria-live="polite" data-testid="sync-row" data-state="@sync.State.ToString().ToLowerInvariant()">
                 <span class="pref-icon"><i class="bi @sync.Icon @(sync.State == HistorySyncState.Loading ? "app-spin" : "")"></i></span>
                 <span class="pref-text">

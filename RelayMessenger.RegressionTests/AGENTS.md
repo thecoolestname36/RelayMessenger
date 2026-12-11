@@ -57,8 +57,8 @@ build there). A full run takes about 16 minutes, about 50 with `--serial` (12 an
     note, confirm, error, warning), `pillCloud(p)` the header pill's cloud, `keepHistory(p, confirmText)` taps the keeper and
     confirms ("Keep history", "Ask the admin", "Stop keeping"), `accentRgb(p)` the accent colour.
   - Sync state: `syncState(p, { stay })` opens the Connection tab (the row is only mounted there), reads the sync row and goes
-    back to the tab it came from (unless `stay`); returns `{ state: 'uptodate' | 'loading' | 'failed' | null, text, retry, ring }`
-    (`null` = no row, not connected; `ring` = the Connection icon's ring shows, which takes a stream of about 0.4 s). `waitSynced(p, timeoutMs = 60000, settleMs = 1500)`
+    back to the tab it came from (unless `stay`); returns `{ state: 'uptodate' | 'loading' | 'failed' | null, text, retry, syncing }`
+    (`null` = no row, not connected; `syncing` = the Connection icon's sync arrows show, which takes a stream of about 0.4 s). `waitSynced(p, timeoutMs = 60000, settleMs = 1500)`
     waits until the row has said "Up to date" for `settleMs` in a row (right after a connect it can say so before the stream
     starts) and returns whether it did. `loadingEarlier(p)`: whether the open thread shows "Loading earlier messages…" (the conversation has a hole).
   - Responsiveness: `open(url, { init: LONGTASK_INIT })` installs a `PerformanceObserver('longtask')` before the app starts

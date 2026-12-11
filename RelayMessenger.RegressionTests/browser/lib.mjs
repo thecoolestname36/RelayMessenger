@@ -266,7 +266,7 @@ export async function shareLocation(p) {
 /** Opens the admin part of the Connection tab. */
 export async function openAdmin(p) { await p.tab('Conversations'); await p.tab('Connection'); await p.ev(`document.querySelector('.conn-admin-head')?.click()`); await sleep(2000); }
 
-// ---- History sync (docs/history-sync-plan.md §6): the Connection tab's row and ring, the thread's loading row ----
+// ---- History sync (docs/history-sync-plan.md §6): the Connection tab's row and sync arrows, the thread's loading row ----
 
 /** The current top-level tab's label ("Conversations", "Nodes", "Map", "Settings", "Connection"), or null (no tab bar shown). */
 const currentTab = p => p.ev(`document.querySelector('.app-tab.active .app-tab-label')?.textContent.trim() ?? null`);
@@ -274,9 +274,9 @@ const currentTab = p => p.ev(`document.querySelector('.app-tab.active .app-tab-l
 /**
  * The history sync as the UI shows it. The row lives on the Connection tab (that view is only mounted while the tab is
  * open), so this opens the tab to read it and, unless { stay: true }, goes back to the tab it came from (an open thread
- * stays open). The ring on the Connection icon shows once a stream has run about 0.4 s. Returns
+ * stays open). The sync arrows on the Connection icon show once a stream has run about 0.4 s. Returns
  * { state: 'uptodate' | 'loading' | 'failed' | null (no row: not connected), text: the row's summary line ("Up to date",
- *   "Loading history…", "Couldn't load history. <reason>"), retry: whether the Retry button shows, ring: whether the ring shows }.
+ *   "Loading history…", "Couldn't load history. <reason>"), retry: whether the Retry button shows, syncing: whether the sync arrows show }.
  */
 export async function syncState(p, { stay = false } = {}) {
   const before = await currentTab(p);
@@ -289,7 +289,7 @@ export async function syncState(p, { stay = false } = {}) {
       state: r?.getAttribute('data-state') ?? null,
       text: r?.querySelector('.pref-summary')?.textContent.trim() ?? '',
       retry: !!r?.querySelector('[data-testid=sync-retry]'),
-      ring: !!document.querySelector('.conn-glyph .conn-ring'),
+      syncing: !!document.querySelector('.conn-glyph .conn-sync'),
     };
   })()`);
   if (!had && !stay && before && before !== 'Connection') await p.tab(before);

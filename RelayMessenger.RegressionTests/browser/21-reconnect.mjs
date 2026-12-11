@@ -143,21 +143,21 @@ const top0 = await stageTop();
 await p.ev(`(window.__net.refuse = false, window.__net.holdAfter = 0, true)`);
 await comeBack(p);
 const streaming = await p.waitFor(`${UP} && window.__net.held.length > 0`, 20000);
-const ring = await p.waitFor(`!!document.querySelector('.conn-glyph .conn-ring') && document.querySelector('.conn-glyph')?.title === 'Loading history'`, 6000);
+const syncing = await p.waitFor(`!!document.querySelector('.conn-glyph .conn-sync') && document.querySelector('.conn-glyph')?.title === 'Loading history'`, 6000);
 const row = await syncState(p, { stay: true });
 await p.tab('Map');
 await sleep(500);
 const during = await p.ev(`({ bar: !!document.querySelector('[data-testid=map-loading]'), banner: !!document.querySelector('.app-sync'), tab: document.querySelector('.app-tab.active .app-tab-label')?.textContent.trim() })`);
 const top1 = await stageTop();
-ok('RC.7 while the missed time streams the Connection icon spins ("Loading history") and its row says loading', streaming && ring && row.state === 'loading' && row.ring, JSON.stringify({ streaming, ring, row }));
+ok('RC.7 while the missed time streams the Connection icon spins ("Loading history") and its row says loading', streaming && syncing && row.state === 'loading' && row.syncing, JSON.stringify({ streaming, syncing, row }));
 ok('RC.7b the Map tab shows no loading bar or banner of its own, and the map does not move', during.tab === 'Map' && !during.bar && !during.banner && top1 === top0, JSON.stringify({ during, top0, top1 }));
 await p.ev(`(window.__net.release(), true)`);
 const synced = await waitSynced(p, 30000);
 await p.tab('Map');
 await sleep(500);
 const top2 = await stageTop();
-const after = await p.ev(`({ ring: !!document.querySelector('.conn-glyph .conn-ring'), title: document.querySelector('.conn-glyph')?.title })`);
-ok('RC.7c when the stream ends the row says "Up to date", the ring goes and the map never moved', synced && !after.ring && after.title === 'Connected' && top2 === top0, JSON.stringify({ synced, after, top0, top2 }));
+const after = await p.ev(`({ syncing: !!document.querySelector('.conn-glyph .conn-sync'), title: document.querySelector('.conn-glyph')?.title })`);
+ok('RC.7c when the stream ends the row says "Up to date", the sync arrows go and the map never moved', synced && !after.syncing && after.title === 'Connected' && top2 === top0, JSON.stringify({ synced, after, top0, top2 }));
 
 // 8. The very first connect of a load hangs: start-up must still finish, so that mesh traffic arrives once connected.
 p = await fresh('window.__net.hangNext = 1;');

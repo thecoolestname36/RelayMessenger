@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { open, closeAll, sleep, radio, identity, A_URL, RUN } from '../browser/lib.mjs';
+import { open, closeAll, sleep, radio, identity, shareLocation, A_URL, RUN } from '../browser/lib.mjs';
 
 const OUT = path.join(RUN, 'showcase');
 fs.mkdirSync(OUT, { recursive: true });
@@ -53,7 +53,7 @@ await p.send('Page.reload'); // the app reads its time zone when it starts
 await p.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
 await sleep(5000);
 await p.ev(`[...document.querySelectorAll('[data-testid=location-bar-dismiss]')].forEach(b => b.click()); true`); // no first-run banner in the pictures
-await p.ev(`document.querySelector('.app-bar .app-loc')?.click()`); // share location (the header icon turns it on)
+if (!await shareLocation(p)) { console.error('Sharing the location did not start.'); process.exit(1); }
 await sleep(2000);
 const self = await identity(p);
 await p.tab('Conversations');
@@ -88,14 +88,18 @@ await openThread(p, 'Trailhead');
 await say('On my way, 10 minutes out.');
 text('alice', 'Trailhead', 'Saving you a spot by the ranger cottage.');
 await sleep(1500);
-const shot = async name => {
+// light: 'received' or 'sent' stops the Connection icon's light (ui.js, connLight) at its best moment, as if a packet just passed.
+const shot = async (name, light) => {
   await p.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 892, deviceScaleFactor: 2, mobile: true });
   await sleep(800);
+  if (light) await p.ev(`(() => { const all = () => [...document.querySelectorAll('.conn-light')].flatMap(s => s.getAnimations({ subtree: true }));
+    all().forEach(a => a.cancel()); relayMessenger.connLight('${light}'); all().forEach(a => { a.pause(); a.currentTime = 950; }); return true; })()`);
   const s = await p.send('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(OUT, name + '.png'), Buffer.from(s.data, 'base64'));
+  if (light) await p.ev(`document.querySelectorAll('.conn-light').forEach(s => s.getAnimations({ subtree: true }).forEach(a => a.cancel())); true`);
   console.log('shot', name);
 };
-await shot('2-channel');
+await shot('2-channel', 'received');
 
 await p.tab('Conversations');
 dm('alice', 'Morning! Still in for the Royal Arch hike?');
@@ -134,7 +138,7 @@ if (!await p.waitFor(`!!document.querySelector('.map-node-chip-me')`, 20000)) {
   process.exit(1);
 }
 await sleep(8000);
-await shot('4-map');
+await shot('4-map', 'sent');
 await p.tab('Nodes');
 await sleep(1500);
 await shot('5-nodes');

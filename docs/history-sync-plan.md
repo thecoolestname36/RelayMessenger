@@ -362,7 +362,7 @@ It loses:
     replayed texts now feed it. It grows as a stream brings texts in, and is exact once the hole is closed.
 - **MapView:** `LoadMapHistoryAsync` and its "Couldn't load history. Retry" notice are gone.
 - **NodesView:** unchanged; it gains the data for free.
-- **One place for sync state:** the Connection icon's ring (as today) and a Connection tab row: "Up to date", "Loading
+- **One place for sync state:** the Connection icon (sync arrows in its place; was a ring) and a Connection tab row: "Up to date", "Loading
   history…", or "Couldn't load history. Retry".
 
 ### Decryption: reuse the cipher (required)
@@ -423,7 +423,7 @@ So:
 ## 7. User experience
 
 - **Opening a thread:** instant. The messages are already on the device; there is no loading banner on open.
-- **Waking the phone:** the ring spins briefly while the missed time streams in, newest first. Threads, unread counts,
+- **Waking the phone:** the sync arrows on the Connection icon spin briefly while the missed time streams in, newest first. Threads, unread counts,
   the node list and map pins update as packets arrive.
 - **Unread counts are real numbers** for conversations with loading on.
 - **The Nodes tab and the map are complete** for everything the relay stores for your loaded conversations, without
