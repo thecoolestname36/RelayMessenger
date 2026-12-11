@@ -17,6 +17,22 @@ await A.send('Browser.resetPermissions');
 
 ok('LO.1 first run: the prompt offers sharing', /Share your location\?/.test(await prompt(A)) && /Enable/.test(await prompt(A)));
 ok('LO.2 first run: sharing is not on by itself', !(await sharingSaved(A)) && /idle/.test(await iconClass(A)), await iconClass(A));
+// The banner says, separately, what enabling location does: broadcasting on a channel, only answering requests, or nothing yet.
+const bannerId = id => A.ev(`!!document.querySelector('[data-testid=${id}]')`);
+ok('LO.1b a channel that broadcasts: the banner says you will show on the mesh map for that channel', await bannerId('location-prompt-channel') && /show on the mesh map for everyone on "LongFast"/.test(await A.ev(`document.querySelector('[data-testid=location-prompt-channel]').textContent`)) && !(await bannerId('location-prompt-requests')) && !(await bannerId('location-prompt-nochannel')));
+for (const [id, channels, expect] of [
+  ['LO.1c', [{ Name: 'LongFast', Psk: 'AQ==', PositionPrecision: 13, BroadcastPosition: false, PositionRequests: true }], ['location-prompt-requests', /Nodes on "LongFast" can ask for your position and get it\. Nothing is broadcast/]],
+  ['LO.1d', [{ Name: 'LongFast', Psk: 'AQ==', PositionPrecision: 13, BroadcastPosition: false, PositionRequests: false }], ['location-prompt-nochannel', /No channel shares your position yet/]],
+]) {
+  await A.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(channels))}); true`);
+  await A.close(); A = await open(A_URL);
+  const others = ['location-prompt-channel', 'location-prompt-requests', 'location-prompt-nochannel'].filter(t => t !== expect[0]);
+  ok(`${id} ${id === 'LO.1c' ? 'requests enabled, nothing broadcast: the banner says nodes can ask, and nothing is broadcast' : 'both switches off everywhere: the banner says no channel shares your position'}`,
+    await bannerId(expect[0]) && expect[1].test(await A.ev(`document.querySelector('[data-testid=${expect[0]}]').textContent`)) && !(await others.reduce(async (acc, t) => (await acc) || await bannerId(t), false)), await prompt(A));
+}
+await A.ev(`localStorage.removeItem('mesh_channels'); true`); // the next start seeds LongFast with its position on, as before
+await A.close(); A = await open(A_URL);
+await A.send('Browser.resetPermissions');
 await A.clickExact('.app-banners button', 'Not now'); await sleep(500);
 ok('LO.3a "Not now" hides the banner for this visit', !/Share your location\?/.test(await prompt(A)));
 await A.close(); A = await open(A_URL);

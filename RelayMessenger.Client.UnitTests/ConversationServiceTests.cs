@@ -29,7 +29,7 @@ public class ConversationServiceTests
         _router.StartAsync().GetAwaiter().GetResult();
     }
 
-    private void Raise(MeshPublish pub) => _mqtt.Raise(m => m.RawMessageReceived += null, new object[] { pub.Topic, pub.Payload, null!, false }); // no relay time
+    private void Raise(MeshPublish pub) => _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, null!, false)); // no relay time
 
     private void InboundChannelText(MeshIdentity from, string text)
         => Raise(MeshPacketCodec.BuildChannelPacket("US", from, _chan, MeshPacketCodec.TextData(text)));
@@ -73,6 +73,31 @@ public class ConversationServiceTests
     }
 
     [Fact]
+    public void SetReadMarker_CountsOlderMessagesAsRead_AndNeverMovesBack()
+    {
+        var other = MeshPacketCodecTests.NewIdentity();
+        var key = ConversationKey.ForChannel("LongFast");
+        var old = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.TextData("older"));
+        var at = DateTime.UtcNow.AddMinutes(-10);
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(old.Topic, old.Payload, (DateTime?)at, true));
+        Assert.Equal(1, _svc.TotalUnread);
+
+        var raised = 0;
+        _svc.OnChanged += () => raised++;
+        var joinedAt = new DateTimeOffset(at.AddMinutes(1)).ToUnixTimeMilliseconds();
+        _svc.SetReadMarker(key, joinedAt);
+        Assert.Equal(0, _svc.TotalUnread);
+        Assert.Equal(1, raised);
+
+        // An earlier time later on changes nothing (and a message after the marker still counts).
+        _svc.SetReadMarker(key, joinedAt - 60_000);
+        Assert.Equal(1, raised);
+        var fresh = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.TextData("newer"));
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(fresh.Topic, fresh.Payload, (DateTime?)at.AddMinutes(5), true));
+        Assert.Equal(1, _svc.TotalUnread);
+    }
+
+    [Fact]
     public async Task WithAFastDeviceClock_AReplyStillSortsAfterOurMessage_AndCountsAsUnread()
     {
         // This device's clock is 3 minutes fast: the relay's clock is 3 minutes behind ours.
@@ -83,7 +108,7 @@ public class ConversationServiceTests
 
         // The reply comes one minute after ours, by the relay's clock.
         var reply = MeshPacketCodec.BuildChannelPacket("US", MeshPacketCodecTests.NewIdentity(), _chan, MeshPacketCodec.TextData("yes!"));
-        _mqtt.Raise(m => m.RawMessageReceived += null, new object[] { reply.Topic, reply.Payload, (DateTime?)DateTime.UtcNow.AddMinutes(-2), false });
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(reply.Topic, reply.Payload, (DateTime?)DateTime.UtcNow.AddMinutes(-2), false));
 
         Assert.Equal(new[] { "anyone around?", "yes!" }, _router.Messages.Select(m => m.Text));
         Assert.Equal(1, _svc.TotalUnread);

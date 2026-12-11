@@ -11,7 +11,8 @@ fs.mkdirSync(OUT, { recursive: true });
 const key = name => crypto.createHash('sha256').update('relaymessenger-showcase-' + name).digest('base64'); // 32-byte PSK
 const channels = [
   { Name: 'LongFast', Psk: 'AQ==' },
-  { Name: 'Trailhead', Psk: key('trailhead') },
+  // Trailhead broadcasts our position, so sharing runs and our own pin is on the map.
+  { Name: 'Trailhead', Psk: key('trailhead'), BroadcastPosition: true, PositionRequests: true },
   { Name: 'SAR Team', Psk: key('sar') },
   { Name: 'Family', Psk: key('family') },
 ];
@@ -45,12 +46,13 @@ p = await open(A_URL);
 const origin = new URL(A_URL).origin;
 const offset = ((7 - new Date().getUTCHours()) % 24 + 36) % 24 - 12; // the zone where it is about 7 AM now
 await p.send('Emulation.setTimezoneOverride', { timezoneId: offset === 0 ? 'Etc/GMT' : `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}` });
+// The app reads the location permission when it starts, so it is granted before the reload.
+await p.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });
+await p.send('Emulation.setGeolocationOverride', { latitude: me.lat, longitude: me.lon, accuracy: 8 });
 await p.send('Page.reload'); // the app reads its time zone when it starts
 await p.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
 await sleep(5000);
 await p.ev(`[...document.querySelectorAll('[data-testid=location-prompt-dismiss]')].forEach(b => b.click()); true`); // no first-run banner in the pictures
-await p.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });
-await p.send('Emulation.setGeolocationOverride', { latitude: me.lat, longitude: me.lon, accuracy: 8 });
 await p.ev(`document.querySelector('.app-bar .app-loc')?.click()`); // share location (the header icon turns it on)
 await sleep(2000);
 const self = await identity(p);
@@ -127,6 +129,10 @@ for (let i = 0; i < 10; i++) {
   await p.tab('Nodes');
 }
 await p.tab('Map');
+if (!await p.waitFor(`!!document.querySelector('.map-node-chip-me')`, 20000)) {
+  console.error(`Our own pin is not on the map (location icon: ${await p.ev(`document.querySelector('.app-bar .app-loc')?.getAttribute('aria-label')`)}).`);
+  process.exit(1);
+}
 await sleep(8000);
 await shot('4-map');
 await p.tab('Nodes');

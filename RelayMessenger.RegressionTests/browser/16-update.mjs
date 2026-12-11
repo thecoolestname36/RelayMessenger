@@ -5,7 +5,7 @@
 import { open, ok, done, closeAll, sleep, A_URL } from './lib.mjs';
 
 const RUNNING = '20000101000000', NEWER = '20300101000000';
-const GAP_MS = 31000; // UpdateCheckService.MinGap (30 s) plus a margin
+const GAP_MS = 36000; // UpdateCheckService.MinGap (30 s) plus a margin: the page's clock (the gap is measured with it) can run slower than this script's timers, as under WSL2
 
 await closeAll();
 const A = await open(A_URL);

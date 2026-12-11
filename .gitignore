@@ -75,3 +75,6 @@ RelayMessenger.RegressionTests/run/
 # Per-deployment settings (hostnames, keys)
 **/appsettings.Production.json
 publish/
+
+# Cloudflare wrangler local cache (account id, project name)
+.wrangler/

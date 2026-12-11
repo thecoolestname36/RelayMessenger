@@ -1,4 +1,4 @@
-@* Settings: one page of collapsible (accordion) groups (all collapsed at first; the header buttons expand one); Channels drills into a list and an editor. *@
+@* Settings: one page of collapsible (accordion) groups (all collapsed at first; the header buttons expand one); Channels drills into a list and an editor; a direct message thread opens its own settings page. *@
 @implements IDisposable
 @inject MeshIdentityService Identity
 @inject ChannelService Channels
@@ -13,6 +13,9 @@
         break;
     case SettingsPage.Channel:
         <ChannelEditor @key="Nav.EditingChannel" />
+        break;
+    case SettingsPage.Direct:
+        <DirectSettings @key="Nav.EditingDirect" />
         break;
     default:
     <h2 class="pref-section-title">Node</h2>
@@ -67,10 +70,9 @@
     {
         get
         {
-            if (Channels.PositionChannel is null) return PositionChannelText.NoChannel;
-            if (!Location.IsSharing) return "Not sharing";
             var s = Location.Settings;
-            return $"Sharing every {s.IntervalMinutes} min" + (s.SmartEnabled ? $" · smart ({s.SmartMinDistanceMeters} m)" : "");
+            return PositionChannelText.Status(Channels.AnySharesPosition, Channels.BroadcastChannel is not null, Location.IsSharing,
+                $"Sharing every {s.IntervalMinutes} min" + (s.SmartEnabled ? $" · smart ({s.SmartMinDistanceMeters} m)" : ""));
         }
     }
 

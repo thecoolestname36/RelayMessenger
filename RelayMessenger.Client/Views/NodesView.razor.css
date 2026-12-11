@@ -11,6 +11,8 @@
 .nodes-search i, ::deep .nodes-search i { position: absolute; left: 18px; top: 50%; transform: translateY(-50%); color: var(--text-2); font-size: 1.05rem; }
 .nodes-search input, ::deep .nodes-search input { height: 48px; padding-left: 48px; border-radius: 24px; background: var(--surface); border-color: var(--line); }
 .nodes-none, ::deep .nodes-none { padding: 8px 20px 16px; color: var(--text-2); font-size: .85rem; }
+/* Reaches up over the last cards, so more are drawn before the end is on screen. */
+.nodes-more, ::deep .nodes-more { height: 600px; margin-top: -600px; pointer-events: none; visibility: hidden; }
 .node-cards, ::deep .node-cards { container-type: inline-size; display: flex; flex-direction: column; gap: 10px; padding: 2px 12px 16px; }
 .node-card, ::deep .node-card { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 14px; border: 1px solid #4a4a4a; border-radius: 14px; background: var(--surface); }
 .node-card:hover, ::deep .node-card:hover { background: var(--hover); border-color: #5c5c5c; }
@@ -64,7 +66,7 @@
     .nodes-split > .nodes-list, ::deep .nodes-split > .nodes-list,
     .nodes-split.has-node > .nodes-list, ::deep .nodes-split.has-node > .nodes-list { display: block; height: 100%; overflow-y: auto; border-right: 1px solid var(--line); }
     .node-detail, ::deep .node-detail { height: 100%; min-height: 0; overflow-y: auto; }
-    .node-detail-bar, ::deep .node-detail-bar { display: none; }
+    .node-detail-bar:not(.from-thread), ::deep .node-detail-bar:not(.from-thread) { display: none; }
     .nodes-empty, ::deep .nodes-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--text-2); }
     .nodes-empty i, ::deep .nodes-empty i { font-size: 2.4rem; opacity: .5; }
 }
@@ -73,3 +75,8 @@
 .node-key-warn, ::deep .node-key-warn { color: #e6b84d; }
 .node-mismatch, ::deep .node-mismatch { display: flex; flex-direction: column; gap: 4px; margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; text-align: left; font-size: .85rem; color: #e6b84d; border: 1px solid #5c4b1c; background: #2e2715; }
 .node-mismatch span, ::deep .node-mismatch span { color: var(--text); }
+
+/* "Request position" and how it went, above the position card. */
+.node-pos-request, ::deep .node-pos-request { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin: 0 0 8px; }
+.node-pos-actions, ::deep .node-pos-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.node-pos-request-status, ::deep .node-pos-request-status { font-size: .8rem; }

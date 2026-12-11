@@ -1,7 +1,6 @@
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Security;
-using RelayMessenger.Shared;
 
 namespace RelayMessenger.Shared.UnitTests;
 
@@ -137,11 +136,11 @@ public class RelayJsonTests
     [Fact]
     public void Request_RoundTrips_AndLeavesOutNulls()
     {
-        var req = new RelayRequest { Op = RelayOps.Fetch, Id = "7", Conversation = "ch:8:LongFast", Limit = 100 };
+        var req = new RelayRequest { Op = RelayOps.LeaseAdd, Id = "7", Conversation = "ch:8:LongFast" };
         var bytes = RelayJson.Serialize(req);
         var json = System.Text.Encoding.UTF8.GetString(bytes);
-        Assert.DoesNotContain("sinceMs", json);
-        Assert.Contains("\"op\":\"history.fetch\"", json);
+        Assert.DoesNotContain("label", json);
+        Assert.Contains("\"op\":\"lease.add\"", json);
         Assert.Equal(req, RelayJson.Deserialize<RelayRequest>(bytes));
     }
 
@@ -151,15 +150,13 @@ public class RelayJsonTests
         var resp = new RelayResponse
         {
             Op = RelayOps.AdminList, Id = "9",
-            Statuses = [new ConversationStatus("ch:8:LongFast", true, true, 3, 1700000000000)],
+            Statuses = [new ConversationStatus("ch:8:LongFast", true, true)],
             Admin = new AdminOverview(50000, 12, [new KeptChannelInfo("ch:8:LongFast", "!0a0b0c0d", 1)], [new ConversationUsage("ch:8:LongFast", 12, 2, 1, 2)]),
         };
         var back = RelayJson.Deserialize<RelayResponse>(RelayJson.Serialize(resp))!;
         Assert.Equal(resp.Statuses[0], back.Statuses![0]);
         Assert.Equal(resp.Admin.Kept[0], back.Admin!.Kept[0]);
         Assert.Equal(resp.Admin.Usage[0], back.Admin.Usage[0]);
-        var req = new RelayRequest { Op = RelayOps.Summary, Conversations = ["ch:8:LongFast"], SeenMs = new() { ["ch:8:LongFast"] = 5 } };
-        Assert.Equal(5, RelayJson.Deserialize<RelayRequest>(RelayJson.Serialize(req))!.SeenMs!["ch:8:LongFast"]);
     }
 
     [Fact]
@@ -168,7 +165,7 @@ public class RelayJsonTests
         var resp = new RelayResponse
         {
             Op = RelayOps.AdminList,
-            Status = new ConversationStatus("ch:8:LongFast", true, false, 0, null, Mine: true, Request: RelayRequestStates.Pending),
+            Status = new ConversationStatus("ch:8:LongFast", true, false, Mine: true, Request: RelayRequestStates.Pending),
             Leases = ["dm:11223344:a1b2c3d4"],
             Admin = new AdminOverview(1, 0, [], [],
                 [new AccessRequestInfo("k", "!a1b2c3d4", "Alice", "ch:61:Hiking", 5)],
@@ -184,6 +181,40 @@ public class RelayJsonTests
         var oldShape = RelayJson.Deserialize<RelayResponse>("""{"op":"history.status","status":{"conversation":"ch:8:LongFast","stored":true,"kept":true,"newer":0}}"""u8)!;
         Assert.False(oldShape.Status!.Mine);
         Assert.Null(oldShape.Status.Request);
+    }
+
+    [Fact]
+    public void SyncAndStream_RoundTrip()
+    {
+        var set = new RelayRequest { Op = RelayOps.SyncSet, Id = "1", Sync = [new("ch:8:LongFast", true, 5), new("dm:11223344:a1b2c3d4", false)] };
+        var setBack = RelayJson.Deserialize<RelayRequest>(RelayJson.Serialize(set))!;
+        Assert.Equal(set.Sync, setBack.Sync);
+        Assert.Contains("\"op\":\"history.set\"", System.Text.Encoding.UTF8.GetString(RelayJson.Serialize(set)));
+
+        var stream = new RelayRequest { Op = RelayOps.Stream, Stream = "s7", Holes = [new("h1", 10, null, ["ch:8:LongFast"]), new("h2", 0, 9, ["ch:8:LongFast", "dm:11223344:a1b2c3d4"])] };
+        var streamBack = RelayJson.Deserialize<RelayRequest>(RelayJson.Serialize(stream))!;
+        Assert.Equal("s7", streamBack.Stream);
+        Assert.Equal(2, streamBack.Holes!.Length);
+        Assert.Equal(stream.Holes[0].Id, streamBack.Holes[0].Id);
+        Assert.Null(streamBack.Holes[0].Before);
+        Assert.Equal(stream.Holes[1].Conversations, streamBack.Holes[1].Conversations);
+
+        foreach (var m in new StreamMarker[] { new("s7", "h1", AsOfMs: 42), new("s7", "h1", Done: true), new("s7", Ended: StreamEnds.Replaced) })
+            Assert.Equal(m, RelayJson.Deserialize<RelayResponse>(RelayJson.Serialize(new RelayResponse { Op = RelayOps.Stream, Marker = m }))!.Marker);
+    }
+
+    [Theory]
+    [InlineData("s:h", true, "s", "h")]
+    [InlineData("s:h:x", true, "s", "h:x")]
+    [InlineData(":h", false, "", "")]
+    [InlineData("s:", false, "", "")]
+    [InlineData("sh", false, "", "")]
+    [InlineData(null, false, "", "")]
+    public void HoleTag_Parses(string? tag, bool ok, string stream, string hole)
+    {
+        Assert.Equal(ok, HoleTag.TryParse(tag, out var s, out var h));
+        Assert.Equal((stream, hole), (s, h));
+        if (ok) Assert.Equal(tag, HoleTag.Format(s, h));
     }
 
     [Fact]

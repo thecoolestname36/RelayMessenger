@@ -7,7 +7,8 @@ namespace RelayMessenger.Client.Services;
 /// Channel invite links. The payload is a Meshtastic <c>ChannelSet</c> (name + key per channel) in base64url, the same
 /// encoding as the Meshtastic apps' <c>https://meshtastic.org/e/#...</c> links, so those can be pasted to join too.
 /// Our links carry it in the URL fragment (<c>https://host/#channel=...</c>): a fragment never reaches the web server,
-/// its logs or a proxy, and the key is in it. <c>?channel=...</c> is accepted as well.
+/// its logs or a proxy, and the key is in it. <c>?channel=...</c> is accepted as well. Each channel also carries its
+/// position precision (<c>module_settings.position_precision</c>, 0 = no position sharing), as the Meshtastic apps do.
 /// </summary>
 public static class ChannelLink
 {
@@ -38,6 +39,8 @@ public static class ChannelLink
         {
             Name = channel.Name.Trim(),
             Psk = ByteString.CopyFrom(Convert.FromBase64String(channel.Psk?.Trim() ?? string.Empty)),
+            // Always set, with an explicit 0 when sharing is off: older firmware and apps may read a missing value as precise.
+            ModuleSettings = new ModuleSettings { PositionPrecision = (uint)PositionPrecision.WireBits(channel) },
         });
         return Convert.ToBase64String(set.ToByteArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
@@ -107,7 +110,13 @@ public static class ChannelLink
         {
             var name = s.Name.Trim();
             if (name.Length == 0) name = PresetName(set.LoraConfig);
-            var config = new ChannelConfig(name, Convert.ToBase64String(s.Psk.ToByteArray()));
+            var psk = Convert.ToBase64String(s.Psk.ToByteArray());
+            // Missing module settings or 0 = off. A set precision turns on position requests (never broadcasting, which the
+            // user chooses) and is capped for the key; off keeps the default precision remembered.
+            var wire = (int)Math.Min(s.ModuleSettings?.PositionPrecision ?? 0u, (uint)PositionPrecision.Precise);
+            var config = wire > PositionPrecision.Off
+                ? new ChannelConfig(name, psk, PositionPrecision.Normalize(wire, psk), BroadcastPosition: false, PositionRequests: true)
+                : new ChannelConfig(name, psk);
             if (!ChannelService.TryValidate(config, out var problem))
             {
                 error = $"Channel \"{name}\" in the link is not usable: {problem}";

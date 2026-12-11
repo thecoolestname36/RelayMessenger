@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using RelayMessenger.Shared;
 
 namespace RelayMessenger.Server.Settings;

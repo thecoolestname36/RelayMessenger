@@ -10,31 +10,25 @@ namespace RelayMessenger.Shared;
 /// </summary>
 public static class RelayOps
 {
-    /// <summary>
-    /// Request: <see cref="RelayRequest.Conversations"/> (+ optional <see cref="RelayRequest.SeenMs"/>). Answer:
-    /// <see cref="RelayResponse.Statuses"/>, one per named conversation, <c>Newer</c> counted after that conversation's seen time.
-    /// </summary>
-    public const string Summary = "history.summary";
-
-    /// <summary>
-    /// Request: <see cref="RelayRequest.Conversation"/>, optional <see cref="RelayRequest.SinceMs"/> (only packets stored
-    /// after it) and <see cref="RelayRequest.BeforeMs"/> (only packets stored before it), <see cref="RelayRequest.Limit"/>.
-    /// The relay picks the newest packets that match (at most Limit), delivers them oldest first on their original
-    /// <c>msh/</c> topics (flagged replay, with relay time) into this session only, then answers with
-    /// <see cref="RelayResponse.Count"/>, <see cref="RelayResponse.More"/> (older matching packets remain),
-    /// <see cref="RelayResponse.OldestMs"/>/<see cref="RelayResponse.NewestMs"/> of the page and <see cref="RelayResponse.Status"/>.
-    /// One fetch at a time per session (a second one gets <see cref="RelayErrors.Busy"/>).
-    /// </summary>
-    public const string Fetch = "history.fetch";
-
-    /// <summary>
-    /// Request: <see cref="RelayRequest.Conversation"/>, or none to stop watching. Answer: <see cref="RelayResponse.Status"/>.
-    /// Afterwards the relay pushes <see cref="Status"/> whenever that conversation's stored state changes (one per session).
-    /// </summary>
-    public const string Watch = "history.watch";
-
-    /// <summary>Push (no id): <see cref="RelayResponse.Status"/> of the watched conversation changed.</summary>
+    /// <summary>Push (no id): <see cref="RelayResponse.Status"/> of a conversation in the session's sync set changed.</summary>
     public const string Status = "history.status";
+
+    /// <summary>
+    /// Request: <see cref="RelayRequest.Sync"/>, this device's whole sync set (at most
+    /// <see cref="RelayProtocol.MaxSyncConversations"/>). Answer: <see cref="RelayResponse.Statuses"/>, including the DMs the
+    /// relay added for a proven identity. Afterwards the relay pushes <see cref="Status"/> when a conversation's keep,
+    /// lease, request or purge state changes (never per stored packet).
+    /// </summary>
+    public const string SyncSet = "history.set";
+
+    /// <summary>
+    /// Request: <see cref="RelayRequest.Stream"/> (a client-chosen id) and <see cref="RelayRequest.Holes"/> in priority
+    /// order (empty stops). Replaces the session's current stream at the next packet. Per hole: a marker
+    /// <c>{stream, hole, asOfMs}</c>, its packets as QoS 1 newest first (tagged <see cref="RelayProtocol.HoleProperty"/>),
+    /// then <c>{stream, hole, done}</c>. Any other end: <c>{stream, ended}</c> (<see cref="StreamEnds"/>). Markers come as
+    /// <see cref="RelayResponse.Marker"/> with this op and no id.
+    /// </summary>
+    public const string Stream = "history.stream";
 
     /// <summary>
     /// Approved or admin only. Request: <see cref="RelayRequest.Conversation"/> (a DM must include the requester's own node).
@@ -105,6 +99,19 @@ public static class RelayErrors
     public const string Unknown = "unknown-op";
 }
 
+/// <summary>Values of <see cref="StreamMarker.Ended"/>.</summary>
+public static class StreamEnds
+{
+    /// <summary>A newer <c>history.stream</c> from the same session took over.</summary>
+    public const string Replaced = "replaced";
+    /// <summary>No acknowledgment for <see cref="RelayProtocol.StreamStallTimeout"/>.</summary>
+    public const string Stalled = "stalled";
+    /// <summary>The client sent a <c>history.stream</c> with no holes.</summary>
+    public const string Stopped = "stopped";
+    /// <summary>The request was malformed (nothing streamed).</summary>
+    public const string BadRequest = "bad-request";
+}
+
 /// <summary>Values of the CONNACK <see cref="RelayProtocol.AccessProperty"/>.</summary>
 public static class RelayAccess
 {
@@ -121,25 +128,43 @@ public sealed record RelayRequest
     /// <summary>Chosen by the client; echoed in the answer.</summary>
     public string? Id { get; init; }
 
-    /// <summary><see cref="RelayOps.Summary"/>: conversations (text form of <see cref="ConversationId"/>).</summary>
-    public string[]? Conversations { get; init; }
-
-    /// <summary><see cref="RelayOps.Summary"/>: per conversation, the newest relay time (Unix ms) this device has seen there.</summary>
-    public Dictionary<string, long>? SeenMs { get; init; }
-
-    /// <summary>The one conversation a fetch, watch or admin request is about.</summary>
+    /// <summary>The one conversation a lease, access or admin request is about.</summary>
     public string? Conversation { get; init; }
-
-    public long? SinceMs { get; init; }
-    public long? BeforeMs { get; init; }
-    public int? Limit { get; init; }
 
     /// <summary>Admin ops on a person: their public key (base64).</summary>
     public string? Key { get; init; }
 
     /// <summary><see cref="RelayOps.AccessRequest"/>: the requester's name as shown to the admin (at most 40 characters kept).</summary>
     public string? Label { get; init; }
+
+    /// <summary><see cref="RelayOps.SyncSet"/>: this device's whole sync set.</summary>
+    public SyncConversation[]? Sync { get; init; }
+
+    /// <summary><see cref="RelayOps.Stream"/>: the client's id for this stream (echoed in markers and hole tags; no colon).</summary>
+    public string? Stream { get; init; }
+
+    /// <summary><see cref="RelayOps.Stream"/>: the holes to fill, in priority order; empty stops the stream.</summary>
+    public HoleSpec[]? Holes { get; init; }
 }
+
+/// <summary>
+/// One conversation of a sync set: its id (text form of <see cref="ConversationId"/>), whether history loads for it, and
+/// the relay time (Unix ms) loading was last turned on (nothing older is streamed; null = everything stored).
+/// </summary>
+public sealed record SyncConversation(string Id, bool Load, long? FromMs = null);
+
+/// <summary>
+/// A hole to stream: relay time <paramref name="After"/> (exclusive) to <paramref name="Before"/> (inclusive; null = now,
+/// fixed when the hole starts), for these conversations. <paramref name="Id"/> is the client's (no colon).
+/// </summary>
+public sealed record HoleSpec(string Id, long After, long? Before, string[] Conversations);
+
+/// <summary>
+/// A stream marker (<see cref="RelayOps.Stream"/> push). A hole starts: <paramref name="Hole"/> + <paramref name="AsOfMs"/>
+/// (its top). A hole is finished: <paramref name="Hole"/> + <paramref name="Done"/>. The stream ended another way:
+/// <paramref name="Ended"/> (<see cref="StreamEnds"/>).
+/// </summary>
+public sealed record StreamMarker(string Stream, string? Hole = null, long? AsOfMs = null, bool Done = false, string? Ended = null);
 
 /// <summary>A relay answer or push (JSON).</summary>
 public sealed record RelayResponse
@@ -153,24 +178,22 @@ public sealed record RelayResponse
     public ConversationStatus[]? Statuses { get; init; }
     public ConversationStatus? Status { get; init; }
     public int? Count { get; init; }
-    public bool? More { get; init; }
-    public long? OldestMs { get; init; }
-    public long? NewestMs { get; init; }
     public AdminOverview? Admin { get; init; }
 
     /// <summary><see cref="RelayOps.LeaseList"/>: this identity's leased conversations (text form).</summary>
     public string[]? Leases { get; init; }
+
+    /// <summary><see cref="RelayOps.Stream"/> pushes: a hole started or finished, or the stream ended.</summary>
+    public StreamMarker? Marker { get; init; }
 }
 
 /// <summary>
 /// What the relay holds for one conversation. <paramref name="Stored"/>: kept or leased (history is being stored).
-/// <paramref name="Kept"/>: an admin keeps it. <paramref name="Newer"/>: stored packets after the asker's seen time
-/// (a summary's activity dot; capped at 999). <paramref name="NewestMs"/>: relay time of its newest stored packet.
+/// <paramref name="Kept"/>: an admin keeps it. <paramref name="Mine"/>: the asking identity holds a lease on it.
+/// <paramref name="Request"/>: the asking identity's access request for it, <see cref="RelayRequestStates.Pending"/> or
+/// <see cref="RelayRequestStates.Denied"/> (null when none).
 /// </summary>
-/// <paramref name="Mine"/>: the asking identity holds a lease on it. <paramref name="Request"/>: the asking identity's
-/// access request for it, <see cref="RelayRequestStates.Pending"/> or <see cref="RelayRequestStates.Denied"/> (null when none).
-public sealed record ConversationStatus(string Conversation, bool Stored, bool Kept, int Newer, long? NewestMs,
-    bool Mine = false, string? Request = null);
+public sealed record ConversationStatus(string Conversation, bool Stored, bool Kept, bool Mine = false, string? Request = null);
 
 /// <summary>Values of <see cref="ConversationStatus.Request"/>.</summary>
 public static class RelayRequestStates

@@ -13,7 +13,7 @@ namespace RelayMessenger.Server.UnitTests;
 /// <summary>Hand-encoded ServiceEnvelopes with the plain fields the relay reads (channel name and hash, from, to, id).</summary>
 internal static class HistoryEnvelope
 {
-    public static byte[] Build(uint from, uint id, string channelId = "LongFast", byte channelHash = 8, uint to = 0xFFFFFFFF, uint priority = 0)
+    public static byte[] Build(uint from, uint id, string channelId = "LongFast", byte channelHash = 8, uint to = 0xFFFFFFFF)
     {
         var packet = new List<byte>();
         packet.Add(0x0D); packet.AddRange(Fixed32(from));              // from = 1
@@ -23,7 +23,6 @@ internal static class HistoryEnvelope
         packet.Add(0x35); packet.AddRange(Fixed32(id));                // id = 6
         packet.Add(0x40); packet.AddRange(Varint(1));                  // rx_time-ish varint (field 8) to be skipped
         packet.Add(0x59); packet.AddRange(new byte[8]);                // a fixed64 (field 11) to be skipped
-        if (priority != 0) { packet.Add(0x58); packet.AddRange(Varint(priority)); } // priority = 11 (a varint; the fixed64 above is another tag)
 
         var env = new List<byte> { 0x0A };                             // packet = 1
         env.AddRange(Varint((uint)packet.Count));
@@ -81,17 +80,6 @@ public sealed class ConversationStoreTests : IDisposable
         Assert.Equal(a.AddMilliseconds(1), b);
         _time.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(new DateTimeOffset(_time.GetUtcNow().UtcDateTime).ToUnixTimeMilliseconds(), new DateTimeOffset(s.NextStamp()).ToUnixTimeMilliseconds());
-    }
-
-    [Fact]
-    public void SeenTime_FromTheNewestPacketsStamp_CountsNothingNewer()
-    {
-        var s = Create(kept: Fast);
-        _time.Advance(TimeSpan.FromTicks(5678));
-        var stamp = s.NextStamp();
-        Assert.True(s.Add(Topic, HistoryEnvelope.Build(0x11, 1), trusted: true, stamp));
-        var seen = DateTimeOffset.FromUnixTimeMilliseconds(new DateTimeOffset(stamp).ToUnixTimeMilliseconds()).UtcDateTime;
-        Assert.Equal(0, s.Status(Fast, seen).Newer);
     }
 
     private ConversationStore Create(int max = 50_000, params ConversationId[] kept)
@@ -190,7 +178,7 @@ public sealed class ConversationStoreTests : IDisposable
         var s = Create(kept: Fast);
         var at = new DateTime(2026, 12, 3, 10, 0, 0, DateTimeKind.Utc);
         Assert.True(AddPkt(s, 7, 9, trusted: false, at: at));
-        var p = Assert.Single(s.Fetch(Fast, null, null, 10, out _));
+        var p = Assert.Single(s.Snapshot(Fast));
         Assert.False(p.Trusted);
         Assert.Equal(at, p.ReceivedUtc);
         Assert.Equal(7u, p.From);
@@ -199,7 +187,7 @@ public sealed class ConversationStoreTests : IDisposable
         Assert.Equal(Topic, p.Topic);
     }
 
-    // ---- fetch ----
+    // ---- helpers ----
 
     private ConversationStore Filled(int n)
     {
@@ -210,102 +198,26 @@ public sealed class ConversationStoreTests : IDisposable
 
     private DateTime T(int secondsFromStart) => _time.GetUtcNow().UtcDateTime.AddSeconds(secondsFromStart);
 
-    [Fact]
-    public void Fetch_ReturnsNewestPage_OldestFirst_WithMoreFlag()
-    {
-        var s = Filled(10);
-        var page = s.Fetch(Fast, null, null, 4, out var more);
-        Assert.Equal(new uint[] { 7, 8, 9, 10 }, page.Select(p => p.Id));
-        Assert.True(more);
-
-        var all = s.Fetch(Fast, null, null, 10, out more);
-        Assert.Equal(10, all.Count);
-        Assert.False(more);
-    }
-
-    [Fact]
-    public void Fetch_PagesBackwardWithBefore()
-    {
-        var s = Filled(10);
-        var first = s.Fetch(Fast, null, null, 4, out _);
-        var second = s.Fetch(Fast, null, first[0].ReceivedUtc, 4, out var more);
-        Assert.Equal(new uint[] { 3, 4, 5, 6 }, second.Select(p => p.Id));
-        Assert.True(more);
-        var third = s.Fetch(Fast, null, second[0].ReceivedUtc, 4, out more);
-        Assert.Equal(new uint[] { 1, 2 }, third.Select(p => p.Id));
-        Assert.False(more);
-    }
-
-    [Fact]
-    public void Fetch_SinceIsExclusive_AndMoreIgnoresOlderThanSince()
-    {
-        var s = Filled(10);
-        var page = s.Fetch(Fast, T(-10 + 4), null, 3, out var more);
-        Assert.Equal(new uint[] { 8, 9, 10 }, page.Select(p => p.Id));
-        Assert.True(more); // packets 6 and 7 match and are older than the page
-        var rest = s.Fetch(Fast, T(-10 + 8), null, 10, out more);
-        Assert.Equal(new uint[] { 10 }, rest.Select(p => p.Id));
-        Assert.False(more);
-    }
-
-    [Fact]
-    public void Fetch_ClampsLimit_AndUnknownConversationIsEmpty()
-    {
-        var s = Filled(3);
-        Assert.Single(s.Fetch(Fast, null, null, 0, out var more));
-        Assert.True(more);
-        Assert.Equal(3, s.Fetch(Fast, null, null, int.MaxValue, out more).Count);
-        Assert.Empty(s.Fetch(Hiking, null, null, 10, out more));
-        Assert.False(more);
-    }
-
     // ---- status ----
 
     [Fact]
-    public void Status_ReportsKeptAndNewer()
+    public void Status_ReportsStoredAndKept()
     {
         var s = Filled(10);
-        var st = s.Status(Fast, null);
+        var st = s.Status(Fast);
         Assert.True(st.Stored);
         Assert.True(st.Kept);
-        Assert.Equal(10, st.Newer);
+        Assert.False(st.Mine);
+        Assert.Null(st.Request);
         Assert.Equal(Fast.ToString(), st.Conversation);
-        Assert.NotNull(st.NewestMs);
-        Assert.Equal(new DateTimeOffset(T(-1)).ToUnixTimeMilliseconds(), st.NewestMs);
-        Assert.Equal(3, s.Status(Fast, T(-10 + 6)).Newer); // after packet 7's time: 8, 9, 10
-        Assert.Equal(0, s.Status(Fast, T(0)).Newer);
-    }
-
-    [Theory]
-    [InlineData(0u, 1)]    // UNSET: what the web client sends
-    [InlineData(64u, 1)]   // DEFAULT: a text message
-    [InlineData(70u, 1)]   // RELIABLE
-    [InlineData(10u, 0)]   // BACKGROUND: NodeInfo, position, telemetry
-    [InlineData(1u, 0)]    // MIN
-    public void Status_BackgroundTraffic_DoesNotCountAsNewer(uint priority, int expectedNewer)
-    {
-        var s = Create(kept: Fast);
-        Assert.True(s.Add(Topic, HistoryEnvelope.Build(0x200, 1, priority: priority), trusted: true));
-        Assert.Equal(expectedNewer, s.Status(Fast, null).Newer);
-        Assert.Single(s.Fetch(Fast, null, null, 10, out _)); // still stored and fetchable: only the dot ignores it
     }
 
     [Fact]
     public void Status_NotKeptConversation_IsEmpty()
     {
-        var st = Create(kept: Fast).Status(Hiking, null);
+        var st = Create(kept: Fast).Status(Hiking);
         Assert.False(st.Stored);
         Assert.False(st.Kept);
-        Assert.Equal(0, st.Newer);
-        Assert.Null(st.NewestMs);
-    }
-
-    [Fact]
-    public void Status_NewerIsCappedAt999()
-    {
-        var s = Create(kept: Fast);
-        for (uint i = 1; i <= 1200; i++) AddPkt(s, 1, i);
-        Assert.Equal(999, s.Status(Fast, null).Newer);
     }
 
     // ---- keep / unkeep / purge ----
@@ -326,13 +238,13 @@ public sealed class ConversationStoreTests : IDisposable
         Assert.Equal(2, s.Purge(Fast));
         Assert.Equal(0, s.Purge(Fast));
         Assert.Equal(new[] { Fast, Fast }, changed);
-        Assert.True(s.Status(Fast, null).Kept); // purge does not unkeep
+        Assert.True(s.Status(Fast).Kept); // purge does not unkeep
 
         AddPkt(s, 1, 3);
         Assert.True(s.Unkeep(Fast));
         Assert.False(s.Unkeep(Fast));
         Assert.Equal(3, changed.Count);
-        Assert.Empty(s.Fetch(Fast, null, null, 10, out _));
+        Assert.Empty(s.Snapshot(Fast));
         Assert.Equal(0, s.Overview().TotalPackets);
         Assert.False(AddPkt(s, 1, 4)); // no longer kept
     }
@@ -383,9 +295,9 @@ public sealed class ConversationStoreTests : IDisposable
         Assert.Equal(6, s.Overview().TotalPackets);
 
         AddPkt(s, 6, 7, trusted: true); // over: Hiking holds the most untrusted, so its oldest untrusted (id 3) goes
-        var hiking = s.Fetch(Hiking, null, null, 10, out _).Select(p => p.Id).ToArray();
+        var hiking = s.Snapshot(Hiking).Select(p => p.Id).ToArray();
         Assert.Equal(new uint[] { 4, 5 }, hiking);
-        Assert.Equal(new uint[] { 1, 2, 6, 7 }, s.Fetch(Fast, null, null, 10, out _).Select(p => p.Id));
+        Assert.Equal(new uint[] { 1, 2, 6, 7 }, s.Snapshot(Fast).Select(p => p.Id));
         Assert.Equal(6, s.Overview().TotalPackets);
     }
 
@@ -399,8 +311,8 @@ public sealed class ConversationStoreTests : IDisposable
         AddPkt(s, 9, 7, ch: "Hiking", hash: 61);
 
         AddPkt(s, 3, 8); // total 8 > 7: biggest = Fast (6), its busiest sender = 1, oldest = id 1
-        Assert.Equal(new uint[] { 2, 3, 4, 5, 8 }, s.Fetch(Fast, null, null, 10, out _).Select(p => p.Id));
-        Assert.Equal(2, s.Fetch(Hiking, null, null, 10, out _).Count);
+        Assert.Equal(new uint[] { 2, 3, 4, 5, 8 }, s.Snapshot(Fast).Select(p => p.Id));
+        Assert.Equal(2, s.Snapshot(Hiking).Count);
     }
 
     [Fact]
@@ -412,8 +324,8 @@ public sealed class ConversationStoreTests : IDisposable
         for (uint i = 1; i <= 500; i++) AddPkt(s, 7, 1000 + i); // flood from one node
 
         Assert.Equal(20, s.Overview().TotalPackets);
-        Assert.Equal(3, s.Fetch(Hiking, null, null, 10, out _).Count);
-        var fast = s.Fetch(Fast, null, null, 100, out _);
+        Assert.Equal(3, s.Snapshot(Hiking).Count);
+        var fast = s.Snapshot(Fast);
         Assert.Contains(fast, p => p.From == 50); // the flooder trims itself, not the normal sender
         Assert.Equal(17, fast.Count);
         Assert.Equal(1500u, fast[^1].Id);
@@ -425,7 +337,7 @@ public sealed class ConversationStoreTests : IDisposable
         var s = Create(2, Fast);
         AddPkt(s, 1, 1); AddPkt(s, 1, 2); AddPkt(s, 1, 3); // id 1 pushed out
         Assert.True(AddPkt(s, 1, 1));                       // its dedupe key was released (pushes out id 2)
-        Assert.Equal(new uint[] { 3, 1 }, s.Fetch(Fast, null, null, 10, out _).Select(p => p.Id));
+        Assert.Equal(new uint[] { 3, 1 }, s.Snapshot(Fast).Select(p => p.Id));
     }
 
     [Fact]
@@ -451,6 +363,150 @@ public sealed class ConversationStoreTests : IDisposable
             for (uint i = 1; i <= 300; i++) AddPkt(s, (uint)t + 1, (uint)t * 1000 + i, trusted: i % 2 == 0);
         });
         Assert.Equal(500, s.Overview().TotalPackets);
-        Assert.Equal(500, s.Fetch(Fast, null, null, 2000, out _).Count);
+        Assert.Equal(500, s.Snapshot(Fast).Count);
+    }
+
+    // ---- snapshots ----
+
+    private static bool IsSorted(IReadOnlyList<StoredPacket> list)
+    {
+        for (var i = 1; i < list.Count; i++)
+            if (list[i].ReceivedUtc < list[i - 1].ReceivedUtc) return false;
+        return true;
+    }
+
+    [Fact]
+    public void Snapshot_SwappedStamps_StayOrderedByRelayTime()
+    {
+        var s = Create(kept: Fast);
+        var t = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        Assert.True(AddPkt(s, 1, 1, at: t.AddSeconds(10)));  // the later stamp reaches the store first
+        Assert.True(AddPkt(s, 2, 2, at: t.AddSeconds(5)));   // then the earlier one
+        Assert.True(AddPkt(s, 3, 3, at: t.AddSeconds(20)));
+        Assert.True(AddPkt(s, 4, 4, at: t.AddSeconds(7)));
+        var snap = s.Snapshot(Fast);
+        Assert.Equal(new uint[] { 2, 4, 1, 3 }, snap.Select(p => p.Id));
+        Assert.True(IsSorted(snap));
+        Assert.Equal(new uint[] { 2, 4, 1, 3 }, s.Snapshot(Fast).Select(p => p.Id));
+    }
+
+    [Fact]
+    public void Snapshot_EqualTimes_KeepArrivalOrder_AndCanBeEvicted()
+    {
+        var s = Create(3, Fast);
+        var t = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        for (uint i = 1; i <= 5; i++) Assert.True(AddPkt(s, 7, i, at: t));
+        Assert.Equal(new uint[] { 3, 4, 5 }, s.Snapshot(Fast).Select(p => p.Id));
+    }
+
+    [Fact]
+    public void Snapshot_IsEmptyWhenNothingStored()
+    {
+        var s = Create(kept: Fast);
+        Assert.Empty(s.Snapshot(Fast));
+        Assert.Empty(s.Snapshot(Hiking));
+    }
+
+    [Fact]
+    public void Snapshot_TakenEarlier_IsUnchangedByLaterAddsEvictionsAndPurge()
+    {
+        var s = Create(4, Fast);
+        var t = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        for (uint i = 1; i <= 4; i++) AddPkt(s, i, i, at: t.AddSeconds(i));
+        var before = s.Snapshot(Fast);
+        Assert.Equal(new uint[] { 1, 2, 3, 4 }, before.Select(p => p.Id));
+
+        AddPkt(s, 9, 9, at: t.AddSeconds(2.5)); // evicts the oldest of the busiest sender, inserts in the middle
+        AddPkt(s, 10, 10, at: t.AddSeconds(30));
+        Assert.Equal(new uint[] { 1, 2, 3, 4 }, before.Select(p => p.Id)); // the old snapshot did not move
+        Assert.Equal(4, s.Snapshot(Fast).Count);
+        Assert.NotEqual(before.Select(p => p.Id), s.Snapshot(Fast).Select(p => p.Id));
+
+        var later = s.Snapshot(Fast);
+        s.Purge(Fast);
+        Assert.Empty(s.Snapshot(Fast));
+        Assert.Equal(4, later.Count);
+        Assert.Equal(4, before.Count);
+    }
+
+    [Fact]
+    public void Snapshot_EvictionKeepsListSortedAndConsistent()
+    {
+        var s = Create(50, Fast);
+        var t = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        var rng = new Random(7);
+        var times = Enumerable.Range(0, 400).OrderBy(_ => rng.Next()).ToArray(); // arrival order shuffled against relay time
+        uint id = 1;
+        foreach (var n in times)
+        {
+            AddPkt(s, (uint)(id % 5 + 1), id, trusted: id % 2 == 0, at: t.AddMilliseconds(n));
+            id++;
+        }
+        var snap = s.Snapshot(Fast);
+        Assert.Equal(50, snap.Count);
+        Assert.True(IsSorted(snap));
+        Assert.Equal(50, s.Overview().TotalPackets);
+    }
+
+    [Fact]
+    public void StoredCount_SumsTheGivenConversations()
+    {
+        var s = Create(kept: [Fast, Hiking]);
+        for (uint i = 1; i <= 3; i++) AddPkt(s, 1, i);
+        for (uint i = 1; i <= 2; i++) AddPkt(s, 1, 100 + i, ch: "Hiking", hash: 61);
+        var other = ConversationId.Channel("Other", 9);
+        Assert.Equal(3, s.StoredCount([Fast]));
+        Assert.Equal(5, s.StoredCount([Fast, Hiking, other]));
+        Assert.Equal(0, s.StoredCount([other]));
+        Assert.Equal(0, s.StoredCount([]));
+        s.Purge(Fast);
+        Assert.Equal(2, s.StoredCount([Fast, Hiking]));
+    }
+
+    [Fact]
+    public async Task Snapshot_ParallelWritersAndReaders_ThrowNothing_AndEverySnapshotIsSorted()
+    {
+        var s = Create(300, Fast, Hiking);
+        var t = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        var done = false;
+        var failures = new System.Collections.Concurrent.ConcurrentBag<string>();
+
+        var readers = Enumerable.Range(0, 3).Select(r => Task.Run(() =>
+        {
+            while (!Volatile.Read(ref done))
+            {
+                foreach (var id in new[] { Fast, Hiking })
+                {
+                    var snap = s.Snapshot(id);
+                    if (!IsSorted(snap)) failures.Add("unsorted snapshot");
+                    var count = snap.Count;
+                    if (count > 0 && snap.Count != count) failures.Add("snapshot changed");
+                    s.Status(id);
+                    s.Snapshot(id);
+                }
+            }
+        })).ToArray();
+
+        var writers = Enumerable.Range(0, 4).Select(w => Task.Run(() =>
+        {
+            var rng = new Random(w);
+            for (uint i = 1; i <= 1000; i++)
+            {
+                var ch = (w + i) % 2 == 0 ? "LongFast" : "Hiking";
+                var hash = (byte)(ch == "LongFast" ? 8 : 61);
+                var jitter = rng.Next(0, 5000); // arrival order is not time order
+                AddPkt(s, (uint)w + 1, (uint)w * 100_000 + i, trusted: i % 3 != 0, ch: ch, hash: hash, at: t.AddMilliseconds(jitter));
+            }
+        })).ToArray();
+
+        await Task.WhenAll(writers);
+        Volatile.Write(ref done, true);
+        await Task.WhenAll(readers);
+
+        Assert.Empty(failures);
+        Assert.Equal(300, s.StoredCount([Fast, Hiking]));
+        Assert.Equal(300, s.Overview().TotalPackets);
+        Assert.True(IsSorted(s.Snapshot(Fast)));
+        Assert.True(IsSorted(s.Snapshot(Hiking)));
     }
 }

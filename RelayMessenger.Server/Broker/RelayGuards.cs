@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.Extensions.Logging;
 using MQTTnet.Exceptions;
 using MQTTnet.Packets;
 using MQTTnet.Protocol;
@@ -74,12 +73,14 @@ public static class RelayGuards
             }
         };
 
+        var forwarded = new ForwardedWebPackets();
         server.InterceptingPublishAsync += args =>
         {
             var topic = args.ApplicationMessage.Topic;
             if (!TopicAcl.IsAllowedPublish(topic))
             {
                 args.ProcessPublish = false;
+                args.Response.ReasonCode = MqttPubAckReasonCode.NotAuthorized; // a refused publish is never acknowledged as accepted
                 logger.LogWarning("Blocked unauthorized publish attempt on topic: {Topic}", topic);
                 return Task.CompletedTask;
             }
@@ -88,10 +89,25 @@ public static class RelayGuards
             // radio when it next connects, putting an old packet on the air. Live delivery is unchanged.
             args.ApplicationMessage.Retain = false;
 
-            var decision = limiter.Check(args.ClientId, ClientKinds.Get(args.SessionItems));
-            if (decision == PublishRateLimiter.Decision.Allowed) return Task.CompletedTask;
+            var kind = ClientKinds.Get(args.SessionItems);
+            var decision = limiter.Check(args.ClientId, kind);
+            if (decision == PublishRateLimiter.Decision.Allowed)
+            {
+                if (kind != ClientKind.Web || topic == RelayProtocol.RequestTopic) return Task.CompletedTask;
+                // A web client sends mesh packets as QoS 1, to know that we have them. That is between it and us: radios
+                // subscribe with QoS 1, and nothing may wait for (or be repeated to) a radio, so it goes on as QoS 0.
+                args.ApplicationMessage.QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce;
+                // RADIO SAFETY: a packet sent again because our acknowledgment got lost is acknowledged, but not passed on again.
+                if (!forwarded.TryAdd(topic, args.ApplicationMessage.Payload))
+                {
+                    args.ProcessPublish = false;
+                    logger.LogDebug("Client {Client} sent a packet again that was already passed on.", args.ClientId);
+                }
+                return Task.CompletedTask;
+            }
 
             args.ProcessPublish = false; // dropped: not delivered, not stored for replay
+            args.Response.ReasonCode = MqttPubAckReasonCode.QuotaExceeded; // so the client knows this one did not get through
             if (decision == PublishRateLimiter.Decision.ExceededFirstTime)
             {
                 logger.LogWarning("Client {Client} exceeded its publish rate limit; disconnecting it.", args.ClientId);

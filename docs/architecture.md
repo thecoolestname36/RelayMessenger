@@ -7,12 +7,12 @@
      - the `Radio` endpoint (`Kestrel:Endpoints:Radio`, default `http://*:1883`, `UseMqtt()`) for nodes; optional, and `https` + `Certificate` gives MQTT over TLS.
      - the web endpoint (`Kestrel:Endpoints:Web`, default `http://localhost:5000`: HTTP + MQTT over WebSocket at `/msh`) for browsers, exposed as `wss://<host>/msh` behind a tunnel/proxy, or directly with `https://` + a PEM `Certificate` (Kestrel reloads renewed files).
    - **ACL** (`TopicAcl.IsAllowedTopic`): publishes and subscriptions are allowed only on `msh/` topics. `msh/` payloads pass through untouched.
-   - The server does **not** publish, decode, decrypt or store anything. It never sees keys or plaintext.
+   - The server does **not** publish, decode or decrypt anything. It never sees keys or plaintext. The only thing it stores is the opt-in history (encrypted envelopes, in memory; see Key Components).
 3. **RelayMessenger.Client (Blazor WASM)** is a full Meshtastic MQTT participant (a "virtual node"):
    - **`MqttService`**: one MQTT-over-WSS connection.
-     - `ConnectAsync` is idempotent, with automatic reconnect (2 s → 30 s backoff).
-     - Persisted subscriptions are re-subscribed on reconnect.
-     - Raises `RawMessageReceived(topic, bytes)`; `PublishAsync(topic, bytes)` is restricted to `msh/`.
+     - `ConnectAsync` is idempotent, with automatic reconnect (2 s → 30 s backoff, each attempt at most 20 s). When the app comes back to the foreground or back online, `ResumeAsync` checks the link with a ping or retries at once; a client that failed is replaced by a new one.
+     - Subscriptions are kept in memory and applied on every connect; "connected" is announced only after the SUBACK.
+     - Raises `RawMessageReceived(MeshDelivery)` (topic, bytes, relay time, replay flag, hole); `PublishAsync(topic, bytes)` is restricted to `msh/`. A history packet is acknowledged (PUBACK) only after the router handled it.
    - **`Services/Mesh/MeshCrypto`** does managed crypto with BouncyCastle via the Meshtastic NuGet, so it works in WASM:
      - **Channel**: AES-CTR (128/256) with the expanded PSK. The nonce is `packetId (u64 LE) | from (u32 LE) | 0`. PSK expansion: `AQ==` = firmware default key; one byte N = default key with last byte + N-1; empty/`0x00` = no encryption.
      - **Channel hash** (`MeshPacket.Channel`): `XOR(name) ^ XOR(key)`. LongFast + default key = 8.
@@ -22,23 +22,24 @@
      - Inbound: tries every configured channel whose hash matches; PKI uses the sender key from cached NODEINFO.
      - Also provides `TEXT_MESSAGE_APP` / `POSITION_APP` / `NODEINFO_APP` payload helpers.
    - **`MeshIdentityService`**: this browser's node identity, stored in localStorage `mesh_identity`. It holds the X25519 private key and the long/short name; the public key follows from the private key and the node number is `crc32(public key)` (`MeshNodeNumber`, as Meshtastic firmware 2.8). Generated on first run; regenerating or pasting a key makes this browser that key's node.
-   - **`ChannelService`**: channel list (name + base64 PSK, default `Default` / `AQ==`, position off), stored in localStorage `mesh_channels`. The first channel is primary.
+   - **`ChannelService`**: channel list (name + base64 PSK, default `Default` / `AQ==`, position off), stored in localStorage `mesh_channels`. The first channel is primary. Each channel has two position switches with one precision: "Broadcast Position" (at most one channel) and "Enable Position Requests" (any number; a broadcasting channel always answers requests).
    - **`MessageRouterService`**:
-     - `StartAsync` (called from `MainLayout`) connects and subscribes `msh/{region}/2/e/#`. It sends NODEINFO only once the browser takes part (its first text, DM, position or waypoint, or an explicit "Announce node"), then announces on each start and after reconnects, throttled. A browser that has sent nothing stays silent, and does not answer NodeInfo requests either.
+     - `StartAsync` (called from `MainLayout`) connects and subscribes `msh/{region}/2/e/#`. It sends NODEINFO only once the browser takes part (its first text, DM, position or waypoint, or an explicit "Announce node"), then announces on each start (a page load at least 5 minutes after the last saved announce, not a reconnect: a real node does not announce when its MQTT link comes back) and again every 3 hours while connected. A browser that has sent nothing stays silent, and does not answer NodeInfo requests either.
      - Inbound: decode, dedupe by `(from, id)` (the same packet arrives via several gateways), ignore our own packets, then dispatch:
        - Text → chat (`Messages`, `OnChatMessage`). Saved on the device and restored by `StartAsync` before it connects (see Conversations).
-       - Position → `NodeService` (`/1e7`, drops missing/`(0,0)`).
-       - NodeInfo → user directory (names, public key). Replies to `want_response`.
-     - Outbound: `SendTextAsync` (channel), `SendDirectTextAsync` (PKI; needs the recipient's NODEINFO key), `SendPositionAsync` (only on the position channel, at its precision; nothing if none shares it), `SendNodeInfoAsync`.
-   - **`NodeService`**: node positions with Last-Write-Wins, plus the user directory (`MeshUser`: names, public key, hardware).
+       - Position → `NodeService` (`/1e7`, drops missing/`(0,0)`), per channel. A live position request addressed to us (`want_response`, at most 5 minutes old, never relay history) is answered to the asker on the channel it arrived on, at that channel's precision, with `request_id`, only when that channel answers requests and location is on with a fix; otherwise silently (no `NO_RESPONSE`). One reply per 3 minutes, as firmware.
+       - NodeInfo → user directory (names, public key, the channel it arrived on). A request addressed to us or broadcast is answered on its arrival channel, addressed to the asker (as firmware), once we take part: at most once per 5 minutes per asker and once per 30 minutes overall (announces do not count).
+       - Routing → a `NO_RESPONSE` matching our pending position request ("No position returned").
+     - Outbound: `SendTextAsync` (channel), `SendDirectTextAsync` (PKI; needs the recipient's NODEINFO key), `SendPositionAsync` (only on the broadcast channel, at its precision; nothing if none broadcasts), `SendNodeInfoAsync`, `RequestPositionAsync` / `RequestUserInfoAsync` (on the node's recorded channel: where its latest NodeInfo arrived, else where we last heard it).
+   - **`NodeService`**: node positions with Last-Write-Wins (per node and per channel), the user directory (`MeshUser`: names, public key, hardware) and each node's recorded channel; follows channel renames.
    - **Interop**:
      - `MeshMapInterop` + `js/meshMap.js` (MapLibre GL map, markers, "me" marker, layers).
      - `GeolocationInterop` + `js/geolocation.js` (browser Geolocation API; needs HTTPS or localhost).
      - `StorageInterop` (localStorage).
    - **UI**: a single page (`Pages/Index.razor`) modelled on the Meshtastic Android app: a top app bar, one view, and a bottom tab bar (`AppNavigationState`).
-     - **Conversations**: channels + DM threads with unread counts, then a chat thread (`ConversationService`). Chat is kept on the device (IndexedDB, newest 500 per conversation, plain text; `MessageArchive`) and can be deleted per message, conversation or all; deleted history fetched from the relay later is dropped (`MessageTombstones`).
-     - **Nodes**: known nodes (names, last heard, distance, key), with "Message" and "Show on map" actions.
-     - **Map**: MapLibre GL (vendored in `wwwroot/lib/`, loaded on first map use) with OpenFreeMap tiles, light/dark by system theme; styles set in `appsettings` `Map`. No API key and no third-party script. The view is always mounted and only hidden.
+     - **Conversations**: channels + DM threads with unread counts, then a chat thread (`ConversationService`). Chat is kept on the device (IndexedDB, newest 5,000 per conversation and 10,000 in all, plain text; `MessageArchive`; up to 50,000 per conversation in memory while streamed history arrives) and can be deleted per message, conversation or all; deleted history streamed from the relay later is dropped (`MessageTombstones`).
+     - **Nodes**: known nodes (names, last heard, distance, key, position channel); details have "Message", "Request position" and a small map of the node.
+     - **Map**: MapLibre GL (vendored in `wwwroot/lib/`, loaded on first map use) with OpenFreeMap tiles, light/dark by system theme; styles and an optional default view set in `appsettings` `Map`. No API key and no third-party script. The view is always mounted and only hidden. Shows every channel the user leaves checked (all by default), one pin per node at its newest report, and our own pin from the browser's current fix.
      - **Settings**:
        - user/identity;
        - channels editor;
@@ -62,8 +63,8 @@
 
 ## Key Components
 - **Shared**: `NodeStateModel`. Mesh data is Meshtastic protobufs only; there are no custom wire DTOs.
-- **Server**: transport + ACL, plus opt-in history: encrypted envelopes of channels an admin keeps are held in memory (kept list in `leases.json`) and handed, oldest first and paced, only to the web session that sends a `history.fetch` on `relay/req` (never on connect, never to devices: it must never reach the radio). A web client connects with our `relay-x25519` identity check inside CONNECT (admin or anonymous); radios must pass the radio login; anything else is refused. Radios have no publish rate limit; with no radio login configured the relay warns and no radio can connect. It never decrypts or decodes envelopes.
-- **Client**: owns all Meshtastic parsing, crypto, identity and state.
+- **Server**: transport + ACL, plus opt-in history: encrypted envelopes of channels an admin keeps are held in memory (kept list in `leases.json`) and streamed, newest first and paced by the client's acknowledgments (QoS 1, a window of 100), only to the web session that sends a `history.stream` on `relay/req` (never on connect, never to devices: it must never reach the radio). `history.set` tells it which conversations the session holds. See `docs/history-sync-plan.md`. A web client connects with our `relay-x25519` identity check inside CONNECT (admin or anonymous); radios must pass the radio login; anything else is refused. Radios have no publish rate limit; with no radio login configured the relay warns and no radio can connect. It never decrypts or decodes envelopes.
+- **Client**: owns all Meshtastic parsing, crypto, identity and state. `HistorySync` keeps the device's history **holes** (time ranges not yet received, saved in localStorage `history_sync`) and has the relay stream them newest first on every connect, join and scroll past the saved archive; the packets go through the router like live ones. Views read the device and fetch nothing (`docs/history-sync-plan.md`).
 
 ## Removed
 - Server packet processing (`MeshtasticPacketProcessor`, `DownlinkService`, broadcasters, `GatewayOptions`, `IMqttGateway`).

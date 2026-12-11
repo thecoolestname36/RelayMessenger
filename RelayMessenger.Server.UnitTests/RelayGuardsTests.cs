@@ -4,9 +4,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MQTTnet;
-using MQTTnet.Packets;
 using MQTTnet.Formatter;
-using MQTTnet.Protocol;
 using MQTTnet.Server;
 using RelayMessenger.Shared;
 using Xunit;
@@ -175,6 +173,40 @@ public class RelayGuardsEndToEndTests
             await sub.DisconnectAsync();
         }
         finally { await server.StopAsync(); }
+    }
+
+    [Fact]
+    public async Task ARefusedPublish_IsNeverAcknowledgedAsAccepted()
+    {
+        var one = new RateLimitOptions { Web = new RateLimitRule { PermitsPerSecond = 0.05, Burst = 2 } };
+        var (server, port, _) = await StartAsync(asDevicePort: false, limits: one);
+        try
+        {
+            var (pub, _) = await TestRelayClients.ConnectWebAsync(port);
+            Task<MqttClientPublishResult> Send(string topic, uint id) => pub.PublishBinaryAsync(topic, HistoryEnvelope.Build(id, id), MQTTnet.Protocol.MqttQualityOfServiceLevel.AtLeastOnce);
+
+            Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, (await Send("other/topic", 1)).ReasonCode);
+            Assert.True((await Send(Topic, 2)).IsSuccess);
+            Assert.True((await Send(Topic, 3)).IsSuccess);
+            // Over the limit: refused and disconnected. Whichever the client hears first, it is not "accepted".
+            MqttClientPublishResult? over = null;
+            try { over = await Send(Topic, 4); } catch (Exception) { /* the disconnect came first */ }
+            Assert.True(over is null or { ReasonCode: MqttClientPublishReasonCode.QuotaExceeded });
+        }
+        finally { await server.StopAsync(); }
+    }
+
+    [Fact]
+    public void ForwardedWebPackets_KnowsExactRepeats_AndForgetsTheOldestFirst()
+    {
+        static System.Buffers.ReadOnlySequence<byte> B(params byte[] b) => new(b);
+        var known = new ForwardedWebPackets(capacity: 2);
+        Assert.True(known.TryAdd("msh/a", B(1)));
+        Assert.False(known.TryAdd("msh/a", B(1)));
+        Assert.True(known.TryAdd("msh/b", B(1)));  // another topic
+        Assert.False(known.TryAdd("msh/b", B(1)));
+        Assert.True(known.TryAdd("msh/a", B(2)));  // other bytes; the first packet is forgotten
+        Assert.True(known.TryAdd("msh/a", B(1)));
     }
 
     [Fact]

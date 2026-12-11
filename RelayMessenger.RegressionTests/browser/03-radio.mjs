@@ -1,6 +1,6 @@
 // RA: fake radios on the radio port: channel text, firmware 2.8 renumbering (both orders), an old number with
 // another key, and DMs from an old number before and after it is renumbered. The admin keeps LongFast first, so
-// 04-reload.mjs can replay this traffic from history.
+// 04-reload.mjs can have the history stream bring this traffic back (newest first, so a DM can arrive before its sender's NodeInfo).
 import { open, sleep, ok, done, closeAll, identity, radio, radioKey, nodeCards, openConversation, keepHistory, openAdmin, A_URL } from './lib.mjs';
 
 await closeAll();
@@ -44,7 +44,7 @@ radio('nodeinfo', '5eed0015', 'R10', 'DmOld'); await sleep(1500);
 await nodeCards(A);
 await A.ev(`[...document.querySelectorAll('.node-card')].find(c=>c.innerText.includes('5eed0015'))?.click()`); await sleep(1000);
 ok('RA.7 open a DM with the old number', await A.clickText('button', 'Message')); await sleep(2500);
-ok('RA.8 keep that DM on the relay', await keepHistory(A, 'Keep history'));
+ok('RA.8 keep that DM on the relay (the DM thread\'s settings pill → page → yellow bookmark → Keep history)', await keepHistory(A, 'Keep history'));
 radio('dm', '5eed0015', 'R10', me.node.slice(1), me.pub, 'dm before renumber'); await sleep(2000);
 ok('RA.9 a live DM from the old number decrypts', /dm before renumber/.test(await A.text()));
 radio('nodeinfo', 'canon', 'R10', 'DmOld'); await sleep(1500);

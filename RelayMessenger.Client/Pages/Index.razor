@@ -8,18 +8,21 @@
 @inject NavigationManager NavManager
 @inject ConversationService Conversations
 @inject MessageRouterService Router
-@inject RelayHistoryService History
+@* Created here so it exists from the start and sees every connect (history sync, docs/history-sync-plan.md). *@
+@inject RelayMessenger.Client.Services.History.HistorySync HistorySync
 @inject IStorageInterop Storage
 @inject IJSRuntime JS
 @inject BackNavigation Back
 @inject MapChatDock MapChat
 @inject ChannelService Channels
 @inject ChannelInvites Invites
+@inject OutboundQueue Outbound
 
 <PageTitle>RelayMessenger · @Title(Nav.CurrentView)</PageTitle>
 
-@* Phone: top app bar + bottom tabs. Tablet and desktop (768 px and up, css/app.css): a left sidebar instead, an icon
-   rail on tablets and the full sidebar from 1200 px; the sidebar button in the logo header overrides that and is remembered (nav_sidebar). *@
+@* Phone: top app bar + bottom tabs. Tablet and desktop (600 px wide and up, either orientation;
+   css/app.css): a left sidebar instead, an icon rail on tablets and the full sidebar from 1200 px; the sidebar button in
+   the logo header overrides that and is remembered (nav_sidebar), except 600-767 px wide (always a slim rail). *@
 <div class="app-shell @SidebarClass">
     <nav class="app-side" aria-label="Main">
         <div class="app-side-head">
@@ -41,7 +44,7 @@
 
         <div class="app-side-foot">
             <button type="button" class="app-side-item app-side-loc @LocClass" data-tip="@LocShort" title="@LocText" @onclick="OnLocationClickAsync">
-                <span class="app-side-icon"><i class="bi @LocIcon"></i></span>
+                <span class="app-side-icon"><i class="bi @LocIcon"></i>@LocPulse</span>
                 <span class="app-side-label">@LocShort</span>
             </button>
             @if (Identity.Current is { } me)
@@ -65,7 +68,7 @@
         </span>
         <span class="app-bar-status">
             <button type="button" class="app-bar-btn app-loc @LocClass" aria-label="@LocText" title="@LocText" @onclick="OnLocationClickAsync">
-                <i class="bi @LocIcon"></i>
+                <i class="bi @LocIcon"></i>@LocPulse
             </button>
             @if (Identity.Current is { } self)
             {
@@ -94,15 +97,6 @@
             <button type="button" class="app-update-banner" @onclick="() => NavManager.NavigateTo(NavManager.Uri, forceLoad: true)">
                 <i class="bi bi-arrow-repeat"></i> A new version is available. Tap to reload.
             </button>
-        }
-        @if (Syncing)
-        {
-            @* A history fetch: packets are handled in the background, so the app stays usable; this only says it is running. *@
-            <div class="app-sync" role="status" aria-live="polite">
-                <i class="bi bi-arrow-repeat app-spin" aria-hidden="true"></i>
-                <span class="app-sync-text">Loading history</span>
-                <span class="app-sync-bar indeterminate"><span style="width:0%"></span></span>
-            </div>
         }
     </div>
 
@@ -164,11 +158,6 @@
                 {
                     <span class="app-tab-badge" aria-label="@_unread unread">@BadgeText</span>
                 }
-                @if (tab.View == AppView.Map && MapChat.IsDocked)
-                {
-                    @* The conversations are docked on the map: a tiny chat bubble on the icon says the two are joined. *@
-                    <span class="app-tab-joined bi bi-chat-fill" aria-hidden="true"></span>
-                }
                 <span class="app-tab-label">@Title(tab.View)</span>
             </button>
         }
@@ -205,10 +194,6 @@
                 @if (tab.View == AppView.Conversations && _unread > 0)
                 {
                     <span class="app-side-dot" aria-hidden="true"></span>
-                }
-                @if (tab.View == AppView.Map && MapChat.IsDocked)
-                {
-                    <span class="app-side-joined bi bi-chat-fill" aria-hidden="true"></span>
                 }
             </span>
             <span class="app-side-label">
@@ -254,6 +239,7 @@
         LocationStatus.Active => "Location on",
         LocationStatus.Searching => "Finding location",
         LocationStatus.Error => "Location problem",
+        LocationStatus.Unavailable => "Location unavailable",
         LocationStatus.Blocked => "Location blocked",
         _ => "Location off",
     };
@@ -269,16 +255,34 @@
     };
 
     // The Connection tab shows the MQTT connection state: icon shape and colour.
-    // While a history fetch runs it spins.
-    private bool Syncing => Mqtt.IsConnected && History.IsFetching;
+    // While a history stream runs it spins (after HistorySyncText.RingDelay, so a short stream shows nothing). The
+    // Connection tab has the matching row; there is no page banner (history-sync-plan.md §6).
+    private DateTime? _syncSince;   // when the shell first saw the stream running
+    private bool Syncing => Mqtt.IsConnected && HistorySyncText.RingShown(_syncSince, DateTime.UtcNow);
+
+    // Follows HistorySync.IsStreaming; a stream that has just started schedules one more render when the delay is up.
+    private void UpdateSyncSince()
+    {
+        if (!(Mqtt.IsConnected && HistorySync.IsStreaming)) { _syncSince = null; return; }
+        if (_syncSince is not null) return;
+        _syncSince = DateTime.UtcNow;
+        _ = Task.Delay(HistorySyncText.RingDelay + TimeSpan.FromMilliseconds(50)).ContinueWith(_ => { if (!_disposed) Refresh(); }, TaskScheduler.Default);
+    }
     private string ConnClass => Mqtt.IsConnected ? "ok" : Mqtt.IsConnecting ? "wait" : "off";
     private string ConnIcon => Mqtt.IsConnected ? "bi-wifi" : Mqtt.IsConnecting ? "bi-wifi-1" : "bi-wifi-off";
 
-    // The Connection icon; while a history fetch runs, a ring spins around it (the total is not known).
+    // The Connection icon; while a history stream runs, a ring spins around it (the total is not known). Each mesh packet
+    // we send ripples a green pulse out of it (as the Meshtastic app does); a new @key restarts the CSS animation. The pulse
+    // element is removed once it has played: while it is in the DOM, the animation replays whenever the icon is shown again
+    // (the tab bar is display:none while the on-screen keyboard is up), which looked like a send.
     private RenderFragment ConnGlyph => __builder =>
     {
         <span class="conn-glyph @(Syncing ? "syncing" : "")" title="@ConnText">
             <i class="bi @ConnIcon app-tab-@ConnClass"></i>
+            @if (_pulseShown && Mqtt.IsConnected)
+            {
+                <span class="conn-pulse" @key="_pulse" aria-hidden="true"></span>
+            }
             @if (Syncing)
             {
                 <svg class="conn-ring indeterminate" viewBox="0 0 36 36" aria-hidden="true">
@@ -289,6 +293,37 @@
             }
         </span>
     };
+    private int _pulse;
+    private bool _pulseShown;
+    private bool _disposed;
+    private static readonly TimeSpan PulseLength = TimeSpan.FromMilliseconds(1200); // the CSS animation is .9 s + .15 s delay
+    private void HandlePublished() => _ = InvokeAsync(async () =>
+    {
+        var mine = ++_pulse;
+        _pulseShown = true;
+        StateHasChanged();
+        await Task.Delay(PulseLength);
+        if (mine != _pulse || _disposed) return; // a newer send restarted it
+        _pulseShown = false;
+        StateHasChanged();
+    });
+
+    // Each position we send (a broadcast or a reply to a position request) breathes a soft green glow out of the
+    // location pin, quieter than the Connection ripple; a new @key restarts the CSS animation.
+    private RenderFragment LocPulse => __builder =>
+    {
+        @if (_locPulse > 0)
+        {
+            <span class="loc-pulse" @key="_locPulse" aria-hidden="true"></span>
+        }
+    };
+    private int _locPulse;
+    private void HandleSent(OutboundKind kind)
+    {
+        if (kind is OutboundKind.Position or OutboundKind.PositionReply)
+            _ = InvokeAsync(() => { _locPulse++; StateHasChanged(); });
+    }
+
     private string ConnText => Syncing
         ? "Loading history"
         : Mqtt.IsConnected ? "Connected" : Mqtt.IsConnecting ? "Connecting" : "Disconnected";
@@ -299,6 +334,7 @@
         LocationStatus.Active => "ok",
         LocationStatus.Searching => "wait",
         LocationStatus.Error => "wait",
+        LocationStatus.Unavailable => "off unavailable",
         LocationStatus.Blocked => "off blocked",
         _ => "idle",
     };
@@ -306,7 +342,7 @@
     private string LocIcon => Location.Status switch
     {
         LocationStatus.Searching => "bi-crosshair",
-        LocationStatus.Off => "bi-geo-alt",
+        LocationStatus.Off or LocationStatus.Unavailable => "bi-geo-alt", // outline, apart from the filled pin of on and transient errors
         _ => "bi-geo-alt-fill",
     };
 
@@ -315,6 +351,7 @@
         LocationStatus.Active => "Location sharing is on. Open position settings.",
         LocationStatus.Searching => "Looking for your location. Open position settings.",
         LocationStatus.Error => $"Location problem: {Location.LastError}. Open position settings.",
+        LocationStatus.Unavailable => "Device location is off or unavailable. Turn on location services. Open position settings.",
         LocationStatus.Blocked => "Location is blocked. Tap to allow it again.",
         _ when Location.TapStartsSharing => "Location sharing is off. Tap to share your location.",
         _ when Location.Availability == LocationAvailability.Available && Location.PermissionState != "denied" => "Location is not shared yet. Open position settings to turn it on.",
@@ -345,12 +382,15 @@
         Identity.OnParticipatingChanged += Refresh;
         _ = Identity.IsParticipatingAsync(); // read the flag: raises the event that shows or hides the "not announced" mark
         Mqtt.OnConnectionStatusChanged += HandleConnection;
+        Mqtt.OnPublished += HandlePublished;
+        Outbound.OnSent += HandleSent;
         Updates.OnChanged += Refresh;
         Location.OnChanged += Refresh;
         // Unread counts change per packet while history loads: refresh a few times a second at most.
-        _throttle = new RefreshThrottle(() => InvokeAsync(() => { _unread = Conversations.TotalUnread; StateHasChanged(); }), TimeSpan.FromMilliseconds(250));
+        _throttle = new RefreshThrottle(() => InvokeAsync(() => { _unread = Conversations.TotalUnread; UpdateSyncSince(); StateHasChanged(); }), TimeSpan.FromMilliseconds(250));
         Conversations.OnChanged += _throttle.Request;
-        History.OnChanged += _throttle.Request;
+        HistorySync.OnChanged += _throttle.Request;
+        UpdateSyncSince();
         _unread = Conversations.TotalUnread;
         Updates.Start();
     }
@@ -361,7 +401,8 @@
         await TakeInviteAsync();
         // The phone's Back button steps back through tabs, threads and screens instead of leaving the app.
         await Back.StartAsync();
-        // Back in the foreground (an installed app resumed, a tab switched back to): look for a new release.
+        // Back in the foreground (an installed app resumed, a tab switched back to) or back online: check the relay
+        // connection and look for a new release.
         _self = DotNetObjectReference.Create(this);
         try { await JS.InvokeVoidAsync("relayMessenger.ui.onVisible", _self); }
         catch (Microsoft.JSInterop.JSException) { }
@@ -370,12 +411,12 @@
     private DotNetObjectReference<Index>? _self;
 
     [JSInvokable]
-    public Task OnAppVisible() => Updates.CheckOnVisibleAsync();
+    public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckOnVisibleAsync());
 
     /// <summary>
     /// Opened with a channel invite (<c>#channel=...</c> or <c>?channel=...</c>, Services/ChannelLink): takes it out of the
     /// address bar at once (it holds the channel key, and a reload must not ask again), then offers to join. Only the
-    /// active tab gets here (Shared/ActiveTabGate), so a tab waiting behind another keeps the link until "Use here".
+    /// active tab gets here (Shared/ActiveTabGate); a tab opened with an invite is the newest and takes the node at once.
     /// </summary>
     private async Task TakeInviteAsync()
     {
@@ -399,6 +440,7 @@
     private void Refresh() => _ = InvokeAsync(() =>
     {
         _unread = Conversations.TotalUnread;
+        UpdateSyncSince();
         StateHasChanged();
     });
 
@@ -408,17 +450,20 @@
 
     public void Dispose()
     {
+        _disposed = true;
         Nav.OnChanged -= Refresh;
         Identity.OnIdentityChanged -= Refresh;
         Identity.OnParticipatingChanged -= Refresh;
         Mqtt.OnConnectionStatusChanged -= HandleConnection;
+        Mqtt.OnPublished -= HandlePublished;
+        Outbound.OnSent -= HandleSent;
         Updates.OnChanged -= Refresh;
         Location.OnChanged -= Refresh;
         _self?.Dispose();
         if (_throttle is { } t)
         {
             Conversations.OnChanged -= t.Request;
-            History.OnChanged -= t.Request;
+            HistorySync.OnChanged -= t.Request;
             t.Dispose();
         }
     }

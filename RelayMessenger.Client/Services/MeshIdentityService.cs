@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Extensions.Logging;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared;
@@ -70,6 +69,31 @@ public sealed class MeshIdentityService
         NotAnnounced = !participating;
         OnParticipatingChanged?.Invoke();
         return participating;
+    }
+
+    private const string LastAnnounceKey = "mesh_last_announce";
+
+    /// <summary>When this browser last announced its NodeInfo (saved, so a reload knows); null when never, or unreadable.</summary>
+    public async Task<DateTime?> GetLastAnnouncedAsync()
+    {
+        try
+        {
+            return long.TryParse(await _storage.GetItemAsync(LastAnnounceKey).ConfigureAwait(false), out var ms)
+                ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Reading the last announce time failed");
+            return null;
+        }
+    }
+
+    /// <summary>Saves when a NodeInfo announce was queued. Never throws.</summary>
+    public async Task SetLastAnnouncedAsync(DateTime utc)
+    {
+        try { await _storage.SetItemAsync(LastAnnounceKey, new DateTimeOffset(utc, TimeSpan.Zero).ToUnixTimeMilliseconds().ToString()).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the last announce time failed"); }
     }
 
     /// <summary>Records that this browser now takes part in the mesh. True only for the first caller (it announces itself then), also when several send at once.</summary>

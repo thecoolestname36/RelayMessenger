@@ -52,15 +52,6 @@ public static class RelayProtocol
     /// </summary>
     public const string ResponseTopic = "relay/resp";
 
-    /// <summary>The most packets one <c>history.fetch</c> returns (the map asks for this many; a thread page for <see cref="ThreadPageSize"/>).</summary>
-    public const int MaxFetchLimit = 2000;
-
-    /// <summary>Packets per page when a thread is opened or "Load earlier" is tapped.</summary>
-    public const int ThreadPageSize = 100;
-
-    /// <summary>The most conversations one <c>history.summary</c> may name.</summary>
-    public const int MaxSummaryConversations = 200;
-
     /// <summary>A relay request larger than this (bytes) is refused.</summary>
     public const int MaxRequestBytes = 16 * 1024;
 
@@ -72,4 +63,54 @@ public static class RelayProtocol
 
     /// <summary>User property (value 1) marking a message as replayed history, not live.</summary>
     public const string ReplayFlagProperty = "relay-replay";
+
+    // ---- History sync: holes streamed newest first (docs/history-sync-plan.md). ----
+
+    /// <summary>User property on every CONNACK: when this relay process started, Unix ms. Nothing older is stored.</summary>
+    public const string RelayEpochProperty = "relay-epoch-ms";
+
+    /// <summary>
+    /// User property on every streamed history packet: <c>{stream}:{hole}</c>, the client's stream and hole ids. A hole's
+    /// progress moves only for packets tagged with it (see <see cref="HoleTag"/>).
+    /// </summary>
+    public const string HoleProperty = "relay-hole";
+
+    /// <summary>The most unacknowledged history packets the relay keeps in flight per session (QoS 1).</summary>
+    public const int HistoryWindow = 100;
+
+    /// <summary>A stream with no acknowledgment for this long ends (<see cref="StreamEnds.Stalled"/>).</summary>
+    public static readonly TimeSpan StreamStallTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Per-connection guard: history packets streamed may not exceed <see cref="GuardFactor"/> × what the relay stores
+    /// for the set, plus <see cref="GuardPerRequest"/> per <c>history.stream</c> request. Over it: disconnect with MQTT 5
+    /// reason 0x97 (quota exceeded).
+    /// </summary>
+    public const int GuardFactor = 3;
+
+    /// <inheritdoc cref="GuardFactor"/>
+    public const int GuardPerRequest = 100;
+
+    /// <summary>The connect hole starts this long before the newest relay time heard, Unix ms.</summary>
+    public const long HoleOverlapMs = 60_000;
+
+    /// <summary>The most conversations one <c>history.set</c> may name.</summary>
+    public const int MaxSyncConversations = 200;
+}
+
+/// <summary>The value of <see cref="RelayProtocol.HoleProperty"/>: <c>{stream}:{hole}</c>.</summary>
+public static class HoleTag
+{
+    public static string Format(string stream, string hole) => $"{stream}:{hole}";
+
+    /// <summary>Splits at the first colon; false when either part is empty.</summary>
+    public static bool TryParse(string? tag, out string stream, out string hole)
+    {
+        stream = hole = "";
+        var i = tag?.IndexOf(':') ?? -1;
+        if (i <= 0 || i == tag!.Length - 1) return false;
+        stream = tag[..i];
+        hole = tag[(i + 1)..];
+        return true;
+    }
 }

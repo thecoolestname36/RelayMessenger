@@ -30,6 +30,10 @@
 .wpe-switch { width: 3em !important; height: 1.6em; margin: 0; flex: 0 0 auto; cursor: pointer; }
 .wpe-switch:checked { background-color: var(--accent); border-color: var(--accent); }
 .wpe-when { margin: 2px 0 8px; color-scheme: dark; }
+.wpe-channel { display: flex; align-items: center; gap: 10px; margin: 6px 0 0; }
+.wpe-channel-label { flex: 0 0 auto; margin: 0; color: var(--text-2); font-size: .9rem; }
+.wpe .wpe-select { flex: 1 1 auto; min-width: 0; background-color: var(--surface-2); border-color: var(--line); color: var(--text); border-radius: 6px; }
+.wpe .wpe-select:disabled { opacity: .7; }
 .wpe-where { margin: 8px 2px 0; color: var(--text-2); font-size: .82rem; }
 .wpe-hint { margin: -6px 2px 10px; font-size: .8rem; }
 .wpe-warn { color: #ffc107; }

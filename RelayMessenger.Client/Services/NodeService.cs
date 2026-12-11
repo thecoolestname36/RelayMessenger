@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.Extensions.Logging;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared;
@@ -16,6 +16,9 @@ public sealed record MeshUser(uint NodeNum, string LongName, string ShortName, b
 /// above 100 when on external power; null fields were not reported.
 /// </summary>
 public sealed record NodeTelemetry(uint NodeNum, uint? BatteryLevel, float? Voltage, float? ChannelUtilization, float? AirUtilTx, DateTime ReceivedUtc);
+
+/// <summary>A channel name and when (packet time) the packet that put it there was received.</summary>
+public sealed record ChannelStamp(string Channel, DateTime AtUtc);
 
 /// <summary>How many hops away a node was in its latest packet (<c>hop_start - hop_limit</c>).</summary>
 public sealed record NodeHops(uint NodeNum, int Hops, DateTime ReceivedUtc);
@@ -82,6 +85,10 @@ public sealed class NodeService
     // Newest position per node and channel. The map shows the primary channel only, and a newer report on another channel
     // must not hide the node's primary one (the single _nodes entry is the newest across all channels).
     private readonly ConcurrentDictionary<(uint Node, string Channel), NodeStateModel> _channelNodes = new();
+    // The channel to send a node requests on (position, user info), as a radio keeps it: the one its latest NODEINFO arrived
+    // on (_infoChannels, ordered by that NODEINFO's own time like the name), else the one we last heard it on (_heardChannels).
+    private readonly ConcurrentDictionary<uint, ChannelStamp> _infoChannels = new();
+    private readonly ConcurrentDictionary<uint, ChannelStamp> _heardChannels = new();
 
     // Keys and removal floors. Guarded by _db: a key decision reads and writes several things together.
     private sealed record KeyState(byte[]? Key, long KeyAtMs, byte[]? Offered, long OfferedAtMs);
@@ -100,8 +107,10 @@ public sealed class NodeService
 
     private readonly object _loadGate = new();
     private Task? _loadTask;
-    private readonly SemaphoreSlim _saveLock = new(1, 1);
     private int _saveScheduled;
+    private int _changes, _savedChanges; // changes so far, and how many of them the last finished save holds
+    private int _saveRun; // the newest save: an older one still working in slices gives up
+    private readonly Dictionary<uint, (DbNode Node, string Json)> _savedNodes = new(); // each record as last written as JSON; under _db
 
     public NodeService(ILogger<NodeService> logger, IStorageInterop? storage = null)
     {
@@ -116,6 +125,12 @@ public sealed class NodeService
 
     /// <summary>How long a change waits before it is saved (changes in between share one save). Tests shorten it.</summary>
     internal TimeSpan SaveDelay { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long a timed save works before it lets the browser render and take input.</summary>
+    internal TimeSpan SaveSlice { get; set; } = TimeSpan.FromMilliseconds(10);
+
+    /// <summary>How a timed save gives the browser its turn; tests replace it.</summary>
+    internal Func<Task> YieldToBrowser { get; set; } = () => Task.Delay(1);
 
     private static long ToMs(DateTime utc) => (long)(utc - DateTime.UnixEpoch).TotalMilliseconds;
     private static DateTime FromMs(long ms) => DateTime.UnixEpoch.AddMilliseconds(ms);
@@ -258,6 +273,110 @@ public sealed class NodeService
         return result.Values.ToList();
     }
 
+    /// <summary>
+    /// The main map's pins: each node's newest position report among <paramref name="channels"/> (whichever is newest, precise
+    /// or coarse), with the channel it came on. Read-only; our own node is not special here (the map draws our pin from
+    /// <see cref="OwnLocation"/> and leaves our node out).
+    /// </summary>
+    public List<ChannelPosition> GetNodesOnChannels(IReadOnlyCollection<string> channels)
+    {
+        ArgumentNullException.ThrowIfNull(channels);
+        var wanted = channels.ToHashSet(StringComparer.Ordinal);
+        return MapNodeMerge.Newest(_channelNodes
+            .Where(e => wanted.Contains(e.Key.Channel))
+            .Select(e => new ChannelPosition(WithKnownName(e.Value), e.Key.Channel)));
+    }
+
+    /// <summary>
+    /// The channel the main map would show <paramref name="nodeNum"/> from with every one of <paramref name="channels"/> checked:
+    /// the one of its newest position among them. Null when it has none, so it cannot have a pin.
+    /// </summary>
+    public string? GetPinChannel(uint nodeNum, IEnumerable<string> channels)
+    {
+        ArgumentNullException.ThrowIfNull(channels);
+        NodeStateModel? best = null;
+        string? on = null;
+        foreach (var ch in channels)
+            if (_channelNodes.TryGetValue((nodeNum, ch), out var model) && (best is null || model.Timestamp > best.Timestamp)) (best, on) = (model, ch);
+        return on;
+    }
+
+    /// <summary>The channel of the node's newest position (what the node cards and details show), or null when it has none.</summary>
+    public string? GetPositionChannel(uint nodeNum)
+    {
+        string? best = null;
+        var at = DateTime.MinValue;
+        foreach (var ((node, ch), model) in _channelNodes)
+            if (node == nodeNum && (best is null || model.Timestamp > at)) { best = ch; at = model.Timestamp; }
+        return best;
+    }
+
+    /// <summary>Every node's <see cref="GetPositionChannel"/> in one pass (for lists).</summary>
+    public IReadOnlyDictionary<uint, string> GetPositionChannels()
+    {
+        var best = new Dictionary<uint, (string Channel, DateTime At)>();
+        foreach (var ((node, ch), model) in _channelNodes)
+            if (!best.TryGetValue(node, out var cur) || model.Timestamp > cur.At) best[node] = (ch, model.Timestamp);
+        return best.ToDictionary(e => e.Key, e => e.Value.Channel);
+    }
+
+    /// <summary>
+    /// The channel to send requests to <paramref name="nodeNum"/> on: the one its latest NODEINFO arrived on, else the one we
+    /// last heard it on; null when neither is known. It may name a channel that has since been removed.
+    /// </summary>
+    public string? GetRecordedChannel(uint nodeNum)
+        => _infoChannels.TryGetValue(nodeNum, out var info) ? info.Channel
+            : _heardChannels.TryGetValue(nodeNum, out var heard) ? heard.Channel : null;
+
+    /// <summary>
+    /// Notes that a packet from <paramref name="node"/> arrived on <paramref name="channel"/> (the fallback until its NODEINFO
+    /// says better). The newest packet wins, so replayed history cannot move it back. Raises no event (it comes with every packet).
+    /// </summary>
+    public void NoteHeardOn(uint node, string channel, DateTime atUtc, DateTime? relayTimeUtc = null)
+    {
+        if (string.IsNullOrEmpty(channel) || Suppressed(node, relayTimeUtc)) return;
+        if (Newest(_heardChannels, node, new ChannelStamp(channel, atUtc))) MarkDirty();
+    }
+
+    /// <summary>Records the channel a node's NODEINFO arrived on; the newest NODEINFO (by its own time) wins, like the name.</summary>
+    private void NoteInfoChannel(uint node, string channel, DateTime atUtc)
+    {
+        if (Newest(_infoChannels, node, new ChannelStamp(channel, atUtc))) MarkDirty();
+    }
+
+    /// <summary>Stores <paramref name="stamp"/> unless the node has a newer one. True when the recorded channel name changed.</summary>
+    private static bool Newest(ConcurrentDictionary<uint, ChannelStamp> map, uint node, ChannelStamp stamp)
+    {
+        var changed = false;
+        map.AddOrUpdate(node, _ => { changed = true; return stamp; },
+            (_, cur) =>
+            {
+                if (stamp.AtUtc < cur.AtUtc) { changed = false; return cur; }
+                changed = cur.Channel != stamp.Channel;
+                return stamp;
+            });
+        return changed;
+    }
+
+    /// <summary>
+    /// A channel was renamed: what is recorded under the old name (recorded channels, per-channel positions, waypoints)
+    /// moves to the new one. Where both names already hold a position for a node, the newer report stays.
+    /// </summary>
+    public void RenameChannel(string from, string to)
+    {
+        if (string.IsNullOrEmpty(from) || string.IsNullOrEmpty(to) || from == to) return;
+        foreach (var (node, stamp) in _infoChannels) if (stamp.Channel == from) _infoChannels.TryUpdate(node, stamp with { Channel = to }, stamp);
+        foreach (var (node, stamp) in _heardChannels) if (stamp.Channel == from) _heardChannels.TryUpdate(node, stamp with { Channel = to }, stamp);
+        foreach (var key in _channelNodes.Keys.Where(k => k.Channel == from).ToList())
+        {
+            if (!_channelNodes.TryRemove(key, out var model)) continue;
+            _channelNodes.AddOrUpdate((key.Node, to), model, (_, existing) => model.Timestamp > existing.Timestamp ? model : existing);
+        }
+        foreach (var w in _waypoints.Values.Where(w => w.Channel == from).ToList()) _waypoints.TryUpdate(w.Id, w with { Channel = to }, w);
+        MarkDirty();
+        OnNodesUpdated?.Invoke();
+    }
+
     private NodeStateModel WithKnownName(NodeStateModel n)
         => _users.TryGetValue(n.Id, out var u) && !string.IsNullOrWhiteSpace(u.LongName) && n.Name != u.LongName ? n with { Name = u.LongName } : n;
 
@@ -324,7 +443,8 @@ public sealed class NodeService
     /// <see cref="MeshUser.PublicKey"/> is always the recorded key, never the offered one. A node seen under both an old
     /// number and its firmware 2.8 number (<c>crc32(key)</c>) is shown once, under the new one (<see cref="AcceptsPresentation"/>).
     /// </summary>
-    public void UpdateUser(MeshUser user, DateTime? relayTimeUtc = null)
+    /// <param name="channel">The channel the NODEINFO arrived on (null: a direct message, or unknown); recorded as the node's request channel.</param>
+    public void UpdateUser(MeshUser user, DateTime? relayTimeUtc = null, string? channel = null)
     {
         ArgumentNullException.ThrowIfNull(user);
         var t = ToMs(relayTimeUtc ?? RelayNow());
@@ -358,6 +478,7 @@ public sealed class NodeService
             }
         }
         if (accepted) Heard(user.NodeNum, user.LastSeenUtc);
+        if (accepted && channel is not null) NoteInfoChannel(user.NodeNum, channel, user.LastSeenUtc);
         MarkDirty();
         if (!applied && !keyChanged && !retired) return;
         if (applied && !string.IsNullOrWhiteSpace(user.LongName))
@@ -537,6 +658,7 @@ public sealed class NodeService
                 DropData(n);
             }
         }
+        Interlocked.Increment(ref _changes);
         _ = SaveNowAsync(); // a removal is saved at once, not after the throttle
         OnNodesUpdated?.Invoke();
         return nodes.Count;
@@ -555,6 +677,8 @@ public sealed class NodeService
         _links.TryRemove(n, out _);
         _linkStamps.TryRemove(n, out _);
         _heard.TryRemove(n, out _);
+        _infoChannels.TryRemove(n, out _);
+        _heardChannels.TryRemove(n, out _);
         foreach (var w in _waypoints.Values.Where(w => w.From == n).ToList()) _waypoints.TryRemove(w.Id, out _);
     }
 
@@ -567,7 +691,8 @@ public sealed class NodeService
         public List<DbWaypoint> Waypoints { get; set; } = new();
     }
 
-    private sealed class DbNode
+    // Records: a save compares them to see which nodes changed (SameNode).
+    private sealed record DbNode
     {
         public uint Num { get; set; }
         public string? LongName { get; set; }
@@ -582,11 +707,15 @@ public sealed class NodeService
         public long? OfferedAtMs { get; set; }
         public long? RemovedAtMs { get; set; }
         public byte[]? RetiredKey { get; set; } // an old (firmware 2.8 renumbered) number's key, only to decrypt its DMs
+        public string? InfoChannel { get; set; }     // the channel its latest NODEINFO arrived on (where requests go)
+        public long? InfoChannelAtMs { get; set; }
+        public string? HeardChannel { get; set; }    // the channel we last heard it on (until its NODEINFO says better)
+        public long? HeardChannelAtMs { get; set; }
         public List<DbPosition>? Positions { get; set; }
     }
 
     /// <summary><c>Channel</c> null = the node's newest position from any source.</summary>
-    private sealed class DbPosition
+    private sealed record DbPosition
     {
         public string? Channel { get; set; }
         public string? Name { get; set; }
@@ -677,6 +806,10 @@ public sealed class NodeService
             var user = new MeshUser(n.Num, n.LongName ?? "", n.ShortName ?? "", _keys.GetValueOrDefault(n.Num)?.Key, n.HwModel ?? "", FromMs(u), n.Role ?? "");
             _users.AddOrUpdate(n.Num, user, (_, cur) => user.LastSeenUtc > cur.LastSeenUtc ? user with { PublicKey = cur.PublicKey ?? user.PublicKey } : cur);
         }
+        if (n.InfoChannel is { Length: > 0 } ic)
+            Newest(_infoChannels, n.Num, new ChannelStamp(ic, FromMs(n.InfoChannelAtMs ?? 0)));
+        if (n.HeardChannel is { Length: > 0 } hc)
+            Newest(_heardChannels, n.Num, new ChannelStamp(hc, FromMs(n.HeardChannelAtMs ?? 0)));
         foreach (var p in n.Positions ?? [])
         {
             if (p.Lat == 0 && p.Lon == 0) continue;
@@ -691,41 +824,114 @@ public sealed class NodeService
         }
     }
 
-    /// <summary>Saves now and waits for it (tests, and removals). Never throws.</summary>
-    public async Task SaveNowAsync()
+    /// <summary>Saves now, in one go, and waits for it (tests, removals, page hide). Never throws.</summary>
+    public Task SaveNowAsync() => SaveAsync(slices: false);
+
+    /// <summary>
+    /// Writes the database. With <paramref name="slices"/> it stops every <see cref="SaveSlice"/> to let the browser work: a
+    /// large database takes seconds to write as JSON on a phone, and during a history stream it is saved again and again.
+    /// A newer save replaces one that is between slices (it holds everything the older one would have written). Returns
+    /// false when it could not be saved. Never throws.
+    /// </summary>
+    private async Task<bool> SaveAsync(bool slices)
     {
-        if (_storage is null) return;
+        if (_storage is null) return true;
         await LoadAsync().ConfigureAwait(false); // never overwrite what was saved with a database that has not loaded
-        await _saveLock.WaitAsync().ConfigureAwait(false);
+        var run = Interlocked.Increment(ref _saveRun);
         try
         {
-            string json;
+            var changes = Volatile.Read(ref _changes); // before the content: a change after this is saved next time
+            uint[] ids;
+            ILookup<uint, (string Channel, NodeStateModel Model)> positions;
             lock (_db)
             {
                 EnforceCap();
-                json = JsonSerializer.Serialize(Snapshot(), Json);
+                var all = RecordIds();
+                all.UnionWith(_removed.Keys);
+                foreach (var gone in _savedNodes.Keys.Where(id => !all.Contains(id)).ToList()) _savedNodes.Remove(gone);
+                ids = all.Order().ToArray();
+                // Grouped once, not searched per node.
+                positions = _channelNodes.ToLookup(p => p.Key.Node, p => (p.Key.Channel, p.Value));
             }
+            var nodes = new string[ids.Length];
+            var next = 0;
+            while (true)
+            {
+                var started = Stopwatch.GetTimestamp();
+                lock (_db)
+                {
+                    while (next < ids.Length && (!slices || Stopwatch.GetElapsedTime(started) < SaveSlice))
+                    {
+                        nodes[next] = NodeJson(ids[next], positions[ids[next]]);
+                        next++;
+                    }
+                }
+                if (next >= ids.Length) break;
+                await YieldToBrowser().ConfigureAwait(false);
+                if (run != Volatile.Read(ref _saveRun)) return true;
+            }
+            // The same document as serializing a DbFile, put together from the parts.
+            var json = $"{{\"version\":{DbVersion},\"nodes\":[{string.Join(',', nodes)}],\"waypoints\":{JsonSerializer.Serialize(WaypointsToSave(), Json)}}}";
             await _storage.SetItemAsync(StorageKey, json).ConfigureAwait(false);
+            Volatile.Write(ref _savedChanges, changes);
+            return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Could not save the node database");
+            _logger.LogWarning(ex, "Could not save the node database"); // still unsaved: the next hide or change tries again
+            return false;
         }
-        finally { _saveLock.Release(); }
     }
+
+    /// <summary>A node's record as JSON, written again only when the node changed since the last save. Call under <c>_db</c>.</summary>
+    private string NodeJson(uint id, IEnumerable<(string Channel, NodeStateModel Model)> channelPositions)
+    {
+        var node = ToDb(id, channelPositions);
+        if (_savedNodes.TryGetValue(id, out var saved) && SameNode(saved.Node, node)) return saved.Json;
+        var json = JsonSerializer.Serialize(node, Json);
+        _savedNodes[id] = (node, json);
+        return json;
+    }
+
+    // The list is compared by its contents (a record compares it by reference). Keys are compared by reference: the same key
+    // in a new array only means writing the node again.
+    private static bool SameNode(DbNode a, DbNode b)
+        => (a.Positions ?? []).SequenceEqual(b.Positions ?? []) && a with { Positions = null } == b with { Positions = null };
+
+    /// <summary>
+    /// Saves now when something is not saved yet (a no-op otherwise), also when a timed save is between slices. The page-hide
+    /// hook calls this (<see cref="MessageArchive.AddPageHideFlush"/>), so a page closed within <see cref="SaveDelay"/> of a
+    /// change, e.g. during a history stream, does not lose it. Never throws.
+    /// </summary>
+    public Task FlushAsync() => HasUnsaved ? SaveNowAsync() : Task.CompletedTask;
+
+    private bool HasUnsaved => Volatile.Read(ref _changes) != Volatile.Read(ref _savedChanges);
 
     /// <summary>Saves after <see cref="SaveDelay"/>: changes in between share one save.</summary>
     private void MarkDirty()
     {
-        if (_storage is null || Interlocked.Exchange(ref _saveScheduled, 1) == 1) return;
+        if (_storage is null) return;
+        Interlocked.Increment(ref _changes);
+        ScheduleSave();
+    }
+
+    private void ScheduleSave()
+    {
+        if (Interlocked.Exchange(ref _saveScheduled, 1) == 1) return;
         _ = SaveLaterAsync();
     }
 
+    // One timed save at a time: the next delay starts when this one is done, so a slow device is never saving all the time.
     private async Task SaveLaterAsync()
     {
-        try { await Task.Delay(SaveDelay).ConfigureAwait(false); }
+        var saved = false;
+        try
+        {
+            await Task.Delay(SaveDelay).ConfigureAwait(false);
+            saved = !HasUnsaved || await SaveAsync(slices: true).ConfigureAwait(false); // a page-hide save may have taken the changes
+        }
         finally { Volatile.Write(ref _saveScheduled, 0); }
-        await SaveNowAsync().ConfigureAwait(false);
+        if (saved && HasUnsaved) ScheduleSave(); // changed meanwhile; after a failure the next change tries again
     }
 
     /// <summary>The ids of every node record (removal records are kept apart, see <see cref="MaxRemovals"/>).</summary>
@@ -754,41 +960,39 @@ public sealed class NodeService
                 _removed.Remove(id);
     }
 
-    private DbFile Snapshot()
+    /// <summary>A node's record as saved. Call under <c>_db</c>.</summary>
+    private DbNode ToDb(uint id, IEnumerable<(string Channel, NodeStateModel Model)> channelPositions)
     {
-        var file = new DbFile { Version = DbVersion };
-        var ids = RecordIds();
-        ids.UnionWith(_removed.Keys);
-        foreach (var id in ids.OrderBy(i => i))
+        var n = new DbNode { Num = id };
+        if (_users.TryGetValue(id, out var u))
         {
-            var n = new DbNode { Num = id };
-            if (_users.TryGetValue(id, out var u))
-            {
-                n.LongName = u.LongName; n.ShortName = u.ShortName; n.HwModel = u.HwModel; n.Role = u.Role; n.UserAtMs = ToMs(u.LastSeenUtc);
-            }
-            if (_heard.TryGetValue(id, out var h)) n.HeardMs = ToMs(h);
-            if (_keys.TryGetValue(id, out var k))
-            {
-                n.Key = k.Key; n.KeyAtMs = k.KeyAtMs;
-                if (k.Offered is not null) { n.OfferedKey = k.Offered; n.OfferedAtMs = k.OfferedAtMs; }
-            }
-            if (_removed.TryGetValue(id, out var r)) n.RemovedAtMs = r;
-            if (_retiredKeys.TryGetValue(id, out var rk)) n.RetiredKey = rk;
-            var positions = new List<DbPosition>();
-            if (_nodes.TryGetValue(id, out var any)) positions.Add(ToDb(any, null));
-            foreach (var ((node, ch), model) in _channelNodes)
-                if (node == id) positions.Add(ToDb(model, ch));
-            if (positions.Count > 0) n.Positions = positions;
-            file.Nodes.Add(n);
+            n.LongName = u.LongName; n.ShortName = u.ShortName; n.HwModel = u.HwModel; n.Role = u.Role; n.UserAtMs = ToMs(u.LastSeenUtc);
         }
+        if (_heard.TryGetValue(id, out var h)) n.HeardMs = ToMs(h);
+        if (_keys.TryGetValue(id, out var k))
+        {
+            n.Key = k.Key; n.KeyAtMs = k.KeyAtMs;
+            if (k.Offered is not null) { n.OfferedKey = k.Offered; n.OfferedAtMs = k.OfferedAtMs; }
+        }
+        if (_removed.TryGetValue(id, out var r)) n.RemovedAtMs = r;
+        if (_retiredKeys.TryGetValue(id, out var rk)) n.RetiredKey = rk;
+        if (_infoChannels.TryGetValue(id, out var ic)) { n.InfoChannel = ic.Channel; n.InfoChannelAtMs = ToMs(ic.AtUtc); }
+        if (_heardChannels.TryGetValue(id, out var hc)) { n.HeardChannel = hc.Channel; n.HeardChannelAtMs = ToMs(hc.AtUtc); }
+        var positions = new List<DbPosition>();
+        if (_nodes.TryGetValue(id, out var any)) positions.Add(ToDb(any, null));
+        foreach (var (channel, model) in channelPositions) positions.Add(ToDb(model, channel));
+        if (positions.Count > 0) n.Positions = positions;
+        return n;
+    }
+
+    private List<DbWaypoint> WaypointsToSave()
+    {
         var now = DateTime.UtcNow;
-        foreach (var w in _waypoints.Values.Where(w => w.ExpiresUtc is null || w.ExpiresUtc > now))
-            file.Waypoints.Add(new DbWaypoint
-            {
-                Id = w.Id, From = w.From, Lat = w.Latitude, Lon = w.Longitude, Name = w.Name, Description = w.Description, Icon = w.Icon,
-                ExpiresMs = w.ExpiresUtc is { } e ? ToMs(e) : null, ReceivedMs = ToMs(w.ReceivedUtc), LockedTo = w.LockedTo, Channel = w.Channel,
-            });
-        return file;
+        return _waypoints.Values.Where(w => w.ExpiresUtc is null || w.ExpiresUtc > now).Select(w => new DbWaypoint
+        {
+            Id = w.Id, From = w.From, Lat = w.Latitude, Lon = w.Longitude, Name = w.Name, Description = w.Description, Icon = w.Icon,
+            ExpiresMs = w.ExpiresUtc is { } e ? ToMs(e) : null, ReceivedMs = ToMs(w.ReceivedUtc), LockedTo = w.LockedTo, Channel = w.Channel,
+        }).ToList();
     }
 
     private static DbPosition ToDb(NodeStateModel m, string? channel) => new()

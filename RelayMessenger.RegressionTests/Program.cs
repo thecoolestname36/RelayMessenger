@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,6 +7,7 @@ using Google.Protobuf;
 using Meshtastic.Crypto;
 using Meshtastic.Protobufs;
 using MQTTnet;
+using RelayMessenger.RegressionTests;
 using RelayMessenger.Shared;
 
 // The regression run's tool: a fake Meshtastic radio on a LOCAL test relay's radio port, and key generation.
@@ -15,14 +17,33 @@ using RelayMessenger.Shared;
 //   key <seed>                                          prints "<public key base64> !<crc32 node>" for a seeded radio key
 //   nodeinfo <from> <seed> <name>                       NodeInfo on LongFast (default key) announcing the seed's key
 //   text <from> <seed> <text>                           channel text on LongFast
-//   dm <from> <seed> <toHex> <toPublicKeyBase64> <text> PKI direct message sealed with the seed's key
+//   dm <from> <seed> <toHex> <toPublicKeyBase64> <text> PKI direct message sealed with the seed's key; with --await <seconds> it asks for an
+//                                                       acknowledgment (want_ack), as radios do, listens that long and prints every one:
+//                                                       "ack N of packet N" lines, then "N acks" (exit 3 when none came)
 //   position <from> <seed> <lat> <lon>                  a position (decimal degrees) on LongFast
 //   neighbors <from> <seed> <nodeHex:snr>...            Neighbor Info: the nodes this radio hears, each with its SNR (dB)
+//   posreq <from> <seed> <toHex>                        a position request (POSITION_APP, want_response) addressed to one node
+//   inforeq <from> <seed> <toHex> <name>                a NodeInfo request (NODEINFO_APP carrying this radio's user, want_response) addressed to one node
+//   crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>]
+//                                                       one packet each from <count> radios (seeds <prefix>1..), on one connection: a NodeInfo
+//                                                       on the channel, or (dm) a PKI direct message "<prefix> dm N" to <toHex>; prints "... senders: !a !b ..."
+//   fill <from> <seed> <count> <text>                   <count> channel texts "<text> N" from one radio, on one connection (a large store)
+//   webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>]
+//                                                       a web session (relay identity proof over the relay's WebSocket, RELAY_WS, default
+//                                                       ws://127.0.0.1:5000/msh) that streams the channel's whole stored history again and
+//                                                       again; prints how the relay's per-connection guard ended it (0x97) and the resume
+//   weblease [--keyfile <file>] <conversation>...       lease conversations (ch:hash:name or dm:lo:hi) as the identity in the key file (the run's
+//                                                       admin key, run/admin.key): a DM is stored only once leased
+//
+// --keyfile <file> is the base64 private key of a web session's identity (default for webstream: a fresh, anonymous one).
 //
 // Options (anywhere after the command): --precision <bits> sets the position's precision bits (the map's privacy
 // circle); --channel <name>:<pskBase64> sends nodeinfo / text / position on that channel
 // instead of LongFast with the default key ("AQ=="); --short <name> sets the NodeInfo short name (default: the first
-// four characters of the long name).
+// four characters of the long name). --await <seconds> (posreq / inforeq): after sending, listen on the same channel as a
+// radio would (subscribed to the relay) and print the first reply addressed to this radio, decoded:
+// "reply POSITION_APP from !a to !b request_id N sent N channel C lat L lon L bits B", or "reply NODEINFO_APP ... name N" (exit 0), or
+// "no reply" (exit 3).
 //
 // <from> is a node number in hex (an "old", pre-2.8 number) or "canon" for crc32(public key), as firmware 2.8 numbers
 // nodes. A seed always gives the same key, so runs are repeatable. The radio login comes from RADIO_USER / RADIO_PASS,
@@ -35,7 +56,7 @@ var options = new Dictionary<string, string>();
     var rest = new List<string>();
     for (var i = 0; i < args.Length; i++)
     {
-        if (args[i] is "--channel" or "--short" or "--precision" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
+        if (args[i] is "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
         else rest.Add(args[i]);
     }
     args = rest.ToArray();
@@ -51,7 +72,15 @@ try
                 Console.WriteLine($"{Convert.ToBase64String(pub)} {Hex(MeshNodeNumber.FromPublicKey(pub))}");
                 return 0;
             }
-        case "nodeinfo" or "text" or "dm" or "position" or "neighbors": return await PublishAsync(args, options);
+        case "nodeinfo" or "text" or "dm" or "position" or "neighbors" or "posreq" or "inforeq": return await PublishAsync(args, options);
+        case "crowd" or "fill": return await PublishManyAsync(args, options);
+        case "webstream":
+            {
+                var (name, key) = Channel(options);
+                var conversation = ConversationId.Channel(name, ChannelHash(name, key)).ToString();
+                return await WebCommands.StreamAbuseAsync(conversation, WebKey(options, fresh: true), int.Parse(options.GetValueOrDefault("starts", "12"), System.Globalization.CultureInfo.InvariantCulture));
+            }
+        case "weblease": return await WebCommands.LeaseAsync(WebKey(options, fresh: false), args.Skip(1).ToArray());
         default: return Usage();
     }
 }
@@ -63,7 +92,7 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>...  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>]");
+    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] | weblease [--keyfile <file>] <conversation>...  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
     return 2;
 }
 
@@ -88,6 +117,21 @@ static Data NeighborsData(string[] args, uint from)
     return new Data { Portnum = PortNum.NeighborinfoApp, Bitfield = 1, Payload = info.ToByteString() };
 }
 
+static byte ChannelHash(string name, byte[] key)
+{
+    byte hash = 0;
+    foreach (var b in Encoding.UTF8.GetBytes(name)) hash ^= b;
+    foreach (var b in key) hash ^= b;
+    return hash;
+}
+
+// A web session's identity: the key in --keyfile (base64 private key), else a fresh one (anonymous at the relay).
+static byte[] WebKey(Dictionary<string, string> options, bool fresh)
+{
+    if (options.TryGetValue("keyfile", out var file)) return Convert.FromBase64String(File.ReadAllText(file).Trim());
+    return fresh ? PKIEncryption.GeneratePrivateKey() : throw new ArgumentException("--keyfile <file> is needed.");
+}
+
 static int KeyGen(string[] args)
 {
     var dir = Arg(args, 1);
@@ -109,12 +153,15 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
     var id = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
     MeshPacket packet;
     string channelId;
+    byte[]? channelKey = null;
+    byte channelHash = 0;
     if (mode == "dm")
     {
         var to = Convert.ToUInt32(Arg(args, 3).TrimStart('!'), 16);
         var data = new Data { Portnum = PortNum.TextMessageApp, Payload = ByteString.CopyFromUtf8(Arg(args, 5)), Bitfield = 1 };
         packet = new MeshPacket
         {
+            WantAck = options.ContainsKey("await"),
             From = from, To = to, Id = id, HopLimit = 3, HopStart = 3, PkiEncrypted = true, PublicKey = ByteString.CopyFrom(pub),
             Encrypted = ByteString.CopyFrom(PKIEncryption.Encrypt(priv, Convert.FromBase64String(Arg(args, 4)), data.ToByteArray(), id, from)),
         };
@@ -146,6 +193,20 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
                 }.ToByteString(),
             },
             "neighbors" => NeighborsData(args, from),
+            "posreq" => new Data
+            {
+                Portnum = PortNum.PositionApp, Bitfield = 1, WantResponse = true,
+                Payload = new Position { Time = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds() }.ToByteString(),
+            },
+            "inforeq" => new Data
+            {
+                Portnum = PortNum.NodeinfoApp, Bitfield = 1, WantResponse = true,
+                Payload = new User
+                {
+                    Id = Hex(from), LongName = Arg(args, 4), ShortName = options.TryGetValue("short", out var reqShort) ? reqShort : Arg(args, 4)[..Math.Min(4, Arg(args, 4).Length)],
+                    HwModel = HardwareModel.HeltecV3, PublicKey = ByteString.CopyFrom(pub),
+                }.ToByteString(),
+            },
             _ => new Data { Portnum = PortNum.TextMessageApp, Bitfield = 1, Payload = ByteString.CopyFromUtf8(Arg(args, 3)) },
         };
         var (channelName, key) = Channel(options);
@@ -154,10 +215,12 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
         foreach (var b in key) hash ^= b;
         packet = new MeshPacket
         {
-            From = from, To = 0xFFFFFFFF, Channel = hash, Id = id, HopLimit = 3, HopStart = 3,
+            From = from, To = mode is "posreq" or "inforeq" ? Convert.ToUInt32(Arg(args, 3).TrimStart('!'), 16) : 0xFFFFFFFF, Channel = hash, Id = id, HopLimit = 3, HopStart = 3,
             RxTime = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Encrypted = ByteString.CopyFrom(AesCtr(key, data.ToByteArray(), id, from)),
         };
         channelId = channelName;
+        channelKey = key;
+        channelHash = hash;
     }
 
     var (host, port) = RadioEndpoint();
@@ -166,9 +229,147 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
     using var client = new MqttClientFactory().CreateMqttClient();
     await client.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer(host, port).WithCredentials(user, pass)
         .WithClientId("regression-radio-" + Guid.NewGuid().ToString("N")[..8]).Build());
+    // A radio hears the channel from the relay: with --await we subscribe first and decode what is addressed to us.
+    var waitSeconds = options.TryGetValue("await", out var awaitText) ? int.Parse(awaitText, System.Globalization.CultureInfo.InvariantCulture) : 0;
+    var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+    if (waitSeconds > 0 && channelKey is not null)
+    {
+        client.ApplicationMessageReceivedAsync += e =>
+        {
+            try
+            {
+                var heard = ServiceEnvelope.Parser.ParseFrom(e.ApplicationMessage.Payload.ToArray());
+                var p = heard.Packet;
+                if (p is null || p.From == from || p.To != from || p.Channel != channelHash || p.Encrypted.IsEmpty) return Task.CompletedTask;
+                var d = Data.Parser.ParseFrom(AesCtr(channelKey, p.Encrypted.ToByteArray(), p.Id, p.From));
+                var common = $"from {Hex(p.From)} to {Hex(p.To)} request_id {d.RequestId} sent {id} channel {heard.ChannelId}";
+                if (d.Portnum == PortNum.PositionApp)
+                {
+                    var pos = Position.Parser.ParseFrom(d.Payload);
+                    reply.TrySetResult($"reply POSITION_APP {common} lat {pos.LatitudeI / 1e7:F5} lon {pos.LongitudeI / 1e7:F5} bits {pos.PrecisionBits}");
+                }
+                else if (d.Portnum == PortNum.NodeinfoApp)
+                    reply.TrySetResult($"reply NODEINFO_APP {common} name {User.Parser.ParseFrom(d.Payload).LongName}");
+            }
+            catch (Exception ex) when (ex is InvalidProtocolBufferException or ArgumentException) { } // not ours to read
+            return Task.CompletedTask;
+        };
+        await client.SubscribeAsync(new MqttTopicFilterBuilder().WithTopic($"msh/US/2/e/{channelId}/#").Build());
+    }
+    var acks = new List<string>();
+    if (waitSeconds > 0 && mode == "dm")
+    {
+        client.ApplicationMessageReceivedAsync += e =>
+        {
+            try
+            {
+                var p = ServiceEnvelope.Parser.ParseFrom(e.ApplicationMessage.Payload.ToArray()).Packet;
+                if (p is null || p.From != packet.To || p.To != from || p.Encrypted.IsEmpty) return Task.CompletedTask;
+                var d = Data.Parser.ParseFrom(PKIEncryption.Decrypt(priv, Convert.FromBase64String(Arg(args, 4)), p.Encrypted.ToByteArray(), p.Id, p.From));
+                if (d.Portnum != PortNum.RoutingApp) return Task.CompletedTask;
+                var routing = Routing.Parser.ParseFrom(d.Payload);
+                lock (acks) acks.Add($"ack {routing.ErrorReason} of packet {d.RequestId} hops {p.HopLimit}");
+            }
+            catch (Exception) { } // not ours to read
+            return Task.CompletedTask;
+        };
+        await client.SubscribeAsync(new MqttTopicFilterBuilder().WithTopic("msh/US/2/e/PKI/#").Build());
+    }
     await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic($"msh/US/2/e/{channelId}/{Hex(from)}").WithPayload(envelope.ToByteArray()).Build());
-    await client.DisconnectAsync();
     Console.WriteLine($"{mode} from {Hex(from)} (key {Hex(MeshNodeNumber.FromPublicKey(pub))}) id {id}");
+    var code = 0;
+    if (waitSeconds > 0 && mode == "dm")
+    {
+        await Task.Delay(TimeSpan.FromSeconds(waitSeconds));
+        lock (acks)
+        {
+            foreach (var a in acks) Console.WriteLine(a);
+            Console.WriteLine($"{acks.Count} acks");
+            if (acks.Count == 0) code = 3;
+        }
+    }
+    else if (waitSeconds > 0)
+    {
+        var finished = await Task.WhenAny(reply.Task, Task.Delay(TimeSpan.FromSeconds(waitSeconds)));
+        Console.WriteLine(finished == reply.Task ? reply.Task.Result : "no reply");
+        if (finished != reply.Task) code = 3;
+    }
+    await client.DisconnectAsync();
+    return code;
+}
+
+// crowd / fill: many packets on one connection (a test that needs dozens of senders or thousands of texts).
+static async Task<int> PublishManyAsync(string[] args, Dictionary<string, string> options)
+{
+    var crowd = args[0] == "crowd";
+    var (channelName, channelKey) = Channel(options);
+    var hash = ChannelHash(channelName, channelKey);
+    var (host, port) = RadioEndpoint();
+    var (user, pass) = RadioLogin();
+    using var client = new MqttClientFactory().CreateMqttClient();
+    await client.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer(host, port).WithCredentials(user, pass)
+        .WithClientId("regression-radio-" + Guid.NewGuid().ToString("N")[..8]).Build());
+    var baseId = RandomNumberGenerator.GetInt32(1, int.MaxValue / 2);
+    var sent = 0;
+    async Task Publish(MeshPacket packet, string channelId, uint from)
+    {
+        var envelope = new ServiceEnvelope { Packet = packet, ChannelId = channelId, GatewayId = Hex(from) };
+        await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic($"msh/US/2/e/{channelId}/{Hex(from)}").WithPayload(envelope.ToByteArray()).Build());
+        sent++;
+    }
+    MeshPacket OnChannel(Data data, uint from) => new()
+    {
+        From = from, To = 0xFFFFFFFF, Channel = hash, Id = (uint)(baseId + sent), HopLimit = 3, HopStart = 3,
+        RxTime = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Encrypted = ByteString.CopyFrom(AesCtr(channelKey, data.ToByteArray(), (uint)(baseId + sent), from)),
+    };
+
+    var count = int.Parse(Arg(args, 3), System.Globalization.CultureInfo.InvariantCulture);
+    if (crowd)
+    {
+        var kind = Arg(args, 1);
+        var prefix = Arg(args, 2);
+        var senders = new List<string>();
+        for (var j = 1; senders.Count < count; j++)
+        {
+            var (priv, pub) = SeededKey(prefix + j);
+            var from = MeshNodeNumber.FromPublicKey(pub);
+            if (!MeshNodeNumber.IsUsable(from)) continue; // the next seed
+            var n = senders.Count + 1;
+            senders.Add(Hex(from));
+            if (kind == "dm")
+            {
+                var to = Convert.ToUInt32(Arg(args, 4).TrimStart('!'), 16);
+                var data = new Data { Portnum = PortNum.TextMessageApp, Payload = ByteString.CopyFromUtf8($"{prefix} dm {n}"), Bitfield = 1 };
+                var id = (uint)(baseId + sent);
+                await Publish(new MeshPacket
+                {
+                    From = from, To = to, Id = id, HopLimit = 3, HopStart = 3, PkiEncrypted = true, PublicKey = ByteString.CopyFrom(pub),
+                    Encrypted = ByteString.CopyFrom(PKIEncryption.Encrypt(priv, Convert.FromBase64String(Arg(args, 5)), data.ToByteArray(), id, from)),
+                }, "PKI", from);
+            }
+            else
+            {
+                var data = new Data
+                {
+                    Portnum = PortNum.NodeinfoApp, Bitfield = 1,
+                    Payload = new User { Id = Hex(from), LongName = $"{prefix} {n}", ShortName = $"C{n % 100:00}", HwModel = HardwareModel.HeltecV3, PublicKey = ByteString.CopyFrom(pub) }.ToByteString(),
+                };
+                await Publish(OnChannel(data, from), channelName, from);
+            }
+        }
+        Console.WriteLine($"crowd {kind} {sent} senders: {string.Join(' ', senders)}");
+    }
+    else
+    {
+        var (_, pub) = SeededKey(Arg(args, 2));
+        var from = Arg(args, 1) == "canon" ? MeshNodeNumber.FromPublicKey(pub) : Convert.ToUInt32(Arg(args, 1).TrimStart('!'), 16);
+        if (!MeshNodeNumber.IsUsable(from)) throw new ArgumentException("Not a usable node number.");
+        var text = Arg(args, 4);
+        for (var n = 1; n <= count; n++)
+            await Publish(OnChannel(new Data { Portnum = PortNum.TextMessageApp, Bitfield = 1, Payload = ByteString.CopyFromUtf8($"{text} {n}") }, from), channelName, from);
+        Console.WriteLine($"fill {sent} texts from {Hex(from)}");
+    }
+    await client.DisconnectAsync();
     return 0;
 }
 

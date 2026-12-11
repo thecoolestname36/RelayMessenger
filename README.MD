@@ -38,19 +38,47 @@ See `docs/architecture.md` for the full flow and for how to configure physical n
 - **Coordinates**: divide `LatitudeI` / `LongitudeI` by 10,000,000; drop missing or `(0,0)`.
 - **State**: the client `NodeService` applies position updates Last-Write-Wins by timestamp. The server holds no state.
 
+## MQTT quick reference
+What the web client and the radios send and receive, and how stored history is kept away from the radios. Each column
+is a place, each pill one kind of traffic, drawn between the places it travels and pointing at where it goes, in the
+colour of who sends it: the web client dark green, the relay black, radios Meshtastic's light green. A black dashed
+outline marks traffic to or from the air: orange is the one way a web client's traffic reaches a radio (a new packet it
+sends, relayed live like any MQTT downlink), light green a radio's packet reaching the web clients, whether the radio is
+online through the phone app or by itself. Red pills end in a cross: those paths do not exist.
+
+![MQTT traffic between web clients, the relay and radios: the web client connects, proves its key, subscribes to msh/{region}/2/e/# and publishes packets it builds, which the broker relays live and a gateway radio transmits; radios uplink what they hear, through the Meshtastic phone app's proxy or straight from an internet-connected radio over TCP, and the broker relays it live to the web clients; packets of kept conversations are copied into the history store; history is asked for with relay/req and comes back only into the asking web session; stored history is never sent to a radio, and radios cannot ask for it](docs/images/mqtt-flows.svg)
+
+**Radio safety: old packets never reach a radio.** A gateway radio puts what it receives over MQTT on the air, so stored
+history must never be delivered to one. The relay guarantees it in the transport, not by trusting the web client:
+- **History never goes through the broker.** What a `history.stream` request asks for, the stored packets included, is put straight into
+  the queue of the one web session that asked (`TryEnqueueApplicationMessage`). It is never published, so no subscriber,
+  radio or browser, sees it. Radios get only what is published live, as it happens.
+- **Radios cannot ask.** A `relay/req` from a device is dropped, and relay requests are never forwarded. Nobody may
+  subscribe to `relay/`.
+- **Nothing on connect or subscribe.** No catch-up, no retained messages (the retain flag is cleared on every publish), no
+  persistent sessions.
+- **The web client never republishes.** It publishes only packets it builds itself. Received and streamed packets are
+  decoded and shown, never sent back, and streamed ones carry `relay-replay=1`, so they are never answered either (no
+  position or NodeInfo replies to history).
+- **Covered by tests.** `ReplayEndToEndTests.RadioSafety_*`: `DeviceCannotSendRelayRequests`,
+  `DeviceNeverReceivesStreamedHistory`, `RelayRequestsAreNeverForwarded`, `NothingIsSentOnConnect`,
+  `ARetainedPublish_IsNeverHandedToALaterSubscriber`, `UsernameWithAuthMethodIsADevice`. Any change near the history code
+  must keep them passing.
+
 ## Message history
 Chat is stored in two separate places, and neither is automatic for everyone.
 
 - **On the relay, only what someone asked it to keep.** An admin can keep a channel for everyone. An approved user can keep
-  a conversation with "Keep history" (a *lease*); other users ask the admin for approval. A conversation that nothing keeps
+  a conversation with the Keeper button in its settings (a *lease*); other users ask the admin for approval. A conversation that nothing keeps
   is not stored, and stopping deletes its stored messages at once. Storage starts from the moment it is kept: nothing older
   exists to restore.
-- **On each device, the newest 500 messages per conversation**, in that browser's own storage. It is not shared: another
+- **On each device, the newest 5,000 messages per conversation** (10,000 in all), in that browser's own storage. It is not shared: another
   user, or your own other browser, never sees it.
 
 When someone with the channel's key opens a kept channel, the app asks the relay for the messages it is missing and shows
-them, so a user who comes back to a kept channel gets its history restored whoever kept it. The thread says "Stored" when
-the relay keeps that conversation.
+them, so a user who comes back to a kept channel gets its history restored whoever kept it. The thread's cloud icon shows when
+the relay stores that conversation. "Load history" in the conversation's settings is a per-device switch (on unless turned off):
+turned off, that device loads nothing for it, and turned back on, it loads only what is stored from then on.
 
 - **Radios never get history.** Stored messages are sent only to the web session that asked for them, in answer to its own
   request. They are never published through the broker, sent on connect, or passed to gateways, so old traffic cannot be
@@ -97,6 +125,11 @@ renewal): restart it after changing anything else.
 | `History:StateFile` | `leases.json` | Where kept channels, approved users and leases are saved (relative to the app). Back it up; do not commit it |
 | `Logging:LogLevel` | `Information` | Standard ASP.NET Core logging |
 
+Editors with JSON Schema support (Visual Studio, VS Code, Rider) complete and check these settings from
+[`RelayMessenger.Server/appsettings.schema.json`](RelayMessenger.Server/appsettings.schema.json): every section, type,
+default and limit is described there. The committed files point at it with `$schema`; add the same line to your
+`appsettings.Local.json` (`"$schema": "./appsettings.schema.json"` when it sits next to it).
+
 Example `appsettings.Local.json` for a relay behind a tunnel on the same machine:
 
 ```json
@@ -131,6 +164,13 @@ at publish time). The file is read by the browser, so **it is public: never put 
 `appsettings*.json` and `service-worker.js` with `Cache-Control: no-cache` (`wwwroot/_headers` does this on Cloudflare
 Pages) so a new release is picked up on the next visit.
 
+To release, `scripts/release-client.sh` builds a clean Release into `publish/client`, removes the dev and local config,
+checks the result (one release stamp, no leftover placeholders, a filled import map, a `wss://` relay address in
+`appsettings.Production.json`, `_headers` present) and, after asking, uploads it to Cloudflare Pages with `npx wrangler`
+(no global install). Deploying needs `CLOUDFLARE_API_TOKEN` (a token with only Account → Cloudflare Pages → Edit),
+`CLOUDFLARE_ACCOUNT_ID` and `CF_PAGES_PROJECT` in your shell, never in the repo. `--build-only` stops before the upload,
+`--branch <name>` deploys a preview, `--help` lists the rest.
+
 | Setting | Default | Meaning |
 |---|---|---|
 | `MqttSettings:BrokerUrl` | none | **Required.** The relay's WebSocket address, e.g. `wss://relay.example.com/msh` (`ws://` only for local development: an https page cannot use it) |
@@ -139,7 +179,8 @@ Pages) so a new release is picked up on the next visit.
 | `MqttSettings:DeviceTls` | `false` | Tells radio owners to turn TLS on, when the relay's radio endpoint uses it. It does not change how the app connects |
 | `Map:StyleUrl` / `Map:DarkStyleUrl` | OpenFreeMap `liberty` / `dark` | MapLibre style URLs for the light and dark themes; any style works, including a self-hosted one |
 | `DefaultChannel:Name` / `Psk` | not set (`Default`, `AQ==`) | The one channel a browser starts with, in place of the built-in one (below) |
-| `DefaultChannel:SharesPosition` | `false` | Our position goes out on that channel |
+| `DefaultChannel:BroadcastPosition` | `false` | Our position is broadcast on that channel (which then also answers position requests) |
+| `DefaultChannel:PositionRequests` | `false` | That channel answers position requests |
 | `DefaultChannel:PositionPrecision` | `13` | Position precision in bits for it (10 to 19, or 32 for precise) |
 | `LocationSharing:IntervalMinutes` | `5` | Default longest time between position broadcasts (1 to 1440) |
 | `LocationSharing:SmartEnabled` | `true` | Also broadcast after moving far enough |
@@ -148,6 +189,10 @@ Pages) so a new release is picked up on the next visit.
 
 The `LocationSharing` values are only defaults: they apply until a user changes them in Settings → Position, and the
 user's saved values then win. Out-of-range values are clamped.
+
+The schema for these settings is [`RelayMessenger.Client/appsettings.schema.json`](RelayMessenger.Client/appsettings.schema.json)
+(types, defaults, limits and descriptions for editors). The committed files point at it with `$schema`; in
+`wwwroot/appsettings.Local.json` add `"$schema": "../appsettings.schema.json"`.
 
 Example `wwwroot/appsettings.Local.json`:
 
@@ -162,11 +207,11 @@ Example `wwwroot/appsettings.Local.json`:
 LongFast, so your community opens on its own channel. Users add more in Settings (up to 8, as in the Meshtastic app).
 `Name` is at most 11 characters with no `/`, `#` or `+`; `Psk` is base64 of 16 or 32 bytes (`AQ==` is Meshtastic's default
 key; empty means no encryption). Our position can go out on only one channel, so the flag lives here: with
-`"SharesPosition": true` this channel carries it, at `PositionPrecision` (capped for the key, as for any saved value).
+`"BroadcastPosition": true` this channel carries it (and answers position requests), at `PositionPrecision` (capped for the key, as for any saved value); `"PositionRequests": true` only answers requests.
 
 ```json
 {
-  "DefaultChannel": { "Name": "Boulder", "Psk": "<base64 16 or 32 bytes>", "SharesPosition": true, "PositionPrecision": 14 }
+  "DefaultChannel": { "Name": "Boulder", "Psk": "<base64 16 or 32 bytes>", "BroadcastPosition": true, "PositionPrecision": 14 }
 }
 ```
 

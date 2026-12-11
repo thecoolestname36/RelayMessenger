@@ -9,7 +9,7 @@ const warned = p => p.ev(`${pill}?.classList.contains('unannounced') === true`);
 const typeInto = (p, label, value) => p.ev(`(()=>{const i=[...document.querySelectorAll('.pref-field')].find(f=>f.textContent.includes(${JSON.stringify(label)}))?.querySelector('input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(value)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true;})()`);
 
 // The listening browser (A) has LongFast, so B joins it there to be heard: a channel is matched by name and key.
-const longFast = JSON.stringify(JSON.stringify([{ Name: 'LongFast', Psk: 'AQ==', PositionPrecision: 13, SharesPosition: false }]));
+const longFast = JSON.stringify(JSON.stringify([{ Name: 'LongFast', Psk: 'AQ==', PositionPrecision: 13, BroadcastPosition: false }]));
 async function joinLongFast(p) {
   await p.ev(`localStorage.setItem('mesh_channels', ${longFast}); true`);
   await p.close();
@@ -30,7 +30,7 @@ const b = await identity(B);
 
 const firstRun = await (async () => { await B.tab('Conversations'); return B.text(); })();
 ok('AN.1 first run: one channel, Default', /\bDefault\b/.test(firstRun) && !/DefaultChannel/.test(firstRun), firstRun.slice(0, 80));
-ok('AN.2 first run: Default does not carry our position', await B.ev(`JSON.parse(localStorage.getItem('mesh_channels') ?? '[]').some(c=>c.SharesPosition)`) === false);
+ok('AN.2 first run: Default does not carry our position', await B.ev(`JSON.parse(localStorage.getItem('mesh_channels') ?? '[]').some(c=>c.BroadcastPosition || c.PositionRequests)`) === false);
 ok('AN.3 nothing sent yet: the flag is not saved', (await flag(B)) === null);
 ok('AN.4 the header node pill carries the exclamation mark', await warned(B) && /not announced/i.test(await B.ev(`${pill}.title`)), await B.ev(`${pill}?.className`));
 await sleep(3000);
@@ -52,9 +52,13 @@ ok('AN.10 Save announces: the flag is saved', (await flag(B)) === '1', await fla
 ok('AN.11 the exclamation mark and the explanation are gone, Announce is green', !(await warned(B)) && !(await B.ev(`document.querySelector('[data-testid=user-not-announced]')`)) && await B.ev(`document.querySelector('[data-testid=user-announce]')?.classList.contains('btn-success') === true`));
 const seen = await (async () => { for (let i = 0; i < 20; i++) { if ((await nodeCards(A)).includes(b.node)) return true; await sleep(1000); } return false; })();
 ok('AN.12 the other browser now lists it', seen, (await nodeCards(A)).split('\n').filter(l => l.includes('BEE')).join(' // '));
+const savedAnnounce = await B.ev(`localStorage.getItem('mesh_last_announce')`);
 await B.close();
 B = await open(B_URL, { seed: false });
 ok('AN.13 a reload keeps it announced (flag and no warning)', (await flag(B)) === '1' && !(await warned(B)));
+await sleep(3000); // past the start, where an announce would have saved a new time
+ok('AN.13b the Save saved when it announced, and a reload within 5 minutes announces nothing more',
+  /^\d+$/.test(savedAnnounce ?? '') && (await B.ev(`localStorage.getItem('mesh_last_announce')`)) === savedAnnounce, savedAnnounce);
 
 // The other way in: the first message announces on its own.
 await B.close();

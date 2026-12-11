@@ -1,6 +1,5 @@
 using Google.Protobuf;
 using Meshtastic.Protobufs;
-using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;

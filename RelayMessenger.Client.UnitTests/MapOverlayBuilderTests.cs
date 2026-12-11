@@ -151,8 +151,8 @@ public class MapOverlayBuilderTests
         Assert.Equal("Ours", nodes.GetWaypoint(5)!.Name);
 
         // ...so a later edit from the mesh (relay time a second on) still wins.
-        nodes.UpdateWaypoint(new MeshWaypoint(5, 9, 45, -93, "Newer", "", 0, null, Now.AddSeconds(1)), Now);
-        Assert.Equal("Newer", nodes.GetWaypoint(5)!.Name);
+        nodes.UpdateWaypoint(new MeshWaypoint(5, 9, 45, -93, "Latest", "", 0, null, Now.AddSeconds(1)), Now);
+        Assert.Equal("Latest", nodes.GetWaypoint(5)!.Name);
     }
 
     [Fact]

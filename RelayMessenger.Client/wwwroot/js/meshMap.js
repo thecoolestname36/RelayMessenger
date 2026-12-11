@@ -34,6 +34,8 @@ window.relayMessenger = window.relayMessenger || {};
 
     function loadCss(href) {
         if (cssPromise) return cssPromise;
+        // The node mini map (miniMap.js) loads the same stylesheet; never add it twice.
+        if ([...document.querySelectorAll('link[rel=stylesheet]')].some(l => l.href === href)) return (cssPromise = Promise.resolve());
         cssPromise = new Promise((resolve, reject) => {
             const link = document.createElement('link');
             link.rel = 'stylesheet';
@@ -82,7 +84,18 @@ window.relayMessenger = window.relayMessenger || {};
     const titleOf = (m, isMe) => (m.longName || hexId(m.id)) + (isMe ? ' (you)' : '');
     const hasAltitude = (m) => m.altitude !== null && m.altitude !== undefined;
     const isStale = (m) => !!m.lastHeardMs && Date.now() - m.lastHeardMs > STALE_MS;
-    const dataKey = (m) => `${m.latitude},${m.longitude},${m.shortName},${m.longName},${m.lastHeardMs},${m.altitude}`;
+    const dataKey = (m) => `${m.latitude},${m.longitude},${m.shortName},${m.longName},${m.lastHeardMs},${m.altitude},${m.positionMs},${m.channel},${m.broadcastMs}`;
+
+    // The age of a position on a pin: now, 12m, 3h, 2d. Computed here from the report's time and refreshed each minute, so
+    // .NET does not have to sync the map just because time passed.
+    function ageShort(ms) {
+        if (!ms) return '';
+        const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+        if (s < 60) return 'now';
+        if (s < 3600) return Math.floor(s / 60) + 'm';
+        if (s < 86400) return Math.floor(s / 3600) + 'h';
+        return Math.floor(s / 86400) + 'd';
+    }
 
     // Port of Meshtastic-Android core/model NodeColors.nodeColorsFromNum: background = node num RGB,
     // foreground black/white by perceived brightness.
@@ -152,19 +165,37 @@ window.relayMessenger = window.relayMessenger || {};
     // SNR (dB) -> colour: good green, marginal amber, poor red.
     const snrColor = (snr) => snr >= 5 ? '#2e9d4f' : snr >= 0 ? '#9ac23c' : snr >= -7.5 ? '#e0a100' : '#d64545';
 
-    function applyChip(el, m, isMe) {
-        const { bg, fg } = nodeColors(m.id);
-        el.textContent = shortLabel(m);
-        el.style.background = bg;
-        el.style.color = fg;
-        el.classList.toggle('map-node-chip-stale', !isMe && isStale(m));
+    // A pin is a wrapper (the marker element) holding the node chip and a second line: for other nodes a clock and the age
+    // of the position, for us a broadcast icon and the time since we last broadcast our position (hidden until the first
+    // broadcast of this visit). The line hangs below the chip, so the chip stays centred on the position.
+    function pinElement(isMe) {
+        const el = document.createElement('div');
+        el.className = 'map-node-pin';
+        const chip = document.createElement('div');
+        chip.className = 'map-node-chip' + (isMe ? ' map-node-chip-me' : '');
+        el.appendChild(chip);
+        const age = document.createElement('div');
+        age.className = 'map-node-age';
+        age.innerHTML = isMe ? '<i class="bi bi-broadcast"></i><span></span>' : '<i class="bi bi-clock"></i><span></span>';
+        if (isMe) age.title = 'Last position broadcast';
+        el.appendChild(age);
+        return { el, chip, age };
     }
 
-    function chipElement(m, isMe) {
-        const el = document.createElement('div');
-        el.className = 'map-node-chip' + (isMe ? ' map-node-chip-me' : '');
-        applyChip(el, m, isMe);
-        return el;
+    function updateAge(e) {
+        if (!e.age) return;
+        const t = ageShort(e.isMe ? e.data.broadcastMs : e.data.positionMs);
+        e.age.hidden = !t;
+        if (t) e.age.lastChild.textContent = t;
+    }
+
+    function applyChip(e) {
+        const { bg, fg } = nodeColors(e.data.id);
+        e.chip.textContent = shortLabel(e.data);
+        e.chip.style.background = bg;
+        e.chip.style.color = fg;
+        e.chip.classList.toggle('map-node-chip-stale', !e.isMe && isStale(e.data));
+        updateAge(e);
     }
 
     // Our own layers carry a draw rank in their id (rm-<rank>-...), so each kind goes in under the ones above it:
@@ -184,11 +215,15 @@ window.relayMessenger = window.relayMessenger || {};
         const isDark = () => themeOverride ? themeOverride === 'dark' : darkQuery.matches;
         const styleFor = () => (isDark() && options.darkStyleUrl) || lightStyle;
 
+        // The operator's default view (.NET passes it only while this browser never moved the map): the map starts there and
+        // does not fit itself to the nodes until the user moves it.
+        const sv = options.startView && Number.isFinite(options.startView.latitude) && Number.isFinite(options.startView.longitude) ? options.startView : null;
+        let defaultActive = !!sv;
         const map = new maplibregl.Map({
             container: mapElement,
             style: styleFor(),
-            center: [0, 20],
-            zoom: 1.5,
+            center: sv ? [sv.longitude, sv.latitude] : [0, 20],
+            zoom: sv && Number.isFinite(sv.zoom) ? sv.zoom : sv ? 10 : 1.5,
             maxPitch: 60,                          // tilt by two-finger drag, but no terrain
             attributionControl: { compact: true }, // OpenFreeMap / OpenStreetMap require attribution
             dragRotate: true,
@@ -218,6 +253,20 @@ window.relayMessenger = window.relayMessenger || {};
 
         // User intent comes from real input events, so programmatic moves never count as interaction.
         const markInteracted = () => { interacted = true; };
+        // The user moved the map (drag, zoom, rotate, "Me", zoom to a layer): the default view stops applying, here and, once
+        // .NET has saved it, on every later load. Only user-caused map events count (they carry the browser's event).
+        let movedReported = false;
+        const reportMoved = () => {
+            interacted = true;
+            defaultActive = false;
+            if (movedReported || !callbacks) return;
+            movedReported = true;
+            callbacks.invokeMethodAsync('OnUserMoved').catch(() => { movedReported = false; });
+        };
+        const onUserMove = (ev) => { if (ev && ev.originalEvent) reportMoved(); };
+        map.on('movestart', onUserMove);
+        map.on('dragstart', onUserMove);
+        map.on('zoomstart', onUserMove);
         mapElement.addEventListener('pointerdown', markInteracted, { passive: true });
         mapElement.addEventListener('wheel', markInteracted, { passive: true });
 
@@ -293,9 +342,13 @@ window.relayMessenger = window.relayMessenger || {};
                     extra += ` · ${dAlt >= 0 ? '+' : ''}${Math.round(dAlt)} m`;
                 }
             }
+            const channel = m.channel ? `<br/>Channel: ${esc(m.channel)}` : '';
+            const position = e.isMe
+                ? `<br/>Last broadcast: ${m.broadcastMs ? esc(ago(m.broadcastMs)) : 'not yet'}`
+                : m.positionMs ? `<br/>Position: ${esc(ago(m.positionMs))}` : '';
             div.innerHTML = `<strong>${esc(titleOf(m, e.isMe))}</strong><br/>`
                 + `<code>${esc(hexId(m.id))}</code><br/>`
-                + `${m.latitude.toFixed(5)}, ${m.longitude.toFixed(5)}${extra}<br/>`
+                + `${m.latitude.toFixed(5)}, ${m.longitude.toFixed(5)}${extra}${channel}${position}<br/>`
                 + `Last heard: ${esc(ago(m.lastHeardMs))}`;
             const actions = document.createElement('div');
             actions.className = 'map-info-actions';
@@ -324,7 +377,8 @@ window.relayMessenger = window.relayMessenger || {};
             div.className = 'map-info';
             const exp = w.expiresMs ? `<br><small>Expires ${esc(new Date(w.expiresMs).toLocaleString())}</small>` : '';
             const by = w.by ? `<br><small>By ${esc(w.by)}${w.locked ? ' · <i class="bi bi-lock-fill"></i> locked' : ''}</small>` : '';
-            div.innerHTML = `<b>${esc(w.icon || '📍')} ${esc(w.name || 'Waypoint')}</b>${w.description ? '<br>' + esc(w.description) : ''}${by}${exp}`;
+            const channel = w.channel ? `<br><small>Channel: ${esc(w.channel)}</small>` : '';
+            div.innerHTML = `<b>${esc(w.icon || '📍')} ${esc(w.name || 'Waypoint')}</b>${w.description ? '<br>' + esc(w.description) : ''}${by}${channel}${exp}`;
             if (callbacks && w.editable) {
                 const actions = document.createElement('div');
                 actions.className = 'map-info-actions';
@@ -348,7 +402,9 @@ window.relayMessenger = window.relayMessenger || {};
         // ---- Node markers --------------------------------------------------------------------------
         function create(e) {
             const m = e.data;
-            e.el = chipElement(m, e.isMe);
+            const pin = pinElement(e.isMe);
+            e.el = pin.el; e.chip = pin.chip; e.age = pin.age;
+            applyChip(e);
             e.el.title = titleOf(m, e.isMe);
             if (e.isMe) e.el.style.zIndex = '1000'; // my pin on top
             e.el.addEventListener('click', (ev) => { ev.stopPropagation(); openInfo(e.isMe ? ME_KEY : m.id); });
@@ -358,8 +414,11 @@ window.relayMessenger = window.relayMessenger || {};
         function update(e) {
             e.marker.setLngLat(lngLatOf(e));
             e.el.title = titleOf(e.data, e.isMe);
-            applyChip(e.el, e.data, e.isMe);
+            applyChip(e);
         }
+
+        // Ages on the pins move on by themselves: refreshed each minute, no sync from .NET.
+        const ageTimer = setInterval(() => nodes.forEach(updateAge), 60000);
 
         // ---- Fitting -------------------------------------------------------------------------------
         function fitAll2d() {
@@ -699,15 +758,16 @@ window.relayMessenger = window.relayMessenger || {};
                 styleReady, zoom: map.getZoom(), center: [c.lng, c.lat], width: map.getContainer().clientWidth, height: map.getContainer().clientHeight,
                 layers: st ? st.layers.map(l => l.id) : [], sources: st ? Object.keys(st.sources) : [],
                 background: st ? (st.layers.find(l => l.type === 'background')?.paint || {})['background-color'] ?? null : null,
-                popupOpen: popup.isOpen(),
+                popupOpen: popup.isOpen(), defaultViewActive: defaultActive,
             };
         };
 
         const api = {
             setCallbacks: function (ref) { callbacks = ref; },
 
-            // list: [{ id, shortName, longName, latitude, longitude, altitude, lastHeardMs, canMessage }] (excluding me)
-            syncMarkers: function (list) {
+            // list: [{ id, shortName, longName, latitude, longitude, altitude, lastHeardMs, canMessage, positionMs, channel }] (excluding me)
+            // refit: the shown set changed by the user's choice (channels), so fit again unless they moved the map.
+            syncMarkers: function (list, refit) {
                 const seen = new Set();
                 for (const m of list || []) {
                     if (!m || !m.id || (!m.latitude && !m.longitude)) continue;
@@ -717,7 +777,8 @@ window.relayMessenger = window.relayMessenger || {};
                 for (const key of [...nodes.keys()]) {
                     if (key !== ME_KEY && !seen.has(key)) remove(key);
                 }
-                if (!autoFitted && !interacted && nodes.size > 0) autoFitted = fitAll2d();
+                if (refit && !interacted && !defaultActive) autoFitted = false;
+                if (!autoFitted && !interacted && !defaultActive && nodes.size > 0) autoFitted = fitAll2d();
             },
 
             // me: same shape as a marker, or null to remove
@@ -728,8 +789,8 @@ window.relayMessenger = window.relayMessenger || {};
             // The tab became visible: size the map, run any deferred fit and refresh time-based ("stale") styling.
             refresh: function () {
                 if (isVisible()) map.resize();
-                nodes.forEach(e => applyChip(e.el, e.data, e.isMe));
-                if (fitPending || (!interacted && !autoFitted)) autoFitted = fitAll2d() || autoFitted;
+                nodes.forEach(e => applyChip(e));
+                if (fitPending || (!interacted && !autoFitted && !defaultActive)) autoFitted = fitAll2d() || autoFitted;
             },
 
             fitAll: function () {
@@ -741,7 +802,7 @@ window.relayMessenger = window.relayMessenger || {};
                 const me = meEntry();
                 const e = nodes.get(id) || (me && me.data.id === id ? me : null);
                 if (!e) return;
-                interacted = true; // the user asked for this view; keep it
+                reportMoved(); // the user asked for this view; keep it
                 fitPending = false;
                 map.easeTo({ center: lngLatOf(e), zoom: Math.max(map.getZoom(), FOCUS_ZOOM) });
                 openInfo(e.isMe ? ME_KEY : id);
@@ -800,16 +861,17 @@ window.relayMessenger = window.relayMessenger || {};
                 }
                 for (const o of layer.overlays) groundCorners(o).forEach(add);
                 if (!any) return;
-                interacted = true;
+                reportMoved();
                 map.fitBounds(bounds, { padding: fitPadding(), maxZoom: 17 });
             },
 
-            setCenter: function (lat, lng) { interacted = true; map.easeTo({ center: [lng, lat] }); },
-            setZoom: function (zoom) { interacted = true; map.setZoom(zoom); },
+            setCenter: function (lat, lng) { reportMoved(); map.easeTo({ center: [lng, lat] }); },
+            setZoom: function (zoom) { reportMoved(); map.setZoom(zoom); },
 
             dispose: function () {
                 if (disposed) return;
                 disposed = true;
+                clearInterval(ageTimer);
                 resizeObserver.disconnect();
                 cancelPress();
                 mapElement.removeEventListener('pointerdown', onPressDown);
@@ -836,7 +898,7 @@ window.relayMessenger = window.relayMessenger || {};
         // Resolves with the map module as soon as the map object exists (not when tiles or the style have loaded,
         // so markers show offline). Returns the plain object: Blazor wraps it as an IJSObjectReference because the
         // .NET call expects one (wrapping it here too would hand .NET a reference to the wrapper).
-        // options: { styleUrl, darkStyleUrl }
+        // options: { styleUrl, darkStyleUrl, startView: { latitude, longitude, zoom } | null }
         initSafe: async function (options) {
             const maplibregl = await loadLib();
             const mapElement = document.getElementById('map');

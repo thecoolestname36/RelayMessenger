@@ -1,0 +1,135 @@
+// HR: history sync when things do not go in order (from the code review of 2026-12-10): a channel added while offline, loading
+// turned off in the middle of a large stream, a DM whose sender's key comes only after a reload, and a page that reconnected
+// in the background. The page's WebSocket is wrapped (window.__net) to go offline, to slow a stream down and to count what the relay sends.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { open, sleep, ok, done, closeAll, identity, radio, radioTry, radioKey, openConversation, openHistory, waitSynced, syncState, A_URL, RUN } from './lib.mjs';
+
+const TAG = crypto.randomBytes(3).toString('hex').slice(0, 5);
+const KEYFILE = path.join(RUN, 'admin.key');
+const channel = name => ({ name: `${name}${TAG}`, key: crypto.randomBytes(32).toString('base64') });
+const OLD = channel('Ol'), BIG = channel('Bi'), BACK = channel('Bk');
+const on = c => ['--channel', `${c.name}:${c.key}`];
+const xor = b => b.reduce((a, x) => a ^ x, 0);
+const convId = c => `ch:${xor(Buffer.from(c.name, 'utf8')) ^ xor(Buffer.from(c.key, 'base64'))}:${c.name}`;
+
+const me = JSON.stringify(JSON.stringify({ LongName: 'Admin', ShortName: 'ADM', PrivateKey: fs.readFileSync(KEYFILE, 'utf8').trim() }));
+const quiet = { PositionPrecision: 13, BroadcastPosition: false, PositionRequests: false };
+const chans = JSON.stringify([{ Name: 'LongFast', Psk: 'AQ==', ...quiet }, { Name: BACK.name, Psk: BACK.key, ...quiet }]);
+const init = `try { if (localStorage.getItem('staged30') !== '${TAG}') { localStorage.setItem('staged30', '${TAG}'); localStorage.setItem('mesh_identity', ${me}); localStorage.setItem('mesh_channels', ${JSON.stringify(chans)}); localStorage.setItem('mesh_participating', '1'); localStorage.removeItem('history_sync'); localStorage.removeItem('mesh_held_dms'); } } catch {}
+(() => {
+  const Real = window.WebSocket;
+  const net = window.__net = { refuse: false, pace: 0, sockets: [], seen: [], queue: [], visible: true };
+  Object.defineProperty(document, 'visibilityState', { get: () => net.visible ? 'visible' : 'hidden' });
+  Object.defineProperty(document, 'hidden', { get: () => !net.visible });
+  net.show = v => { net.visible = v; document.dispatchEvent(new Event('visibilitychange')); };
+  net.offline = () => { net.refuse = true; net.sockets.forEach(s => { if (s.readyState <= 1) s.close(); }); };
+  // One WebSocket message every pace ms, in order: a slow link, so a stream lasts long enough to be interrupted.
+  setInterval(() => { const n = net.pace ? 1 : net.queue.length; for (const [s, data] of net.queue.splice(0, n)) { const e = new MessageEvent('message', { data }); e.paced = true; s.dispatchEvent(e); } }, 25);
+  window.WebSocket = class extends Real {
+    constructor(url, protocols) {
+      const relay = String(url).includes(':5000/msh');
+      super(relay && net.refuse ? 'ws://127.0.0.1:1/msh' : url, protocols);
+      if (!relay) return;
+      net.sockets.push(this);
+      this.addEventListener('message', e => {
+        if (e.paced) return;
+        // Every mesh packet in the message: its topic, and whether it is streamed history.
+        for (const part of new TextDecoder('latin1').decode(e.data).split('msh/US/2/e/').slice(1)) net.seen.push([part.slice(0, 40), part.includes('relay-replay')]);
+        if (net.pace || net.queue.length) { e.stopImmediatePropagation(); net.queue.push([this, e.data]); }
+      });
+    }
+  };
+})();`;
+const opts = { seed: false, init };
+const UP = `['Connected','Loading history'].includes(document.querySelector('.conn-glyph')?.title)`;
+const net = (p, js) => p.ev(`(window.__net.${js}, true)`);
+/** How many packets on a channel the relay has sent this page (streamed ones only, or all). */
+const seen = (p, c, streamed = true) => p.ev(`window.__net.seen.filter(([t, r]) => t.startsWith(${JSON.stringify(c.name + '/')}) && (r || ${!streamed})).length`);
+const setValue = (p, sel, v) => p.ev(`(()=>{const i=document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
+async function addChannel(p, c) {
+  await p.tab('Conversations');
+  await p.ev(`document.querySelector('.conv-thread .conv-back')?.click(); true`); await sleep(300);
+  await p.ev(`document.querySelector('[data-testid=conv-add-channel]').click()`); await p.waitFor(`!!document.querySelector('[data-testid=channel-name]')`, 5000);
+  await setValue(p, '[data-testid=channel-name]', c.name); await setValue(p, '[data-testid=channel-key]', c.key); await sleep(300);
+  await p.ev(`document.querySelector('[data-testid=channel-save]').click()`); await sleep(1000);
+}
+const thread = p => p.ev(`[...document.querySelectorAll('.conv-messages .conv-text')].map(e => e.textContent)`);
+const unread = (p, t) => p.ev(`[...document.querySelectorAll('.conv-card')].find(c => c.innerText.includes(${JSON.stringify(t)}))?.querySelector('.conv-badge')?.textContent.trim() ?? ''`);
+const showList = async p => { await p.tab('Conversations'); await p.ev(`document.querySelector('.conv-thread .conv-back')?.click(); true`); await sleep(500); };
+
+await closeAll();
+const lease = radioTry('weblease', '--keyfile', KEYFILE, ...[OLD, BIG, BACK].map(convId)); // the relay stores all three from here on
+for (const n of [1, 2, 3]) radio('text', 'canon', 'HR30', `older ${n}`, ...on(OLD));
+const FILL = 5000;
+radio('fill', 'canon', 'HR30', String(FILL), 'big', ...on(BIG));
+let A = await open(A_URL, opts);
+const admin = await identity(A);
+ok('HR.0 setup: the relay stores the three channels and the app is up to date', lease.code === 0 && await waitSynced(A, 60000), lease.out);
+
+// ---- A channel added while offline ----
+await net(A, 'offline()');
+await A.waitFor(`!(${UP})`, 15000);
+await addChannel(A, OLD);
+const added = await A.ev(`JSON.parse(localStorage.getItem('mesh_channels')).some(c => c.Name === '${OLD.name}')`);
+await net(A, 'refuse = false'); await net(A, 'show(true)');
+await A.waitFor(UP, 45000);
+let synced = await waitSynced(A, 60000);
+await showList(A);
+const badge = await unread(A, OLD.name);
+await openConversation(A, OLD.name);
+let t = await thread(A);
+ok('HR.1 a channel added while offline gets its older history once connected, already read', added && synced && [1, 2, 3].every(n => t.includes(`older ${n}`)) && badge === '', JSON.stringify({ added, synced, t, badge }));
+
+// ---- Loading turned off in the middle of a stream that is the only one ----
+await net(A, 'pace = 1');
+await addChannel(A, BIG);
+const running = await A.waitFor(`window.__net.seen.filter(([t, r]) => r && t.startsWith('${BIG.name}/')).length >= 200`, 30000);
+await openConversation(A, BIG.name);
+await openHistory(A);
+await A.waitFor(`document.querySelector('[data-testid=history-load]')?.disabled === false`, 15000);
+const loading = (await seen(A, BIG)) < FILL;
+await A.ev(`document.querySelector('[data-testid=history-load]').click(); true`);
+await sleep(4000); // the set, then the stop, at the app's one request a second
+await net(A, 'pace = 0'); await sleep(2000); // and everything already on its way
+const atStop = await seen(A, BIG);
+await sleep(5000);
+const later = await seen(A, BIG);
+ok('HR.2 turning "Load history" off while only that channel loads stops the relay sending it', running && loading && later === atStop && atStop < FILL, JSON.stringify({ running, loading, atStop, later, of: FILL }));
+ok('HR.2b the sync is up to date then', await waitSynced(A, 30000), JSON.stringify(await syncState(A)));
+
+// ---- A DM held for its sender's key, across a reload ----
+const stranger = radioKey(`HR-${TAG}`);
+radio('dm', 'canon', `HR-${TAG}`, admin.node.slice(1), admin.pub, `held dm ${TAG}`); // nobody leases this DM: the relay does not store it
+const held = await A.waitFor(`JSON.parse(localStorage.getItem('mesh_held_dms') || '[]').length === 1`, 10000);
+const shownEarly = await A.ev(`document.body.innerText.includes('held dm ${TAG}')`);
+await A.send('Page.reload'); await sleep(1000);
+await A.waitFor(UP, 60000); await waitSynced(A, 60000);
+radio('nodeinfo', 'canon', `HR-${TAG}`, 'Late Larry');
+await showList(A);
+const dm = await A.waitFor(`[...document.querySelectorAll('.conv-card')].some(c => c.innerText.includes('Late Larry') && c.innerText.includes('held dm ${TAG}'))`, 15000);
+ok('HR.3 a DM that waits for its sender\'s key survives a reload and shows when the key arrives', held && !shownEarly && dm, JSON.stringify({ held, shownEarly, dm, from: stranger.node }));
+
+// ---- A page that reconnected in the background ----
+await waitSynced(A, 30000);
+await net(A, 'offline()'); await A.waitFor(`!(${UP})`, 15000);
+radio('text', 'canon', 'HR30', 'while away', ...on(BACK));
+await net(A, 'show(false)');
+await net(A, 'refuse = false'); await A.ev(`window.dispatchEvent(new Event('online')); true`);
+const up = await A.waitFor(UP, 45000);
+await sleep(66000); // past the 60 s the loading reaches into the live time
+for (const n of [1, 2, 3]) radio('text', 'canon', 'HR30', `live hidden ${n}`, ...on(BACK));
+await sleep(1500);
+const live = await seen(A, BACK, false);
+const none = await seen(A, BACK);
+await net(A, 'show(true)');
+await sleep(1500);
+synced = await waitSynced(A, 60000);
+const streamed = await seen(A, BACK) - none;
+await openConversation(A, BACK.name);
+t = await thread(A);
+ok('HR.4 shown again, a page that reconnected while hidden loads only what it missed, not what arrived live meanwhile',
+  up && synced && live >= 3 && none === 0 && streamed === 1 && ['while away', 'live hidden 1', 'live hidden 2', 'live hidden 3'].every(x => t.filter(y => y === x).length === 1), JSON.stringify({ up, synced, live, none, streamed, t }));
+await A.close();
+done();

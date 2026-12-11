@@ -19,9 +19,7 @@
 
   <ItemGroup>
     <PackageReference Include="Meshtastic" Version="2.0.8" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
     <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
     <PackageReference Include="QRCoder" Version="1.9.0" />
     <!-- Pinned to clear CVE-2026-39959 (GHSA-xrw6-gwf8-vvr9); remove when Linux.Bluetooth/Meshtastic transitively bump Tmds.DBus past 0.92.0. -->

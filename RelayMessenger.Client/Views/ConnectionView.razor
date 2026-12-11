@@ -3,6 +3,7 @@
 @inject IJSRuntime JS
 @inject MessageRouterService Router
 @inject RelayHistoryService History
+@inject RelayMessenger.Client.Services.History.HistorySync Sync
 @inject ChannelService Channels
 @inject NodeService Nodes
 @inject ConversationService Conversations
@@ -25,6 +26,23 @@
         </div>
         @if (_error is not null) { <div class="conn-error">@_error</div> }
         <InfoRow Icon="bi-hdd-network" Title="Broker" Value="@(Mqtt.BrokerUrl)" />
+        @if (HistorySyncText.Row(Mqtt.IsConnected, Sync.IsStreaming, Sync.LastError, Sync.IsPending) is { } sync)
+        {
+            @* History sync state in one place (the Connection icon's ring is the other): up to date, loading, or failed with Retry. *@
+            <div class="pref-row conn-sync" role="status" aria-live="polite" data-testid="sync-row" data-state="@sync.State.ToString().ToLowerInvariant()">
+                <span class="pref-icon"><i class="bi @sync.Icon @(sync.State == HistorySyncState.Loading ? "app-spin" : "")"></i></span>
+                <span class="pref-text">
+                    <span class="pref-title">History</span>
+                    <span class="pref-summary">@sync.Text@(sync.Detail is null ? "" : " " + sync.Detail)</span>
+                </span>
+                @if (sync.CanRetry)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="sync-retry" disabled="@_retrying" @onclick="RetrySyncAsync">
+                        <i class="bi bi-arrow-repeat"></i> Retry
+                    </button>
+                }
+            </div>
+        }
         <InfoRow Icon="bi-person-badge" Title="Relay access" Value="@HistoryNotice.AccessText(History.Access)" Mono="false" />
         <InfoRow Icon="bi-globe2" Title="Region" Value="@($"{Mqtt.Region} · root topic msh/{Mqtt.Region}")" />
         <InfoRow Icon="bi-funnel" Title="Subscription" Value="@($"msh/{Mqtt.Region}/2/e/#")" />
@@ -70,11 +88,19 @@
 
     <h2 class="pref-section-title">Debug</h2>
     <div class="pref-box">
+        @* As in the Meshtastic app, the full reset sits under Debug. *@
+        <button type="button" class="pref-row pref-link" data-testid="delete-all-messages" @onclick="AskDeleteAllMessages">
+            <span class="pref-icon"><i class="bi bi-trash3"></i></span>
+            <span class="pref-text">
+                <span class="pref-title">Delete all saved messages</span>
+                <span class="pref-summary">Empties every conversation on this device. Messages the relay keeps are not brought back.</span>
+            </span>
+        </button>
         <label class="pref-row">
             <span class="pref-icon"><i class="bi bi-activity"></i></span>
             <span class="pref-text">
                 <span class="pref-title">Packet stream</span>
-                <span class="pref-summary">Packets as they reach this tab, decrypted where this device has the key. Kept in this tab's memory only. History this tab loads from the relay (opening a conversation, Load earlier) appears here too, tagged "history".</span>
+                <span class="pref-summary">Packets as they reach this tab, decrypted where this device has the key. Kept in this tab's memory only. History streamed from the relay appears here too, tagged "history".</span>
             </span>
             <span class="form-check form-switch pref-switch">
                 <input class="form-check-input" type="checkbox" role="switch" @bind="_showPacketStream" />
@@ -84,14 +110,6 @@
         {
             <div><PacketStream /></div>
         }
-        @* As in the Meshtastic app, the full reset sits under Debug. *@
-        <button type="button" class="pref-row pref-link" data-testid="delete-all-messages" @onclick="AskDeleteAllMessages">
-            <span class="pref-icon"><i class="bi bi-trash3"></i></span>
-            <span class="pref-text">
-                <span class="pref-title">Delete all saved messages</span>
-                <span class="pref-summary">Empties every conversation on this device. Messages the relay keeps are not brought back.</span>
-            </span>
-        </button>
     </div>
 
 </div>
@@ -463,6 +481,9 @@
         Mqtt.OnConnectionStatusChanged += OnStatus;
         Router.OnSendQueueChanged += OnQueue;
         History.OnChanged += OnStatusChanged;
+        // Bursty while a stream runs: a few renders a second at most.
+        _syncThrottle = new RefreshThrottle(() => InvokeAsync(StateHasChanged), TimeSpan.FromMilliseconds(250));
+        Sync.OnChanged += _syncThrottle.Request;
         History.AdminRequestsChanged += OnAdminRequestsChanged;
     }
 
@@ -488,6 +509,16 @@
         await InvokeAsync(StateHasChanged);
     }
 
+    private RefreshThrottle? _syncThrottle;
+    private bool _retrying;
+
+    private async Task RetrySyncAsync()
+    {
+        _retrying = true;
+        try { await Sync.RetryAsync(); }
+        finally { _retrying = false; }
+    }
+
     private void OnStatus(bool connected) => _ = InvokeAsync(StateHasChanged);
 
     private void OnQueue() => _ = InvokeAsync(StateHasChanged);
@@ -506,5 +537,6 @@
         Router.OnSendQueueChanged -= OnQueue;
         History.OnChanged -= OnStatusChanged;
         History.AdminRequestsChanged -= OnAdminRequestsChanged;
+        if (_syncThrottle is { } t) { Sync.OnChanged -= t.Request; t.Dispose(); }
     }
 }

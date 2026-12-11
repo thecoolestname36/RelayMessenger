@@ -3,24 +3,13 @@ using RelayMessenger.Shared;
 namespace RelayMessenger.Client.Services;
 
 /// <summary>
-/// The wording and small decisions behind the history UI (storage notice, warning, errors, activity dot), kept out of the
+/// The wording and small decisions behind the history UI (storage notice, warning, errors, the thread's top), kept out of the
 /// Razor files so they are unit-tested.
 /// </summary>
 public static class HistoryNotice
 {
-    /// <summary>Shortest gap between two summary refreshes triggered by new DM threads.</summary>
-    public static readonly TimeSpan SummaryRefreshGap = TimeSpan.FromSeconds(30);
-
     /// <summary>True when the relay stores this conversation's history.</summary>
     public static bool IsStored(ConversationStatus? status) => status is { Stored: true } or { Kept: true };
-
-    /// <summary>The compact line under a thread header (and on the map).</summary>
-    public static string Text(ConversationStatus? status) => status switch
-    {
-        { Kept: true } => "Stored on relay · kept by the relay admin",
-        { Stored: true } => "Stored on relay",
-        _ => "Not stored on relay",
-    };
 
     /// <summary>
     /// What stored history means for privacy. Null when nothing is stored (nothing to warn about).
@@ -40,10 +29,6 @@ public static class HistoryNotice
         catch (FormatException) { return false; }
     }
 
-    /// <summary>Unobtrusive text for a failed fetch, or null for success (and for cases with nothing to retry: no id yet, cancelled, a relay without history, offline: the Connection tab says so and the reconnect loads it again).</summary>
-    public static string? ErrorText(HistoryFetchResult? result)
-        => result is null or { Ok: true } or { Error: "no-conversation" or "cancelled" or "unknown-op" or "not-connected" } ? null : $"Couldn't load history ({Describe(result.Error)}). Tap to retry.";
-
     /// <summary>Short reason for an error code.</summary>
     public static string Describe(string? error) => error switch
     {
@@ -56,12 +41,35 @@ public static class HistoryNotice
         _ => error,
     };
 
-    /// <summary>The activity dot shows only when there is no unread badge (one signal per row).</summary>
-    public static bool ShowActivityDot(bool hasActivity, int unread) => hasActivity && unread == 0;
+    // ---- The thread's top (docs/history-sync-plan.md §6) ----
 
-    /// <summary>Whether a new DM thread should trigger a summary refresh now (at most once per <see cref="SummaryRefreshGap"/>).</summary>
-    public static bool ShouldRefreshSummary(DateTime? lastRefreshUtc, DateTime nowUtc)
-        => lastRefreshUtc is not { } last || nowUtc - last >= SummaryRefreshGap;
+    /// <summary>The quiet row at the top of a thread while a stream still has older messages to bring.</summary>
+    public const string LoadingEarlierText = "Loading earlier messages…";
+
+    /// <summary>Whether the thread shows <see cref="LoadingEarlierText"/>: this device loads the conversation and a hole of it is still open.</summary>
+    public static bool ShowLoadingEarlier(bool loads, bool hasHole) => loads && hasHole;
+
+    /// <summary>
+    /// Relay time (Unix ms) to stream a conversation below when its thread is scrolled to the top: the lowest relay time
+    /// among the messages the device holds, since the archive trims by relay time. Null when there is nothing to ask: the
+    /// device does not load the conversation, it was asked already in this page load, no message has a relay time, or the
+    /// archive never trimmed it (<see cref="MessageArchive.WasTrimmed"/>): then the device already has everything the relay
+    /// sent, and asking would only stream it again.
+    /// </summary>
+    public static long? StreamBelowFrom(IReadOnlyList<ChatMessage> messages, bool loads, bool alreadyAsked, bool trimmed)
+        => !loads || alreadyAsked || !trimmed ? null : messages.Min(m => m.RelayMs);
+
+    /// <summary>
+    /// Messages a thread draws at first, and how many more each time its top is reached. Memory may hold far more, and
+    /// drawing thousands of bubbles on every refresh would lock the page.
+    /// </summary>
+    public const int ThreadPage = 500;
+
+    /// <summary>The newest <paramref name="count"/> messages, newest first (the order the column-reverse list wants).</summary>
+    public static IEnumerable<ChatMessage> NewestFirst(IReadOnlyList<ChatMessage> messagesOldestFirst, int count)
+    {
+        for (var i = messagesOldestFirst.Count - 1; i >= 0 && count > 0; i--, count--) yield return messagesOldestFirst[i];
+    }
 
     /// <summary>"Relay access" line.</summary>
     public static string AccessText(string access) => access switch
@@ -71,46 +79,108 @@ public static class HistoryNotice
         _ => "Anonymous",
     };
 
-    // ---- The "Keep history" toggle (docs/history-plan.md §6) ----
+    // ---- The load switch and the keeper button (docs/history-switch-plan.md) ----
 
-    /// <summary>What turning the toggle on does for this user.</summary>
-    public enum ToggleAction
+    /// <summary>Shown in the confirm step when tapping a keep (green bookmark) the admin does not also hold.</summary>
+    public const string ReleasePrompt = "If no one else keeps it, the history is deleted.";
+
+    /// <summary>Said before a remove, rename or key change releases your keep (editor, Remove confirm, invite dialog).</summary>
+    public const string ChangeReleaseWarning = "Your keep on the relay is released; if no one else keeps it, its history is deleted.";
+
+    /// <summary>The History section's disabled caption while the relay cannot yet identify the channel (new, or name or key edited).</summary>
+    public const string SaveFirstText = "Save the channel to change history settings";
+
+    /// <summary>The load switch's look: bright green on, muted green off, grey and disabled when there is nothing to load.</summary>
+    public enum LoadLook { On, Off, Disabled }
+
+    /// <summary>The load switch: look, position, whether it can be tapped, and its accessible label.</summary>
+    public sealed record LoadSwitchState(LoadLook Look, bool On, bool Enabled, string Text);
+
+    /// <summary>
+    /// The load switch from the relay's status and this device's saved choice. A disabled switch is shown off but keeps the
+    /// saved choice: this never says "off" for anything but the user's own tap.
+    /// </summary>
+    public static LoadSwitchState LoadSwitch(ConversationStatus? status, bool loading)
     {
-        /// <summary>Nothing (disabled, or already waiting).</summary>
+        if (!IsStored(status))
+            return new(LoadLook.Disabled, false, false, status is null ? "Load history: unknown (offline)" : "Load history: not stored on the relay");
+        return loading
+            ? new(LoadLook.On, true, true, "Load history: on")
+            : new(LoadLook.Off, false, true, "Load history: off");
+    }
+
+    /// <summary>The keeper button's look.</summary>
+    public enum KeeperLook { NotKeeper, Waiting, Offline, Keeper }
+
+    /// <summary>What tapping the keeper button does.</summary>
+    public enum KeeperAction
+    {
+        /// <summary>Nothing (disabled).</summary>
         None,
         /// <summary><c>lease.add</c>: approved users and admins keep it themselves.</summary>
         Lease,
         /// <summary><c>access.request</c>: anonymous users ask the admin.</summary>
         Request,
+        /// <summary><c>lease.remove</c>: stop keeping.</summary>
+        Release,
     }
 
-    /// <summary>The toggle's look: its caption, position, whether it can be flipped, and what flipping on does.</summary>
-    public sealed record ToggleState(string Text, bool On, bool Enabled, ToggleAction TurnOn);
+    /// <summary>
+    /// The keeper button: its look, whether it can be tapped, what a tap does and whether that is confirmed first, the
+    /// bookmark icon, the accessible label (the state in words, so it does not rely on colour) and an optional note.
+    /// </summary>
+    public sealed record KeeperState(KeeperLook Look, bool Enabled, KeeperAction Tap, bool Confirm, string Icon, string Label, string? Note);
 
-    /// <summary>The state table of §6, from the relay's status for this conversation and my access.</summary>
-    public static ToggleState Toggle(ConversationStatus? status, string access)
+    /// <summary>The keeper button from the relay's status for this conversation, my access and whether we are connected.</summary>
+    public static KeeperState Keeper(ConversationStatus? status, string access, bool connected)
     {
-        var on = access is RelayAccess.Approved or RelayAccess.Admin ? ToggleAction.Lease : ToggleAction.Request;
-        return status switch
-        {
-            { Kept: true } => new("Stored · kept by the relay admin", true, false, ToggleAction.None),
-            { Mine: true } => new("Stored", true, true, ToggleAction.None),
-            { Request: RelayRequestStates.Pending } => new("Waiting for relay admin approval", true, false, ToggleAction.None),
-            { Request: RelayRequestStates.Denied } => new("Not approved by the relay admin. Turn on to ask again", false, true, ToggleAction.Request),
-            { Stored: true } => new("Stored · by another user", false, true, on),
-            _ => new("Not stored on the relay", false, true, on),
-        };
+        if (!connected || status is null)
+            return new(KeeperLook.Offline, false, KeeperAction.None, false, "bi-bookmark", "Keeper: offline", null);
+        if (status.Mine)
+            return new(KeeperLook.Keeper, true, KeeperAction.Release, !status.Kept, "bi-bookmark-fill", "Keeper: you keep this history. Tap to stop keeping", null);
+        if (status.Request == RelayRequestStates.Pending)
+            return new(KeeperLook.Waiting, false, KeeperAction.None, false, "bi-bookmark", "Keeper: waiting for approval", null);
+        var denied = status.Request == RelayRequestStates.Denied;
+        var tap = access is RelayAccess.Approved or RelayAccess.Admin ? KeeperAction.Lease : KeeperAction.Request;
+        return new(KeeperLook.NotKeeper, true, tap, true, "bi-bookmark",
+            tap == KeeperAction.Lease ? "Keeper: not keeping. Tap to keep this history" : "Keeper: not keeping. Tap to ask the relay admin to keep this history",
+            denied ? "Not approved by the relay admin. Tap to ask again" : null);
     }
+
+    /// <summary>The status line: who keeps it, in today's wording. Null status means we do not know (offline).</summary>
+    public static string StatusText(ConversationStatus? status) => status switch
+    {
+        null => "Unknown (offline)",
+        { Kept: true } => "Stored · kept by the relay admin",
+        { Mine: true } => "Stored",
+        { Request: RelayRequestStates.Pending } => "Waiting for relay admin approval",
+        { Request: RelayRequestStates.Denied } => "Not approved by the relay admin",
+        { Stored: true } => "Stored · by another user",
+        _ => "Not stored on the relay",
+    };
+
+    /// <summary>The cloud icon (thread header pills and the map). It follows the load switch, not the keeper button.</summary>
+    public static string CloudIcon(ConversationStatus? status, bool loading) => IsStored(status)
+        ? (loading ? "bi-cloud-check-fill" : "bi-cloud-check")
+        : "bi-cloud-slash";
+
+    /// <summary>True when the cloud is drawn green (stored), false when grey.</summary>
+    public static bool CloudStored(ConversationStatus? status) => IsStored(status);
+
+    /// <summary>The cloud's accessible label, also part of the header pill's label.</summary>
+    public static string CloudLabel(ConversationStatus? status, bool loading) => !IsStored(status)
+        ? "History: not stored"
+        : loading ? "History: stored, loading" : "History: stored, not loading";
+
+    /// <summary>Text for the confirm step of tapping the yellow bookmark.</summary>
+    public static string KeepPrompt(KeeperAction action, bool defaultKey)
+        => (action == KeeperAction.Request ? "This sends a request to the relay admin, who decides whether to keep it. " : "")
+            + KeepWarning(defaultKey);
 
     /// <summary>The privacy warning shown before keeping history. A default-key channel is readable by anyone, so it says so.</summary>
     public static string KeepWarning(bool defaultKey) => defaultKey
         ? "Anyone can read this channel's history: it uses the public default key."
         : "Anyone who knows this conversation can download its history from the relay. Messages stay encrypted, but who sent them and when is visible.";
-
-    /// <summary>Text for the confirm step of turning the toggle on.</summary>
-    public static string KeepPrompt(ToggleAction action, bool defaultKey)
-        => (action == ToggleAction.Request ? "This sends a request to the relay admin, who decides whether to keep it. " : "")
-            + KeepWarning(defaultKey);
 
     /// <summary>A specific reason for a failed lease, request or admin call.</summary>
     public static string ErrorMessage(string? error) => error switch

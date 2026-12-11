@@ -16,7 +16,7 @@
             }
             else if (_leases.Length == 0)
             {
-                <div class="pref-footnote">You aren't keeping any conversation on the relay. Turn on "Keep history" in a conversation to keep it.</div>
+                <div class="pref-footnote">You aren't keeping any conversation on the relay. To keep one, open its settings (the channel's, or a direct message's from its thread header) and tap the Keeper bookmark.</div>
             }
             else
             {
@@ -33,7 +33,7 @@
             }
             </ChildContent>
             <Footer>
-                A lease keeps a conversation's history on the relay for as long as you keep it. Withdrawing deletes it only if nobody else keeps it.
+                A lease (the Keeper bookmark) keeps a conversation's history on the relay for as long as you keep it. Withdrawing deletes it only if nobody else keeps it.
             </Footer>
         </PrefSection>
     }
@@ -41,19 +41,22 @@
     {
         <PrefSection Title="Keeping history">
             <Footer>
-                To keep a conversation's history on the relay, open it and turn on "Keep history". The relay admin then decides whether to approve you.
-                Once approved, you can keep your own conversations without asking again.
+                To keep a conversation's history on the relay, open its settings (the channel's, or a direct message's from its thread header) and tap the Keeper bookmark.
+                The relay admin then decides whether to approve you. Once approved, you can keep your own conversations without asking again.
             </Footer>
         </PrefSection>
     }
     <PrefSection>
         <Footer>
-            History loads when you open a conversation, if the relay stores it. The relay's admin decides which channels it stores.
+            Two separate controls, in the same settings (the channel's, or a direct message's from its thread header; the cloud in the thread header shows the state).
+            "Load history" is per device: on unless you turn it off, it loads what the relay stores whenever the app connects, and turning it off stops loading it on this device.
+            "Keeper" asks the relay to store the conversation: it needs the relay admin's approval once, and the history is deleted when the last keeper stops (unless the admin keeps the channel itself).
+            Anyone can load stored history without keeping it.
         </Footer>
     </PrefSection>
     <PrefSection Title="Messages on this device">
         <Footer>
-            Messages are kept on this device, the newest 500 in each conversation, so they are there when you reopen the app, also offline.
+            Messages are kept on this device, the newest 5,000 in each conversation and 10,000 in all, so they are there when you reopen the app, also offline.
             They are stored as plain text, with the same protection as your channel keys. To delete them, press and hold (or right-click) a conversation or a message,
             or use Connection, Debug, Delete all saved messages.
         </Footer>
@@ -77,7 +80,7 @@
     protected override async Task OnInitializedAsync()
     {
         // Access changes on reconnect (an approval arrives, or is lost), and a lease changes through a conversation's
-        // "Keep history" toggle or an admin: every such change reloads the list, at most about once a second.
+        // Keeper button or an admin: every such change reloads the list, at most about once a second.
         _throttle = new RefreshThrottle(() => InvokeAsync(RefreshAsync), TimeSpan.FromSeconds(1));
         History.OnChanged += _throttle.Request;
         if (History.CanLease) await LoadAsync();

@@ -72,8 +72,9 @@
     font-weight: 600;
 }
 
-/* Wider screens: the buttons on the right of the same row. Notes (blocked steps, waiting) go below. */
-@media (min-width: 768px) {
+/* Wider screens (the sidebar layout: 600 px wide and up): the buttons on the right
+   of the same row. Notes (blocked steps, waiting) go below. */
+@media (min-width: 600px) {
     .loc-prompt {
         align-items: center;
         gap: 16px;

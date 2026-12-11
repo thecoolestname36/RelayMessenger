@@ -1,17 +1,21 @@
 @implements IDisposable
 @using Microsoft.AspNetCore.Components.Forms
 @using RelayMessenger.Client.Services.Kml
+@using RelayMessenger.Client.Services.History
 @inject MeshMapInterop MeshMap
 @inject MapLayerService Layers
 @inject MapOverlayService Overlays
 @inject NodeService Nodes
 @inject MeshIdentityService Identity
 @inject AppNavigationState Nav
+@inject OwnLocation Own
 @inject LocationSharingService Location
+@inject MapChannelSelection Selection
+@inject MapStartView StartView
 @inject MessageRouterService Router
 @inject ChannelService Channels
-@inject RelayHistoryService History
-@inject IMqttService Mqtt
+@inject HistorySync Sync
+@inject HistoryChoiceService Choices
 @inject MapChatDock MapChat
 @inject ILogger<MapView> Logger
 
@@ -34,7 +38,6 @@
         <button type="button" class="map-tool @(_layersOpen ? "active" : "")" title="KMZ/KML layers" aria-label="Layers" aria-expanded="@_layersOpen"
                 @onclick="() => _layersOpen = !_layersOpen">
             <i class="bi bi-layers"></i><span class="map-tool-label">Layers</span>
-            @if (Layers.Layers.Count > 0) { <span class="map-tool-count" aria-label="@($"{Layers.Layers.Count} layers")">@Layers.Layers.Count</span> }
         </button>
         <button type="button" class="map-tool" title="@(_dark ? "Switch to the light map" : "Switch to the dark map")" aria-label="@(_dark ? "Light map" : "Dark map")" data-testid="map-theme"
                 disabled="@(!_ready)" @onclick="ToggleThemeAsync">
@@ -43,14 +46,6 @@
         <button type="button" class="map-tool" title="Center on me" aria-label="Center on me" disabled="@(!_ready || !_hasMe)" @onclick="CenterOnMeAsync">
             <i class="bi bi-crosshair"></i><span class="map-tool-label">Me</span>
         </button>
-    </div>
-
-    @* The map shows the primary channel only; this says whether the relay stores it (history fills the map when it does). *@
-    @{ var primary = Channels.Primary; var primaryStatus = primary is null ? null : History.GetStatus(ConversationKey.ForChannel(primary.Name)); }
-    <div class="map-storage" role="status" title="@(HistoryNotice.Warning(primaryStatus, primary is not null && HistoryNotice.IsDefaultKey(Channels.Configs[0].Psk)) ?? "")">
-        <i class="bi @(HistoryNotice.IsStored(primaryStatus) ? "bi-cloud-check" : "bi-cloud-slash")"></i>
-        <span>@(primary?.Name ?? "No channel") (primary channel): @HistoryNotice.Text(primaryStatus)</span>
-        @if (_mapHistoryError is not null) { <button type="button" class="map-storage-retry" @onclick="LoadMapHistoryAsync">@_mapHistoryError</button> }
     </div>
 
     <div class="map-stage">
@@ -71,6 +66,30 @@
         @if (_layersOpen)
         {
             <div class="map-layers-panel" role="dialog" aria-label="Map layers">
+                <div class="map-overlay-section" data-testid="map-channels">
+                    <div class="map-section-head">
+                        <h3>Channels</h3>
+                        <button type="button" class="map-section-btn" data-testid="map-channels-all" disabled="@(!Selection.AnyUnchecked)"
+                                @onclick="Selection.ShowAllAsync">Show all</button>
+                    </div>
+                    @for (var i = 0; i < Channels.Configs.Count; i++)
+                    {
+                        var index = i;
+                        var channel = Channels.Configs[i];
+                        var status = Sync.GetStatus(ConversationKey.ForChannel(channel.Name));
+                        var warning = HistoryNotice.Warning(status, HistoryNotice.IsDefaultKey(channel.Psk));
+                        var loads = Choices.Loads(ConversationKey.ForChannel(channel.Name));
+                        var cloudLabel = HistoryNotice.CloudLabel(status, loads);
+                        <label class="map-overlay-option map-channel-option" title="@(warning ?? "")">
+                            <input type="checkbox" data-testid="@($"map-channel-{index}")" checked="@Selection.IsChecked(channel.Name)"
+                                   @onchange="e => Selection.SetCheckedAsync(channel.Name, e.Value is true)" />
+                            <span class="map-channel-name">@channel.Name</span>
+                            @* Two icon columns at the right: position (the app's pins; blank when off), then history on the relay. *@
+                            <span class="map-channel-pin">@if (PositionChannelText.PinClass(channel) is { } pin) { <i class="bi @pin" role="img" aria-label="@PositionChannelText.PinTitle(channel)" title="@PositionChannelText.PinTitle(channel)" data-testid="@($"map-channel-{(channel.BroadcastPosition ? "broadcast" : "requests")}-{index}")"></i> }</span>
+                            <i class="bi @HistoryNotice.CloudIcon(status, loads) map-channel-status @(HistoryNotice.CloudStored(status) ? "stored" : "")" role="img" aria-label="@cloudLabel" title="@(warning is null ? cloudLabel : $"{cloudLabel}. {warning}")" data-testid="@($"map-channel-status-{index}")"></i>
+                        </label>
+                    }
+                </div>
                 <div class="map-overlay-section">
                     <h3>Mesh overlays</h3>
                     <label class="map-overlay-option"><input type="checkbox" checked="@Overlays.Settings.Waypoints"
@@ -155,24 +174,26 @@
     private WaypointDraft? _waypoint;
     private bool _waypointBusy;
     private string? _waypointError;
-    private string? _mapHistoryError;
-    private bool _mapShown; // the map was shown once: from then on its history is kept loaded (connects, primary changes)
+    private bool _refit;     // the user changed which channels show: the next sync fits the map to them again (unless moved)
 
     protected override void OnInitialized()
     {
         Nodes.OnNodesUpdated += OnNodesChanged;
         Identity.OnIdentityChanged += OnNodesChanged;
-        Location.OnChanged += OnNodesChanged; // a new location fix moves the "me" marker
+        Own.OnChanged += OnNodesChanged; // our own pin is the browser's current fix, shown only while location is on
+        Location.OnChanged += OnLocationChanged; // our pin's age line counts from our last broadcast
+        Selection.OnChanged += OnSelectionChanged;
         Layers.OnChanged += OnLayersChanged;
         Overlays.OnChanged += OnNodesChanged; // toggling an overlay re-syncs the map
-        Channels.OnChannelsChanged += OnChannelsChanged; // another primary channel = another set of pins and its history
-        History.OnChanged += OnHistoryChanged;
-        Mqtt.OnConnectionStatusChanged += OnConnectionChanged;
+        Channels.OnChannelsChanged += OnChannelsChanged; // a new or removed channel = another set of pins
+        Sync.StatusesChanged += OnHistoryChanged; // the channel list's history clouds
+        Choices.OnChanged += OnHistoryChanged;
         MeshMap.NodeDetailsRequested += OnNodeDetails;
         MeshMap.ThemeChanged += OnThemeChanged;
         MeshMap.MessageRequested += OnMessageNode;
         MeshMap.WaypointCreateRequested += OnWaypointCreate;
         MeshMap.WaypointEditRequested += OnWaypointEdit;
+        MeshMap.UserMovedMap += OnUserMovedMap;
     }
 
     // Long press on the map: a new waypoint there.
@@ -180,7 +201,7 @@
     {
         if (_waypointBusy) return;
         _waypointError = null;
-        _waypoint = new WaypointDraft(0, latitude, longitude, "", "", MessageRouterService.DefaultWaypointIcon, false, null);
+        _waypoint = new WaypointDraft(0, latitude, longitude, "", "", MessageRouterService.DefaultWaypointIcon, false, null); // Channel null: the editor preselects one
         StateHasChanged();
     });
 
@@ -189,13 +210,18 @@
     {
         if (_waypointBusy || Nodes.GetWaypoint(id) is not { } w) return;
         _waypointError = null;
-        _waypoint = new WaypointDraft(w.Id, w.Latitude, w.Longitude, w.Name, w.Description, w.Icon, w.LockedTo != 0, w.ExpiresUtc);
+        _waypoint = new WaypointDraft(w.Id, w.Latitude, w.Longitude, w.Name, w.Description, w.Icon, w.LockedTo != 0, w.ExpiresUtc, w.Channel);
         StateHasChanged();
     });
 
     private void CloseWaypoint() { _waypoint = null; _waypointError = null; }
 
-    private Task SendWaypointAsync(WaypointDraft draft) => RunWaypointAsync(() => Router.SendWaypointAsync(draft));
+    // W3: a waypoint sent to a channel that is unchecked checks it, so the sender sees what they sent.
+    private Task SendWaypointAsync(WaypointDraft draft) => RunWaypointAsync(async () =>
+    {
+        await Router.SendWaypointAsync(draft);
+        await Selection.EnsureCheckedAsync(draft.Id == 0 ? draft.Channel : Nodes.GetWaypoint(draft.Id)?.Channel);
+    });
 
     private Task DeleteWaypointAsync() => _waypoint is { Id: not 0 } w ? RunWaypointAsync(() => Router.DeleteWaypointAsync(w.Id)) : Task.CompletedTask;
 
@@ -250,7 +276,8 @@
         StateHasChanged();
         try
         {
-            await MeshMap.InitializeAsync();
+            // The operator's default view applies until the user has moved the map (here, ever): then it is where the map starts.
+            await MeshMap.InitializeAsync(await StartView.ResolveAsync(MeshMap.DefaultView));
             _ready = true;
             _dark = await MeshMap.IsDarkAsync();
             await Overlays.LoadAsync(); // localStorage only: quick
@@ -292,13 +319,13 @@
             _layersLoaded = true;
             _ = LoadLayersInBackgroundAsync();
         }
-        // The primary channel's stored positions and waypoints. Asked on every show: the service fetches only what this
-        // page load has not loaded yet (first show, a failed or not-connected attempt, another primary channel).
-        _mapShown = true;
-        _ = LoadMapHistoryAsync();
+        await Selection.LoadAsync();
+        var target = Nav.TakeMapTarget();
+        if (target is not null) await Selection.EnsureCheckedAsync(target.Channel); // a hidden channel has no pin to show
+        // Nothing is fetched here: the history stream fills NodeService (history-sync-plan.md), and pins follow it.
         if (_dirty) await SyncAsync();
         await MeshMap.RefreshAsync();
-        if (Nav.ConsumeMapFocus() is { } id) await MeshMap.FocusNodeAsync(id);
+        if (target is not null) await MeshMap.FocusNodeAsync(target.Node);
     }
 
     private void OnHistoryChanged() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
@@ -306,56 +333,56 @@
     private void OnChannelsChanged()
     {
         OnNodesChanged();
-        if (_mapShown) _ = LoadMapHistoryAsync();
+        OnHistoryChanged(); // the channel list in the layers panel
     }
 
-    private void OnConnectionChanged(bool connected)
+    // A box was (un)checked, "Show all", or a waypoint send checked its channel: redraw.
+    private void OnSelectionChanged()
     {
-        if (connected && _mapShown && !_disposed) _ = LoadMapHistoryAsync();
+        _refit = true;
+        OnNodesChanged();
+        _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
     }
 
-    private async Task LoadMapHistoryAsync()
-    {
-        var result = await History.LoadMapAsync();
-        _mapHistoryError = HistoryNotice.ErrorText(result) is null ? null : "Couldn't load history. Retry";
-        if (!_disposed) await InvokeAsync(StateHasChanged);
-    }
+    // Dragging, zooming or "Me" ends the operator's default view for good on this device.
+    private void OnUserMovedMap() => _ = StartView.MarkMovedAsync();
 
-    private static bool HasPosition(NodeStateModel n) => !(n.Latitude == 0 && n.Longitude == 0);
-
-    // Our own node is labelled with our current names: our own NodeInfo never enters the node directory (the router drops
-    // our echoes), so without this the "me" chip fell back to the node number's last four hex digits.
-    private MapMarker ToMarker(NodeStateModel n) => Identity.Current is { } me && n.Id == me.NodeNum
-        ? MapMarker.From(n, me.ShortName) with { LongName = me.LongName }
-        : MapMarker.From(n, Nodes.GetUser(n.Id)?.ShortName, Nodes.GetPublicKey(n.Id) is not null);
+    private MapMarker ToMarker(ChannelPosition r) => MapMarker.From(r.Node, Nodes.GetUser(r.Node.Id)?.ShortName,
+        Nodes.GetPublicKey(r.Node.Id) is not null, r.Channel, Nodes.GetLastHeard(r.Node.Id));
 
     private async Task SyncAsync()
     {
         if (!_ready) return;
         _dirty = false;
+        var refit = _refit;
+        _refit = false;
         var myNum = Identity.Current?.NodeNum;
-        // Only the primary channel's reports, plus our own position from any source.
-        var primary = Channels.Primary?.Name;
-        var positioned = Nodes.GetNodesOnChannel(primary, myNum).Where(HasPosition).ToList();
-        var me = myNum is { } m ? positioned.FirstOrDefault(n => n.Id == m) : null;
-        // Prefer our published position; otherwise show the browser's own fix locally.
-        var meMarker = me is not null ? ToMarker(me) : BrowserFixMarker();
+        // One pin per node across the checked channels, at its newest report. Our own node is left out here: its pin comes
+        // from the browser's fix (MapPins.Own), never from what we sent.
+        var checkedNames = Selection.Checked;
+        var reports = MapPins.Others(Nodes.GetNodesOnChannels(checkedNames), myNum);
+        _shownBroadcast = Location.LastSentUtc;
+        var meMarker = MapPins.Own(Own.Current, Identity.Current, _shownBroadcast);
 
-        _positionedCount = positioned.Count;
+        _positionedCount = reports.Count + (meMarker is null ? 0 : 1);
         _hasMe = meMarker is not null;
+        // Precision circles, links and the heatmap follow the pins that are shown (ours at full precision draws no circle).
+        var shown = reports.Select(r => r.Node).ToList();
+        if (meMarker is not null)
+            shown.Add(new NodeStateModel { Id = meMarker.Id, Name = meMarker.LongName, Latitude = meMarker.Latitude, Longitude = meMarker.Longitude,
+                LastSeen = DateTimeOffset.FromUnixTimeMilliseconds(meMarker.LastHeardMs).UtcDateTime });
         // Mine first: the first automatic fit (on the first node sync) then includes it.
         await MeshMap.SetMeAsync(meMarker);
-        await MeshMap.SyncMarkersAsync(positioned.Where(n => n.Id != myNum).Select(ToMarker).ToList());
+        await MeshMap.SyncMarkersAsync(reports.Select(ToMarker).ToList(), refit);
         await MeshMap.SetOverlaysAsync(MapOverlayBuilder.Build(
-            Overlays.Settings, positioned, Nodes.GetLinks(), Nodes.GetWaypoints(), id => Nodes.DisplayName(id), DateTime.UtcNow, myNum, primary));
+            Overlays.Settings, shown, Nodes.GetLinks(), Nodes.GetWaypoints(), id => Nodes.DisplayName(id), DateTime.UtcNow, myNum, checkedNames));
     }
 
-    private MapMarker? BrowserFixMarker()
+    // LocationSharingService raises OnChanged for many reasons (status, settings, errors): re-sync only for a new broadcast.
+    private DateTime? _shownBroadcast;
+    private void OnLocationChanged()
     {
-        if (Location.LatestFix is not { } fix || Identity.Current is not { } id) return null;
-        if (fix.Latitude == 0 && fix.Longitude == 0) return null;
-        return new MapMarker(id.NodeNum, id.ShortName, id.LongName, fix.Latitude, fix.Longitude, fix.Altitude,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        if (Location.LastSentUtc != _shownBroadcast) OnNodesChanged();
     }
 
     private void OnNodesChanged()
@@ -431,7 +458,9 @@
 
     private async Task CenterOnMeAsync()
     {
-        if (Identity.Current is { } me) await MeshMap.FocusNodeAsync(me.NodeNum);
+        if (Identity.Current is not { } me) return;
+        await StartView.MarkMovedAsync(); // tapping "Me" counts as moving the map
+        await MeshMap.FocusNodeAsync(me.NodeNum);
     }
 
     public void Dispose()
@@ -445,11 +474,14 @@
         MeshMap.WaypointCreateRequested -= OnWaypointCreate;
         MeshMap.WaypointEditRequested -= OnWaypointEdit;
         Identity.OnIdentityChanged -= OnNodesChanged;
-        Location.OnChanged -= OnNodesChanged;
+        Own.OnChanged -= OnNodesChanged;
+        Location.OnChanged -= OnLocationChanged;
+        Selection.OnChanged -= OnSelectionChanged;
+        MeshMap.UserMovedMap -= OnUserMovedMap;
         Layers.OnChanged -= OnLayersChanged;
         Overlays.OnChanged -= OnNodesChanged;
         Channels.OnChannelsChanged -= OnChannelsChanged;
-        History.OnChanged -= OnHistoryChanged;
-        Mqtt.OnConnectionStatusChanged -= OnConnectionChanged;
+        Sync.StatusesChanged -= OnHistoryChanged;
+        Choices.OnChanged -= OnHistoryChanged;
     }
 }

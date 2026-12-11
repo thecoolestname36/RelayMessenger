@@ -1,11 +1,9 @@
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Components.Web;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.History;
 using RelayMessenger.Client;
 using RelayMessenger.Client.Interops;
-using Microsoft.JSInterop;
 using Microsoft.Extensions.Options;
 using RelayMessenger.Client.Options;
 
@@ -32,7 +30,7 @@ builder.Services.AddScoped<IMqttService>(sp =>
 {
     var mqtt = sp.GetRequiredService<IOptions<MqttOptions>>().Value;
     return new MqttService(
-        new MQTTnet.MqttClientFactory().CreateMqttClient(),
+        () => new MQTTnet.MqttClientFactory().CreateMqttClient(), // a factory: a client that fails is replaced
         mqtt.BrokerUrl,
         mqtt.Region,
         sp.GetRequiredService<ILogger<MqttService>>(),
@@ -51,33 +49,46 @@ builder.Services.AddScoped<ChannelInvites>();
 builder.Services.AddScoped<OutboundQueue>(sp => new OutboundQueue(sp.GetRequiredService<IMqttService>(), sp.GetRequiredService<ILogger<OutboundQueue>>()));
 // Chat kept on this device (IndexedDB), with what was deleted; the router restores it before it connects.
 builder.Services.AddScoped<IMessageStore, MessageStoreInterop>();
-builder.Services.AddScoped<MessageArchive>();
+// The node database saves on the archive's page-hide hook too, so the two never disagree after a close.
+builder.Services.AddScoped<MessageArchive>(sp =>
+{
+    var archive = ActivatorUtilities.CreateInstance<MessageArchive>(sp);
+    archive.AddPageHideFlush(sp.GetRequiredService<NodeService>().FlushAsync);
+    return archive;
+});
+builder.Services.AddScoped<OwnLocation>();
 builder.Services.AddScoped<MessageRouterService>();
 builder.Services.AddScoped<ConversationService>();
-// History on request: summary on connect, fetch when a thread or the map opens (see docs/history-plan.md).
-builder.Services.AddScoped<RelayHistoryService>(sp =>
+// Which conversations this device loads history for, and from when (docs/history-switch-plan.md).
+builder.Services.AddScoped<HistoryChoiceService>();
+// The relay's per-user side of history: access, keeper leases and access requests, admin, the per-device load switch.
+builder.Services.AddScoped<RelayHistoryService>(sp => new RelayHistoryService(
+    sp.GetRequiredService<IMqttService>(),
+    sp.GetRequiredService<ChannelService>(),
+    sp.GetRequiredService<MeshIdentityService>(),
+    sp.GetRequiredService<IStorageInterop>(),
+    sp.GetRequiredService<ILogger<RelayHistoryService>>(),
+    sp.GetRequiredService<HistoryChoiceService>()));
+// History sync (docs/history-sync-plan.md): holes streamed newest first. Created early (Pages/Index.razor) so it sees every connect.
+builder.Services.AddScoped<IPageVisibility, PageVisibilityInterop>();
+builder.Services.AddScoped<HistorySync>(sp =>
 {
-    var conversations = sp.GetRequiredService<ConversationService>();
-    var history = new RelayHistoryService(
+    var archive = sp.GetRequiredService<MessageArchive>();
+    var router = sp.GetRequiredService<MessageRouterService>();
+    var sync = new HistorySync(
         sp.GetRequiredService<IMqttService>(),
         sp.GetRequiredService<ChannelService>(),
+        sp.GetRequiredService<ConversationService>(),
+        sp.GetRequiredService<HistoryChoiceService>(),
         sp.GetRequiredService<MeshIdentityService>(),
         sp.GetRequiredService<IStorageInterop>(),
-        () => conversations.GetConversations().Where(c => c.Key.DirectNode.HasValue).Select(c => c.Key.DirectNode!.Value).ToList(),
-        sp.GetRequiredService<ILogger<RelayHistoryService>>());
-    // A DM from someone new that the relay stored while we were away gets its thread (and so its dot and history).
-    history.DirectConversationsFound += peers =>
-    {
-        var archive = sp.GetRequiredService<MessageArchive>();
-        // A thread the user deleted stays away, unless the relay stored a message newer than the deletion (written while
-        // we were away; live traffic brings it back by itself).
-        foreach (var peer in peers)
-        {
-            var key = ConversationKey.ForDirect(peer);
-            if (!archive.Tombstones.StaysDeleted(key, history.GetStatus(key)?.NewestMs)) conversations.EnsureThread(key);
-        }
-    };
-    return history;
+        router.SetStreaming,
+        archive.AddPageHideFlush,
+        sp.GetRequiredService<IPageVisibility>(),
+        sp.GetRequiredService<ILogger<HistorySync>>(),
+        router.SaveHeldAsync);
+    archive.DataLost += sync.OnSavedMessagesLost; // the next page load gets them from the relay again
+    return sync;
 });
 builder.Services.AddScoped<GeolocationInterop>();
 builder.Services.AddScoped<LocationSharingService>();
@@ -86,6 +97,8 @@ builder.Services.AddScoped(_ => new HttpClient { BaseAddress = new Uri(builder.H
 builder.Services.AddScoped<ILayerStore, LayerStoreInterop>();
 builder.Services.AddScoped<MapLayerService>();
 builder.Services.AddScoped<MapOverlayService>();
+builder.Services.AddScoped<MapChannelSelection>();
+builder.Services.AddScoped<MapStartView>();
 builder.Services.AddScoped<MapChatDock>();
 builder.Services.AddScoped<UpdateCheckService>();
 

@@ -36,7 +36,7 @@ public class MessageRouterServiceTests
     }
 
     // Handlers run synchronously with mocked dependencies, so no waiting is needed.
-    private void Raise(string topic, byte[] payload) => _mqtt.Raise(m => m.RawMessageReceived += null, new object[] { topic, payload, null!, false }); // no relay time, live
+    private void Raise(string topic, byte[] payload) => _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(topic, payload, null!, false)); // no relay time, live
 
     private static MeshIdentity Other() => MeshPacketCodecTests.NewIdentity();
 
@@ -55,8 +55,61 @@ public class MessageRouterServiceTests
         await StartAsync();
         Assert.True(_router.IsStarted);
         Assert.Equal(0, Published());
-        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true); // a reconnect stays silent too
+            }
+
+    private static string Ms(DateTime utc) => new DateTimeOffset(utc, TimeSpan.Zero).ToUnixTimeMilliseconds().ToString();
+
+    [Fact]
+    public async Task Start_WithinFiveMinutesOfTheLastSavedAnnounce_StaysQuiet()
+    {
+        var now = DateTime.UtcNow;
+        _router.Clock = () => now;
+        _storage.Setup(s => s.GetItemAsync("mesh_last_announce")).ReturnsAsync(Ms(now.AddMinutes(-4)));
+        await StartAsync(); // a reload, not a boot
         Assert.Equal(0, Published());
+    }
+
+    [Fact]
+    public async Task Start_FiveMinutesAfterTheLastSavedAnnounce_Announces()
+    {
+        var now = DateTime.UtcNow;
+        _router.Clock = () => now;
+        _storage.Setup(s => s.GetItemAsync("mesh_last_announce")).ReturnsAsync(Ms(now.AddMinutes(-5)));
+        await StartAsync();
+        Assert.Equal(1, Published());
+    }
+
+    [Fact]
+    public async Task Start_WithALastAnnounceInTheFuture_IgnoresItAndAnnounces()
+    {
+        var now = DateTime.UtcNow;
+        _router.Clock = () => now;
+        _storage.Setup(s => s.GetItemAsync("mesh_last_announce")).ReturnsAsync(Ms(now.AddHours(2))); // a wrong clock once
+        await StartAsync();
+        Assert.Equal(1, Published());
+    }
+
+    [Fact]
+    public async Task Announcing_SavesWhenItHappened()
+    {
+        var now = DateTime.UtcNow;
+        _router.Clock = () => now;
+        await StartAsync();
+        _storage.Verify(s => s.SetItemAsync("mesh_last_announce", Ms(now)), Times.Once);
+    }
+
+    [Fact]
+    public async Task Reconnect_AfterTheAnnounceOnStart_SendsNoNodeInfoAgain()
+    {
+        await StartAsync(); // participating: announced once on start
+        var announced = Published();
+        Assert.Equal(1, announced);
+        var later = DateTime.UtcNow.AddMinutes(10); // well past the old 60 s throttle
+        _router.Clock = () => later;
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, false);
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true); // a real node does not announce when its MQTT link comes back
+        await Task.Delay(100);
+        Assert.Equal(announced, Published());
     }
 
     [Fact]
@@ -128,7 +181,7 @@ public class MessageRouterServiceTests
     {
         NotYetParticipating();
         await StartAsync();
-        await _channels.SetPositionAsync(null);
+        await _channels.SetBroadcastAsync(null);
         Assert.False(await _router.SendPositionAsync(47.6, -122.3));
         Assert.Equal(0, Published());
     }
@@ -166,9 +219,50 @@ public class MessageRouterServiceTests
         var stored = MeshPacketCodec.BuildChannelPacket("US", Other(), _chan, MeshPacketCodec.TextData("stored"));
 
         Raise(live.Topic, live.Payload);
-        _mqtt.Raise(m => m.RawMessageReceived += null, new object[] { stored.Topic, stored.Payload, null!, true });
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(stored.Topic, stored.Payload, null!, true));
 
         Assert.Equal([false, true], seen);
+    }
+
+    [Fact]
+    public async Task APacketHeardBeforeItsChannelIsJoined_ShowsWhenHistoryStreamsItAfterJoining()
+    {
+        // We hear the whole region, so a channel's text reaches us live before we have its key. Joining streams it again.
+        await StartAsync();
+        var config = new ChannelConfig("Joined", Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray()));
+        var pub = MeshPacketCodec.BuildChannelPacket("US", Other(), MeshChannel.FromBase64(config.Name, config.Psk), MeshPacketCodec.TextData("before the join"));
+        Raise(pub.Topic, pub.Payload);
+        Assert.DoesNotContain(_router.Messages, m => m.Text == "before the join");
+
+        await _channels.SaveAsync([.. _channels.Configs, config]);
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, DateTime.UtcNow, true));
+        Assert.Single(_router.Messages, m => m.Text == "before the join");
+
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, DateTime.UtcNow, true));
+        Assert.Single(_router.Messages, m => m.Text == "before the join"); // once readable, a repeat is a duplicate again
+    }
+
+    [Fact]
+    public async Task MessagesIn_IsOneConversation_AndOnlyRebuiltWhenThatOneChanges()
+    {
+        await StartAsync();
+        var quiet = new ChannelConfig("Quiet", Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray()));
+        await _channels.SaveAsync([.. _channels.Configs, quiet]);
+        void Say(MeshChannel chan, string text) { var p = MeshPacketCodec.BuildChannelPacket("US", Other(), chan, MeshPacketCodec.TextData(text)); Raise(p.Topic, p.Payload); }
+        Say(MeshChannel.FromBase64(quiet.Name, quiet.Psk), "quiet 1");
+        Say(_chan, "busy 1");
+
+        var before = _router.MessagesIn(ConversationKey.ForChannel("Quiet"));
+        Assert.Equal(["quiet 1"], before.Select(m => m.Text));
+        var busy = _router.MessagesIn(ConversationKey.ForChannel("LongFast"));
+        Say(_chan, "busy 2");
+        Assert.Same(before, _router.MessagesIn(ConversationKey.ForChannel("Quiet"))); // a busy channel costs the others nothing
+        Assert.Single(busy); // a list handed out never changes
+        Assert.Equal(2, _router.MessagesIn(ConversationKey.ForChannel("LongFast")).Count);
+
+        Assert.Equal(1, _router.RemoveChannelMessages("Quiet"));
+        Assert.Empty(_router.MessagesIn(ConversationKey.ForChannel("Quiet")));
+        Assert.Empty(_router.DirectPeers());
     }
 
     [Fact]
@@ -308,6 +402,7 @@ public class MessageRouterServiceTests
         for (var i = 0; i < 200 && !_nodes.GetNodes().Any(n => n.Id == other.NodeNum); i++) await Task.Delay(10);
         await Task.Delay(1100);
         RaisePosition(other, 46, -94, DateTimeOffset.UtcNow); // a real, later report
+        for (var i = 0; i < 200 && !_nodes.GetNodes().Any(n => n.Id == other.NodeNum && n.Latitude == 46); i++) await Task.Delay(10);
 
         var node = Assert.Single(_nodes.GetNodes(), n => n.Id == other.NodeNum);
         Assert.Equal((46.0, -94.0), (node.Latitude, node.Longitude));
@@ -346,7 +441,7 @@ public class MessageRouterServiceTests
             WantResponse = true,
         };
         var pub = MeshPacketCodec.BuildChannelPacket("US", other, _chan, request);
-        _mqtt.Raise(m => m.RawMessageReceived += null, pub.Topic, pub.Payload, (DateTime?)null!, replayed);
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, (DateTime?)null!, replayed));
 
         _mqtt.Verify(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()), Times.Exactly(expectedPublishes));
     }
@@ -424,6 +519,118 @@ public class MessageRouterServiceTests
         Assert.Equal("Other", m.FromName);
     }
 
+    // ---- Acknowledging direct messages, as a radio does ----
+
+    private List<MeshPacket> AcksTo(MeshIdentity sender, MeshIdentity me)
+        => _mqtt.Invocations.Where(i => i.Method.Name == nameof(IMqttService.PublishAsync))
+            .Select(i => MeshPacketCodec.TryDecode((byte[])i.Arguments[1], [_chan], sender, _ => me.PublicKey)!)
+            .Where(d => d.Data?.Portnum == PortNum.RoutingApp)
+            .Select(d => { var p = d.Packet.Clone(); p.Decoded = d.Data; return p; }).ToList();
+
+    /// <summary>A direct message as a radio sends it: PKI, or on the channel; asking for an acknowledgment or not.</summary>
+    private MeshPacket RaiseDm(MeshIdentity from, MeshIdentity me, bool wantAck = true, bool pki = true, DateTime? relayTime = null, bool replayed = false, uint? id = null, uint hopLimit = 3)
+    {
+        var data = MeshPacketCodec.TextData("for you");
+        var pub = pki ? MeshPacketCodec.BuildPkiPacket("US", from, me.NodeNum, me.PublicKey, data, id)
+            : MeshPacketCodec.BuildChannelPacket("US", from, _chan, data, me.NodeNum, id);
+        var envelope = ServiceEnvelope.Parser.ParseFrom(pub.Payload);
+        envelope.Packet.WantAck = wantAck;
+        envelope.Packet.HopLimit = hopLimit;
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, envelope.ToByteArray(), relayTime, replayed));
+        return envelope.Packet;
+    }
+
+    private MeshIdentity KnownRadio()
+    {
+        var radio = Other();
+        _nodes.UpdateUser(new MeshUser(radio.NodeNum, "Radio", "RAD", radio.PublicKey, "X", DateTime.UtcNow));
+        return radio;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALiveDirectMessageThatAsksForIt_IsAcknowledgedOnce_TheWayItCame(bool pki)
+    {
+        var me = await StartAsync();
+        var radio = KnownRadio();
+        var dm = RaiseDm(radio, me, pki: pki);
+        RaiseDm(radio, me, pki: pki, id: dm.Id); // another gateway's copy
+
+        var ack = Assert.Single(AcksTo(radio, me));
+        Assert.Equal(radio.NodeNum, ack.To);
+        Assert.Equal(dm.Id, ack.Decoded.RequestId);
+        Assert.Equal(Routing.Types.Error.None, Routing.Parser.ParseFrom(ack.Decoded.Payload).ErrorReason);
+        Assert.Equal(Routing.VariantOneofCase.ErrorReason, Routing.Parser.ParseFrom(ack.Decoded.Payload).VariantCase);
+        Assert.Equal(pki, Published("/PKI/") == 1);
+        Assert.False(ack.WantAck);
+    }
+
+    [Fact]
+    public async Task ADirectMessageTheRadioSendsAgain_IsAcknowledgedAgain_ARelayedCopyIsNot()
+    {
+        var now = DateTime.UtcNow;
+        _router.Clock = () => now;
+        var me = await StartAsync();
+        var radio = KnownRadio();
+        var dm = RaiseDm(radio, me);
+        now += TimeSpan.FromSeconds(8); // our acknowledgment got lost: the radio tries again
+        RaiseDm(radio, me, id: dm.Id);
+        Assert.Equal(2, AcksTo(radio, me).Count);
+
+        now += TimeSpan.FromSeconds(8);
+        RaiseDm(radio, me, id: dm.Id, hopLimit: 2);      // came over another radio
+        RaiseDm(radio, me, id: dm.Id, replayed: true);   // history
+        Assert.Equal(2, AcksTo(radio, me).Count);
+        Assert.Single(_router.Messages);
+    }
+
+    [Fact]
+    public async Task HistoryAndOldDirectMessages_AreNeverAcknowledged()
+    {
+        var me = await StartAsync();
+        var radio = KnownRadio();
+        RaiseDm(radio, me, relayTime: DateTime.UtcNow, replayed: true);
+        RaiseDm(radio, me, relayTime: DateTime.UtcNow.AddMinutes(-6)); // live, but held up on the way
+        Assert.Equal(2, _router.Messages.Count);
+        Assert.Empty(AcksTo(radio, me));
+    }
+
+    [Fact]
+    public async Task ADirectMessageThatDoesNotAsk_AndAChannelText_AreNotAcknowledged()
+    {
+        var me = await StartAsync();
+        var radio = KnownRadio();
+        RaiseDm(radio, me, wantAck: false);
+        var text = MeshPacketCodec.BuildChannelPacket("US", radio, _chan, MeshPacketCodec.TextData("to all"));
+        var envelope = ServiceEnvelope.Parser.ParseFrom(text.Payload);
+        envelope.Packet.WantAck = true;
+        Raise(text.Topic, envelope.ToByteArray());
+        Assert.Equal(2, _router.Messages.Count);
+        Assert.Empty(AcksTo(radio, me));
+    }
+
+    [Fact]
+    public async Task ABurstOfDirectMessages_CannotFillTheSendQueueWithAcknowledgments()
+    {
+        var me = await StartAsync();
+        var radio = KnownRadio();
+        _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>())).Returns(new TaskCompletionSource().Task);
+        for (var i = 0; i < 50; i++) RaiseDm(radio, me);
+        Assert.Equal(50, _router.Messages.Count);
+        Assert.Equal(10, _router.QueuedCount);
+    }
+
+    [Theory]
+    [InlineData(3, 3, 2)] // heard directly: one hop, and one to spare
+    [InlineData(3, 2, 3)]
+    [InlineData(3, 0, 3)]
+    [InlineData(7, 2, 5)] // it took five hops to get here
+    [InlineData(0, 0, 3)] // not known
+    [InlineData(2, 3, 3)] // makes no sense
+    public void ResponseHopLimit_IsWhatTheWayBackNeeds(uint start, uint limit, uint expected)
+        => Assert.Equal(expected, MeshPacketCodec.ResponseHopLimit(new MeshPacket { HopStart = start, HopLimit = limit }));
+
     [Fact]
     public async Task OwnDirectMessage_FromTheRelay_IsDecryptedWithTheRecipientKey()
     {
@@ -466,7 +673,7 @@ public class MessageRouterServiceTests
         var other = Other();
         var stored = DateTime.UtcNow.AddHours(-3);
         var pub = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.TextData("old"));
-        _mqtt.Raise(m => m.RawMessageReceived += null, pub.Topic, pub.Payload, (DateTime?)stored, false);
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, (DateTime?)stored, false));
 
         var m = Assert.Single(_router.Messages);
         Assert.Equal(stored, m.TimestampUtc, TimeSpan.FromSeconds(1));
@@ -478,9 +685,9 @@ public class MessageRouterServiceTests
         await StartAsync();
         var other = Other();
         var old = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.TextData("old"));
-        _mqtt.Raise(m => m.RawMessageReceived += null, old.Topic, old.Payload, (DateTime?)DateTime.UtcNow.AddDays(-3), true);
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(old.Topic, old.Payload, (DateTime?)DateTime.UtcNow.AddDays(-3), true));
         var recent = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.TextData("recent"));
-        _mqtt.Raise(m => m.RawMessageReceived += null, recent.Topic, recent.Payload, (DateTime?)DateTime.UtcNow.AddHours(-1), false);
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(recent.Topic, recent.Payload, (DateTime?)DateTime.UtcNow.AddHours(-1), false));
 
         Assert.Equal(["old", "recent"], _router.Messages.Select(m => m.Text));
     }
@@ -798,5 +1005,422 @@ public class MessageRouterServiceTests
         Assert.Contains(sent, t => t.Contains("/LongFast/"));
         Assert.False(_router.IsQueued(again));
         Assert.False(await _router.ResendAsync(failed)); // the old id is gone
+    }
+
+    /// <summary>A text (channel or direct) that the relay never confirmed, three times over; then the relay answers again.</summary>
+    private async Task<(ChatMessage Failed, List<(string Topic, byte[] Payload)> Tries)> UnconfirmedAsync(bool direct, MeshIdentity peer)
+    {
+        await StartAsync();
+        _nodes.UpdateUser(new MeshUser(peer.NodeNum, "Peer", "PEER", peer.PublicKey, "X", DateTime.UtcNow));
+        var tries = new List<(string, byte[])>();
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
+        _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns<string, byte[], CancellationToken>((topic, payload, _) =>
+            {
+                lock (tries) tries.Add((topic, payload));
+                return tries.Count > OutboundQueue.MaxTries ? Task.CompletedTask : Task.FromException(new PublishUnconfirmedException("silence"));
+            });
+        if (direct) await _router.SendDirectTextAsync(peer.NodeNum, "hello"); else await _router.SendTextAsync("hello");
+        var failed = _router.Messages.Single(m => m.IsOutgoing);
+        for (var i = 0; i < 500 && !_router.IsFailed(failed); i++) await Task.Delay(10);
+        Assert.True(_router.IsFailed(failed));
+        return (failed, tries);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resend_AnUnconfirmedText_SendsTheVerySamePacket_SoTheRelayCanDropIt(bool direct)
+    {
+        var (failed, tries) = await UnconfirmedAsync(direct, Other());
+
+        Assert.True(await _router.ResendAsync(failed));
+        for (var i = 0; i < 200 && _router.IsQueued(failed); i++) await Task.Delay(10);
+
+        Assert.Equal(OutboundQueue.MaxTries + 1, tries.Count);
+        Assert.All(tries, t => { Assert.Equal(tries[0].Topic, t.Topic); Assert.Equal(tries[0].Payload, t.Payload); });
+        Assert.False(_router.IsFailed(failed));
+        Assert.Equal(failed.PacketId, Assert.Single(_router.Messages, m => m.IsOutgoing).PacketId);
+    }
+
+    [Fact]
+    public async Task Resend_ADirectMessage_WhoseRecipientHasANewKey_IsSealedWithThatKey()
+    {
+        var peer = Other();
+        var (failed, tries) = await UnconfirmedAsync(direct: true, peer);
+        var reset = Other(); // the same node with a new key
+        _nodes.RemoveNode(peer.NodeNum);
+        _nodes.UpdateUser(new MeshUser(peer.NodeNum, "Peer", "PEER", reset.PublicKey, "X", DateTime.UtcNow), DateTime.UtcNow.AddMinutes(1)); // heard after the removal
+        Assert.Equal(reset.PublicKey, _nodes.GetPublicKey(peer.NodeNum));
+
+        Assert.True(await _router.ResendAsync(failed));
+        for (var i = 0; i < 200 && _router.IsQueued(failed); i++) await Task.Delay(10);
+
+        var packet = ServiceEnvelope.Parser.ParseFrom(tries[^1].Payload).Packet;
+        Assert.Equal(failed.PacketId, packet.Id);
+        Assert.NotNull(MeshCrypto.DecryptPki(reset.PrivateKey, _identity.Current!.PublicKey, packet.Encrypted.ToByteArray(), packet.Id, packet.From));
+    }
+
+    [Fact]
+    public async Task ATextStillWaitingForItsConfirmation_IsDeliveredOnceItsCopyComesBack_AndNotSentAgain()
+    {
+        await StartAsync();
+        var connected = true;
+        var tries = new List<(string Topic, byte[] Payload)>();
+        _mqtt.SetupGet(m => m.IsConnected).Returns(() => connected);
+        _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns<string, byte[], CancellationToken>((topic, payload, _) =>
+            {
+                if (!connected) throw new InvalidOperationException("MQTT client is not connected.");
+                tries.Add((topic, payload));
+                connected = false; // the relay has it, its confirmation is lost with the link
+                return Task.FromException(new PublishUnconfirmedException("silence"));
+            });
+        await _router.SendTextAsync("hello");
+        var msg = _router.Messages.Single(m => m.IsOutgoing);
+        Assert.True(_router.IsQueued(msg));
+
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(tries[0].Topic, tries[0].Payload, DateTime.UtcNow, true));
+        Assert.False(_router.IsQueued(msg));
+        Assert.False(_router.IsFailed(msg));
+        connected = true;
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
+        await Task.Delay(100);
+        Assert.Single(tries);
+    }
+
+    [Fact]
+    public async Task AnAnnounce_IsSavedAsDone_OnlyOnceTheRelayHasIt()
+    {
+        _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("MQTT client is not connected."));
+        await StartAsync();
+        await _router.SendTextAsync("first");
+        _storage.Verify(s => s.SetItemAsync("mesh_last_announce", It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AFailedText_ThatTheRelayHadAllTheSame_IsDeliveredOnceItsCopyComesBack()
+    {
+        var (failed, tries) = await UnconfirmedAsync(direct: false, Other());
+        var changed = 0;
+        _router.OnSendQueueChanged += () => changed++;
+
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(tries[0].Topic, tries[0].Payload, DateTime.UtcNow, true)); // history
+
+        Assert.False(_router.IsFailed(failed));
+        Assert.Equal(1, changed);
+        Assert.False(await _router.ResendAsync(failed)); // nothing to resend
+        Assert.Single(_router.Messages, m => m.IsOutgoing);
+    }
+
+    // ---- History streams: per-conversation lists, held DMs, acknowledgments, RelayMs ----
+
+    private static long UnixMs(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+
+    private MeshDelivery TextDelivery(MeshIdentity from, MeshChannel chan, string text, DateTime? relayTime, bool replayed = true, Func<ValueTask>? handled = null)
+    {
+        var pub = MeshPacketCodec.BuildChannelPacket("US", from, chan, MeshPacketCodec.TextData(text));
+        return new MeshDelivery(pub.Topic, pub.Payload, relayTime, replayed, null, handled);
+    }
+
+    private void Deliver(MeshDelivery d) => _mqtt.Raise(m => m.RawMessageReceived += null, d);
+
+    private async Task<MeshChannel> AddOtherChannelAsync()
+    {
+        await _channels.SaveAsync([.. _channels.Configs, new ChannelConfig("Other", "AQ==")]);
+        return MeshChannel.FromBase64("Other", "AQ==");
+    }
+
+    [Fact]
+    public async Task OutOfOrderInserts_AcrossConversations_StayInTimeOrder_AndFast()
+    {
+        await StartAsync();
+        var other = await AddOtherChannelAsync();
+        var sender = Other();
+        var baseTime = DateTime.UtcNow.AddDays(-2);
+        var rng = new Random(7);
+        var order = Enumerable.Range(0, 5000).OrderBy(_ => rng.Next()).ToList(); // newest first, oldest first and everything between
+        var ids = new HashSet<uint>();
+        var deliveries = new List<MeshDelivery>();
+        foreach (var n in order)
+        {
+            MeshDelivery d;
+            do d = TextDelivery(sender, n % 2 == 0 ? _chan : other, $"m{n}", baseTime.AddSeconds(n));
+            while (!ids.Add(MeshPacketCodec.TryDecode(d.Payload, [_chan, other])!.Packet.Id));
+            deliveries.Add(d);
+        }
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var d in deliveries) Deliver(d);
+        watch.Stop();
+
+        var all = _router.Messages;
+        Assert.Equal(5000, all.Count);
+        Assert.Equal(Enumerable.Range(0, 5000).Select(n => $"m{n}"), all.Select(m => m.Text));
+        foreach (var conversation in all.GroupBy(m => m.Channel))
+            Assert.Equal(conversation.OrderBy(m => m.TimestampUtc).Select(m => m.Text), conversation.Select(m => m.Text));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"took {watch.Elapsed}");
+    }
+
+    [Fact]
+    public async Task EqualTimes_KeepArrivalOrder_AcrossConversations()
+    {
+        await StartAsync();
+        var other = await AddOtherChannelAsync();
+        var sender = Other();
+        var t = DateTime.UtcNow.AddHours(-1);
+        Deliver(TextDelivery(sender, _chan, "a", t));
+        Deliver(TextDelivery(sender, other, "b", t));
+        Deliver(TextDelivery(sender, _chan, "c", t));
+        Deliver(TextDelivery(sender, other, "d", t.AddSeconds(-1)));
+
+        Assert.Equal(["d", "a", "b", "c"], _router.Messages.Select(m => m.Text));
+    }
+
+    [Fact]
+    public async Task MoreThanFiveHundredTexts_InOneConversation_AreKeptInMemory()
+    {
+        await StartAsync();
+        var sender = Other();
+        var t = DateTime.UtcNow.AddHours(-5);
+        for (var i = 0; i < 600; i++) Deliver(TextDelivery(sender, _chan, $"m{i}", t.AddSeconds(600 - i))); // newest first, as a stream brings them
+
+        Assert.Equal(600, _router.Messages.Count);
+        Assert.Equal("m599", _router.Messages[0].Text); // the oldest of them is still there
+    }
+
+    [Fact]
+    public async Task InMemoryCap_TrimsTheOldest_PerConversation()
+    {
+        await StartAsync();
+        var other = await AddOtherChannelAsync();
+        _router.InMemoryCap = 10;
+        var sender = Other();
+        var t = DateTime.UtcNow.AddHours(-5);
+        for (var i = 0; i < 15; i++) Deliver(TextDelivery(sender, _chan, $"a{i}", t.AddSeconds(i)));
+        for (var i = 0; i < 3; i++) Deliver(TextDelivery(sender, other, $"b{i}", t.AddSeconds(i)));
+        Deliver(TextDelivery(sender, _chan, "ancient", t.AddDays(-1))); // older than everything kept: dropped at once
+
+        var texts = _router.Messages.Select(m => m.Text).ToList();
+        Assert.Equal(13, texts.Count);
+        Assert.Equal(Enumerable.Range(5, 10).Select(i => $"a{i}"), texts.Where(x => x.StartsWith('a') && x != "ancient"));
+        Assert.DoesNotContain("ancient", texts);
+        Assert.Equal(["b0", "b1", "b2"], texts.Where(x => x.StartsWith('b')));
+    }
+
+    [Fact]
+    public async Task RemoveChannelMessages_StillRemovesOnlyThatChannel()
+    {
+        await StartAsync();
+        var other = await AddOtherChannelAsync();
+        var sender = Other();
+        var t = DateTime.UtcNow.AddHours(-1);
+        Deliver(TextDelivery(sender, _chan, "keep", t));
+        Deliver(TextDelivery(sender, other, "gone1", t.AddSeconds(1)));
+        Deliver(TextDelivery(sender, other, "gone2", t.AddSeconds(2)));
+
+        Assert.Equal(2, _router.RemoveChannelMessages("Other"));
+        Assert.Equal("keep", Assert.Single(_router.Messages).Text);
+    }
+
+    private (MeshIdentity Friend, List<MeshDelivery> Dms) HeldDms(MeshIdentity me, int count, string prefix)
+    {
+        var friend = Other();
+        var dms = new List<MeshDelivery>();
+        for (var i = 0; i < count; i++)
+        {
+            var pub = MeshPacketCodec.BuildPkiPacket("US", friend, me.NodeNum, me.PublicKey, MeshPacketCodec.TextData($"{prefix}{i}"));
+            dms.Add(new MeshDelivery(pub.Topic, pub.Payload, DateTime.UtcNow.AddMinutes(-10 + i * 0.01), true));
+        }
+        return (friend, dms);
+    }
+
+    [Fact]
+    public async Task WhileStreaming_MoreThanSixtyFourHeldDms_AreAllReleasedWhenTheirKeysArrive()
+    {
+        var me = await StartAsync();
+        _router.SetStreaming(true);
+        var senders = new[] { HeldDms(me, 30, "a"), HeldDms(me, 30, "b"), HeldDms(me, 30, "c") };
+        foreach (var (_, dms) in senders) foreach (var d in dms) Deliver(d);
+        Assert.Empty(_router.Messages); // all held, none shown
+
+        foreach (var (friend, _) in senders) RaiseNodeInfo(friend);
+
+        Assert.Equal(90, _router.Messages.Count);
+    }
+
+    [Fact]
+    public async Task HeldDms_SurviveAReload_AndAreShownWhenTheirKeyArrives()
+    {
+        string? saved = null;
+        _storage.Setup(s => s.SetItemAsync(MessageRouterService.HeldKey, It.IsAny<string>())).Returns((string _, string v) => { saved = v; return Task.CompletedTask; });
+        _storage.Setup(s => s.GetItemAsync(MessageRouterService.HeldKey)).ReturnsAsync(() => saved);
+        MessageRouterService NewRouter(Mock<IMqttService> mqtt) => new(mqtt.Object, _nodes, _identity, _channels, NullLogger<MessageRouterService>.Instance,
+            new OutboundQueue(mqtt.Object, interval: TimeSpan.Zero), storage: _storage.Object) { InboundSlice = TimeSpan.MaxValue };
+        Mock<IMqttService> NewMqtt() { var m = new Mock<IMqttService>(); m.SetupGet(x => x.Region).Returns("US"); return m; }
+
+        var before = NewMqtt();
+        var router = NewRouter(before);
+        await router.StartAsync();
+        var (friend, dms) = HeldDms(_identity.Current!, 70, "x"); // more than the cap: their hole is still open
+        router.SetStreaming(true);
+        foreach (var d in dms) before.Raise(m => m.RawMessageReceived += null, d);
+        before.Raise(m => m.RawMessageReceived += null, dms[0]); // another gateway's copy is not held twice
+        await router.SaveHeldAsync();
+        using (var json = System.Text.Json.JsonDocument.Parse(saved!))
+        {
+            Assert.Equal(70, json.RootElement.GetArrayLength());
+            Assert.Equal(dms[0].Payload, json.RootElement[0].GetProperty("Payload").GetBytesFromBase64()); // as received: still encrypted
+        }
+
+        var after = NewMqtt();
+        var reloaded = NewRouter(after);
+        await reloaded.StartAsync();
+        Assert.Empty(reloaded.Messages);
+        var info = MeshPacketCodec.BuildChannelPacket("US", friend, _chan, MeshPacketCodec.NodeInfoData(friend));
+        after.Raise(m => m.RawMessageReceived += null, new MeshDelivery(info.Topic, info.Payload, null, true));
+        Assert.Equal(70, reloaded.Messages.Count);
+
+        await reloaded.SaveHeldAsync();
+        Assert.Equal("[]", saved); // shown and kept by the archive now
+    }
+
+    [Fact]
+    public async Task WithoutStreaming_HeldDms_AreCappedAtSixtyFour_DroppingTheOldest()
+    {
+        var me = await StartAsync();
+        var senders = new[] { HeldDms(me, 30, "a"), HeldDms(me, 30, "b"), HeldDms(me, 30, "c") };
+        foreach (var (_, dms) in senders) foreach (var d in dms) Deliver(d);
+
+        foreach (var (friend, _) in senders) RaiseNodeInfo(friend);
+
+        var texts = _router.Messages.Select(m => m.Text).ToList();
+        Assert.Equal(64, texts.Count);
+        Assert.Equal(4, texts.Count(x => x.StartsWith('a'))); // the 26 oldest held ones were the first sender's
+        Assert.Equal(30, texts.Count(x => x.StartsWith('b')));
+        Assert.Equal(30, texts.Count(x => x.StartsWith('c')));
+    }
+
+    [Fact]
+    public async Task WhenStreamingEnds_TheCapAppliesAgain_AndTheOldestHeldDmsAreDropped()
+    {
+        var me = await StartAsync();
+        _router.SetStreaming(true);
+        var senders = new[] { HeldDms(me, 30, "a"), HeldDms(me, 30, "b"), HeldDms(me, 30, "c") };
+        foreach (var (_, dms) in senders) foreach (var d in dms) Deliver(d);
+
+        _router.SetStreaming(false);
+        foreach (var (friend, _) in senders) RaiseNodeInfo(friend);
+
+        var texts = _router.Messages.Select(m => m.Text).ToList();
+        Assert.Equal(64, texts.Count);
+        Assert.Equal(4, texts.Count(x => x.StartsWith('a')));
+    }
+
+    [Fact]
+    public async Task Handled_IsCalledOncePerDelivery_NormalDuplicateGarbageAndUnreadable()
+    {
+        await StartAsync();
+        var sender = Other();
+        var calls = new List<string>();
+        Func<ValueTask> Mark(string name) => () => { lock (calls) calls.Add(name); return ValueTask.CompletedTask; };
+        var pub = MeshPacketCodec.BuildChannelPacket("US", sender, _chan, MeshPacketCodec.TextData("hello"));
+        var unknownChannel = MeshPacketCodec.BuildChannelPacket("US", sender, MeshChannel.FromBase64("Nobody", "Ag=="), MeshPacketCodec.TextData("x"));
+
+        Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, true, null, Mark("normal")));
+        Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, true, null, Mark("duplicate")));
+        Deliver(new MeshDelivery(pub.Topic, [1, 2, 3], null, true, null, Mark("garbage")));
+        Deliver(new MeshDelivery("other/topic", pub.Payload, null, true, null, Mark("foreign topic")));
+        Deliver(new MeshDelivery(unknownChannel.Topic, unknownChannel.Payload, null, true, null, Mark("unreadable")));
+
+        Assert.Single(_router.Messages);
+        Assert.Equal(["normal", "duplicate", "garbage", "foreign topic", "unreadable"], calls);
+    }
+
+    [Fact]
+    public async Task Handled_IsCalledOnce_AlsoWhenHandlingThrows_AndTheNextPacketIsStillHandled()
+    {
+        await StartAsync();
+        var sender = Other();
+        var calls = 0;
+        Func<ValueTask> mark = () => { calls++; return ValueTask.CompletedTask; };
+        var boom = true;
+        _router.OnChatMessage += _ => { if (boom) throw new InvalidOperationException("subscriber failed"); };
+
+        Deliver(TextDelivery(sender, _chan, "first", null, true, mark));
+        Assert.Equal(1, calls);
+
+        boom = false;
+        Deliver(TextDelivery(sender, _chan, "second", null, true, mark));
+        Assert.Equal(2, calls);
+        Assert.Contains(_router.Messages, m => m.Text == "second");
+    }
+
+    [Fact]
+    public async Task Handled_ThatFailsOrNeverFinishes_NeitherBlocksNorBreaksTheRouter()
+    {
+        await StartAsync();
+        var sender = Other();
+        var never = new TaskCompletionSource();
+
+        Deliver(TextDelivery(sender, _chan, "slow ack", null, true, () => new ValueTask(never.Task)));
+        Deliver(TextDelivery(sender, _chan, "failing ack", null, true, () => throw new InvalidOperationException("ack failed")));
+        Deliver(TextDelivery(sender, _chan, "async failing ack", null, true, async () => { await Task.Yield(); throw new InvalidOperationException("ack failed"); }));
+        Deliver(TextDelivery(sender, _chan, "after", null, true));
+
+        Assert.Equal(4, _router.Messages.Count);
+    }
+
+    [Fact]
+    public async Task Handled_IsCalledAfterTheMessageIsHandled_NotBefore()
+    {
+        await StartAsync();
+        var sender = Other();
+        var shownWhenAcknowledged = false;
+        Deliver(TextDelivery(sender, _chan, "hello", null, true, () =>
+        {
+            shownWhenAcknowledged = _router.Messages.Any(m => m.Text == "hello");
+            return ValueTask.CompletedTask;
+        }));
+        Assert.True(shownWhenAcknowledged);
+    }
+
+    [Fact]
+    public async Task HeldDm_IsAcknowledgedWhenHeld()
+    {
+        var me = await StartAsync();
+        var (_, dms) = HeldDms(me, 1, "x");
+        var calls = 0;
+        Deliver(dms[0] with { Handled = () => { calls++; return ValueTask.CompletedTask; } });
+        Assert.Equal(1, calls);
+        Assert.Empty(_router.Messages);
+    }
+
+    [Fact]
+    public async Task ReceivedMessages_CarryTheRelayTime_AsRelayMs()
+    {
+        await StartAsync();
+        var sender = Other();
+        var stored = new DateTime(2026, 12, 8, 10, 30, 15, 250, DateTimeKind.Utc);
+        Deliver(TextDelivery(sender, _chan, "old", stored));
+        Deliver(TextDelivery(sender, _chan, "live", null, replayed: false));
+
+        Assert.Equal(UnixMs(stored), _router.Messages.Single(m => m.Text == "old").RelayMs);
+        Assert.Null(_router.Messages.Single(m => m.Text == "live").RelayMs);
+    }
+
+    [Fact]
+    public async Task OurOwnMessages_CarryTheRelayClockStamp_AsRelayMs()
+    {
+        await StartAsync();
+        var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+        _router.Clock = () => now;
+        _mqtt.SetupGet(m => m.RelayClockOffset).Returns(TimeSpan.FromSeconds(42));
+
+        await _router.SendTextAsync("hello");
+
+        var m = Assert.Single(_router.Messages);
+        Assert.Equal(now.AddSeconds(42), m.TimestampUtc);
+        Assert.Equal(UnixMs(now.AddSeconds(42)), m.RelayMs);
     }
 }

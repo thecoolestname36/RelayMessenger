@@ -58,6 +58,23 @@ public class BackNavigationTests
     }
 
     [Fact]
+    public async Task ANodeOpenedFromAMessage_GoesBackToTheThread_WithEitherBack()
+    {
+        var thread = ConversationKey.ForChannel("LongFast");
+        await _back.StartAsync();
+        _nav.OpenConversation(thread);
+
+        _nav.OpenNodeFromThread(42);
+        _back.OnPopState(1); // the phone's Back
+        Assert.Equal((AppView.Conversations, thread, (NodeReturn?)null), (_nav.CurrentView, _nav.OpenThread, _nav.NodeReturnTo));
+
+        _nav.OpenNodeFromThread(42);
+        _nav.CloseNode(); // the arrow: no extra step is left behind
+        Assert.Equal((AppView.Conversations, thread), (_nav.CurrentView, _nav.OpenThread));
+        Assert.Equal(new[] { "start", "push 1", "push 2", "push 2", "back" }, _history.Calls);
+    }
+
+    [Fact]
     public async Task ChannelEditorFromConversations_BackReturnsToConversations()
     {
         await _back.StartAsync();
@@ -113,6 +130,48 @@ public class BackNavigationTests
     }
 
     [Fact]
+    public async Task DirectSettings_AreAStep_BackRestoresTheThread_AndForwardTheSettingsPage()
+    {
+        await _back.StartAsync();
+        var thread = ConversationKey.ForDirect(0xABCD);
+        _nav.OpenConversation(thread);      // step 1
+        _nav.OpenDirectSettings(0xABCD);    // step 2
+
+        Assert.Equal(new[] { "start", "push 1", "push 2" }, _history.Calls);
+
+        _back.OnPopState(1); // the browser's Back
+        Assert.Equal((AppView.Conversations, SettingsPage.Root, thread), (_nav.CurrentView, _nav.SettingsPage, _nav.OpenThread));
+        Assert.Null(_nav.EditingDirect);
+    }
+
+    [Fact]
+    public async Task DirectSettings_BackInTheApp_GoesBackInTheBrowserToo()
+    {
+        await _back.StartAsync();
+        _nav.OpenConversation(ConversationKey.ForDirect(5)); // step 1
+        _nav.OpenDirectSettings(5);                          // step 2
+
+        _nav.CloseSettingsPage(); // the title bar's Back lands on step 1
+
+        Assert.Equal(new[] { "start", "push 1", "push 2", "back" }, _history.Calls);
+        Assert.Equal(1, _back.Depth);
+    }
+
+    [Fact]
+    public async Task DirectSettings_FromTheMapTab_RestoreReturnsToTheMapWithItsThread()
+    {
+        await _back.StartAsync();
+        _nav.SetMapChatDocked(true);
+        _nav.Navigate(AppView.Map);
+        _nav.OpenConversationHere(ConversationKey.ForDirect(5));
+        _nav.OpenDirectSettings(5);
+
+        _back.OnPopState(_back.Depth - 1);
+
+        Assert.Equal((AppView.Map, SettingsPage.Root, ConversationKey.ForDirect(5)), (_nav.CurrentView, _nav.SettingsPage, _nav.OpenThread));
+    }
+
+    [Fact]
     public async Task UnsavedChannelOrder_HoldsOpeningAChannel_UntilDiscard()
     {
         await _back.StartAsync();
@@ -129,21 +188,21 @@ public class BackNavigationTests
     }
 
     [Fact]
-    public async Task AHeldShowOnMap_LeavesNoMapFocusBehind_UnlessDiscarded()
+    public async Task AHeldSettingsShortcut_LeavesNoScrollTargetBehind_UnlessDiscarded()
     {
         await _back.StartAsync();
         _nav.OpenChannelEditor(0);
         _nav.HasUnsavedEdits = () => true;
 
-        _nav.ShowOnMap(42);                 // held: the editor has unsaved changes
+        _nav.OpenSettingsGroup(SettingsGroup.Position); // held: the editor has unsaved changes
         Assert.True(_nav.LeavePending);
-        _nav.CancelLeave();                 // Keep editing
-        Assert.Null(_nav.ConsumeMapFocus()); // the Map tab must not jump to that node later
+        _nav.CancelLeave();                             // Keep editing
+        Assert.Null(_nav.PendingSettingsFocus);         // Settings must not scroll there later
 
-        _nav.ShowOnMap(42);
-        _nav.ConfirmLeave();                // Discard: the navigation completes, focus included
-        Assert.Equal(AppView.Map, _nav.CurrentView);
-        Assert.Equal(42u, _nav.ConsumeMapFocus());
+        _nav.OpenSettingsGroup(SettingsGroup.Position);
+        _nav.ConfirmLeave();                            // Discard: the navigation completes, scroll target included
+        Assert.Equal(AppView.Settings, _nav.CurrentView);
+        Assert.Equal(SettingsGroup.Position, _nav.PendingSettingsFocus);
     }
 
     [Fact]

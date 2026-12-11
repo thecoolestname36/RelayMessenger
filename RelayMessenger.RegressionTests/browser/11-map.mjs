@@ -11,7 +11,8 @@ const LIGHT = '#e8e0d0', DARK = '#101820';
 const insp = A => A.ev(`window.relayMessenger?.meshMap?.inspect?.() ?? null`);
 const rect = (A, sel) => A.ev(`(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return null; const r=e.getBoundingClientRect(); return {l:r.left,t:r.top,w:r.width,h:r.height}})()`);
 const view = A => A.ev(`document.querySelector('.app-bar-title')?.textContent?.trim()`);
-const chips = A => A.ev(`[...document.querySelectorAll('.map-node-chip')].map(e=>({text:e.textContent, bg:e.style.background.replace(/\\s/g,''), me:e.classList.contains('map-node-chip-me'), title:e.title}))`);
+// The pin wrapper (.map-node-pin) carries the title; the chip inside it the text and colour.
+const chips = A => A.ev(`[...document.querySelectorAll('.map-node-chip')].map(e=>({text:e.textContent, bg:e.style.background.replace(/\\s/g,''), me:e.classList.contains('map-node-chip-me'), title:e.closest('.map-node-pin')?.title ?? e.title}))`);
 const rgb = node => { const n = parseInt(node.slice(1), 16); return `rgb(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255})`; };
 const popupText = A => A.ev(`document.querySelector('.maplibregl-popup-content')?.innerText ?? ''`);
 const mapLibFiles = async () => (await resources()).filter(n => n.includes('maplibre'));
@@ -24,8 +25,12 @@ const hasLayer = async (A, re) => ((await insp(A))?.layers ?? []).some(l => re.t
 await closeAll();
 const m1 = radioKey('M1'), m2 = radioKey('M2'), m3 = radioKey('M3');
 const A = await open(A_URL);
+// "Me" is the browser's current fix, so location must be allowed before the app starts (it reads the permission at load).
+await A.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });
+await A.send('Emulation.setGeolocationOverride', { latitude: 40.0050, longitude: -105.2500, accuracy: 10 });
+await A.ev(`localStorage.removeItem('location_sharing'); true`);
 const resources = await watchResources(A);
-// The radios talk after the page is connected (the relay does not replay to a client that was not there).
+// The radios talk after the page is connected (the live path; 19-map-channels also sends one while the browser is closed).
 // M1 and M2 announce themselves (a key, so Message works); M3 only reports a position (no key, no names).
 radio('nodeinfo', 'canon', 'M1', 'Mapper One', '--short', 'MP1');
 radio('nodeinfo', 'canon', 'M2', 'Mapper Two', '--short', 'MP2');
@@ -35,8 +40,6 @@ radio('position', 'canon', 'M3', '40.0100', '-105.2600');
 radio('neighbors', 'canon', 'M1', `${m2.node}:6.5`);
 
 const stub = await stubMapHost(A, { light: LIGHT, dark: DARK });
-await A.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });
-await A.send('Emulation.setGeolocationOverride', { latitude: 40.0050, longitude: -105.2500, accuracy: 10 });
 await A.ev(`localStorage.removeItem('map_chat_docked'); localStorage.removeItem('map_overlays'); true`);
 await A.tab('Settings'); await A.tab('Nodes'); await A.tab('Conversations');
 ok('MP.1 the map library is not downloaded before the Map tab is first opened', (await mapLibFiles()).length === 0 && !(await A.ev(`!!document.querySelector('link[href*="maplibre"]')`)), `${(await mapLibFiles()).length} requests`);
@@ -152,9 +155,8 @@ const packaged = await A.ev(`[...document.querySelectorAll('.map-layer-row')].fi
 ok('MP.26 a packaged layer is listed and, once loaded, drawn', packaged === 0 || await A.waitFor(`window.relayMessenger.meshMap.inspect().layers.filter(l=>/^rm-[01]-(img|kml)-/.test(l)).length > ${kmlBefore + 3}`, 60000), `${packaged} packaged`);
 
 // Overlays: switching them on adds their layers; off removes them.
-ok('MP.27 overlays are off at first', !(await hasLayer(A, /^rm-2-prec/)) && !(await hasLayer(A, /^rm-3-heat/)) && !(await hasLayer(A, /^rm-4-links/)));
-await toggle(A, 'Position precision');
-ok('MP.28 precision circles add a fill and a line layer', await hasLayer(A, /^rm-2-prec-fill$/) && await hasLayer(A, /^rm-2-prec-line$/) && (await insp(A)).sources.includes('rm-prec'));
+ok('MP.27 overlays at first: the precision circles are on by default; neighbour links and the heatmap are off', await hasLayer(A, /^rm-2-prec-fill$/) && !(await hasLayer(A, /^rm-3-heat/)) && !(await hasLayer(A, /^rm-4-links/)));
+ok('MP.28 precision circles (on by default) are a fill and a line layer', await hasLayer(A, /^rm-2-prec-fill$/) && await hasLayer(A, /^rm-2-prec-line$/) && (await insp(A)).sources.includes('rm-prec'));
 await toggle(A, 'Neighbour links');
 ok('MP.29 neighbour links add a line layer', await hasLayer(A, /^rm-4-links$/) && (await insp(A)).sources.includes('rm-links'));
 await toggle(A, 'Heatmap');

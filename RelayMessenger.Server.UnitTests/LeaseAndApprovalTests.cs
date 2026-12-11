@@ -15,6 +15,10 @@ public class LeaseAndApprovalTests
     private static string Hiking => ConversationId.Channel("Hiking", 61).ToString();
     private static string Camping => ConversationId.Channel("Camping", 7).ToString();
 
+    /// <summary>A <c>history.set</c> naming these conversations (load off): the session then gets their statuses and status pushes.</summary>
+    private static RelayRequest SetOf(params string[] conversations)
+        => new() { Op = RelayOps.SyncSet, Sync = conversations.Select(c => new SyncConversation(c, false)).ToArray() };
+
     private static TestIdentity NewAdmin() => TestIdentity.Create();
     private static RelayAdminOptions AdminOptions(TestIdentity admin) => new() { AdminKeys = [admin.PublicKeyBase64] };
 
@@ -91,9 +95,10 @@ public class LeaseAndApprovalTests
         Assert.Null((await web.AskAsync(new RelayRequest { Op = RelayOps.LeaseAdd, Conversation = dm.ToString() })).Error);
         await SendDmAsync(relay, other, 0x200, me, 2);
         await SendDmAsync(relay, web, me, 0x200, 3);
-        var fetch = await web.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = dm.ToString() });
-        Assert.Equal(2, fetch.Count);
-        await web.WaitForMeshAsync(2);
+        await web.AskAsync(new RelayRequest { Op = RelayOps.SyncSet, Sync = [new SyncConversation(dm.ToString(), true)] });
+        await web.SendAsync(new RelayRequest { Op = RelayOps.Stream, Stream = "s", Holes = [new HoleSpec("h", 0, null, [dm.ToString()])] });
+        await web.WaitForAsync(r => r.Op == RelayOps.Stream && r.Marker?.Done == true);
+        Assert.Equal(2, web.Mesh().Length);
         Assert.All(web.Mesh(), m => Assert.Equal("1", m.Replay));
 
         await web.AskAsync(new RelayRequest { Op = RelayOps.LeaseRemove, Conversation = dm.ToString() });
@@ -176,8 +181,8 @@ public class LeaseAndApprovalTests
 
         // The status only shows the asker's own request.
         var other = await relay.WebAsync();
-        Assert.Null((await other.AskAsync(new RelayRequest { Op = RelayOps.Watch, Conversation = Camping })).Status!.Request);
-        Assert.Equal(RelayRequestStates.Pending, (await web.AskAsync(new RelayRequest { Op = RelayOps.Watch, Conversation = Camping })).Status!.Request);
+        Assert.Null((await other.AskAsync(SetOf(Camping))).Statuses!.Single().Request);
+        Assert.Equal(RelayRequestStates.Pending, (await web.AskAsync(SetOf(Camping))).Statuses!.Single().Request);
 
         // An approved identity does not request.
         var bob = TestIdentity.Create(); Approve(relay, bob);
@@ -193,7 +198,7 @@ public class LeaseAndApprovalTests
         var adminWeb = await relay.WebAsync(admin);
         await adminWeb.AskAsync(new RelayRequest { Op = RelayOps.AdminList }); // the admin's session is known to the handler
         var bystander = await relay.WebAsync();
-        await bystander.AskAsync(new RelayRequest { Op = RelayOps.Watch, Conversation = Hiking });
+        await bystander.AskAsync(SetOf(Hiking));
 
         var alice = TestIdentity.Create();
         var web = await relay.WebAsync(alice);
@@ -243,7 +248,7 @@ public class LeaseAndApprovalTests
         var alice = TestIdentity.Create();
         var user = await relay.WebAsync(alice);
         var boss = await relay.WebAsync(admin);
-        await user.AskAsync(new RelayRequest { Op = RelayOps.Watch, Conversation = Hiking });
+        await user.AskAsync(SetOf(Hiking));
         await user.AskAsync(new RelayRequest { Op = RelayOps.AccessRequest, Conversation = Hiking, Label = "Alice" });
 
         var list = await boss.AskAsync(new RelayRequest { Op = RelayOps.AdminList });
@@ -256,12 +261,79 @@ public class LeaseAndApprovalTests
         Assert.Null((await boss.AskAsync(new RelayRequest { Op = RelayOps.AdminDeny, Key = alice.PublicKeyBase64 })).Error);
         await user.WaitForAsync(r => r.Op == RelayOps.Status && r.Status?.Request == RelayRequestStates.Denied); // pushed to the watcher
         Assert.Empty((await boss.AskAsync(new RelayRequest { Op = RelayOps.AdminList })).Admin!.Requests!);
-        Assert.Equal(RelayRequestStates.Denied, (await user.AskAsync(new RelayRequest { Op = RelayOps.Summary, Conversations = [Hiking] })).Statuses!.Single().Request);
+        Assert.Equal(RelayRequestStates.Denied, (await user.AskAsync(SetOf(Hiking))).Statuses!.Single().Request);
 
         var again = await user.AskAsync(new RelayRequest { Op = RelayOps.AccessRequest, Conversation = Hiking });
         Assert.Equal(RelayRequestStates.Pending, again.Status!.Request);
         Assert.Equal(RelayErrors.BadRequest, (await boss.AskAsync(new RelayRequest { Op = RelayOps.AdminDeny, Key = "nope" })).Error);
     }
+
+    [Fact]
+    public async Task AutoApprove_ApprovesAtOnce_WithTheLease_TheRequesterStaysConnected_AndMayLeaseAtOnce()
+    {
+        await using var relay = await TestRelay.StartAsync(keepFast: false, history: new HistoryOptions { AutoApproveAccessRequests = true });
+        var alice = TestIdentity.Create();
+        var user = await relay.WebAsync(alice);
+        var quiet = await relay.WebAsync(alice); // a second open session of the same key
+        Assert.Equal(RelayAccess.Anonymous, TestRelayClients.Property(user.Ack, RelayProtocol.AccessProperty));
+
+        var answer = await user.AskAsync(new RelayRequest { Op = RelayOps.AccessRequest, Conversation = Hiking, Label = "Alice" });
+        Assert.Null(answer.Error);
+        Assert.True(answer.Status!.Mine); // our own lease: what tells the client it is approved now
+        Assert.True(answer.Status.Stored);
+        Assert.Null(answer.Status.Request); // never pending
+        await WaitUntilAsync(() => !quiet.Client.IsConnected, "the key's other sessions are disconnected, to reconnect approved");
+
+        var entry = Assert.Single(relay.State.Approved);
+        Assert.Equal((alice.PublicKeyBase64, "Alice", HistoryOptions.AutoApprover), (entry.Key, entry.Label, entry.By));
+        Assert.True(relay.State.HasLease(ConversationId.Channel("Hiking", 61), alice.PublicKeyBase64));
+        Assert.Empty(relay.Handler.Requests.List());
+
+        // The asking session stays: it may lease right away (access is checked per request).
+        Assert.True(user.Client.IsConnected);
+        Assert.Null((await user.AskAsync(new RelayRequest { Op = RelayOps.LeaseAdd, Conversation = Camping })).Error);
+        Assert.Equal([Hiking, Camping], (await user.AskAsync(new RelayRequest { Op = RelayOps.LeaseList })).Leases!);
+
+        var back = await relay.WebAsync(alice);
+        Assert.Equal(RelayAccess.Approved, TestRelayClients.Property(back.Ack, RelayProtocol.AccessProperty));
+    }
+
+    [Fact]
+    public async Task AutoApprove_TheAnswerIsNotLost_OnABusyLink()
+    {
+        await using var relay = await TestRelay.StartAsync(keepFast: false, history: new HistoryOptions { AutoApproveAccessRequests = true });
+        var alice = TestIdentity.Create();
+        var user = await relay.WebAsync(alice);
+        // A busy link: the session's queue already holds over a MB when the answer is queued behind it. Ending the session
+        // after queuing (or even after writing) the answer can lose it, so the asking session must stay.
+        var session = (await relay.Server.GetSessionsAsync()).Single(x => x.Id == user.Client.Options.ClientId);
+        var filler = new MqttApplicationMessageBuilder().WithTopic("msh/test/filler").WithPayload(new byte[32 * 1024]).Build();
+        for (var i = 0; i < 40; i++) Assert.True(session.TryEnqueueApplicationMessage(filler, out _));
+
+        var answer = await user.AskAsync(new RelayRequest { Op = RelayOps.AccessRequest, Conversation = Hiking, Label = "Alice" });
+
+        Assert.Null(answer.Error);
+        Assert.True(answer.Status!.Mine);
+        Assert.Equal(40, user.Snapshot().Count(r => r.Topic == "msh/test/filler"));
+        Assert.True(user.Client.IsConnected);
+    }
+
+    [Fact]
+    public async Task AutoApprove_StillRefusesBadRequests_AndSomeoneElsesDm()
+    {
+        await using var relay = await TestRelay.StartAsync(keepFast: false, history: new HistoryOptions { AutoApproveAccessRequests = true });
+        var alice = TestIdentity.Create();
+        var user = await relay.WebAsync(alice);
+
+        Assert.Equal(RelayErrors.BadRequest, (await user.AskAsync(new RelayRequest { Op = RelayOps.AccessRequest, Conversation = "junk" })).Error);
+        Assert.Equal(RelayErrors.BadRequest, (await user.AskAsync(new RelayRequest { Op = RelayOps.AccessRequest, Conversation = ConversationId.Direct(0x200, 0x300).ToString() })).Error);
+        Assert.Empty(relay.State.Approved);
+        Assert.True(user.Client.IsConnected);
+    }
+
+    [Fact]
+    public void AutoApprove_IsOffByDefault()
+        => Assert.False(new HistoryOptions().AutoApproveAccessRequests);
 
     [Fact]
     public async Task Approve_CreatesApprovalAndLease_DisconnectsTheRequester_WhoReconnectsApproved()
@@ -304,7 +376,7 @@ public class LeaseAndApprovalTests
         await using var relay = await TestRelay.StartAsync(admin: AdminOptions(admin), keepFast: false);
         var a = await relay.WebAsync(); var b = await relay.WebAsync();
         var boss = await relay.WebAsync(admin);
-        await a.AskAsync(new RelayRequest { Op = RelayOps.Watch, Conversation = Hiking });
+        await a.AskAsync(SetOf(Hiking));
         await a.AskAsync(new RelayRequest { Op = RelayOps.AccessRequest, Conversation = Hiking, Label = "a" });
         await b.AskAsync(new RelayRequest { Op = RelayOps.AccessRequest, Conversation = Camping, Label = "b" });
 
@@ -312,7 +384,7 @@ public class LeaseAndApprovalTests
         var push = await a.WaitForAsync(r => r.Op == RelayOps.Status && r.Status!.Kept);
         Assert.Null(push.Status!.Request);
         Assert.Equal(ConversationId.Channel("Camping", 7), Assert.Single(relay.Handler.Requests.List()).Conversation); // other channels untouched
-        Assert.Equal(RelayRequestStates.Pending, (await b.AskAsync(new RelayRequest { Op = RelayOps.Watch, Conversation = Camping })).Status!.Request);
+        Assert.Equal(RelayRequestStates.Pending, (await b.AskAsync(SetOf(Camping))).Statuses!.Single().Request);
     }
 
     [Fact]
@@ -382,7 +454,7 @@ public class LeaseAndApprovalTests
     // ---- Summary, status and trust ----
 
     [Fact]
-    public async Task Summary_ForApproved_IncludesStoredDirectMessagesWithOwnNode()
+    public async Task SyncSet_ForApproved_IncludesStoredDirectMessagesWithOwnNode()
     {
         await using var relay = await TestRelay.StartAsync(keepFast: false);
         var alice = TestIdentity.Create(); Approve(relay, alice);
@@ -394,15 +466,14 @@ public class LeaseAndApprovalTests
         await SendDmAsync(relay, fr, friend.Node, alice.Node, 9);
         relay.State.AddLease(ConversationId.Direct(friend.Node, 0x300), friend.PublicKeyBase64); // not Alice's
 
-        var summary = await web.AskAsync(new RelayRequest { Op = RelayOps.Summary, Conversations = [Hiking] });
+        var summary = await web.AskAsync(SetOf(Hiking)); // the set names Hiking; the relay adds the stored DM
         Assert.Equal([Hiking, dm.ToString()], summary.Statuses!.Select(s => s.Conversation).ToArray());
         var extra = summary.Statuses![1];
         Assert.True(extra.Stored);
         Assert.False(extra.Mine);
-        Assert.Equal(1, extra.Newer);
 
         var anon = await relay.WebAsync(TestIdentity.Create().Impersonating(alice)); // claims Alice's key (and so her node) but cannot prove it: nothing extra
-        Assert.Single((await anon.AskAsync(new RelayRequest { Op = RelayOps.Summary, Conversations = [Hiking] })).Statuses!);
+        Assert.Single((await anon.AskAsync(SetOf(Hiking))).Statuses!);
     }
 
     [Fact]
@@ -412,7 +483,7 @@ public class LeaseAndApprovalTests
         var alice = TestIdentity.Create(); var bob = TestIdentity.Create();
         Approve(relay, alice); Approve(relay, bob);
         var a = await relay.WebAsync(alice); var b = await relay.WebAsync(bob); var anon = await relay.WebAsync();
-        foreach (var p in new[] { a, b, anon }) await p.AskAsync(new RelayRequest { Op = RelayOps.Watch, Conversation = Hiking });
+        foreach (var p in new[] { a, b, anon }) await p.AskAsync(SetOf(Hiking));
 
         await a.AskAsync(new RelayRequest { Op = RelayOps.LeaseAdd, Conversation = Hiking });
         var forA = await a.WaitForAsync(r => r.Op == RelayOps.Status && r.Status!.Stored);
@@ -427,7 +498,39 @@ public class LeaseAndApprovalTests
 
         await a.AskAsync(new RelayRequest { Op = RelayOps.LeaseRemove, Conversation = Hiking });
         await a.WaitForAsync(r => r.Op == RelayOps.Status && !r.Status!.Mine && r.Status.Stored); // still stored through Bob
-        Assert.True((await b.AskAsync(new RelayRequest { Op = RelayOps.Summary, Conversations = [Hiking] })).Statuses!.Single().Mine);
+        Assert.True((await b.AskAsync(SetOf(Hiking))).Statuses!.Single().Mine);
+    }
+
+    [Fact]
+    public async Task SyncSet_PushesStatusPerIdentity_OnLeaseAndRequestChanges()
+    {
+        var admin = NewAdmin();
+        await using var relay = await TestRelay.StartAsync(admin: AdminOptions(admin), keepFast: false);
+        var alice = TestIdentity.Create(); Approve(relay, alice);
+        var bob = TestIdentity.Create(); Approve(relay, bob);
+        var a = await relay.WebAsync(alice); var b = await relay.WebAsync(bob); var anon = await relay.WebAsync();
+        var boss = await relay.WebAsync(admin);
+        var set = new RelayRequest { Op = RelayOps.SyncSet, Sync = [new SyncConversation(Hiking, true)] };
+        foreach (var p in new[] { a, b, anon }) await p.AskAsync(set);
+
+        await a.AskAsync(new RelayRequest { Op = RelayOps.LeaseAdd, Conversation = Hiking });
+        var forA = await a.WaitForAsync(r => r.Op == RelayOps.Status && r.Status!.Stored);
+        var forB = await b.WaitForAsync(r => r.Op == RelayOps.Status && r.Status!.Stored);
+        await anon.WaitForAsync(r => r.Op == RelayOps.Status && r.Status!.Stored);
+        Assert.True(forA.Status!.Mine);
+        Assert.False(forB.Status!.Mine); // each session's push is computed for its own identity
+
+        await b.AskAsync(new RelayRequest { Op = RelayOps.LeaseAdd, Conversation = Hiking });
+        await b.WaitForAsync(r => r.Op == RelayOps.Status && r.Status!.Mine);
+        await a.AskAsync(new RelayRequest { Op = RelayOps.LeaseRemove, Conversation = Hiking });
+        await a.WaitForAsync(r => r.Op == RelayOps.Status && !r.Status!.Mine && r.Status.Stored); // still stored through Bob
+
+        // An access request is pushed to its own asker only (the others cannot see it), and so is the denial.
+        await anon.AskAsync(new RelayRequest { Op = RelayOps.AccessRequest, Conversation = Hiking, Label = "Anon" });
+        await boss.AskAsync(new RelayRequest { Op = RelayOps.AdminDeny, Key = anon.Identity!.PublicKeyBase64 });
+        var denied = await anon.WaitForAsync(r => r.Op == RelayOps.Status && r.Status?.Request == RelayRequestStates.Denied);
+        Assert.Equal(Hiking, denied.Status!.Conversation);
+        Assert.DoesNotContain(a.Responses().Select(r => r.Response!), r => r.Status?.Request is not null);
     }
 
     [Fact]

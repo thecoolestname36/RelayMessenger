@@ -24,14 +24,19 @@
                 {
                     <text><strong class="loc-title">Share your location?</strong>&#32;</text>
                 }
-                @if (!Failing && Channels.PositionChannel is { } pc)
+                @if (!Failing && Channels.BroadcastChannel is { } pc)
                 {
-                    <span data-testid="location-prompt-channel">You'll show on the mesh map for everyone on "@pc.Name" (@PositionPrecision.Summary(pc.PositionPrecision, pc.Psk)). Change it any time in Settings &rarr; Position.</span>
+                    <span data-testid="location-prompt-channel">@PositionChannelText.PromptBroadcast(pc)</span>
+                }
+                else if (!Failing && Channels.AnySharesPosition)
+                {
+                    @* Requests only: nothing goes out by itself; nodes that ask get our position. *@
+                    <span data-testid="location-prompt-requests">@PositionChannelText.PromptAnswering(Channels.Configs)</span>
                 }
                 else if (!Failing)
                 {
-                    @* Enable never picks a channel: with none chosen, nothing is sent until one is selected in Settings → Position. *@
-                    <span data-testid="location-prompt-nochannel">Pick the channel to share on in Settings &rarr; Position; nothing is sent until you do.</span>
+                    @* Enable never turns a channel on: with both switches off everywhere, nothing is sent until one is. *@
+                    <span data-testid="location-prompt-nochannel">@PositionChannelText.PromptNone</span>
                 }
             </p>
             }

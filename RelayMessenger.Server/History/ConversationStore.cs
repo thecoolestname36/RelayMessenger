@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using Microsoft.Extensions.Options;
 using RelayMessenger.Shared;
 using RelayMessenger.Server.Access;
@@ -7,35 +9,34 @@ namespace RelayMessenger.Server.History;
 
 /// <summary>One stored packet: the raw, still-encrypted <c>ServiceEnvelope</c> exactly as it was published.</summary>
 /// <param name="Trusted">Set once, when the packet arrived, from the delivering session; it decides what is removed first when full.</param>
-public sealed record StoredPacket(string Topic, byte[] Payload, DateTime ReceivedUtc, uint From, uint Id, ConversationId Conversation, bool Trusted, bool Background = false);
+public sealed record StoredPacket(string Topic, byte[] Payload, DateTime ReceivedUtc, uint From, uint Id, ConversationId Conversation, bool Trusted);
 
 /// <summary>
 /// In-memory store of encrypted mesh packets, one bucket per conversation, for the conversations the relay was asked to
 /// keep. The relay has no keys, so it sorts packets only by what is plain on the wire (channel name and hash, sender, id,
 /// and for direct messages the two node numbers). It never sends anything; callers decide who may read a bucket.
-/// Thread-safe (one lock).
+/// Thread-safe: writers (add, evict, purge) share one lock; readers take no lock at all.
 /// </summary>
 /// <remarks>
-/// <see cref="Add"/> runs inside the broker's publish path, so nothing scans all packets: each bucket keeps a time-ordered
-/// list, a list of its untrusted packets and a list per sender, all sharing the same entries, so any packet can be
-/// unlinked in O(1). Choosing what to remove only scans the buckets (a few hundred) and one bucket's senders.
+/// <see cref="Add"/> runs inside the broker's publish path, so nothing scans all packets. Each bucket publishes an
+/// immutable list sorted by relay time (<see cref="Snapshot"/>): a writer builds the next version by a binary search and
+/// swaps the reference with <see cref="Volatile.Write{T}(ref T, T)"/>, so a reader's snapshot never changes. Next to it
+/// each bucket keeps, for eviction only, a list of its untrusted packets and a list per sender (in arrival order),
+/// so any packet can be unlinked in O(1). Choosing what to remove only scans the buckets (a few hundred) and one bucket's senders.
 /// </remarks>
 public sealed class ConversationStore
 {
-    /// <summary>Largest <see cref="ConversationStatus.Newer"/> reported (an activity dot, not a count).</summary>
-    public const int MaxNewer = 999;
-
     private sealed class Entry(StoredPacket packet)
     {
         public readonly StoredPacket Packet = packet;
-        public readonly LinkedListNode<Entry> InAll = new(null!);
         public readonly LinkedListNode<Entry> InSender = new(null!);
         public LinkedListNode<Entry>? InUntrusted;
     }
 
     private sealed class Bucket
     {
-        public readonly LinkedList<Entry> All = new();          // oldest first
+        /// <summary>The published, immutable list sorted by relay time (written under the lock, read lock-free).</summary>
+        public ImmutableList<StoredPacket> List = ImmutableList<StoredPacket>.Empty;
         public readonly LinkedList<Entry> Untrusted = new();    // oldest first
         public readonly Dictionary<uint, LinkedList<Entry>> Senders = new();
     }
@@ -44,7 +45,7 @@ public sealed class ConversationStore
     private readonly RelayStateStore _state;
     private readonly TimeProvider _time;
     private readonly object _gate = new();
-    private readonly Dictionary<ConversationId, Bucket> _buckets = new();
+    private readonly ConcurrentDictionary<ConversationId, Bucket> _buckets = new(); // written under the lock, read without it
     private readonly HashSet<(uint From, uint Id)> _keys = new(); // the same packet via several gateways is stored once
     private int _total;
     private int _untrustedTotal;
@@ -59,6 +60,9 @@ public sealed class ConversationStore
     /// <summary>The configured cap on pending access requests (not yet validated).</summary>
     public int ConfiguredMaxAccessRequests => _options.MaxAccessRequests;
 
+    /// <summary>Whether access requests are approved at once (<see cref="HistoryOptions.AutoApproveAccessRequests"/>).</summary>
+    public bool AutoApproveAccessRequests => _options.AutoApproveAccessRequests;
+
     /// <summary>The state file behind this store (kept channels, approvals, leases).</summary>
     public RelayStateStore State => _state;
 
@@ -71,10 +75,9 @@ public sealed class ConversationStore
     private long _lastStampMs;
 
     /// <summary>
-    /// The relay time to give a packet arriving now: whole milliseconds (the unit clients see, in <c>relay-time-ms</c>,
-    /// seen times and paging bounds) and strictly increasing, so no two packets share a time. Clients page and compare
-    /// with strict before/after on these values; a sub-millisecond remainder would make the newest packet always look
-    /// "newer" than the seen time saved from it, and a shared millisecond would let paging skip packets.
+    /// The relay time to give a packet arriving now: whole milliseconds (the unit clients see, in <c>relay-time-ms</c>
+    /// and hole bounds) and strictly increasing, so no two packets share a time. Clients compare with strict before/after
+    /// on these values; a shared millisecond would let a hole skip packets.
     /// </summary>
     public DateTime NextStamp()
     {
@@ -106,11 +109,12 @@ public sealed class ConversationStore
             if (!_state.IsStored(conversation)) return false; // only kept channels and leased conversations are stored
             if (id != 0 && !_keys.Add((from, id))) return false;
 
-            if (!_buckets.TryGetValue(conversation, out var bucket)) _buckets[conversation] = bucket = new Bucket();
-            var entry = new Entry(new StoredPacket(topic, payload, now, from, id, conversation, trusted, MeshEnvelope.IsBackground(payload)));
-            entry.InAll.Value = entry;
+            var isNew = !_buckets.TryGetValue(conversation, out var bucket);
+            if (isNew) bucket = new Bucket();
+            var entry = new Entry(new StoredPacket(topic, payload, now, from, id, conversation, trusted));
             entry.InSender.Value = entry;
-            bucket.All.AddLast(entry.InAll);
+            Publish(bucket!, InsertSorted(bucket!.List, entry.Packet));
+            if (isNew) _buckets[conversation] = bucket; // readers see a new bucket only once it holds the packet
             if (!bucket.Senders.TryGetValue(from, out var mine)) bucket.Senders[from] = mine = new LinkedList<Entry>();
             mine.AddLast(entry.InSender);
             if (!trusted)
@@ -127,58 +131,32 @@ public sealed class ConversationStore
     }
 
     /// <summary>
-    /// The newest <paramref name="limit"/> (clamped to 1..<see cref="RelayProtocol.MaxFetchLimit"/>) packets stored after
-    /// <paramref name="sinceUtc"/> and before <paramref name="beforeUtc"/>, oldest first. <paramref name="more"/> is true
-    /// when older matching packets remain. Walks back from the newest packet, so it costs about what it returns.
+    /// The conversation's packets sorted by relay time, oldest first, as one immutable list: it never changes once
+    /// returned, whatever is added or evicted afterwards. Lock-free; empty when nothing is stored.
     /// </summary>
-    public IReadOnlyList<StoredPacket> Fetch(ConversationId id, DateTime? sinceUtc, DateTime? beforeUtc, int limit, out bool more)
+    public ImmutableList<StoredPacket> Snapshot(ConversationId id) =>
+        _buckets.TryGetValue(id, out var bucket) ? Volatile.Read(ref bucket.List) : ImmutableList<StoredPacket>.Empty;
+
+    /// <summary>How many packets are stored across these conversations (a conversation listed twice counts twice).</summary>
+    public int StoredCount(IEnumerable<ConversationId> ids)
     {
-        limit = Math.Clamp(limit, 1, RelayProtocol.MaxFetchLimit);
-        more = false;
-        lock (_gate)
-        {
-            var result = new List<StoredPacket>();
-            if (!_buckets.TryGetValue(id, out var bucket)) return result;
-            for (var n = bucket.All.Last; n is not null; n = n.Previous)
-            {
-                var p = n.Value.Packet;
-                if (sinceUtc is { } since && p.ReceivedUtc <= since) break; // everything older is older still
-                if (beforeUtc is { } before && p.ReceivedUtc >= before) continue;
-                if (result.Count == limit) { more = true; break; }
-                result.Add(p);
-            }
-            result.Reverse();
-            return result;
-        }
+        ArgumentNullException.ThrowIfNull(ids);
+        var count = 0;
+        foreach (var id in ids) count += Snapshot(id).Count;
+        return count;
     }
 
     /// <summary>
-    /// What the relay holds for a conversation; <c>Newer</c> counts packets after <paramref name="seenUtc"/> (all when null).
-    /// <paramref name="ownerKey"/> (canonical base64, only for a proven identity) decides <c>Mine</c>; the caller supplies the
-    /// asker's <paramref name="request"/> state because requests live outside the store. <c>Newer</c> leaves out packets
-    /// from <paramref name="ownNode"/> (the asker's own node, only for a proven identity): your own messages are never news
-    /// to you, so they never light an activity dot; neither does background traffic (NodeInfo, positions), which is not a message.
+    /// What the relay holds for a conversation: whether it is stored and kept. <paramref name="ownerKey"/> (canonical base64,
+    /// only for a proven identity) decides <c>Mine</c>; the caller supplies the asker's <paramref name="request"/> state
+    /// because requests live outside the store.
     /// </summary>
-    public ConversationStatus Status(ConversationId id, DateTime? seenUtc, string? ownerKey = null, string? request = null, uint? ownNode = null)
+    public ConversationStatus Status(ConversationId id, string? ownerKey = null, string? request = null)
     {
         var kept = _state.IsKept(id);
         var stored = kept || _state.IsStored(id);
         var mine = ownerKey is not null && _state.HasLease(id, ownerKey);
-        lock (_gate)
-        {
-            var newer = 0;
-            long? newest = null;
-            if (_buckets.TryGetValue(id, out var bucket))
-            {
-                if (bucket.All.Last is { } last) newest = ToMs(last.Value.Packet.ReceivedUtc);
-                for (var n = bucket.All.Last; n is not null && newer < MaxNewer; n = n.Previous)
-                {
-                    if (seenUtc is { } seen && n.Value.Packet.ReceivedUtc <= seen) break;
-                    if (n.Value.Packet.From != ownNode && !n.Value.Packet.Background) newer++;
-                }
-            }
-            return new ConversationStatus(id.ToString(), stored, kept, newer, newest, mine, request);
-        }
+        return new ConversationStatus(id.ToString(), stored, kept, mine, request);
     }
 
     /// <summary>Keeps a channel (history is stored for it until unkept). False when already kept or not a channel.</summary>
@@ -258,9 +236,9 @@ public sealed class ConversationStore
         {
             var usage = _buckets
                 .Select(b => new ConversationUsage(
-                    b.Key.ToString(), b.Value.All.Count, b.Value.Untrusted.Count,
-                    b.Value.All.First is { } f ? ToMs(f.Value.Packet.ReceivedUtc) : null,
-                    b.Value.All.Last is { } l ? ToMs(l.Value.Packet.ReceivedUtc) : null))
+                    b.Key.ToString(), b.Value.List.Count, b.Value.Untrusted.Count,
+                    b.Value.List.Count > 0 ? ToMs(b.Value.List[0].ReceivedUtc) : null,
+                    b.Value.List.Count > 0 ? ToMs(b.Value.List[^1].ReceivedUtc) : null))
                 .OrderBy(u => u.Conversation, StringComparer.Ordinal)
                 .ToArray();
             var approved = _state.Approved.Select(a => new ApprovedInfo(a.Key, a.Node, a.Label, a.By, ToMs(a.AtUtc), _state.LeaseCount(a.Key))).ToArray();
@@ -273,11 +251,12 @@ public sealed class ConversationStore
 
     private int DropBucketLocked(ConversationId id)
     {
-        if (!_buckets.Remove(id, out var bucket)) return 0;
-        foreach (var e in bucket.All) _keys.Remove((e.Packet.From, e.Packet.Id));
-        _total -= bucket.All.Count;
+        if (!_buckets.TryRemove(id, out var bucket)) return 0;
+        var count = bucket.List.Count;
+        foreach (var p in bucket.List) _keys.Remove((p.From, p.Id));
+        _total -= count;
         _untrustedTotal -= bucket.Untrusted.Count;
-        return bucket.All.Count;
+        return count;
     }
 
     private bool RemoveOneLocked()
@@ -297,7 +276,7 @@ public sealed class ConversationStore
         {
             var best = -1;
             foreach (var (k, b) in _buckets)
-                if (b.All.Count > best) { best = b.All.Count; bucket = b; key = k; }
+                if (b.List.Count > best) { best = b.List.Count; bucket = b; key = k; }
             LinkedList<Entry>? senderList = null;
             var most = -1;
             foreach (var list in bucket!.Senders.Values)
@@ -311,13 +290,38 @@ public sealed class ConversationStore
     private void RemoveEntryLocked(ConversationId key, Bucket bucket, Entry e)
     {
         var p = e.Packet;
-        bucket.All.Remove(e.InAll);
+        Publish(bucket, RemoveSorted(bucket.List, p));
         if (e.InUntrusted is not null) { bucket.Untrusted.Remove(e.InUntrusted); _untrustedTotal--; }
         var list = bucket.Senders[p.From];
         list.Remove(e.InSender);
         if (list.Count == 0) bucket.Senders.Remove(p.From);
         _keys.Remove((p.From, p.Id));
         _total--;
-        if (bucket.All.Count == 0) _buckets.Remove(key);
+        if (bucket.List.Count == 0) _buckets.TryRemove(key, out _);
+    }
+
+    private static readonly IComparer<StoredPacket> ByTime = Comparer<StoredPacket>.Create((a, b) => a.ReceivedUtc.CompareTo(b.ReceivedUtc));
+
+    private static void Publish(Bucket bucket, ImmutableList<StoredPacket> next) => Volatile.Write(ref bucket.List, next);
+
+    /// <summary>Inserts at the position found by binary search on relay time (not appended: two racing publishes can arrive swapped). Equal times go after the existing ones.</summary>
+    private static ImmutableList<StoredPacket> InsertSorted(ImmutableList<StoredPacket> list, StoredPacket packet)
+    {
+        var at = list.BinarySearch(packet, ByTime);
+        if (at < 0) return list.Insert(~at, packet);
+        while (at < list.Count && list[at].ReceivedUtc == packet.ReceivedUtc) at++; // after any equal times (impossible in practice)
+        return list.Insert(at, packet);
+    }
+
+    /// <summary>Removes exactly this packet, found by binary search on relay time (then by reference among equal times).</summary>
+    private static ImmutableList<StoredPacket> RemoveSorted(ImmutableList<StoredPacket> list, StoredPacket packet)
+    {
+        var at = list.BinarySearch(packet, ByTime);
+        if (at < 0) return list; // not there (cannot happen)
+        for (var i = at; i >= 0 && list[i].ReceivedUtc == packet.ReceivedUtc; i--)
+            if (ReferenceEquals(list[i], packet)) return list.RemoveAt(i);
+        for (var i = at + 1; i < list.Count && list[i].ReceivedUtc == packet.ReceivedUtc; i++)
+            if (ReferenceEquals(list[i], packet)) return list.RemoveAt(i);
+        return list;
     }
 }

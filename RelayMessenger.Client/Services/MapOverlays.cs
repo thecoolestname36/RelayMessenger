@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Shared;
@@ -8,9 +7,9 @@ namespace RelayMessenger.Client.Services;
 
 public enum HeatmapMode { Density, Snr }
 
-/// <summary>Which node-data overlays the map draws. Waypoints default on; the busier ones default off.</summary>
+/// <summary>Which node-data overlays the map draws. Waypoints and precision circles default on; the busier ones default off.</summary>
 public sealed record MapOverlaySettings(
-    bool PrecisionCircles = false,
+    bool PrecisionCircles = true,
     bool NeighborLinks = false,
     bool Waypoints = true,
     bool Heatmap = false,
@@ -26,7 +25,7 @@ public sealed record NeighborLine(uint FromId, uint ToId, string FromName, strin
 /// <param name="Editable">We may change or delete it (unlocked, or locked to us).</param>
 /// <param name="By">Who made (or last changed) it.</param>
 public sealed record WaypointMarker(uint Id, string Name, string Description, string Icon, double Latitude, double Longitude, long? ExpiresMs,
-    bool Editable = false, bool Locked = false, string By = "");
+    bool Editable = false, bool Locked = false, string By = "", string? Channel = null);
 
 public sealed record HeatPoint(double Latitude, double Longitude, double Weight);
 
@@ -37,7 +36,7 @@ public sealed record MapOverlayPayload(
     IReadOnlyList<WaypointMarker> Waypoints,
     IReadOnlyList<HeatPoint> Heat);
 
-/// <summary>Builds the overlay payload from node data (pass already-filtered nodes; waypoints are filtered by <c>primaryChannel</c>). Pure, so it is unit-tested without a browser.</summary>
+/// <summary>Builds the overlay payload from node data (pass already-filtered nodes; waypoints are filtered by <c>channels</c>). Pure, so it is unit-tested without a browser.</summary>
 public static class MapOverlayBuilder
 {
     /// <summary>Links, circles and heat points for nodes/links not heard within this window are dropped.</summary>
@@ -62,7 +61,7 @@ public static class MapOverlayBuilder
         Func<uint, string> nameOf,
         DateTime nowUtc,
         uint? myNodeNum = null,
-        string? primaryChannel = null)
+        IReadOnlyCollection<string>? channels = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var positioned = nodes.Where(n => !(n.Latitude == 0 && n.Longitude == 0)).ToDictionary(n => n.Id);
@@ -99,11 +98,11 @@ public static class MapOverlayBuilder
         if (settings.Waypoints)
         {
             markers = waypoints.Where(w => w.ExpiresUtc is null || w.ExpiresUtc > nowUtc)
-                .Where(w => OnPrimaryChannel(w.Channel, primaryChannel))
+                .Where(w => OnChannels(w.Channel, channels))
                 .Select(w => new WaypointMarker(w.Id, w.Name, w.Description, IconText(w.Icon), w.Latitude, w.Longitude,
                     w.ExpiresUtc is { } e ? new DateTimeOffset(DateTime.SpecifyKind(e, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : null,
                     Editable: myNodeNum is { } me && w.IsModifiableBy(me), Locked: w.LockedTo != 0,
-                    By: myNodeNum is { } self && w.From == self ? "you" : nameOf(w.From)))
+                    By: myNodeNum is { } self && w.From == self ? "you" : nameOf(w.From), Channel: w.Channel))
                 .ToList();
         }
 
@@ -128,10 +127,11 @@ public static class MapOverlayBuilder
     }
 
     /// <summary>
-    /// The map shows the primary channel only (the one history is fetched for). <paramref name="primary"/> null = no filter;
-    /// a packet with no channel (a direct message) is never primary.
+    /// The map shows what is on its checked channels. <paramref name="checkedChannels"/> null = no filter; a packet with no
+    /// channel (a direct message) is never on one.
     /// </summary>
-    public static bool OnPrimaryChannel(string? channel, string? primary) => primary is null || channel == primary;
+    public static bool OnChannels(string? channel, IReadOnlyCollection<string>? checkedChannels)
+        => checkedChannels is null || (channel is not null && checkedChannels.Contains(channel));
 
     /// <summary>Waypoint icons are a Unicode code point (0 = default pin).</summary>
     public static string IconText(int codePoint)

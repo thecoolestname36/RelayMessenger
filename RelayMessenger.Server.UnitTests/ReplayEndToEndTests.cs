@@ -17,7 +17,7 @@ using RelayMessenger.Server.Settings;
 namespace RelayMessenger.Server.UnitTests;
 
 /// <summary>A message a test client received: mesh packet or relay answer, with the user properties the relay sets.</summary>
-internal sealed record Received(string Topic, byte[] Payload, string? RelayTime, string? Replay)
+internal sealed record Received(string Topic, byte[] Payload, string? RelayTime, string? Replay, string? Hole = null, MqttQualityOfServiceLevel? Qos = null)
 {
     public RelayResponse? Response => Topic == RelayProtocol.ResponseTopic ? RelayJson.Deserialize<RelayResponse>(Payload) : null;
     public uint From { get { MeshEnvelope.TryRead(Topic, Payload, out _, out var from, out _); return from; } }
@@ -36,11 +36,50 @@ internal sealed class Probe
     public Received[] Mesh() => Snapshot().Where(r => r.Topic.StartsWith("msh/", StringComparison.Ordinal)).ToArray();
     public Received[] Responses() => Snapshot().Where(r => r.Topic == RelayProtocol.ResponseTopic).ToArray();
 
+    /// <summary>The stream markers received, in order.</summary>
+    public StreamMarker[] Markers() => Responses().Select(r => r.Response!).Where(r => r.Marker is not null).Select(r => r.Marker!).ToArray();
+
+    /// <summary>
+    /// When false, QoS 1 messages are not acknowledged on receipt (the client's <c>AutoAcknowledge</c> off, as the web client
+    /// does for history): they wait in <see cref="Unacked"/> until <see cref="AckAsync"/>.
+    /// </summary>
+    public volatile bool AutoAck = true;
+    private readonly List<MqttApplicationMessageReceivedEventArgs> _unacked = new();
+    private int _maxUnacked;
+
+    /// <summary>Messages received but not acknowledged yet.</summary>
+    public int Unacked { get { lock (_unacked) return _unacked.Count; } }
+
+    /// <summary>The most messages that were ever waiting for an acknowledgment at once.</summary>
+    public int MaxUnacked => Volatile.Read(ref _maxUnacked);
+
+    /// <summary>Acknowledges up to <paramref name="count"/> waiting messages, oldest first. Returns how many.</summary>
+    public async Task<int> AckAsync(int count = int.MaxValue)
+    {
+        MqttApplicationMessageReceivedEventArgs[] batch;
+        lock (_unacked)
+        {
+            batch = _unacked.Take(count).ToArray();
+            _unacked.RemoveRange(0, batch.Length);
+        }
+        foreach (var e in batch) await e.AcknowledgeAsync(CancellationToken.None);
+        return batch.Length;
+    }
+
     public void Record(MqttApplicationMessageReceivedEventArgs e)
     {
         string? P(string n) => e.ApplicationMessage.UserProperties?.FirstOrDefault(p => p.Name == n)?.ReadValueAsString();
+        if (!AutoAck && e.ApplicationMessage.QualityOfServiceLevel > MqttQualityOfServiceLevel.AtMostOnce)
+        {
+            e.AutoAcknowledge = false;
+            lock (_unacked)
+            {
+                _unacked.Add(e);
+                if (_unacked.Count > _maxUnacked) Volatile.Write(ref _maxUnacked, _unacked.Count);
+            }
+        }
         lock (Log) Log.Add(new Received(e.ApplicationMessage.Topic, System.Buffers.BuffersExtensions.ToArray(e.ApplicationMessage.Payload),
-            P(RelayProtocol.RelayTimeProperty), P(RelayProtocol.ReplayFlagProperty)));
+            P(RelayProtocol.RelayTimeProperty), P(RelayProtocol.ReplayFlagProperty), P(RelayProtocol.HoleProperty), e.ApplicationMessage.QualityOfServiceLevel));
     }
 
     public Task SubscribeAsync(string filter = "msh/#") => Client.SubscribeAsync(filter);
@@ -97,8 +136,8 @@ internal sealed class TestRelay : IAsyncDisposable
         public void Advance(TimeSpan t) => _now += t;
     }
 
-    public static async Task<TestRelay> StartAsync(bool asDevicePort = false, RelayAdminOptions? admin = null, int maxPending = 2_000,
-        Action<RelayRequestHandler>? tune = null, bool keepFast = true, RateLimitOptions? limits = null, HistoryOptions? history = null)
+    public static async Task<TestRelay> StartAsync(bool asDevicePort = false, RelayAdminOptions? admin = null,
+        bool keepFast = true, RateLimitOptions? limits = null, HistoryOptions? history = null)
     {
         var relay = new TestRelay();
         Directory.CreateDirectory(relay.Dir);
@@ -110,10 +149,9 @@ internal sealed class TestRelay : IAsyncDisposable
         if (keepFast) state.AddKept(Fast, "!admin");
         relay.Store = new ConversationStore(Options.Create(history ?? new HistoryOptions()), state, relay.Clock);
         relay.Handler = new RelayRequestHandler(relay.Store, NullLogger<RelayRequestHandler>.Instance);
-        tune?.Invoke(relay.Handler);
         relay.Server = new MqttServerFactory().CreateMqttServer(new MqttServerOptionsBuilder()
             .WithDefaultEndpoint().WithDefaultEndpointBoundIPAddress(IPAddress.Loopback).WithDefaultEndpointPort(relay.Port)
-            .WithMaxPendingMessagesPerClient(maxPending).Build());
+            .WithMaxPendingMessagesPerClient(2_000).Build());
         // Same order as Program.cs: guards first, then the history wiring. The publish limit is off unless a test asks.
         RelayGuards.Attach(relay.Server, new PublishRateLimiter(Options.Create(limits ?? new RateLimitOptions { Enabled = false })), TestRelayClients.DeviceAuth,
             admin ?? new RelayAdminOptions(), state, asDevicePort ? relay.Port : -1, NullLogger.Instance);
@@ -122,10 +160,14 @@ internal sealed class TestRelay : IAsyncDisposable
         return relay;
     }
 
-    public async Task<Probe> WebAsync(TestIdentity? identity = null)
+    public async Task<Probe> WebAsync(TestIdentity? identity = null, Action<IMqttClient>? beforeConnect = null)
     {
         var probe = new Probe { Identity = identity ?? TestIdentity.Create() };
-        var (client, ack) = await TestRelayClients.ConnectWebAsync(Port, probe.Identity, beforeConnect: c => c.ApplicationMessageReceivedAsync += e => { probe.Record(e); return Task.CompletedTask; });
+        var (client, ack) = await TestRelayClients.ConnectWebAsync(Port, probe.Identity, beforeConnect: c =>
+        {
+            c.ApplicationMessageReceivedAsync += e => { probe.Record(e); return Task.CompletedTask; };
+            beforeConnect?.Invoke(c);
+        });
         probe.Client = client;
         probe.Ack = ack;
         return probe;
@@ -146,13 +188,15 @@ internal sealed class TestRelay : IAsyncDisposable
         await from.Client.PublishBinaryAsync(TopicOf(channel), HistoryEnvelope.Build(node, id, channel, hash), MqttQualityOfServiceLevel.AtLeastOnce); // acked after the relay handled it
     }
 
+    private uint _sentinel = 0xEEEE; // a new packet each time: a web client's exact repeat is not passed on
+
     /// <summary>
     /// Proves that nothing else is on its way to <paramref name="probes"/>: a live packet on an unstored channel goes to
     /// all of them, and a session's messages arrive in order, so anything the relay sent earlier would show up before it.
     /// </summary>
     public async Task SentinelAsync(Probe sender, params Probe[] probes)
     {
-        await sender.Client.PublishBinaryAsync(TopicOf("Sentinel"), HistoryEnvelope.Build(0xEEEE, 0xEEEE, "Sentinel", 1), MqttQualityOfServiceLevel.AtLeastOnce);
+        await sender.Client.PublishBinaryAsync(TopicOf("Sentinel"), HistoryEnvelope.Build(0xEEEE, Interlocked.Increment(ref _sentinel), "Sentinel", 1), MqttQualityOfServiceLevel.AtLeastOnce);
         foreach (var p in probes)
         {
             for (var i = 0; i < 250 && !p.Mesh().Any(m => m.Topic == TopicOf("Sentinel")); i++) await Task.Delay(20);
@@ -168,7 +212,7 @@ internal sealed class TestRelay : IAsyncDisposable
 }
 
 /// <summary>
-/// Real broker, real MQTT clients: history leaves the relay only in answer to a web client's fetch, into that session only.
+/// Real broker, real MQTT clients: history leaves the relay only in answer to a web client's stream, into that session only.
 /// The <c>RadioSafety_*</c> tests guard the fundamental rule: old packets must never reach a radio.
 /// </summary>
 public class ReplayEndToEndTests
@@ -191,16 +235,70 @@ public class ReplayEndToEndTests
         var watcher = await other();
         await radio.SubscribeAsync(); await watcher.SubscribeAsync();
 
-        await radio.SendAsync(new RelayRequest { Op = RelayOps.Fetch, Id = "x", Conversation = TestRelay.Fast.ToString() });
-        await radio.SendAsync(new RelayRequest { Op = RelayOps.Summary, Id = "y", Conversations = [TestRelay.Fast.ToString()] });
+        await radio.SendAsync(new RelayRequest { Op = RelayOps.LeaseList, Id = "x" });
+        await radio.SendAsync(new RelayRequest { Op = RelayOps.AdminList, Id = "y" });
         await relay.SentinelAsync(web, radio, watcher);
 
         Assert.All(radio.Snapshot(), m => Assert.Equal(TestRelay.TopicOf("Sentinel"), m.Topic)); // no answer, no history
         Assert.All(watcher.Snapshot(), m => Assert.Equal(TestRelay.TopicOf("Sentinel"), m.Topic)); // and nothing forwarded
     }
 
+    /// <summary>
+    /// The web client confirms nothing it did not hear: when our acknowledgment is lost with the link, it sends the same
+    /// packet again on its next connection, however late. A radio must not get that second, old copy.
+    /// </summary>
     [Fact]
-    public async Task RadioSafety_DeviceNeverReceivesFetchedHistory()
+    public async Task RadioSafety_APacketSentAgainAfterALostAcknowledgment_IsAcknowledgedButNotPassedOnAgain()
+    {
+        await using var relay = await TestRelay.StartAsync();
+        var radio = await relay.RadioAsync();
+        await radio.Client.SubscribeAsync("msh/#", MqttQualityOfServiceLevel.AtLeastOnce); // as the firmware does
+        var me = TestIdentity.Create();
+        var packet = HistoryEnvelope.Build(7, 1, "LongFast", 8);
+        var first = await relay.WebAsync(me);
+        await first.Client.PublishBinaryAsync(TestRelay.TopicOf(), packet, MqttQualityOfServiceLevel.AtLeastOnce);
+        await first.Client.DisconnectAsync();
+        relay.Clock.Advance(TimeSpan.FromHours(2));
+
+        var again = await relay.WebAsync(me);
+        var ack = await again.Client.PublishBinaryAsync(TestRelay.TopicOf(), packet, MqttQualityOfServiceLevel.AtLeastOnce);
+        await relay.SentinelAsync(again, radio);
+
+        Assert.True(ack.IsSuccess); // so the client stops sending it
+        Assert.Single(radio.Mesh(), m => m.Topic == TestRelay.TopicOf());
+        Assert.Equal(1, relay.Store.Overview().TotalPackets);
+    }
+
+    [Fact]
+    public async Task RadioSafety_AConfirmedWebPacket_ReachesTheRadioAsQoS0_SoNothingWaitsForTheRadio()
+    {
+        await using var relay = await TestRelay.StartAsync();
+        var radio = await relay.RadioAsync();
+        await radio.Client.SubscribeAsync("msh/#", MqttQualityOfServiceLevel.AtLeastOnce);
+        var web = await relay.WebAsync();
+
+        await relay.PublishAsync(web, 7, 1); // QoS 1
+        await radio.WaitForMeshAsync(1);
+
+        Assert.Equal(MqttQualityOfServiceLevel.AtMostOnce, Assert.Single(radio.Mesh()).Qos);
+    }
+
+    [Fact]
+    public async Task ARadiosRepeatedPacket_IsStillPassedOn()
+    {
+        await using var relay = await TestRelay.StartAsync();
+        var radio = await relay.RadioAsync();
+        var web = await relay.WebAsync();
+        await web.SubscribeAsync();
+
+        await relay.PublishAsync(radio, 7, 1);
+        await relay.PublishAsync(radio, 7, 1);
+
+        await web.WaitForMeshAsync(2);
+    }
+
+    [Fact]
+    public async Task RadioSafety_DeviceNeverReceivesStreamedHistory()
     {
         await using var relay = await TestRelay.StartAsync();
         var publisher = await relay.WebAsync();
@@ -209,12 +307,61 @@ public class ReplayEndToEndTests
         await radio.SubscribeAsync();
         var web = await relay.WebAsync();
 
-        var answer = await web.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = TestRelay.Fast.ToString() });
-        Assert.Equal(3, answer.Count);
+        var fast = TestRelay.Fast.ToString();
+        await web.AskAsync(new RelayRequest { Op = RelayOps.SyncSet, Sync = [new SyncConversation(fast, true)] });
+        await web.SendAsync(new RelayRequest { Op = RelayOps.Stream, Stream = "s", Holes = [new HoleSpec("h", 0, null, [fast])] });
+        await web.WaitForAsync(r => r.Op == RelayOps.Stream && r.Marker?.Done == true);
         await relay.SentinelAsync(publisher, radio);
 
         Assert.All(radio.Snapshot(), m => Assert.Equal(TestRelay.TopicOf("Sentinel"), m.Topic));
-        Assert.Equal(3, web.Mesh().Length); // the asking session got it
+        Assert.Equal(3, web.Mesh().Count(m => m.Replay == "1")); // the asking session got it
+    }
+
+    [Theory]
+    [InlineData(false)] // a radio forwarded by the phone app, on the web endpoint
+    [InlineData(true)]  // a radio on the raw TCP port
+    public async Task RadioSafety_DeviceSetAndStreamAreDropped(bool asDevicePort)
+    {
+        await using var relay = await TestRelay.StartAsync(asDevicePort);
+        Func<Task<Probe>> other = asDevicePort ? relay.RadioAsync : () => relay.WebAsync();
+        var web = await other();
+        for (uint i = 1; i <= 3; i++) await relay.PublishAsync(web, i, i); // stored
+        var radio = await relay.RadioAsync();
+        var watcher = await other();
+        await radio.SubscribeAsync(); await watcher.SubscribeAsync();
+
+        var fast = TestRelay.Fast.ToString();
+        await radio.SendAsync(new RelayRequest { Op = RelayOps.SyncSet, Id = "a", Sync = [new SyncConversation(fast, true)] });
+        await radio.SendAsync(new RelayRequest { Op = RelayOps.Stream, Stream = "s", Holes = [new HoleSpec("h", 0, null, [fast])] });
+        await relay.SentinelAsync(web, radio, watcher);
+
+        Assert.All(radio.Snapshot(), m => Assert.Equal(TestRelay.TopicOf("Sentinel"), m.Topic)); // no answer, no marker, no history
+        Assert.All(watcher.Snapshot(), m => Assert.Equal(TestRelay.TopicOf("Sentinel"), m.Topic)); // and nothing forwarded
+    }
+
+    [Fact]
+    public async Task RadioSafety_StreamNeverReachesDevices()
+    {
+        await using var relay = await TestRelay.StartAsync();
+        var publisher = await relay.WebAsync();
+        for (uint i = 1; i <= 5; i++) await relay.PublishAsync(publisher, 7, i);
+        var radio = await relay.RadioAsync();
+        await radio.SubscribeAsync(); // everything on msh/#, the way a gateway is
+        var otherWeb = await relay.WebAsync();
+        await otherWeb.SubscribeAsync();
+        var asker = await relay.WebAsync();
+        await asker.SubscribeAsync(); // also subscribed: history must not come back to it through the broker as well
+
+        var fast = TestRelay.Fast.ToString();
+        await asker.SendAsync(new RelayRequest { Op = RelayOps.SyncSet, Id = "set", Sync = [new SyncConversation(fast, true)] });
+        await asker.SendAsync(new RelayRequest { Op = RelayOps.Stream, Stream = "s", Holes = [new HoleSpec("h", 0, null, [fast])] });
+        await asker.WaitForAsync(r => r.Op == RelayOps.Stream && r.Marker?.Done == true);
+        await relay.SentinelAsync(publisher, radio, otherWeb, asker);
+
+        Assert.All(radio.Snapshot(), m => Assert.Equal(TestRelay.TopicOf("Sentinel"), m.Topic)); // not a packet, not a marker
+        Assert.All(otherWeb.Snapshot(), m => Assert.Equal(TestRelay.TopicOf("Sentinel"), m.Topic)); // nor any other web session
+        Assert.Equal(5, asker.Mesh().Count(m => m.Replay == "1")); // the asking session got each packet once, and only as a stream
+        Assert.Single(asker.Mesh(), m => m.Replay is null); // the sentinel, live
     }
 
     [Fact]
@@ -226,8 +373,8 @@ public class ReplayEndToEndTests
         var radio = await relay.RadioAsync();
         await asker.SubscribeAsync(); await other.SubscribeAsync(); await radio.SubscribeAsync();
 
-        await asker.AskAsync(new RelayRequest { Op = RelayOps.Summary, Conversations = [TestRelay.Fast.ToString()] });
-        await asker.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = TestRelay.Fast.ToString() });
+        await asker.AskAsync(new RelayRequest { Op = RelayOps.SyncSet, Sync = [new SyncConversation(TestRelay.Fast.ToString(), true)] });
+        await asker.AskAsync(new RelayRequest { Op = RelayOps.LeaseList });
         await relay.SentinelAsync(asker, asker, other, radio);
 
         Assert.DoesNotContain(other.Snapshot(), m => m.Topic.StartsWith("relay/", StringComparison.Ordinal));
@@ -309,113 +456,6 @@ public class ReplayEndToEndTests
         Assert.Equal(TestRelay.Fast.ToString(), relay.Store.Overview().Usage.Single().Conversation);
     }
 
-    // ---- Fetch ----
-
-    [Fact]
-    public async Task Fetch_ReturnsTheNewestPageOldestFirst_ThenTheAnswer()
-    {
-        await using var relay = await TestRelay.StartAsync();
-        var publisher = await relay.WebAsync();
-        var times = new List<long>();
-        for (uint i = 1; i <= 5; i++) { await relay.PublishAsync(publisher, 100 + i, i); times.Add(RelayWire.ToUnixMs(relay.Store.NowUtc)); }
-
-        var web = await relay.WebAsync();
-        var answer = await web.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = TestRelay.Fast.ToString(), Limit = 3 });
-
-        var log = web.Snapshot();
-        Assert.Equal(4, log.Length);
-        Assert.Equal(new uint[] { 103, 104, 105 }, log.Take(3).Select(m => m.From)); // newest three, oldest first
-        Assert.Equal(times.Skip(2).Select(t => t.ToString()), log.Take(3).Select(m => m.RelayTime));
-        Assert.All(log.Take(3), m => { Assert.Equal("1", m.Replay); Assert.Equal(TestRelay.TopicOf(), m.Topic); });
-        Assert.Equal(RelayProtocol.ResponseTopic, log[3].Topic); // the answer comes after every packet
-
-        Assert.Null(answer.Error);
-        Assert.Equal(3, answer.Count);
-        Assert.True(answer.More);
-        Assert.Equal(times[2], answer.OldestMs);
-        Assert.Equal(times[4], answer.NewestMs);
-        Assert.True(answer.Status!.Stored);
-        Assert.True(answer.Status.Kept);
-    }
-
-    [Fact]
-    public async Task Fetch_SinceAndBefore_PageThroughTheHistory()
-    {
-        await using var relay = await TestRelay.StartAsync();
-        var publisher = await relay.WebAsync();
-        var times = new List<long>();
-        for (uint i = 1; i <= 5; i++) { await relay.PublishAsync(publisher, 100 + i, i); times.Add(RelayWire.ToUnixMs(relay.Store.NowUtc)); }
-        var web = await relay.WebAsync();
-        var conv = TestRelay.Fast.ToString();
-
-        var newer = await web.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = conv, SinceMs = times[2] }); // the gap after packet 3
-        Assert.Equal(2, newer.Count);
-        Assert.False(newer.More);
-
-        var older = await web.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = conv, BeforeMs = times[2], Limit = 1 }); // "load earlier"
-        Assert.Equal(1, older.Count);
-        Assert.True(older.More);
-        Assert.Equal(times[1], older.OldestMs);
-
-        Assert.Equal(new uint[] { 104, 105, 102 }, web.Mesh().Select(m => m.From));
-    }
-
-    [Fact]
-    public async Task Fetch_OfAChannelThatIsNotKept_AnswersNotStoredWithNothing()
-    {
-        await using var relay = await TestRelay.StartAsync();
-        var web = await relay.WebAsync();
-        var answer = await web.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = "ch:9:Other" });
-        Assert.Null(answer.Error);
-        Assert.Equal(0, answer.Count);
-        Assert.False(answer.Status!.Stored);
-        Assert.Empty(web.Mesh());
-    }
-
-    [Fact]
-    public async Task Fetch_WithADefaultLimit_ReturnsAThreadPage()
-    {
-        await using var relay = await TestRelay.StartAsync();
-        for (uint i = 1; i <= RelayProtocol.ThreadPageSize + 20; i++) relay.Store.Add(TestRelay.TopicOf(), HistoryEnvelope.Build(7, i), true);
-        var web = await relay.WebAsync();
-        var answer = await web.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = TestRelay.Fast.ToString() });
-        Assert.Equal(RelayProtocol.ThreadPageSize, answer.Count);
-        Assert.True(answer.More);
-    }
-
-    [Fact]
-    public async Task ASecondFetchWhileOneIsInFlight_GetsBusy()
-    {
-        // Queue room 0 stalls the first fetch, so the second arrives while it is in flight.
-        await using var relay = await TestRelay.StartAsync(tune: h => { h.QueueLimit = 0; h.StallTimeout = TimeSpan.FromSeconds(1); });
-        relay.Store.Add(TestRelay.TopicOf(), HistoryEnvelope.Build(7, 1), true);
-        var web = await relay.WebAsync();
-        var conv = TestRelay.Fast.ToString();
-        await web.SendAsync(new RelayRequest { Op = RelayOps.Fetch, Id = "a", Conversation = conv });
-        await web.SendAsync(new RelayRequest { Op = RelayOps.Fetch, Id = "b", Conversation = conv });
-
-        await web.WaitForAsync(r => r.Id == "a");
-        await web.WaitForAsync(r => r.Id == "b");
-        var answers = web.Responses().Select(r => r.Response!).ToArray();
-        Assert.Equal(2, answers.Length);
-        Assert.All(answers, a => Assert.Equal(RelayErrors.Busy, a.Error));
-        Assert.Null(answers[0].Count);    // refused at once: another one was in flight
-        Assert.Equal(0, answers[1].Count); // the one in flight was given up (the client was not draining), with what it delivered
-        Assert.Empty(web.Mesh());
-    }
-
-    [Fact]
-    public async Task ALargeFetch_IsPacedToTheClient_SoNothingIsDropped()
-    {
-        // The broker queue drops the oldest message when full; the fetch waits for room instead of overfilling it.
-        await using var relay = await TestRelay.StartAsync(maxPending: RelayRequestHandler.MaxQueued * 2);
-        for (uint i = 1; i <= 3000; i++) relay.Store.Add(TestRelay.TopicOf(), HistoryEnvelope.Build(i, i), true);
-        var web = await relay.WebAsync();
-        var answer = await web.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = TestRelay.Fast.ToString(), Limit = RelayProtocol.MaxFetchLimit });
-        Assert.Equal(RelayProtocol.MaxFetchLimit, answer.Count);
-        Assert.Equal(Enumerable.Range(1001, 2000).Select(i => (uint)i), web.Mesh().Select(m => m.From));
-    }
-
     [Fact]
     public async Task BadRequests_AreAnsweredWithAnError()
     {
@@ -423,7 +463,7 @@ public class ReplayEndToEndTests
         var web = await relay.WebAsync();
         await web.Client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(RelayProtocol.RequestTopic).WithPayload("not json"u8.ToArray()).Build());
         await web.Client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(RelayProtocol.RequestTopic).WithPayload(new byte[RelayProtocol.MaxRequestBytes + 1]).Build());
-        Assert.Equal(RelayErrors.BadRequest, (await web.AskAsync(new RelayRequest { Op = RelayOps.Fetch, Conversation = "nonsense" })).Error);
+        Assert.Equal(RelayErrors.BadRequest, (await web.AskAsync(new RelayRequest { Op = RelayOps.SyncSet })).Error);
         Assert.Equal(RelayErrors.Unknown, (await web.AskAsync(new RelayRequest { Op = "history.explode" })).Error);
         for (var i = 0; i < 100 && web.Responses().Length < 4; i++) await Task.Delay(20);
         Assert.Equal(4, web.Responses().Length);
@@ -431,91 +471,41 @@ public class ReplayEndToEndTests
         Assert.Equal(RelayErrors.BadRequest, web.Responses()[1].Response!.Error);
     }
 
-    // ---- Summary, watch ----
+    // ---- Status pushes ----
 
     [Fact]
-    public async Task Summary_CountsNewerPackets_AfterTheSeenTime_AndSkipsBadNames()
-    {
-        await using var relay = await TestRelay.StartAsync();
-        var publisher = await relay.WebAsync();
-        var times = new List<long>();
-        for (uint i = 1; i <= 5; i++) { await relay.PublishAsync(publisher, 100 + i, i); times.Add(RelayWire.ToUnixMs(relay.Store.NowUtc)); }
-        var web = await relay.WebAsync();
-        var fast = TestRelay.Fast.ToString();
-
-        var answer = await web.AskAsync(new RelayRequest
-        {
-            Op = RelayOps.Summary,
-            Conversations = [fast, "garbage", "ch:9:Other"],
-            SeenMs = new Dictionary<string, long> { [fast] = times[2] },
-        });
-
-        Assert.Equal(2, answer.Statuses!.Length); // "garbage" skipped
-        var f = answer.Statuses.Single(s => s.Conversation == fast);
-        Assert.Equal(2, f.Newer);
-        Assert.Equal(times[4], f.NewestMs);
-        Assert.True(f.Stored && f.Kept);
-        var other = answer.Statuses.Single(s => s.Conversation == "ch:9:Other");
-        Assert.False(other.Stored);
-        Assert.Equal(0, other.Newer);
-
-        var unseen = await web.AskAsync(new RelayRequest { Op = RelayOps.Summary, Conversations = [fast] });
-        Assert.Equal(5, unseen.Statuses!.Single().Newer);
-    }
-
-    [Fact]
-    public async Task Summary_NeverCountsTheAskersOwnPackets_AsNewer()
-    {
-        await using var relay = await TestRelay.StartAsync();
-        var me = TestIdentity.Create();
-        var mine = await relay.WebAsync(me);
-        var them = TestIdentity.Create();
-        var other = await relay.WebAsync(them);
-        await relay.PublishAsync(other, them.Node, 1);
-        await relay.PublishAsync(mine, me.Node, 2); // my own message is the last one in the thread
-        await relay.PublishAsync(mine, me.Node, 3);
-        var fast = TestRelay.Fast.ToString();
-
-        var forMe = await mine.AskAsync(new RelayRequest { Op = RelayOps.Summary, Conversations = [fast] });
-        Assert.Equal(1, forMe.Statuses!.Single().Newer); // only the other node's packet is news to me
-
-        var forSomeoneElse = await other.AskAsync(new RelayRequest { Op = RelayOps.Summary, Conversations = [fast] });
-        Assert.Equal(2, forSomeoneElse.Statuses!.Single().Newer); // its own packet is left out, mine count
-
-        var seenAll = await mine.AskAsync(new RelayRequest
-        {
-            Op = RelayOps.Summary, Conversations = [fast],
-            SeenMs = new Dictionary<string, long> { [fast] = RelayWire.ToUnixMs(relay.Store.NowUtc) - 90_000 }, // seen up to the other node's packet
-        });
-        Assert.Equal(0, seenAll.Statuses!.Single().Newer); // no dot for a thread whose last messages are my own
-    }
-
-    [Fact]
-    public async Task Watch_PushesStatus_WhenAnAdminKeepsOrUnkeeps_AndStopsWhenAsked()
+    public async Task Set_PushesStatus_WhenAnAdminKeepsOrUnkeeps_OnlyForConversationsInTheSet()
     {
         var admin = TestIdentity.Create();
         await using var relay = await TestRelay.StartAsync(admin: new RelayAdminOptions { AdminKeys = [admin.PublicKeyBase64] });
         var adminProbe = await relay.WebAsync(admin);
-        var watcher = await relay.WebAsync();
+        var inSet = await relay.WebAsync();
+        var outside = await relay.WebAsync();
         var hiking = Hiking.ToString();
 
-        var first = await watcher.AskAsync(new RelayRequest { Op = RelayOps.Watch, Conversation = hiking });
-        Assert.False(first.Status!.Stored);
+        var first = await inSet.AskAsync(new RelayRequest { Op = RelayOps.SyncSet, Sync = [new SyncConversation(hiking, false)] });
+        Assert.False(first.Statuses!.Single().Stored);
+        await outside.AskAsync(new RelayRequest { Op = RelayOps.SyncSet, Sync = [] });
 
         await adminProbe.AskAsync(new RelayRequest { Op = RelayOps.AdminKeep, Conversation = hiking });
-        var kept = await watcher.WaitForAsync(r => r.Op == RelayOps.Status && r.Status!.Stored);
+        var kept = await inSet.WaitForAsync(r => r.Op == RelayOps.Status && r.Status!.Stored);
         Assert.Null(kept.Id);
         Assert.True(kept.Status!.Kept);
 
         await adminProbe.AskAsync(new RelayRequest { Op = RelayOps.AdminUnkeep, Conversation = hiking });
-        await watcher.WaitForAsync(r => r.Op == RelayOps.Status && !r.Status!.Stored);
+        await inSet.WaitForAsync(r => r.Op == RelayOps.Status && !r.Status!.Stored);
 
-        // Only the one watched conversation is pushed, and nothing after the watch is stopped.
-        await watcher.AskAsync(new RelayRequest { Op = RelayOps.Watch }); // stop
-        var before = watcher.Responses().Length;
+        // A session that did not name the conversation hears nothing about it.
+        var before = outside.Responses().Length;
+        await outside.AskAsync(new RelayRequest { Op = RelayOps.SyncSet, Sync = [] });
+        Assert.Equal(before + 1, outside.Responses().Length); // just its own answer
+
+        // A new set replaces the old: after leaving, no more pushes for it.
+        await inSet.AskAsync(new RelayRequest { Op = RelayOps.SyncSet, Sync = [] });
+        var count = inSet.Responses().Length;
         await adminProbe.AskAsync(new RelayRequest { Op = RelayOps.AdminKeep, Conversation = hiking });
-        await watcher.AskAsync(new RelayRequest { Op = RelayOps.Summary, Conversations = [hiking] });
-        Assert.Equal(before + 1, watcher.Responses().Length); // just the summary answer
+        await inSet.AskAsync(new RelayRequest { Op = RelayOps.SyncSet, Sync = [] });
+        Assert.Equal(count + 1, inSet.Responses().Length);
     }
 
     // ---- Admin ----
@@ -612,6 +602,22 @@ public class ReplayEndToEndTests
         var (radio, radioAck) = await TestRelayClients.ConnectRadioAsync(relay.Port, version: MqttProtocolVersion.V500);
         Assert.Equal(RelayWire.ToUnixMs(relay.Store.NowUtc).ToString(), TestRelayClients.Property(webAck, RelayProtocol.ServerTimeProperty));
         Assert.NotNull(TestRelayClients.Property(radioAck, RelayProtocol.ServerTimeProperty));
+        await web.DisconnectAsync(); await radio.DisconnectAsync();
+    }
+
+    [Fact]
+    public async Task ConnackCarriesTheRelayEpoch_TheTimeTheRelayStarted()
+    {
+        await using var relay = await TestRelay.StartAsync();
+        var started = RelayWire.ToUnixMs(relay.Store.NowUtc);
+        relay.Clock.Advance(TimeSpan.FromHours(3));
+        var (web, webAck) = await TestRelayClients.ConnectWebAsync(relay.Port);
+        var (radio, radioAck) = await TestRelayClients.ConnectRadioAsync(relay.Port, version: MqttProtocolVersion.V500);
+        foreach (var ack in new[] { webAck, radioAck })
+        {
+            Assert.Equal(started.ToString(), TestRelayClients.Property(ack, RelayProtocol.RelayEpochProperty)); // when it started, not now
+            Assert.Equal(RelayWire.ToUnixMs(relay.Store.NowUtc).ToString(), TestRelayClients.Property(ack, RelayProtocol.ServerTimeProperty));
+        }
         await web.DisconnectAsync(); await radio.DisconnectAsync();
     }
 }

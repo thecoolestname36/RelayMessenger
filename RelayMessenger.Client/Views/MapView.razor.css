@@ -1,6 +1,6 @@
 /* Scoped to this view (Blazor CSS isolation); child components reach in through ::deep. */
 .map-marker-label, ::deep .map-marker-label { font-weight: bold; font-size: 11px; }
-.map-view { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.map-view { position: absolute; inset: 0; display: flex; flex-direction: column; container-type: inline-size; } /* the toolbar fits the map's own width (narrower with the chat docked) */
 .map-stage, ::deep .map-stage { position: relative; flex: 1 1 auto; min-height: 0; }
 .map-toolbar, ::deep .map-toolbar { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .map-toolbar-status, ::deep .map-toolbar-status { flex: 1 1 auto; min-width: 0; font-size: .8rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -27,17 +27,23 @@
 .map-overlay-option, ::deep .map-overlay-option { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: .88rem; }
 .map-overlay-mode, ::deep .map-overlay-mode { margin-left: 24px; display: flex; gap: 14px; font-size: .82rem; }
 .map-tool.active, ::deep .map-tool.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.map-tool-count, ::deep .map-tool-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: .7rem; font-weight: 700; line-height: 18px; text-align: center; }
-.map-tool.active .map-tool-count, ::deep .map-tool.active .map-tool-count { background: var(--on-accent); color: var(--accent); }
-/* Phones (iPhone 16 is 393 px wide): icon-only round buttons with thumb-sized targets; the layer count becomes a badge. */
-@media (max-width: 520px) {
+/* A narrow map (phones, iPhone 16 is 393 px wide; or beside the docked chat): icon-only round buttons with thumb-sized
+   targets. By the map's own width, not the screen's. */
+@container (max-width: 520px) {
     .map-toolbar, ::deep .map-toolbar { gap: 8px; padding: 6px 8px 6px 12px; }
     .map-tool, ::deep .map-tool { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 50%; font-size: 1.05rem; }
     .map-tool-label, ::deep .map-tool-label { display: none; }
-    .map-tool-count, ::deep .map-tool-count { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; line-height: 16px; font-size: .62rem; }
 }
 
-/* Whether the relay stores the primary channel: one small line under the toolbar. */
-.map-storage, ::deep .map-storage { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 3px 12px; font-size: .72rem; color: var(--text-2); background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0; }
-.map-storage > span, ::deep .map-storage > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.map-storage-retry, ::deep .map-storage-retry { border: 0; background: transparent; color: #e6b84d; padding: 0 4px; font-size: .72rem; text-decoration: underline; }
+/* Shown only when the map's history could not be loaded: one small line under the toolbar. */
+
+/* Layers panel, Channels section: a checkbox per channel with the relay's storage status beside it. */
+.map-section-head, ::deep .map-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.map-section-btn, ::deep .map-section-btn { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); padding: 1px 10px; font-size: .75rem; font-weight: 600; }
+.map-section-btn:hover:not(:disabled), ::deep .map-section-btn:hover:not(:disabled) { background: var(--hover); }
+.map-section-btn:disabled, ::deep .map-section-btn:disabled { opacity: .45; }
+.map-channel-name, ::deep .map-channel-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-channel-pin, ::deep .map-channel-pin { flex: 0 0 20px; margin-left: auto; text-align: center; }
+.map-channel-status, ::deep .map-channel-status { flex: 0 0 20px; text-align: center; color: var(--text-2); }
+.map-channel-status.stored, ::deep .map-channel-status.stored { color: var(--accent); }
+

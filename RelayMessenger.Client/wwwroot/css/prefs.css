@@ -72,12 +72,17 @@
 .pref-editor { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 12px; background: var(--app-bg); }
 .pref-editor .pref-actions { padding: 0 16px; }
 .pref-psk { display: flex; gap: 6px; }
+/* Keys are masked with CSS, never type="password": browsers offer to save a password (and take the field before it as the
+   username) whenever one is on the page, and this app has no logins. */
+.secret-field { -webkit-text-security: disc; }
 .pref-status { margin: 0 16px; font-size: .85rem; }
 .pref-status-in { margin: 0; padding: 10px 16px; } /* inside a section: the last row, e.g. Position's blocked-location help */
 .pref-empty { padding: 24px; text-align: center; color: var(--text-2); }
 .pref-switch .form-check-input { width: 2.4em; height: 1.2em; margin: 0; float: none; cursor: pointer; }
 .pref-switch .form-check-input:checked { background-color: var(--accent); border-color: var(--accent); }
 .pref-switch .form-check-input:checked:not(:focus) { --bs-form-switch-bg: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%23000'/%3e%3c/svg%3e"); }
+/* Off but available (the history load switch while the relay stores it): muted green, so it reads apart from a grey disabled one. */
+.pref-switch-muted .form-check-input:not(:checked):not(:disabled) { background-color: color-mix(in srgb, var(--accent) 30%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 55%, var(--surface)); }
 .pref-view .btn-success, .pref-view .btn-outline-success:hover { background-color: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .pref-view .btn-outline-success { color: var(--accent); border-color: var(--accent); }
 /* Disabled is plainly grey (Bootstrap only fades the green, which still reads as a live button). */

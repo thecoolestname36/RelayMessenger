@@ -96,9 +96,10 @@ public class MeshMapInteropTests
 
         await interop.InitializeAsync();
 
-        var options = Assert.IsType<MapOptions>(Assert.Single(js.LastArgs!));
+        var options = Assert.IsType<MapJsOptions>(Assert.Single(js.LastArgs!));
         Assert.Equal("https://example.test/light", options.StyleUrl);
         Assert.Equal("https://example.test/dark", options.DarkStyleUrl);
+        Assert.Null(options.StartView);
     }
 
     [Fact]
@@ -107,7 +108,7 @@ public class MeshMapInteropTests
         var js = new FakeJsRuntime { Module = _module, FailuresBeforeSuccess = 1 };
         var interop = new MeshMapInterop(js, _logger.Object);
 
-        await Assert.ThrowsAsync<JSException>(interop.InitializeAsync);
+        await Assert.ThrowsAsync<JSException>(() => interop.InitializeAsync());
         Assert.False(interop.IsInitialized);
 
         await interop.InitializeAsync();

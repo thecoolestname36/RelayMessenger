@@ -21,6 +21,7 @@ public class LocationSharingServiceTests
     private readonly ManualTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
     private readonly LocationSharingService _service;
     private readonly MessageRouterService _router;
+    private readonly OwnLocation _own = new();
 
     public LocationSharingServiceTests()
     {
@@ -30,7 +31,7 @@ public class LocationSharingServiceTests
         var identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
         var channels = TestChannels.WithLongFast(_storage.Object);
         _router = new MessageRouterService(_mqtt.Object, nodes, identity, channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
-        _service = new LocationSharingService(new GeolocationInterop(_js), _router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time);
+        _service = new LocationSharingService(new GeolocationInterop(_js), _router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time, ownLocation: _own);
     }
 
     private void VerifyPublished(int times)
@@ -303,6 +304,27 @@ public class LocationSharingServiceTests
     }
 
     [Fact]
+    public async Task WatchError_PositionUnavailable_IsUnavailableStatus_AndClearedByTheNextFix()
+    {
+        await _service.LoadAsync(); // the banner shows only once the saved choice is read
+        await _service.StartSharingAsync();
+        try
+        {
+            await WaitUntilAsync(() => _service.LastSent is not null); // the send loop's first send must not race the error
+            _js.WatchError?.Invoke(LocationHelp.PositionUnavailableText); // code 2: device location off, or no fix
+            Assert.Equal(LocationStatus.Unavailable, _service.Status);
+            Assert.False(_service.IsBlocked);
+            Assert.True(_service.ShowPrompt(false));
+
+            await _service.OnFixAsync(Home);
+
+            Assert.Null(_service.LastError);
+            Assert.Equal(LocationStatus.Active, _service.Status);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
     public async Task WatchError_Denied_BlocksUntilAFix()
     {
         await _service.StartSharingAsync();
@@ -338,14 +360,14 @@ public class LocationSharingServiceTests
     [Fact]
     public async Task Enabling_WithNoPositionChannel_PicksNoChannel()
     {
-        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, SharesPosition: false), new("Other", "AQ==", 12, SharesPosition: false) });
-        Assert.Null(_router.Channels.PositionChannel);
+        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, BroadcastPosition: false), new("Other", "AQ==", 12, BroadcastPosition: false) });
+        Assert.Null(_router.Channels.BroadcastChannel);
 
         await _service.LoadAsync();
         await _service.StartSharingAsync();
         try
         {
-            Assert.Null(_router.Channels.PositionChannel);
+            Assert.Null(_router.Channels.BroadcastChannel);
             Assert.True(_service.IsSharing);
         }
         finally { await _service.StopSharingAsync(); }
@@ -355,11 +377,11 @@ public class LocationSharingServiceTests
     public async Task ResumingASavedOn_PicksNoChannel()
     {
         _js.Permission = "granted";
-        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, SharesPosition: false) });
+        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, BroadcastPosition: false) });
         _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":true,\"EverEnabled\":true}");
 
         await _service.LoadAsync();
-        try { Assert.Null(_router.Channels.PositionChannel); }
+        try { Assert.Null(_router.Channels.BroadcastChannel); }
         finally { await _service.StopSharingAsync(); }
     }
 
@@ -395,7 +417,7 @@ public class LocationSharingServiceTests
     public async Task TurningOnAgain_AfterAnOptOut_ClearsItAndPicksNoChannel()
     {
         _js.Permission = "granted";
-        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, SharesPosition: false) });
+        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, BroadcastPosition: false) });
         _storage.Setup(s => s.GetItemAsync("location_sharing")).ReturnsAsync("{\"Enabled\":false,\"EverEnabled\":true,\"OptedOut\":true}");
         await _service.LoadAsync();
         var writes = new List<string>();
@@ -408,7 +430,7 @@ public class LocationSharingServiceTests
         {
             Assert.Contains("optin", writes);
             Assert.DoesNotContain("mesh_channels", writes);
-            Assert.Null(_router.Channels.PositionChannel);
+            Assert.Null(_router.Channels.BroadcastChannel);
         }
         finally { await _service.StopSharingAsync(); }
     }
@@ -417,7 +439,7 @@ public class LocationSharingServiceTests
     public async Task SharingOn_WithNoPositionChannelChosen_IsNotNagged_AndARestartKeepsTheChoice()
     {
         _js.Permission = "granted";
-        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, SharesPosition: false) }); // None chosen (or never set): set before sharing starts, or its first send could win the race
+        await _router.Channels.SaveAsync(new List<ChannelConfig> { new("Primary", "AQ==", 14, BroadcastPosition: false) }); // None chosen (or never set): set before sharing starts, or its first send could win the race
         await _service.LoadAsync();
         await _service.StartSharingAsync();
         try
@@ -429,7 +451,215 @@ public class LocationSharingServiceTests
             Assert.True(_service.ShowPrompt(true));
 
             await _service.StartSharingAsync(); // a restart of sharing that is on
-            Assert.Null(_router.Channels.PositionChannel);
+            Assert.Null(_router.Channels.BroadcastChannel);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    // --- B1 / B2: broadcasting and answering requests are separate ---
+
+    [Fact]
+    public async Task RequestsEnabled_WithNoBroadcastChannel_KeepsRunning_SendsNothing_AndIsNotAnError()
+    {
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, BroadcastPosition: false, PositionRequests: true)]);
+        await _service.OnFixAsync(Home);
+
+        Assert.Equal(PositionSendReason.None, await _service.EvaluateAndSendAsync(CancellationToken.None));
+
+        VerifyPublished(0);
+        Assert.True(_service.AnsweringRequestsOnly);
+        Assert.False(_service.NoPositionChannel);
+        Assert.Null(_service.LastError);
+        Assert.Null(_service.LastSent);
+    }
+
+    [Fact]
+    public async Task RequestsOnly_WhileSharing_StatusIsActive_NotError_AndTheBannerStaysAway()
+    {
+        _js.Permission = "granted";
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true)]);
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.OnFixAsync(Home);
+            await Task.Delay(100); // the loop has had its chance to (not) send
+
+            Assert.Equal(LocationStatus.Active, _service.Status);
+            Assert.Null(_service.LastError);
+            Assert.NotNull(_own.Current); // requests are answered from this fix
+            Assert.False(_service.ShowPrompt(false));
+            VerifyPublished(0);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task SendNow_WithRequestsOnly_SaysNoChannelBroadcasts_WithoutBreakingSharing()
+    {
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true)]);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _service.SendOnceAsync());
+
+        Assert.Equal(PositionChannelText.NoBroadcastChannel, ex.Message);
+        Assert.Null(_service.LastError);
+        VerifyPublished(0);
+    }
+
+    [Fact]
+    public async Task BothSwitchesOffEverywhere_ReportsNoChannelSharesYourPosition()
+    {
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, false), new ChannelConfig("Other", "AQ==", 12, false, false)]);
+        await _service.OnFixAsync(Home);
+
+        await _service.EvaluateAndSendAsync(CancellationToken.None);
+
+        Assert.True(_service.NoPositionChannel);
+        Assert.False(_service.AnsweringRequestsOnly);
+        Assert.Equal(NoPositionChannelException.Text, _service.LastError);
+        VerifyPublished(0);
+    }
+
+    [Fact]
+    public async Task TurningOnBroadcast_AfterRequestsOnly_SendsAtOnce()
+    {
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true)]);
+        await _service.OnFixAsync(Home);
+        await _service.EvaluateAndSendAsync(CancellationToken.None);
+        VerifyPublished(0);
+
+        await _router.Channels.SetBroadcastAsync(0);
+
+        Assert.Equal(PositionSendReason.Initial, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(1);
+    }
+
+    [Fact]
+    public async Task EnablingRequestsAfterNoChannelError_ClearsTheError()
+    {
+        _js.Permission = "granted";
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, false)]);
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.OnFixAsync(Home);
+            await WaitUntilAsync(() => _service.LastError == NoPositionChannelException.Text);
+
+            await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true)]);
+
+            Assert.Null(_service.LastError);
+            Assert.Equal(LocationStatus.Active, _service.Status);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    // --- OwnLocation: our own fix for the router and the map ---
+
+    [Fact]
+    public async Task OwnLocation_IsSetOnEveryFix_WhileSharing()
+    {
+        _js.Permission = "granted";
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.OnFixAsync(Home);
+            Assert.Equal(new OwnFix(47.6, -122.3, 12.4, _time.GetUtcNow().UtcDateTime), _own.Current);
+
+            _time.Advance(TimeSpan.FromSeconds(7));
+            await _service.OnFixAsync(North111m);
+            Assert.Equal(new OwnFix(47.601, -122.3, 12.4, _time.GetUtcNow().UtcDateTime), _own.Current);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task OwnLocation_StaysEmpty_WhenSharingIsOff()
+    {
+        await _service.OnFixAsync(Home); // a stray fix after the user turned location off
+
+        Assert.Null(_own.Current);
+    }
+
+    [Fact]
+    public async Task OwnLocation_IsClearedWhenTheUserTurnsLocationOff()
+    {
+        _js.Permission = "granted";
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        await _service.OnFixAsync(Home);
+        Assert.NotNull(_own.Current);
+
+        await _service.StopSharingAsync();
+
+        Assert.Null(_own.Current);
+    }
+
+    [Fact]
+    public async Task OwnLocation_IsClearedWhenTheBrowserDeniesLocation_AndSetAgainByTheNextFix()
+    {
+        _js.Permission = "granted";
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.OnFixAsync(Home);
+            Assert.NotNull(_own.Current);
+
+            _js.WatchError!("Location permission denied.");
+            Assert.True(_service.IsBlocked);
+            Assert.Null(_own.Current);
+
+            await _service.OnFixAsync(North111m);
+            Assert.NotNull(_own.Current);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task OwnLocation_IsClearedWhenThePermissionIsReadAsDenied()
+    {
+        _js.Permission = "granted";
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.OnFixAsync(Home);
+            _js.Permission = "denied";
+
+            await _service.RefreshPermissionAsync();
+
+            Assert.Null(_own.Current);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task OwnLocation_IsNeverSet_WhenTheWatchCannotStart()
+    {
+        _js.FailWatch = true;
+
+        await _service.StartSharingAsync();
+        await _service.OnFixAsync(Home); // a late fix from a watch that never started
+
+        Assert.False(_service.IsSharing);
+        Assert.Null(_own.Current);
+    }
+
+    [Fact]
+    public async Task OwnLocation_FollowsAnAskAgainThatSucceeds_OnlyWhileSharing()
+    {
+        await _service.RetryPermissionAsync(); // not sharing: a successful re-ask must not publish our position
+        Assert.Null(_own.Current);
+
+        _js.Permission = "granted";
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.RetryPermissionAsync();
+            Assert.NotNull(_own.Current);
         }
         finally { await _service.StopSharingAsync(); }
     }

@@ -1,0 +1,162 @@
+@* The history controls of one conversation (a channel's editor, a direct message's settings page), the rows of a
+   settings card: the status line, the load switch (this device only), the keeper button (asks the relay to store it) and,
+   below, the confirm step, any error and the privacy warning. Both controls act at once; neither is part of a Save.
+   The status comes from HistorySync: the relay pushes it for every conversation in the sync set, and a lease, keep or
+   access answer carries it.
+   Wording and rules are in Services/HistoryNotice, so they are unit-tested. *@
+@implements IDisposable
+@inject RelayHistoryService History
+@inject RelayMessenger.Client.Services.History.HistorySync Sync
+@inject IMqttService Mqtt
+
+@{
+    // While disabled nothing is read: the relay cannot identify the conversation yet, so its status would be a guess.
+    var status = Disabled ? null : Sync.GetStatus(Key);
+    var loads = !Disabled && History.LoadsHistory(Key);
+    var load = HistoryNotice.LoadSwitch(status, loads);
+    var keeper = HistoryNotice.Keeper(status, History.Access, Mqtt.IsConnected);
+    var confirming = _confirm is { } && !Disabled;
+}
+<div class="hc" data-testid="history-controls">
+    @if (Disabled)
+    {
+        <p class="hc-disabled" data-testid="history-disabled">@(DisabledText ?? HistoryNotice.SaveFirstText)</p>
+    }
+    else
+    {
+        <p class="hc-status @(HistoryNotice.CloudStored(status) ? "stored" : "")" role="status" data-testid="history-status">
+            <i class="bi @HistoryNotice.CloudIcon(status, loads)" aria-hidden="true"></i><span>@HistoryNotice.StatusText(status)</span>
+        </p>
+    }
+    <label class="pref-row hc-row">
+        <span class="pref-text">
+            <span class="pref-title">Load history</span>
+            <span class="pref-summary">On this device only</span>
+        </span>
+        <span class="form-check form-switch pref-switch @(load.Look == HistoryNotice.LoadLook.Off ? "pref-switch-muted" : "")">
+            <input class="form-check-input" type="checkbox" role="switch" checked="@load.On" aria-label="@load.Text" title="@load.Text" data-testid="history-load"
+                   disabled="@(Disabled || !load.Enabled || _busy)" @onchange="e => OnLoadChangedAsync(e.Value is true)" />
+        </span>
+    </label>
+    <div class="pref-row hc-row">
+        <span class="pref-text">
+            <span class="pref-title">Keeper</span>
+            <span class="pref-summary" data-testid="history-keeper-note">@KeeperNote(keeper)</span>
+        </span>
+        <button type="button" class="hc-keeper hc-keeper-@keeper.Look.ToString().ToLowerInvariant()" aria-label="@keeper.Label" title="@keeper.Label" data-testid="history-keeper"
+                disabled="@(Disabled || !keeper.Enabled || _busy)" @onclick="() => OnKeeperTapAsync(keeper)">
+            <i class="bi @keeper.Icon" aria-hidden="true"></i>
+        </button>
+    </div>
+    @if (confirming && _confirm is { } action)
+    {
+        <div class="hc-confirm" role="alertdialog" aria-label="@ConfirmTitle(action)" data-testid="history-keeper-confirm">
+            <p>@(action == HistoryNotice.KeeperAction.Release ? HistoryNotice.ReleasePrompt : HistoryNotice.KeepPrompt(action, DefaultKey))</p>
+            <div class="hc-actions">
+                <button type="button" class="btn btn-sm btn-success" disabled="@_busy" data-testid="history-keeper-yes" @onclick="() => RunAsync(action)">@ConfirmYes(action)</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_busy" data-testid="history-keeper-no" @onclick="() => _confirm = null">Cancel</button>
+            </div>
+        </div>
+    }
+    @if (_error is not null)
+    {
+        <p class="hc-error" role="alert" data-testid="history-error">@_error</p>
+    }
+    @* Always (not while the keep confirm says it itself), so it is read before keeping. *@
+    @if (!Disabled && !(confirming && _confirm != HistoryNotice.KeeperAction.Release))
+    {
+        <p class="hc-warning @(DefaultKey ? "public" : "")" data-testid="history-warning">
+            <i class="bi @(DefaultKey ? "bi-exclamation-triangle-fill" : "bi-info-circle")" aria-hidden="true"></i><span>@HistoryNotice.KeepWarning(DefaultKey)</span>
+        </p>
+    }
+</div>
+
+@code {
+    /// <summary>The conversation: a channel by name, or a direct message with a node.</summary>
+    [Parameter, EditorRequired] public ConversationKey Key { get; set; } = default!;
+
+    /// <summary>The channel uses the public default key: the privacy warning says anyone can read its history.</summary>
+    [Parameter] public bool DefaultKey { get; set; }
+
+    /// <summary>The relay cannot identify the conversation yet (a new channel, or a name or key not saved): nothing can be changed.</summary>
+    [Parameter] public bool Disabled { get; set; }
+
+    /// <summary>What a disabled section says; <see cref="HistoryNotice.SaveFirstText"/> when null.</summary>
+    [Parameter] public string? DisabledText { get; set; }
+
+    private HistoryNotice.KeeperAction? _confirm;
+    private bool _busy;
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        History.OnChanged += Refresh;
+        Sync.StatusesChanged += Refresh;
+        Mqtt.OnConnectionStatusChanged += OnConnection;
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+    private void OnConnection(bool _) => Refresh();
+
+    private static string KeeperNote(HistoryNotice.KeeperState keeper) => keeper.Note ?? keeper.Look switch
+    {
+        HistoryNotice.KeeperLook.Keeper => "You keep this history on the relay",
+        HistoryNotice.KeeperLook.Waiting => "Waiting for approval",
+        HistoryNotice.KeeperLook.Offline => "Offline",
+        _ => "Ask the relay to store this history",
+    };
+
+    private static string ConfirmTitle(HistoryNotice.KeeperAction action)
+        => action == HistoryNotice.KeeperAction.Release ? "Stop keeping history on the relay?" : "Keep history on the relay?";
+
+    private static string ConfirmYes(HistoryNotice.KeeperAction action) => action switch
+    {
+        HistoryNotice.KeeperAction.Request => "Ask the admin",
+        HistoryNotice.KeeperAction.Release => "Stop keeping",
+        _ => "Keep history",
+    };
+
+    // The load switch is this device's choice: no relay call, no confirm.
+    private async Task OnLoadChangedAsync(bool load)
+    {
+        _error = null;
+        _busy = true; // the switch is disabled until the choice is saved, so a quick second tap cannot race it
+        try { await History.SetLoadHistoryAsync(Key, load); }
+        finally { _busy = false; }
+    }
+
+    private async Task OnKeeperTapAsync(HistoryNotice.KeeperState keeper)
+    {
+        _error = null;
+        if (keeper.Tap == HistoryNotice.KeeperAction.None) return;
+        if (keeper.Confirm) _confirm = keeper.Tap;
+        else await RunAsync(keeper.Tap);
+    }
+
+    // Keeping also turns loading on, once the relay has answered; releasing leaves loading alone; a failed call changes nothing.
+    private async Task RunAsync(HistoryNotice.KeeperAction action)
+    {
+        _busy = true;
+        _confirm = null;
+        _error = null;
+        try
+        {
+            var result = action switch
+            {
+                HistoryNotice.KeeperAction.Lease => await History.AddLeaseAsync(Key),
+                HistoryNotice.KeeperAction.Request => await History.RequestAccessAsync(Key),
+                _ => await History.RemoveLeaseAsync(Key),
+            };
+            if (!result.Ok) { _error = HistoryNotice.ErrorMessage(result.Error); return; }
+            if (action != HistoryNotice.KeeperAction.Release) await History.SetLoadHistoryAsync(Key, true);
+        }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        History.OnChanged -= Refresh;
+        Sync.StatusesChanged -= Refresh;
+        Mqtt.OnConnectionStatusChanged -= OnConnection;
+    }
+}

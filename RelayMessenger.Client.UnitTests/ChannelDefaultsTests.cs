@@ -29,20 +29,20 @@ public class ChannelDefaultsTests
         await c.LoadAsync();
         Assert.Equal(["Default"], c.Configs.Select(x => x.Name));
         Assert.Equal("AQ==", c.Configs[0].Psk);
-        Assert.False(c.Configs[0].SharesPosition);
-        Assert.Null(c.PositionChannel);
+        Assert.False(c.Configs[0].BroadcastPosition);
+        Assert.Null(c.BroadcastChannel);
     }
 
     [Fact]
     public async Task FirstRun_StartsWithTheConfiguredChannel_InPlaceOfLongFast()
     {
-        var c = New(null, new DefaultChannelOptions { Name = " Local ", Psk = Key16, SharesPosition = true, PositionPrecision = 13 });
+        var c = New(null, new DefaultChannelOptions { Name = " Local ", Psk = Key16, BroadcastPosition = true, PositionPrecision = 13 });
         await c.LoadAsync();
         Assert.Equal(["Local"], c.Configs.Select(x => x.Name));
         Assert.Equal("Local", c.Primary?.Name);
         Assert.Equal(Key16, c.Configs[0].Psk);
         Assert.Equal(13, c.Configs[0].PositionPrecision);
-        Assert.Equal("Local", c.PositionChannel?.Name);
+        Assert.Equal("Local", c.BroadcastChannel?.Name);
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public class ChannelDefaultsTests
     {
         var c = New(null, new DefaultChannelOptions { Name = "Local", Psk = Key16 });
         await c.LoadAsync();
-        Assert.Null(c.PositionChannel);
+        Assert.Null(c.BroadcastChannel);
     }
 
     [Fact]
@@ -116,7 +116,7 @@ public class ChannelDefaultsTests
     [Fact]
     public async Task PrecisionIsCappedForTheKey()
     {
-        var c = New(null, new DefaultChannelOptions { Name = "Pub", Psk = "AQ==", SharesPosition = true, PositionPrecision = 19 });
+        var c = New(null, new DefaultChannelOptions { Name = "Pub", Psk = "AQ==", BroadcastPosition = true, PositionPrecision = 19 });
         await c.LoadAsync();
         Assert.Equal(PositionPrecision.Normalize(19, "AQ=="), c.Configs[0].PositionPrecision);
     }

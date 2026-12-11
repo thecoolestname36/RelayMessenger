@@ -45,7 +45,7 @@
                 {
                     <div class="pref-row pref-row-stack">
                         <span class="settings-warning">Your node number comes from the key (as on Meshtastic radios since firmware 2.8), so this device becomes the node that key belongs to: paste the key you saved to bring back your old identity. Anyone who has this key can read your direct messages and act as you on the relay.</span>
-                        <input type="password" class="form-control form-control-sm" placeholder="Private key (base64, 44 characters)" autocomplete="off"
+                        <input type="text" class="form-control form-control-sm secret-field" placeholder="Private key (base64, 44 characters)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"
                                aria-label="Private key" @bind="_pasted" @bind:event="oninput" />
                         <span class="pref-actions">
                             <button type="button" class="btn btn-sm btn-danger" disabled="@(_busy || string.IsNullOrWhiteSpace(_pasted))" @onclick="ImportAsync">Use this key</button>

@@ -1,11 +1,14 @@
 @using System.Text
+@using RelayMessenger.Client.Services.History
 @implements IDisposable
 @inject AppNavigationState Nav
 @inject ConversationService Conversations
 @inject MessageRouterService Router
 @inject ChannelService Channels
 @inject NodeService Nodes
-@inject RelayHistoryService History
+@inject HistorySync Sync
+@inject HistoryChoiceService Choices
+@inject MessageArchive Archive
 @inject ChannelInvites Invites
 @inject NavigationManager NavManager
 @inject IJSRuntime JS
@@ -123,91 +126,83 @@
                     <span class="conv-sub">@MeshPacketCodec.FormatNodeId(dn)</span>
                 }
             </div>
+            @{ var channelIdx = key.IsDirect ? null : ChannelIndex(key); }
+            @if (channelIdx is { } shareIdx)
+            {
+                <button type="button" class="conv-icon-btn conv-share" aria-label="Share channel" title="Share channel" @onclick="() => OpenShare(shareIdx)"><i class="bi bi-share"></i></button>
+            }
             @if (key.DirectNode is { } mismatchNode && Nodes.HasKeyMismatch(mismatchNode))
             {
                 @* Android's "Public key mismatch": DMs keep using the recorded key; the node's details explain what to do. *@
                 <button type="button" class="conv-icon-btn conv-key-mismatch" aria-label="Public key mismatch: open node details" title="Public key mismatch: this node announced a different key. Tap for details."
-                        @onclick="() => Nav.OpenNode(mismatchNode)"><i class="bi bi-exclamation-triangle-fill"></i></button>
+                        @onclick="() => Nav.OpenNodeFromThread(mismatchNode)"><i class="bi bi-exclamation-triangle-fill"></i></button>
             }
             else if (key.IsDirect) { <i class="bi bi-lock-fill" title="Encrypted (PKI)"></i> }
-            else if (ChannelIndex(key) is { } ci)
+            @{
+                var cloudStatus = Sync.GetStatus(key);
+                var loads = Choices.Loads(key);
+                var cloudLabel = HistoryNotice.CloudLabel(cloudStatus, loads);
+                var cloud = $"bi {HistoryNotice.CloudIcon(cloudStatus, loads)} channel-history-cloud {(HistoryNotice.CloudStored(cloudStatus) ? "stored" : "")}";
+            }
+            @if (key.DirectNode is { } peer)
             {
-                var carriesPosition = Channels.PositionIndex == ci;
-                <button type="button" class="conv-icon-btn conv-share" aria-label="Share channel" title="Share channel" @onclick="() => OpenShare(ci)"><i class="bi bi-share"></i></button>
-                <button type="button" class="conv-icon-btn conv-pill" aria-label="@(carriesPosition ? "Channel and location settings · your position goes out here" : "Channel and location settings")" title="@(carriesPosition ? "Channel and location settings · your position goes out here" : "Channel and location settings")" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)"><i class="bi @(carriesPosition ? "bi-geo-alt-fill on" : "bi-geo-alt") pos-icon" data-testid="channel-position-pin" aria-hidden="true"></i><i class="bi bi-gear"></i></button>
+                @* The settings pill: history cloud + gear. The whole pill opens the page of this conversation's history settings. *@
+                var label = $"Direct message settings · {cloudLabel}";
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="direct-settings-button" @onclick="() => Nav.OpenDirectSettings(peer)"><i class="@cloud" aria-hidden="true"></i><i class="bi bi-gear" aria-hidden="true"></i></button>
+            }
+            else if (channelIdx is { } ci)
+            {
+                var cfg = Channels.Configs[ci];
+                var label = $"{PositionChannelText.SettingsLabel(cfg)} · {cloudLabel}";
+                @* Cloud (history), then the pin: filled = broadcasts our position here, outline = answers position requests only, none = both off. *@
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)"><i class="@cloud" aria-hidden="true"></i>@if (PositionChannelText.PinClass(cfg) is { } pin) { <i class="bi @pin" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : "channel-requests-pin")" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
             }
         </div>
 
-        @{
-            var status = History.GetStatus(key);
-            var warning = HistoryNotice.Warning(status, IsDefaultKey(key));
-            var toggle = HistoryNotice.Toggle(status, History.Access);
-        }
-        <div class="conv-storage" role="status">
-            <span class="conv-storage-text"><i class="bi @(HistoryNotice.IsStored(status) ? "bi-cloud-check" : "bi-cloud-slash")"></i> @toggle.Text</span>
-            @if (warning is not null)
+        <div class="conv-messages" @ref="_messages">
+            @* column-reverse keeps the newest message in view without JS. It also anchors the reading position: the scroll
+               offset is measured from the bottom, so messages added above (older ones, from a history stream) leave what
+               you are reading where it is. @key keeps each bubble's element when a message lands between two others. *@
+            @{ var drawn = HistoryNotice.NewestFirst(Conversations.GetMessages(key), _shown).ToList(); }
+            @for (var i = 0; i < drawn.Count; i++)
             {
-                <button type="button" class="conv-storage-info" aria-label="About stored history" aria-expanded="@(_infoOpen ? "true" : "false")"
-                        title="@warning" @onclick="() => _infoOpen = !_infoOpen"><i class="bi bi-info-circle"></i></button>
-            }
-            @* Keep history on the relay: lease (approved, admin) or request (anonymous); the confirm step shows the warning. *@
-            <label class="form-check form-switch conv-keep" title="Keep history on the relay">
-                <span class="visually-hidden">Keep history on the relay</span>
-                <input class="form-check-input" type="checkbox" role="switch" checked="@(toggle.On || _keepConfirm)"
-                       disabled="@(!toggle.Enabled || _keepBusy)" @onchange="e => OnKeepToggled(key, toggle, (bool)(e.Value ?? false))" />
-            </label>
-        </div>
-        @if (_keepConfirm && toggle.TurnOn != HistoryNotice.ToggleAction.None)
-        {
-            <div class="conv-storage-warning conv-keep-confirm" role="alertdialog" aria-label="Keep history on the relay?">
-                <div>@HistoryNotice.KeepPrompt(toggle.TurnOn, IsDefaultKey(key))</div>
-                <div class="conv-keep-actions">
-                    <button type="button" class="btn btn-sm btn-primary" disabled="@_keepBusy" @onclick="() => ConfirmKeepAsync(key, toggle.TurnOn)">@(toggle.TurnOn == HistoryNotice.ToggleAction.Request ? "Ask the admin" : "Keep history")</button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_keepBusy" @onclick="() => _keepConfirm = false">Cancel</button>
-                </div>
-            </div>
-        }
-        @if (_keepError is not null) { <div class="conv-storage-error" role="alert">@_keepError</div> }
-        @if (warning is not null && _infoOpen) { <div class="conv-storage-warning">@warning</div> }
-        @if ((HistoryNotice.ErrorText(_earlierResult) ?? HistoryNotice.ErrorText(History.OpenResult)) is { } historyError)
-        {
-            <button type="button" class="conv-storage-error" @onclick="RetryHistoryAsync">@historyError</button>
-        }
-
-        <div class="conv-messages">
-            @* column-reverse keeps the newest message in view without JS *@
-            @foreach (var m in Conversations.GetMessages(key).AsEnumerable().Reverse())
-            {
-                <div class="conv-bubble @(m.IsOutgoing ? "out" : "in") @(Router.IsQueued(m) ? "queued" : "") @(_selMsgs.Contains((m.From, m.PacketId)) ? "selected" : "") @(_selMsgs.Count > 0 ? "selecting" : "")"
+                var m = drawn[i];
+                var continues = ThreadGroups.Continues(i + 1 < drawn.Count ? drawn[i + 1] : null, m);
+                <div @key="(m.From, m.PacketId)" class="conv-bubble @(m.IsOutgoing ? "out" : "in") @(continues ? "grouped" : "") @(Router.IsQueued(m) ? "queued" : "") @(_selMsgs.Contains((m.From, m.PacketId)) ? "selected" : "") @(_selMsgs.Count > 0 ? "selecting" : "")"
                      data-g="@GestureId(m)" @onclick="() => BubbleClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
-                    @if (!m.IsOutgoing)
-                    {
-                        <div class="conv-sender">@SenderName(m)</div>
-                    }
                     <div class="conv-text">@m.Text</div>
                     <div class="conv-time">
                         @m.TimestampUtc.ToLocalTime().ToString("t")
-                        @if (m.IsOutgoing)
-                        {
-                            @* Queued: waiting for the send pacing (one every few seconds) or for the relay to come back. Tapping the
-                               status opens the status dialog, with Resend when it was not sent (as in the Meshtastic Android app). *@
-                            var sendStatus = SendStatusText.Of(Router.IsQueued(m), Router.IsFailed(m));
-                            var icon = sendStatus switch { SendStatus.Queued => "bi-clock conv-status-queued", SendStatus.Failed => "bi-exclamation-circle-fill conv-status-failed", _ => "bi-check2" };
-                            <button type="button" class="conv-status-btn" aria-label="@SendStatusText.Title(sendStatus)" title="@SendStatusText.Title(sendStatus)" @onclick="() => OpenStatus(m)" @onclick:stopPropagation>
-                                <i class="bi @icon conv-status" aria-hidden="true"></i>
-                            </button>
-                        }
                     </div>
+                    @if (m.IsOutgoing)
+                    {
+                        @* As in the Meshtastic Android app: tapping the status opens the status dialog, with Resend when it failed. *@
+                        var sendStatus = SendStatusText.Of(Router.IsQueued(m), Router.IsFailed(m));
+                        <button type="button" class="conv-status-btn @(sendStatus == SendStatus.Failed ? "failed" : "")" title="Show message status" data-testid="conv-status" @onclick="() => OpenStatus(m)" @onclick:stopPropagation>
+                            <i class="bi @SendStatusText.Icon(sendStatus) conv-status" aria-hidden="true"></i>
+                            <span>@SendStatusText.Title(sendStatus, m.IsDirect)</span>
+                        </button>
+                    }
                 </div>
+                @if (!m.IsOutgoing && !continues)
+                {
+                    @* After its bubble in the markup = above it. The name chip is the node's, as in the Nodes list and on the map. *@
+                    var name = SenderName(m);
+                    <button type="button" @key="(m.From, m.PacketId, true)" class="conv-sender" style="@NodeColors.Style(m.From)" data-testid="conv-sender"
+                            data-g="@GestureId(m)" aria-label="@($"Node details: {name}")" title="Node details" @onclick="() => SenderClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
+                        <span class="conv-sender-chip">@SenderShort(m)</span>
+                        <span class="conv-sender-name">@name</span>
+                    </button>
+                }
             }
-            @* Last in the markup = the top of the list (column-reverse). Older messages are added above, so the view stays put. *@
-            @if (History.CanLoadEarlier(key))
+            @* Last in the markup = the top of the list (column-reverse). Opening a thread fetches nothing: the history stream
+               (HistorySync) fills it from above while a hole is open. *@
+            @if (HistoryNotice.ShowLoadingEarlier(Choices.Loads(key), Sync.HasHole(key)))
             {
-                <button type="button" class="conv-earlier" disabled="@_loadingEarlier" @onclick="LoadEarlierAsync">
-                    @if (_loadingEarlier) { <i class="bi bi-arrow-repeat app-spin"></i> <text>Loading…</text> }
-                    else { <text>Load earlier</text> }
-                </button>
+                <div class="conv-loading-earlier" role="status" data-testid="conv-loading-earlier">@HistoryNotice.LoadingEarlierText</div>
             }
+            @* Scrolling it into view (threadTop.js) shows more of what is in memory, then asks for what lies below it. *@
+            <div class="conv-top" aria-hidden="true"></div>
         </div>
 
         <div class="conv-composer">
@@ -253,8 +248,8 @@
     var status = SendStatusText.Of(Router.IsQueued(current), Router.IsFailed(current));
     <div class="app-modal-backdrop" @onclick="CloseStatus">
         <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="msg-status-title" @onclick:stopPropagation>
-            <h3 id="msg-status-title">@SendStatusText.Title(status)</h3>
-            <p>@SendStatusText.Text(status)</p>
+            <h3 id="msg-status-title">@SendStatusText.Title(status, current.IsDirect)</h3>
+            <p>@SendStatusText.Text(status, current.IsDirect)</p>
             @if (_resendError is not null) { <p class="text-danger" role="alert">@_resendError</p> }
             <div class="app-modal-actions">
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseStatus">Close</button>
@@ -285,6 +280,7 @@
                 @* A default key or none: nothing secret to give away, so a plain note. *@
                 <p>@OpenChannelNote(sharing.Psk)</p>
             }
+            <p class="share-position" data-testid="share-position">@ChannelInviteText.Includes(sharing)</p>
             @* Scanning it with a phone camera opens the link, which asks to join. *@
             <div class="share-qr" data-testid="share-qr">@_shareQr</div>
             @* The link is not a text box (nothing to edit): one tap anywhere on it copies it. *@
@@ -450,9 +446,16 @@
 
     private void ClearConversationSelection() => _selConvs.Clear();
 
+    // A tap on a message only matters while selecting; the sender line above it opens the node.
     private void BubbleClick(ChatMessage m)
     {
         if (_selMsgs.Count > 0) ToggleMessage(m);
+    }
+
+    private void SenderClick(ChatMessage m)
+    {
+        if (_selMsgs.Count > 0) ToggleMessage(m);
+        else Nav.OpenNodeFromThread(m.From); // Back returns here
     }
 
     // One selection at a time: picking a message (the thread beside the list, wide layout) ends a selection of conversations.
@@ -551,14 +554,72 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
+        if (firstRender)
+        {
+            try
+            {
+                _self = DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("relayMessenger.gestures.attach", _root, _self);
+            }
+            catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
+        }
+        await WatchThreadTopAsync();
+    }
+
+    // ---- The top of the thread: scrolling past the oldest message kept on the device (docs/history-sync-plan.md §6) ----
+
+    private ElementReference _messages;
+    private IJSObjectReference? _topModule;
+    private ConversationKey? _watchedKey;
+    private bool _disposed;
+
+    // Conversations already streamed below their oldest kept message in this page load (one ask each; the stream does the rest).
+    private static readonly HashSet<ConversationKey> StreamedBelow = new();
+
+    /// <summary>Watches the open thread's top edge (an IntersectionObserver, so no .NET call per scroll event); re-attached when another thread opens.</summary>
+    private async Task WatchThreadTopAsync()
+    {
+        var key = Nav.OpenThread;
+        if (Equals(key, _watchedKey) || _disposed) return;
+        _watchedKey = key;
+        if (key is null || _self is null) return; // the thread's element is gone; its observer goes with it
         try
         {
-            _self = DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("relayMessenger.gestures.attach", _root, _self);
+            _topModule ??= await JS.InvokeAsync<IJSObjectReference>("import", $"./js/threadTop.js?v={AppVersion.Current}");
+            if (_disposed || !Equals(_watchedKey, key)) return; // another thread opened meanwhile: its own render attaches
+            await _topModule.InvokeVoidAsync("watch", _messages, _self);
         }
-        catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
+        catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { } // no observer: the thread still works, it just never asks for older messages
     }
+
+    private int _shown = HistoryNotice.ThreadPage; // how many of the open thread's newest messages are drawn
+    private bool _topVisible;
+
+    /// <summary>At the top with more in memory (also what a stream just brought): draws another page, which pushes the top out of view.</summary>
+    private bool GrowAtTop()
+    {
+        if (!_topVisible || lastOpen is not { } key || Conversations.GetMessages(key).Count <= _shown) return false;
+        _shown += HistoryNotice.ThreadPage;
+        _topVisible = false;
+        return true;
+    }
+
+    /// <summary>
+    /// The top of the open thread came into view or left it (threadTop.js). In view: draws more of what is in memory, or, when
+    /// all of it is drawn, asks for the older messages the device no longer keeps.
+    /// </summary>
+    [JSInvokable]
+    public Task OnThreadTop(bool visible) => InvokeAsync(async () =>
+    {
+        _topVisible = visible;
+        if (!visible || Nav.OpenThread is not { } key) return;
+        if (GrowAtTop()) { StateHasChanged(); return; }
+        var below = HistoryNotice.StreamBelowFrom(Conversations.GetMessages(key), Choices.Loads(key), StreamedBelow.Contains(key), Archive.WasTrimmed(key));
+        if (below is not { } relayMs) return;
+        StreamedBelow.Add(key);
+        // Not asked after all (offline, or the sync not ready yet): the next time the top comes into view may ask.
+        if (!await Sync.StreamBelowAsync(key, relayMs)) StreamedBelow.Remove(key);
+    });
 
     private string text = "";
     private string? sendError;
@@ -566,55 +627,6 @@
     private bool enterPressed;
     private ConversationKey? lastOpen;
     private RefreshThrottle? _throttle;
-
-    // History (docs/history-plan.md): lazy per-thread loading, one request at a time.
-    private HistoryFetchResult? _earlierResult; // the open itself reports through History.OpenResult (also after a reconnect)
-    private bool _loadingEarlier;
-    private bool _infoOpen;
-    private bool _keepConfirm;
-    private bool _keepBusy;
-    private string? _keepError;
-
-    /// <summary>Off to on asks first (the warning); on to off withdraws my lease right away.</summary>
-    private async Task OnKeepToggled(ConversationKey key, HistoryNotice.ToggleState toggle, bool on)
-    {
-        _keepError = null;
-        if (on) { _keepConfirm = toggle.TurnOn != HistoryNotice.ToggleAction.None; return; }
-        _keepConfirm = false;
-        if (!toggle.On) return;
-        await RunKeepAsync(() => History.RemoveLeaseAsync(key));
-    }
-
-    private Task ConfirmKeepAsync(ConversationKey key, HistoryNotice.ToggleAction action)
-        => RunKeepAsync(() => action == HistoryNotice.ToggleAction.Request ? History.RequestAccessAsync(key) : History.AddLeaseAsync(key));
-
-    private async Task RunKeepAsync(Func<Task<RelayResult>> call)
-    {
-        _keepBusy = true;
-        _keepConfirm = false;
-        try
-        {
-            var result = await call();
-            _keepError = result.Ok ? null : HistoryNotice.ErrorMessage(result.Error);
-        }
-        finally { _keepBusy = false; }
-    }
-    private readonly HashSet<uint> _knownDmPeers = new();
-    private DateTime? _lastSummaryUtc;
-
-    private bool IsDefaultKey(ConversationKey key)
-        => !key.IsDirect && ChannelIndex(key) is { } i && i < Channels.Configs.Count && HistoryNotice.IsDefaultKey(Channels.Configs[i].Psk);
-
-    /// <summary>Opening a thread asks the relay for its history (if it stores any); switching or closing stops the watch.</summary>
-    private async Task OpenHistoryAsync(ConversationKey? previous, ConversationKey? key)
-    {
-        // RelayHistoryService runs opens and closes in the order asked and skips any that a later one replaced.
-        if (previous is not null) _ = History.CloseAsync(this);
-        if (key is null) return;
-        _earlierResult = null;
-        await History.OpenAsync(key, this);
-        await InvokeAsync(StateHasChanged);
-    }
 
     // ---- Message status dialog (tap the status icon of your own message) ----
 
@@ -642,31 +654,6 @@
         finally { _resending = false; }
     }
 
-    private Task RetryHistoryAsync() => lastOpen is { } key ? OpenHistoryAsync(null, key) : Task.CompletedTask;
-
-    private async Task LoadEarlierAsync()
-    {
-        if (lastOpen is not { } key || _loadingEarlier) return;
-        _loadingEarlier = true;
-        try
-        {
-            var result = await History.LoadEarlierAsync(key);
-            if (Equals(lastOpen, key)) _earlierResult = result;
-        }
-        finally { _loadingEarlier = false; }
-    }
-
-    /// <summary>A DM thread the last summary did not cover gets its status (activity dot) soon, at most every 30 s.</summary>
-    private void RefreshSummaryForNewPeers()
-    {
-        var peers = Conversations.GetConversations().Where(c => c.Key.DirectNode is not null).Select(c => c.Key.DirectNode!.Value).ToList();
-        if (peers.All(_knownDmPeers.Contains)) return;
-        if (!HistoryNotice.ShouldRefreshSummary(_lastSummaryUtc, DateTime.UtcNow)) return;
-        _lastSummaryUtc = DateTime.UtcNow;
-        foreach (var p in peers) _knownDmPeers.Add(p);
-        _ = History.RefreshSummaryAsync();
-    }
-
     private int ByteCount => Encoding.UTF8.GetByteCount(text ?? "");
 
     private bool _channelsOpen = true;
@@ -682,7 +669,6 @@
     // Time of the last message and the unread count, at the end of a card's top row.
     private RenderFragment CardEnd(ConversationSummary c) => @<text>
         @if (c.UnreadCount > 0) { <span class="conv-badge" aria-label="@c.UnreadCount unread">@c.UnreadCount</span> }
-        else if (HistoryNotice.ShowActivityDot(History.HasActivity(c.Key), c.UnreadCount)) { <span class="conv-activity" role="img" aria-label="New on the relay" title="New on the relay"></span> }
         @if (c.LastMessageUtc is { } t) { <span class="conv-time">@FormatTime(t)</span> }
     </text>;
 
@@ -725,9 +711,11 @@
     protected override void OnInitialized()
     {
         // Chat and node changes come in bursts during a catch-up: re-render a few times a second, not per packet.
-        _throttle = new RefreshThrottle(() => InvokeAsync(() => { SyncThread(); RefreshSummaryForNewPeers(); StateHasChanged(); }));
+        _throttle = new RefreshThrottle(() => InvokeAsync(() => { SyncThread(); GrowAtTop(); StateHasChanged(); }));
         Conversations.OnChanged += _throttle.Request;
-        History.OnChanged += _throttle.Request;
+        Sync.OnChanged += _throttle.Request;        // a hole opened or closed ("Loading earlier messages…")
+        Sync.StatusesChanged += _throttle.Request;  // the header's history cloud
+        Choices.OnChanged += _throttle.Request;     // the load switch
         Nodes.OnNodesUpdated += _throttle.Request; // names and the key-mismatch warning
         Channels.OnChannelsChanged += OnPositionChannelChanged; // the header's location button
         Nav.OnChanged += Refresh;
@@ -741,16 +729,12 @@
     {
         if (!Equals(lastOpen, Nav.OpenThread))
         {
-            var previous = lastOpen;
             lastOpen = Nav.OpenThread;
-            _keepConfirm = false; _keepError = null;
+            _shown = HistoryNotice.ThreadPage;
+            _topVisible = false;
             _selMsgs.Clear();
             text = "";
             sendError = null;
-            _earlierResult = null;
-            _infoOpen = false;
-            _loadingEarlier = false;
-            if (previous is not null || lastOpen is not null) _ = OpenHistoryAsync(previous, lastOpen);
         }
         if (lastOpen is { } k)
         {
@@ -804,14 +788,26 @@
     public void Dispose()
     {
         Channels.OnChannelsChanged -= OnPositionChannelChanged;
-        if (_throttle is { } t) { Conversations.OnChanged -= t.Request; History.OnChanged -= t.Request; Nodes.OnNodesUpdated -= t.Request; t.Dispose(); }
+        if (_throttle is { } t)
+        {
+            Conversations.OnChanged -= t.Request;
+            Sync.OnChanged -= t.Request;
+            Sync.StatusesChanged -= t.Request;
+            Choices.OnChanged -= t.Request;
+            Nodes.OnNodesUpdated -= t.Request;
+            t.Dispose();
+        }
         Nav.OnChanged -= Refresh;
+        _disposed = true;
         _self?.Dispose();
-        // Only if no other view took the thread over (Conversations tab <-> the chat docked on the map).
-        if (lastOpen is not null) _ = History.CloseAsync(this);
+        _ = _topModule?.DisposeAsync().AsTask().ContinueWith(_ => { }, TaskScheduler.Default); // the observer dies with the element
     }
 
     // The sender's current name (it may have changed since the message arrived); falls back to the name at the time.
     private string SenderName(ChatMessage m)
         => Nodes.GetUser(m.From)?.LongName is { Length: > 0 } name ? name : m.FromName;
+
+    /// <summary>The name chip's text: the node's short name, or the end of its id until its NodeInfo arrives (as in the Nodes list).</summary>
+    private string SenderShort(ChatMessage m)
+        => Nodes.GetUser(m.From)?.ShortName is { } s && !string.IsNullOrWhiteSpace(s) ? s : $"{m.From:x8}"[^4..];
 }

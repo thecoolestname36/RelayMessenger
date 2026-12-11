@@ -80,7 +80,7 @@ public sealed class ConversationService : IDisposable
     public IReadOnlyList<ChatMessage> GetMessages(ConversationKey key)
     {
         ArgumentNullException.ThrowIfNull(key);
-        return Filter(_router.Messages, key).ToList();
+        return _router.MessagesIn(key);
     }
 
     /// <summary>Makes a DM thread appear in the list even before it has messages.</summary>
@@ -109,29 +109,43 @@ public sealed class ConversationService : IDisposable
         if (changed) { SaveReadMarkers(); OnChanged?.Invoke(); }
     }
 
+    /// <summary>
+    /// Sets the conversation's read marker to relay time <paramref name="relayMs"/> (Unix ms) unless it is already later:
+    /// what the conversation held up to then counts as read. A conversation that joins history sync gets the join time, so
+    /// its older history arrives already read (docs/history-sync-plan.md §4, Joining).
+    /// </summary>
+    public void SetReadMarker(ConversationKey key, long relayMs)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var time = DateTimeOffset.FromUnixTimeMilliseconds(relayMs).UtcDateTime;
+        bool changed;
+        lock (_gate)
+        {
+            _readMarkers.TryGetValue(key, out var current);
+            changed = time > current;
+            if (changed) _readMarkers[key] = time;
+        }
+        if (changed) { SaveReadMarkers(); OnChanged?.Invoke(); }
+    }
+
     public IReadOnlyList<ConversationSummary> GetConversations()
     {
-        var all = _router.Messages;
         var result = new List<ConversationSummary>();
 
         foreach (var cfg in _channels.Configs)
         {
             var key = ConversationKey.ForChannel(cfg.Name);
-            result.Add(Summarize(key, cfg.Name, Filter(all, key).ToList(), canSend: true));
+            result.Add(Summarize(key, cfg.Name, _router.MessagesIn(key), canSend: true));
         }
 
         var nodes = new HashSet<uint>();
         lock (_gate) { nodes.UnionWith(_openedThreads); }
-        foreach (var m in all.Where(m => m.IsDirect))
-        {
-            var peer = m.IsOutgoing ? m.To : m.From;
-            nodes.Add(peer);
-        }
+        nodes.UnionWith(_router.DirectPeers());
 
         var dms = nodes.Select(n =>
         {
             var key = ConversationKey.ForDirect(n);
-            return Summarize(key, TitleFor(n), Filter(all, key).ToList(), _nodes.GetPublicKey(n) is not null);
+            return Summarize(key, TitleFor(n), _router.MessagesIn(key), _nodes.GetPublicKey(n) is not null);
         }).OrderByDescending(s => s.LastMessageUtc ?? DateTime.MinValue).ThenBy(s => s.Title, StringComparer.Ordinal);
 
         result.AddRange(dms);
@@ -219,21 +233,17 @@ public sealed class ConversationService : IDisposable
 
     public string TitleFor(ConversationKey key) => key.DirectNode is { } n ? TitleFor(n) : key.Channel ?? "";
 
-    private ConversationSummary Summarize(ConversationKey key, string title, List<ChatMessage> msgs, bool canSend)
+    private ConversationSummary Summarize(ConversationKey key, string title, IReadOnlyList<ChatMessage> msgs, bool canSend)
     {
         var last = msgs.Count > 0 ? msgs[^1] : null;
         DateTime marker;
         lock (_gate) { _readMarkers.TryGetValue(key, out marker); }
-        var unread = msgs.Count(m => !m.IsOutgoing && m.TimestampUtc > marker);
+        // Sorted by time: only what came after the marker is looked at.
+        var unread = 0;
+        for (var i = msgs.Count - 1; i >= 0 && msgs[i].TimestampUtc > marker; i--)
+            if (!msgs[i].IsOutgoing) unread++;
         var subtitle = last is null ? null : $"{(last.IsOutgoing ? "You" : _nodes.GetUser(last.From)?.LongName is { Length: > 0 } n ? n : last.FromName)}: {last.Text}";
         return new ConversationSummary(key, title, subtitle, last?.TimestampUtc, unread, canSend);
-    }
-
-    private static IEnumerable<ChatMessage> Filter(IEnumerable<ChatMessage> all, ConversationKey key)
-    {
-        if (key.DirectNode is { } n)
-            return all.Where(m => m.IsDirect && (m.From == n || m.To == n));
-        return all.Where(m => !m.IsDirect && m.Channel == key.Channel);
     }
 
     private void HandleChat(ChatMessage _) => OnChanged?.Invoke();

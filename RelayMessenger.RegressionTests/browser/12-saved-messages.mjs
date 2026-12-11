@@ -1,8 +1,12 @@
 // SM: chat is kept on the device (IndexedDB) and can be deleted, as in the Meshtastic app. B (its own origin and
 // identity) has a channel the relay does not keep, so everything it shows after a reload comes from its own storage.
-// A (the admin, LongFast kept on the relay) checks the merge with relay history and that deleted history stays gone.
+// A (the admin, LongFast kept on the relay) checks the merge with relay history and that deleted history stays gone, and, on
+// a channel it keeps, that a busy conversation holds more than the archive's 500 texts in memory (and counts them unread)
+// while the device saves 500, and that scrolling to the top after a reload streams the older ones back, first in priority
+// (docs/history-sync-plan.md §6, "Router" and "Archive and scrolling further back"). Needs a running stack whose A is the
+// admin and keeps LongFast (01-03 first); it ends by reinstalling A.
 import crypto from 'node:crypto';
-import { open, ok, done, closeAll, sleep, identity, radio, openConversation, A_URL, B_URL } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, identity, access, radio, openConversation, openHistory, keepHistory, waitSynced, radios, A_URL, B_URL } from './lib.mjs';
 
 const NAME = 'Saved12';
 const KEY = crypto.randomBytes(16).toString('base64');
@@ -61,13 +65,13 @@ await sleep(300);
 B = await reload(B, B_URL);
 await openConversation(B, NAME);
 const failed = await B.ev(`document.querySelectorAll('.conv-status-failed').length`);
-ok('SM.5 a message that never left shows the red Not sent icon after the reload', failed >= 1, `${failed} not sent; ${(await bubbles(B)).join('|')}`);
+ok('SM.5 a message that never left shows the red "Failed to deliver to mesh" status after the reload', failed >= 1, `${failed} not sent; ${(await bubbles(B)).join('|')}`);
 await B.ev(`document.querySelector('.conv-status-failed')?.closest('button')?.click()`); await sleep(500);
 const statusText = await B.ev(`document.querySelector('.app-modal')?.innerText ?? ''`);
 ok('SM.6 its status dialog offers Resend, and Resend sends it', /Resend/.test(statusText) && await B.clickExact('.app-modal button', 'Resend'));
 await sleep(3000);
 const failedAfter = await B.ev(`document.querySelectorAll('.conv-status-failed').length`);
-ok('SM.7 after Resend one fewer message is Not sent', failedAfter === failed - 1 || failedAfter === 0, `${failed} -> ${failedAfter}`);
+ok('SM.7 after Resend one fewer message has failed', failedAfter === failed - 1 || failedAfter === 0, `${failed} -> ${failedAfter}`);
 
 // ---- SM.8-SM.10: deleting messages ----
 await openConversation(B, NAME);
@@ -126,15 +130,15 @@ B = await reload(B, B_URL);
 await listTab(B);
 ok('SM.21 still empty after a reload', !/saved two|dm again/.test(await cards(B)), await cards(B));
 
-// ---- SM.22-SM.23: the cap, newest 500 per conversation ----
-await B.ev(`relayMessenger.messageStore.write(Array.from({ length: 520 }, (_, i) => ({ from: 4660, id: 100 + i, to: 4294967295, fromName: 'Old', text: 'cap ' + i, channel: ${JSON.stringify(NAME)}, direct: false, out: false, ts: Date.now() - 3600000 + i * 1000, pending: false })), []).then(() => true)`);
+// ---- SM.22-SM.23: the limit, newest 5,000 per conversation (MessageArchive.MaxPerConversation) ----
+await B.ev(`relayMessenger.messageStore.write(Array.from({ length: 5020 }, (_, i) => ({ from: 4660, id: 100 + i, to: 4294967295, fromName: 'Old', text: 'cap ' + i, channel: ${JSON.stringify(NAME)}, direct: false, out: false, ts: Date.now() - 7200000 + i * 1000, pending: false })), []).then(() => true)`);
 B = await reload(B, B_URL);
 await openConversation(B, NAME);
 b = await bubbles(B);
-ok('SM.22 520 saved messages of one conversation show as the newest 500', b.length === 500 && b.includes('cap 519') && !b.includes('cap 19') && b.includes('cap 20'), `${b.length}`);
+ok('SM.22 a thread of thousands opens with its newest 500 drawn', b.length === 500 && b.includes('cap 5019') && b.includes('cap 4520') && !b.includes('cap 4519'), `${b.length}`);
 await sleep(1500);
-const stored = await idb(B, `rows.filter(r => r.channel === ${JSON.stringify(NAME)}).length`);
-ok('SM.23 the storage was cut to 500 too', stored === 500, String(stored));
+const stored = await idb(B, `(r => [r.length, Math.min(...r)])(rows.filter(r => r.channel === ${JSON.stringify(NAME)}).map(r => r.id - 100))`);
+ok('SM.23 5,020 saved messages of one conversation are cut to the newest 5,000', stored[0] === 5000 && stored[1] === 20, stored.join(', from cap '));
 
 // ---- SM.24-SM.28: A keeps LongFast on the relay: history merges with the saved copy, and deleted history stays away ----
 let A = await open(A_URL);
@@ -153,19 +157,173 @@ await rightClick(A, byTitle('LongFast')); await sleep(300);
 await A.ev(`document.querySelector('[data-testid=conv-delete]')?.click()`); await sleep(400);
 await confirmDelete(A);
 await openConversation(A, 'LongFast');
-ok('SM.27 deleted LongFast history is not brought back when the thread opens (relay fetch)', (await bubbles(A)).length === 0, (await bubbles(A)).join('|'));
+ok('SM.27 deleted LongFast history is not brought back when the thread opens (opening fetches nothing; the stream is not asked for it)', (await bubbles(A)).length === 0, (await bubbles(A)).join('|'));
 radio('text', 'canon', 'R1', 'after delete'); await sleep(1500);
 A = await reload(A, A_URL);
 await openConversation(A, 'LongFast');
 b = await bubbles(A);
 ok('SM.28 after a reload only what arrived after the deletion is there', b.join('|') === 'after delete', b.join('|'));
 
-// ---- SM.29: Reinstall wipes the saved messages ----
+// ---- SM.29-SM.38: a busy kept conversation (A): a burst while away, then scrolling back past what the device kept streams the rest ----
+// Reaching the real limit (5,000) would take thousands of texts and bubbles, so trimBusy() leaves the saved copy as the archive
+// does when it trims: the oldest rows by relay time gone and the conversation noted in mesh_messages_meta. The trim itself is
+// SM.23 and the unit tests.
+// Texts "busy 001".."busy 600" arrive while A is closed (the connect hole streams them), then "late 001".."late 300" in a second
+// absence. Sent eight at a time (one process each; a one-by-one loop would take over six minutes), so texts of one wave may
+// swap places and share a second: the checks allow a few dozen texts of slack at the cut between kept and older ones.
+const BUSY = `Bz${crypto.randomBytes(3).toString('hex')}`, BKEY = crypto.randomBytes(32).toString('base64');
+const bflags = ['--channel', `${BUSY}:${BKEY}`];
+const bulk = texts => radios(texts.map(t => ['text', 'canon', 'R1', t, ...bflags]));
+const series = (word, n) => Array.from({ length: n }, (_, i) => `${word} ${String(i + 1).padStart(3, '0')}`);
+const index = t => Number(t.split(' ')[1]);
+// The tab for this section: a timeline recorder, and (while localStorage hold12 is "1") a page that starts hidden, as a phone
+// in the background is, until the script says otherwise (window.__vis), so a stream does not start by itself.
+const INIT12 = `try {
+  if (localStorage.getItem('hold12') === '1') {
+    window.__vis = 'hidden';
+    Object.defineProperty(document, 'visibilityState', { get: () => window.__vis, configurable: true });
+    Object.defineProperty(document, 'hidden', { get: () => window.__vis === 'hidden', configurable: true });
+  }
+  window.__tl = { nb: 0, nl: 0, t: {}, lateAtOld: null, log: [] };
+  setInterval(() => {
+    const box = document.querySelector('.conv-messages'); if (!box) return;
+    let nb = 0, nl = 0;
+    for (const e of box.querySelectorAll('.conv-text')) { const s = e.textContent; if (s.startsWith('busy ')) nb++; else if (s.startsWith('late ')) nl++; }
+    const T = window.__tl, now = performance.now();
+    if ((nb !== T.nb || nl !== T.nl) && T.log.length < 600) T.log.push([Math.round(now), nb, nl]);
+    T.nb = nb; T.nl = nl;
+    if (nb >= 600 && !T.t.old) { T.t.old = now; T.lateAtOld = nl; }
+    if (nl >= 300 && !T.t.late) T.t.late = now;
+  }, 20);
+} catch {}`;
+const openA = () => open(A_URL, { init: INIT12 });
+const reopenA = async p => { await sleep(1500); await p.close(); return openA(); };
+async function trimBusy(keep) { // the app must be closed: a plain page of the same origin edits its storage
+  const p = await open(`${A_URL}favicon.png`, { app: false });
+  const left = await p.ev(`(async () => {
+    const db = await new Promise((r, j) => { const q = indexedDB.open('relay-messenger-messages', 1); q.onsuccess = () => r(q.result); q.onerror = () => j(q.error); });
+    const t = db.transaction('messages', 'readwrite'), s = t.objectStore('messages');
+    const rows = (await new Promise(r => { const q = s.getAll(); q.onsuccess = () => r(q.result); })).filter(r => r.channel === ${JSON.stringify(BUSY)}).sort((a, b) => a.relayMs - b.relayMs);
+    for (const r of rows.slice(0, rows.length - ${keep})) s.delete([r.from, r.id]);
+    await new Promise((r, j) => { t.oncomplete = r; t.onerror = () => j(t.error); }); db.close();
+    const meta = JSON.parse(localStorage.getItem('mesh_messages_meta') || '{}');
+    meta.Trimmed = [...new Set([...(meta.Trimmed ?? []), 'c:' + ${JSON.stringify(BUSY)}])];
+    localStorage.setItem('mesh_messages_meta', JSON.stringify(meta));
+    return Math.min(rows.length, ${keep}); })()`);
+  await p.close();
+  return left;
+}
+const storedCount = (p, name) => idb(p, `rows.filter(r => r.channel === ${JSON.stringify(name)}).length`);
+const card = async (p, name) => (await cards(p)).split('\n').find(l => l.startsWith(`${name} |`)) ?? '';
+
+await sleep(1500); await A.close(); // one tab per origin runs the app
+let A2 = await openA();
+await A2.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify([...JSON.parse(await A2.ev(`localStorage.getItem('mesh_channels') || '[]'`)), { Name: BUSY, Psk: BKEY, PositionPrecision: 13, BroadcastPosition: false, PositionRequests: false }]))}); true`);
+A2 = await reopenA(A2);
+await openConversation(A2, BUSY);
+const kept = await keepHistory(A2, 'Keep history');
+ok('SM.29 setup: A is Admin and keeps a new private channel on the relay', (await access(A2)) === 'Admin' && kept);
+
+await sleep(1500); await A2.close(); // A is away: the relay stores what the radio says meanwhile
+const sendStart = Date.now();
+await bulk(series('busy', 600));
+const sendSeconds = Math.round((Date.now() - sendStart) / 1000);
+// Every connect streams again from a minute before the last time it heard the relay (HoleOverlapMs, 60 s): let that minute pass
+// without texts, or the last minute of them would come back after the reload and the device would not hold exactly what it saved.
+await sleep(62000);
+A2 = await openA();
+const syncedBusy = await waitSynced(A2, 180000);
+await listTab(A2);
+let line = await card(A2, BUSY);
+ok('SM.30 back after 600 texts: the channel card shows the newest and its unread count includes all 600', syncedBusy && /^\S+ \| [^|]*busy \d{3} \| badge:600$/.test(line), `${line} (sent in ${sendSeconds} s)`);
+await openConversation(A2, BUSY);
+const drawn = (await bubbles(A2)).length; // a page of 500; reaching the top draws the rest, which is already in memory
+await A2.ev(`(() => { const b = document.querySelector('.conv-messages'); b.scrollTop = -b.scrollHeight; })()`);
+await A2.waitFor(`document.querySelectorAll('.conv-messages .conv-bubble').length >= 600`, 15000);
+b = await bubbles(A2);
+ok('SM.31 the thread opens with its newest 500 drawn and, scrolled to the top, holds all 600, each once', drawn === 500 && b.length === 600 && new Set(b).size === 600, `${b.length}, ${new Set(b).size} distinct`);
+await sleep(2500);
+const storedBusy = await storedCount(A2, BUSY);
+ok('SM.32 the device saves all 600 (far below its limit)', storedBusy === 600, String(storedBusy));
+
+await sleep(1500); await A2.close();
+await trimBusy(500);
+A2 = await openA();
+await waitSynced(A2, 120000);
+await listTab(A2);
+line = await card(A2, BUSY);
+await openConversation(A2, BUSY);
+b = await bubbles(A2);
+const keptIdx = b.map(index), oldestKept = Math.min(...keptIdx);
+ok('SM.33 with the oldest trimmed, a reload holds 500: the newest, none of the first 60, and nothing streams the rest back by itself',
+  b.length === 500 && Math.max(...keptIdx) >= 575 && oldestKept >= 60 && oldestKept <= 140 && / \| badge:$/.test(line), `${b.length} texts, oldest busy ${oldestKept}; ${line}`);
+
+// Scrolling to the top of the thread asks for what lies below the oldest kept text; the older ones appear above, and what is read stays put.
+const probe = await A2.ev(`(() => {
+  const box = document.querySelector('.conv-messages'); box.scrollTop = -box.scrollHeight;
+  const all = [...box.querySelectorAll('.conv-bubble')], first = all[all.length - 12]; // a few below the very top: a streamed-back text sharing the second of the oldest kept one may sort just under it
+  return { text: first.querySelector('.conv-text').textContent, top: first.getBoundingClientRect().top - box.getBoundingClientRect().top };
+})()`);
+const filled = await A2.waitFor(`document.querySelectorAll('.conv-messages .conv-bubble').length >= 600`, 60000);
+await sleep(1000);
+const after = await bubbles(A2);
+const shift = await A2.ev(`(() => {
+  const box = document.querySelector('.conv-messages');
+  const el = [...box.querySelectorAll('.conv-bubble')].find(x => x.querySelector('.conv-text').textContent === ${JSON.stringify(probe.text)});
+  return el ? el.getBoundingClientRect().top - box.getBoundingClientRect().top - ${probe.top} : null;
+})()`);
+const keptSet = new Set(b), olderPart = after.filter(t => !keptSet.has(t));
+ok('SM.34 at the top of the thread the older texts stream back from the relay (all 600), above the 500 from before, which stay', filled && after.length === 600 && new Set(after).size === after.length
+  && b.every(t => after.includes(t)) && olderPart.length >= 90 && olderPart.every(t => index(t) <= 140) && olderPart.filter(t => after.indexOf(t) < 130).length >= olderPart.length - 5, `${after.length} texts; first ${after[0]}, last ${after.at(-1)}`);
+ok('SM.35 they appear above: what is on the screen at the top of the thread stays where it was (no jump)', shift !== null && Math.abs(shift) <= 2, `${probe.text} moved by ${shift} px`);
+
+// Priority: texts that arrive during a second absence stream from the connect hole, which would go first; scrolling to the top asks
+// for the older ones, which must go before it. The page starts hidden (no stream) so the order is not a race with the first paint.
+await A2.ev(`localStorage.setItem('hold12', '1'); true`);
+await sleep(1500); await A2.close();
+await trimBusy(500); // the older ones streamed back above were saved again
+await bulk(series('late', 300));
+let A3 = await openA();
+await A3.tab('Conversations');
+await A3.ev(`[...document.querySelectorAll('.conv-card')].find(c => c.innerText.includes(${JSON.stringify(BUSY)}))?.click()`);
+await A3.waitFor(`!!document.querySelector('.conv-thread .conv-composer')`, 10000);
+await sleep(1500);
+const held = await A3.ev(`({ vis: document.visibilityState, busy: window.__tl.nb, late: window.__tl.nl })`);
+await A3.ev(`(() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); const box = document.querySelector('.conv-messages'); box.scrollTop = -box.scrollHeight; return true; })()`);
+const both = await A3.waitFor(`!!window.__tl.t.old && !!window.__tl.t.late`, 90000);
+const tl = await A3.ev(`window.__tl`);
+ok('SM.36 setup: the page starts hidden with the 500 kept texts and none of the late ones', held.vis === 'hidden' && held.busy === 500 && held.late === 0, JSON.stringify(held));
+ok('SM.37 after a hidden stretch, scrolling to the top streams the older texts before the newer connect hole finishes',
+  both && tl.t.old <= tl.t.late && tl.lateAtOld < 300, `older complete at ${Math.round(tl.t.old ?? -1)} ms with ${tl.lateAtOld} of 300 late texts in; late complete at ${Math.round(tl.t.late ?? -1)} ms`);
+await sleep(1000);
+b = await bubbles(A3);
+ok('SM.38 in the end the thread has all 300 late and all 600 earlier texts, each once', b.length === 900 && new Set(b).size === b.length && b.filter(t => t.startsWith('late ')).length === 300, `${b.length}, ${new Set(b).size} distinct`);
+await A3.ev(`localStorage.removeItem('hold12'); true`);
+await A3.close();
+A = await open(A_URL);
+
+// ---- SM.40: what "Reinstall the app" does first, closing the storage, stops the app's own saves ----
+// The app saves its history state on pagehide, which the reload after the wipe fires. First without closing: it does write.
+const savesOnHide = async () => {
+  await A.ev(`localStorage.removeItem('history_sync'); window.dispatchEvent(new Event('pagehide')); true`);
+  return A.waitFor(`localStorage.getItem('history_sync') !== null`, 5000).then(r => r !== false, () => false);
+};
+const open40 = await savesOnHide();
+await A.ev(`relayMessenger.storage.close(); true`);
+const closed40 = await savesOnHide();
+ok('SM.40 once Reinstall has closed the storage, a save on pagehide no longer reaches it', open40 && !closed40, JSON.stringify({ open40, closed40 }));
+
+// ---- SM.39: Reinstall wipes the saved messages ----
+// A marker message that exists only on this device (no relay holds it) must be gone after the reinstall. The reinstalled app is a
+// new identity that joins LongFast as a first run, and the relay still keeps that history, so LongFast texts may stream back in:
+// the check no longer asks for an empty store.
+await A.ev(`relayMessenger.messageStore.write([{ from: 4660, id: 99001, to: 4294967295, fromName: 'Old', text: 'only here', channel: 'Local12', direct: false, out: false, ts: Date.now() - 3600000, pending: false }], []).then(() => true)`);
+const meta39 = await A.ev(`localStorage.getItem('mesh_messages_meta')`); // holds the deletion of LongFast made in SM.27
 await A.ev(`relayMessenger.ui.reinstall(); true`);
 await sleep(8000);
 await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
 await sleep(3000);
 const dbs = await A.ev(`indexedDB.databases().then(d => d.map(x => x.name).join(','))`);
-const rows = await A.ev(`relayMessenger.messageStore.getAll().then(r => r.length)`);
-ok('SM.29 Reinstall the app leaves no saved messages', rows === 0 && (await A.ev(`localStorage.getItem('mesh_messages_meta')`)) === null, `${dbs} / ${rows}`);
+const left39 = await A.ev(`relayMessenger.messageStore.getAll().then(r => r.map(x => x.channel))`);
+ok('SM.39 Reinstall the app leaves no saved messages of the old install (and the old mesh_messages_meta)', !left39.includes('Local12') && (await A.ev(`localStorage.getItem('mesh_messages_meta')`)) !== meta39, `${dbs} / rows now: ${[...new Set(left39)].join(',') || 'none'} (${left39.length})`);
 done();

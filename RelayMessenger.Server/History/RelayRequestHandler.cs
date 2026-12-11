@@ -1,6 +1,5 @@
 using System.Collections;
 using System.Collections.Concurrent;
-using Microsoft.Extensions.Logging;
 using MQTTnet;
 using MQTTnet.Protocol;
 using MQTTnet.Server;
@@ -12,38 +11,38 @@ using RelayMessenger.Server.Settings;
 namespace RelayMessenger.Server.History;
 
 /// <summary>
-/// Answers the web client's relay requests (<see cref="RelayProtocol.RequestTopic"/>): history summary, fetch and watch,
-/// and the admin operations. See <see cref="RelayOps"/> for what each one means.
+/// Answers the web client's relay requests (<see cref="RelayProtocol.RequestTopic"/>): history set and stream, leases, access requests and the admin operations. See <see cref="RelayOps"/> for what each one means.
 /// <para>
 /// RADIO SAFETY (fundamental): Meshtastic gateways relay MQTT downlink onto the radio, so history must never reach one.
-/// A fetch is the only way stored packets leave the store. They are put straight into the asking session's queue
+/// A stream is the only way stored packets leave the store. They are put straight into the asking session's queue
 /// (<see cref="MqttSessionStatus.TryEnqueueApplicationMessage"/>), never published through the broker, and only web
 /// sessions get here (<see cref="HistoryWiring"/> drops requests from devices).
 /// </para>
-/// Delivery is oldest first and paced to the client's queue, so a slow link is never flooded: the broker's queue silently
-/// drops its oldest message when full. A client that stops draining has its fetch given up.
+/// A stream is paced by the client's acknowledgments (<see cref="HistoryStreamer"/>), so a slow link is never flooded.
 /// </summary>
 public sealed class RelayRequestHandler
 {
-    /// <summary>Keep at most this many messages waiting in a client's queue while delivering history (slow links drain slowly).</summary>
-    internal const int MaxQueued = 100;
-
-    private static readonly TimeSpan PollDelay = TimeSpan.FromMilliseconds(25);
-
-    /// <summary>Queue room kept for a fetch (tests set 0 to force a stall).</summary>
-    internal int QueueLimit { get; set; } = MaxQueued;
-
-    /// <summary>How long a client may stop draining before its fetch is given up.</summary>
-    internal TimeSpan StallTimeout { get; set; } = TimeSpan.FromMinutes(2);
-
     private sealed class ClientState
     {
         public MqttSessionStatus? Session;
-        public CancellationTokenSource Cancel = new();
-        public int Fetching; // 1 while a fetch is in flight
-        public volatile ConversationId? Watching;
         public volatile RelayIdentity? Identity; // for statuses pushed to this session
+
+        /// <summary>The session's sync set (<c>history.set</c>), replaced whole by every set request.</summary>
+        public volatile SyncState? Sync;
+
+        /// <summary>The session's stream engine (created by the first <c>history.stream</c>); written under the state's lock, read by acknowledgments.</summary>
+        public volatile HistoryStreamer? Streamer;
+        public bool Closed; // the session ended; guarded by the state's lock
+
+        /// <summary>Orders <c>history.set</c> and <c>history.stream</c> (a stream is checked against the set that came before it).</summary>
+        public Task SyncTail = Task.CompletedTask;
     }
+
+    /// <summary>
+    /// A session's <c>history.set</c>: <see cref="Loaded"/> the conversations with load on and their <c>fromMs</c> (what a stream
+    /// may take), <see cref="Pushed"/> every conversation whose status changes are pushed (the set plus the DMs added for the identity).
+    /// </summary>
+    private sealed record SyncState(IReadOnlyDictionary<ConversationId, long> Loaded, HashSet<ConversationId> Pushed);
 
     private readonly ConversationStore _store;
     private readonly ILogger<RelayRequestHandler> _logger;
@@ -85,40 +84,62 @@ public sealed class RelayRequestHandler
     {
         var state = _clients.GetOrAdd(clientId, _ => new ClientState());
         state.Identity = RelayIdentities.Get(sessionItems);
-        _ = Task.Run(async () =>
+        var request = payload.Length > RelayProtocol.MaxRequestBytes ? null : RelayJson.Deserialize<RelayRequest>(payload);
+        async Task RunAsync()
         {
-            try { await HandleAsync(server, clientId, state, sessionItems, payload).ConfigureAwait(false); }
+            try { await HandleAsync(server, clientId, state, sessionItems, request).ConfigureAwait(false); }
             catch (OperationCanceledException) { /* the client disconnected */ }
             catch (Exception ex) { _logger.LogWarning(ex, "Relay request from {Client} failed.", clientId); }
-        });
+        }
+
+        if (request?.Op is RelayOps.SyncSet or RelayOps.Stream)
+        {
+            // Handled in the order sent: a stream is checked against the set that came before it, and of two streams the
+            // later one must win. (Task.Run alone gives no order.)
+            lock (state) state.SyncTail = state.SyncTail.ContinueWith(_ => RunAsync(), TaskScheduler.Default).Unwrap();
+        }
+        else _ = Task.Run(RunAsync);
     }
 
     public void OnDisconnected(string clientId)
     {
         if (!_clients.TryRemove(clientId, out var state)) return;
-        state.Watching = null;
-        try { state.Cancel.Cancel(); } catch (ObjectDisposedException) { }
+        state.Sync = null;
+        HistoryStreamer? streamer;
+        lock (state) { state.Closed = true; streamer = state.Streamer; state.Streamer = null; }
+        streamer?.Dispose();
     }
 
     /// <summary>
-    /// Pushes the conversation's new status to every session watching it, each computed for that session's own identity
-    /// (<c>Mine</c> and <c>Request</c> differ per watcher). Also called when a request changes.
+    /// The session acknowledged a QoS 1 packet (MQTTnet's <c>ClientAcknowledgedPublishPacketAsync</c>): frees room in its
+    /// stream's window. Ids that are not stream packets are ignored by the streamer.
+    /// </summary>
+    public void OnAcknowledged(string clientId, ushort packetId)
+    {
+        if (_clients.TryGetValue(clientId, out var state)) state.Streamer?.Acknowledge(packetId);
+    }
+
+    /// <summary>
+    /// Pushes the conversation's new status to every session holding it in its sync set, each computed for
+    /// that session's own identity (<c>Mine</c> and <c>Request</c> differ per session). Called when keep, lease, request or
+    /// purge state changes, never per stored packet.
     /// </summary>
     public void OnStatusChanged(ConversationId id)
     {
         foreach (var state in _clients.Values)
         {
-            if (state.Watching != id || state.Session is not { } session) continue;
-            Respond(session, new RelayResponse { Op = RelayOps.Status, Status = StatusFor(state.Identity, id, null) });
+            if (state.Session is not { } session) continue;
+            if (state.Sync?.Pushed.Contains(id) != true) continue;
+            Respond(session, new RelayResponse { Op = RelayOps.Status, Status = StatusFor(state.Identity, id) });
         }
     }
 
     /// <summary>A status as the given session's identity sees it. Only a proven key may see its own lease or request.</summary>
-    private ConversationStatus StatusFor(RelayIdentity? identity, ConversationId id, DateTime? seen)
+    private ConversationStatus StatusFor(RelayIdentity? identity, ConversationId id)
     {
-        if (identity is not { Proven: true }) return _store.Status(id, seen);
+        if (identity is not { Proven: true }) return _store.Status(id);
         var key = KeyText.Of(identity.PublicKey);
-        return _store.Status(id, seen, key, _requests.StateOf(key, id), identity.Node);
+        return _store.Status(id, key, _requests.StateOf(key, id));
     }
 
     /// <summary>
@@ -132,7 +153,7 @@ public sealed class RelayRequestHandler
         return _store.State.IsApproved(KeyText.Of(identity.PublicKey)) ? RelayAccess.Approved : RelayAccess.Anonymous;
     }
 
-    private async Task HandleAsync(MqttServer server, string clientId, ClientState state, IDictionary? items, byte[] payload)
+    private async Task HandleAsync(MqttServer server, string clientId, ClientState state, IDictionary? items, RelayRequest? request)
     {
         if (state.Session is null)
         {
@@ -142,7 +163,6 @@ public sealed class RelayRequestHandler
         }
         var session = state.Session;
 
-        var request = payload.Length > RelayProtocol.MaxRequestBytes ? null : RelayJson.Deserialize<RelayRequest>(payload);
         if (request is null || string.IsNullOrEmpty(request.Op))
         {
             Respond(session, new RelayResponse { Op = request?.Op ?? "", Id = request?.Id, Error = RelayErrors.BadRequest });
@@ -154,15 +174,19 @@ public sealed class RelayRequestHandler
         var mayLease = access is RelayAccess.Admin or RelayAccess.Approved;
         switch (request.Op)
         {
-            case RelayOps.Summary: Respond(session, Summary(identity, access, request)); break;
-            case RelayOps.Fetch: await FetchAsync(state, session, identity, request).ConfigureAwait(false); break;
-            case RelayOps.Watch: Respond(session, Watch(state, identity, request)); break;
+            case RelayOps.SyncSet: Respond(session, SyncSet(state, identity, access, request)); break;
+            case RelayOps.Stream: StartStream(server, state, session, request); break;
             case RelayOps.LeaseAdd or RelayOps.LeaseRemove or RelayOps.LeaseRemoveAll or RelayOps.LeaseList:
                 Respond(session, mayLease ? Lease(identity!, request) : Error(request, RelayErrors.Forbidden));
                 break;
             case RelayOps.AccessRequest:
-                Respond(session, access == RelayAccess.Anonymous && identity is { Proven: true } ? AccessRequest(identity, request) : Error(request, RelayErrors.Forbidden));
+            {
+                if (access != RelayAccess.Anonymous || identity is not { Proven: true }) { Respond(session, Error(request, RelayErrors.Forbidden)); break; }
+                var (granted, then) = _store.AutoApproveAccessRequests ? AutoApprove(identity, request, clientId) : (AccessRequest(identity, request), null);
+                Respond(session, granted);
+                if (then is not null) await then(server).ConfigureAwait(false);
                 break;
+            }
             case RelayOps.AdminList or RelayOps.AdminKeep or RelayOps.AdminUnkeep or RelayOps.AdminPurge or RelayOps.AdminApprove
                 or RelayOps.AdminDeny or RelayOps.AdminRevoke or RelayOps.AdminClearLease or RelayOps.AdminClearRequests:
                 if (access != RelayAccess.Admin) { Respond(session, Error(request, RelayErrors.Forbidden)); break; }
@@ -176,36 +200,62 @@ public sealed class RelayRequestHandler
 
     private static RelayResponse Error(RelayRequest r, string error) => new() { Op = r.Op, Id = r.Id, Error = error };
 
-    private RelayResponse Summary(RelayIdentity? identity, string access, RelayRequest request)
+    /// <summary>
+    /// <c>history.set</c>: stores the session's whole sync set and answers a status for every conversation in it. A set over
+    /// <see cref="RelayProtocol.MaxSyncConversations"/>, or a request with no set, is a <c>bad-request</c> (the previous set
+    /// stays). An id that does not parse, or a DM that does not include the session's own proven node, is skipped (debug log)
+    /// and gets no status. For an approved or admin session the answer also
+    /// carries every stored DM with its own node, so a first message from someone new still arrives; those get status pushes
+    /// too, but only what the client names with load on can be streamed.
+    /// </summary>
+    private RelayResponse SyncSet(ClientState state, RelayIdentity? identity, string access, RelayRequest request)
     {
-        var statuses = new List<ConversationStatus>();
-        var named = new HashSet<ConversationId>();
-        DateTime? SeenOf(string text) => request.SeenMs is { } map && map.TryGetValue(text, out var ms) ? RelayWire.FromUnixMs(ms) : null;
-        foreach (var text in (request.Conversations ?? []).Take(RelayProtocol.MaxSummaryConversations))
+        if (request.Sync is not { } sync || sync.Length > RelayProtocol.MaxSyncConversations) return Error(request, RelayErrors.BadRequest);
+        var named = new List<ConversationId>();
+        var loaded = new Dictionary<ConversationId, long>();
+        var seen = new HashSet<ConversationId>();
+        foreach (var c in sync)
         {
-            if (!ConversationId.TryParse(text, out var id) || !named.Add(id)) continue; // unparsable names are skipped
-            statuses.Add(StatusFor(identity, id, SeenOf(text)));
+            // An invalid entry (e.g. a stale DM id after a key change) is skipped, so it cannot cut a device off from all history.
+            if (c is null || !ConversationId.TryParse(c.Id, out var id)) { _logger.LogDebug("history.set: skipped an unparseable id '{Id}'.", c?.Id); continue; }
+            if (id.IsDirect && !(identity is { Proven: true } && id.Includes(identity.Node))) { _logger.LogDebug("history.set: skipped {Id}, a DM without the session's own proven node.", id); continue; } // only your own DMs
+            if (!seen.Add(id)) continue; // listed twice: the first counts
+            named.Add(id);
+            if (c.Load) loaded[id] = Math.Max(0, c.FromMs ?? 0);
         }
-        // An approved or admin session also hears about every stored DM with its own node, so a first message from
-        // someone new still gets an activity dot.
+
+        var all = new List<ConversationId>(named);
         if (access is RelayAccess.Admin or RelayAccess.Approved && identity is not null)
         {
+            // Stored DMs the client did not name (a first DM from someone it has no thread with): told to it, and streamed,
+            // since the client puts them in its holes. One it named with load off stays off (seen above).
             foreach (var dm in _store.State.LeasedDirects(identity.Node))
-                if (named.Add(dm)) statuses.Add(StatusFor(identity, dm, SeenOf(dm.ToString())));
+                if (seen.Add(dm)) { all.Add(dm); loaded[dm] = 0; }
         }
-        return new RelayResponse { Op = request.Op, Id = request.Id, Statuses = statuses.ToArray() };
+        state.Sync = new SyncState(loaded, new HashSet<ConversationId>(all));
+        return new RelayResponse { Op = request.Op, Id = request.Id, Statuses = all.Select(id => StatusFor(identity, id)).ToArray() };
     }
 
-    private RelayResponse Watch(ClientState state, RelayIdentity? identity, RelayRequest request)
+    /// <summary>
+    /// <c>history.stream</c>: hands the holes to the session's <see cref="HistoryStreamer"/> (created on first use, disposed on
+    /// disconnect) with the loaded part of its sync set. No answer: the streamer sends markers and packets into the session.
+    /// </summary>
+    private void StartStream(MqttServer server, ClientState state, MqttSessionStatus session, RelayRequest request)
     {
-        if (string.IsNullOrEmpty(request.Conversation))
+        HistoryStreamer streamer;
+        lock (state)
         {
-            state.Watching = null;
-            return new RelayResponse { Op = request.Op, Id = request.Id };
+            if (state.Closed) return;
+            if (state.Streamer is null)
+            {
+                var sink = new MqttSessionSink(server, session, _logger);
+                var created = new HistoryStreamer(sink, _store, session.Id, _logger);
+                sink.InFlight = () => created.InFlight;
+                state.Streamer = created;
+            }
+            streamer = state.Streamer;
         }
-        if (!ConversationId.TryParse(request.Conversation, out var id)) return Error(request, RelayErrors.BadRequest);
-        state.Watching = id;
-        return new RelayResponse { Op = request.Op, Id = request.Id, Status = StatusFor(identity, id, null) };
+        streamer.Start(request.Stream, request.Holes, state.Sync?.Loaded ?? new Dictionary<ConversationId, long>());
     }
 
     /// <summary>
@@ -231,69 +281,52 @@ public sealed class RelayRequestHandler
             _store.AddLease(id, key);
         }
         else _store.RemoveLease(id, key);
-        return new RelayResponse { Op = request.Op, Id = request.Id, Status = StatusFor(identity, id, null) };
+        return new RelayResponse { Op = request.Op, Id = request.Id, Status = StatusFor(identity, id) };
     }
 
     /// <summary><c>access.request</c>: a proven, not approved identity asks for a lease on a conversation it could lease.</summary>
     private RelayResponse AccessRequest(RelayIdentity identity, RelayRequest request)
     {
-        if (!ConversationId.TryParse(request.Conversation, out var id)) return Error(request, RelayErrors.BadRequest);
-        if (id.IsDirect && !id.Includes(identity.Node)) return Error(request, RelayErrors.BadRequest);
+        var (id, error) = RequestedConversation(identity, request);
+        if (error is not null) return error;
         var key = KeyText.Of(identity.PublicKey);
         var before = _requests.Pending(key)?.Conversation;
-        var filed = new AccessRequest(key, AccessRequests.CleanLabel(request.Label), id, _store.NowUtc);
+        var filed = new AccessRequest(key, AccessRequests.CleanLabel(request.Label), id!, _store.NowUtc);
         if (!_requests.Submit(filed)) return Error(request, RelayErrors.Busy);
         if (before is not null && before != id) OnStatusChanged(before);
-        OnStatusChanged(id);
-        return new RelayResponse { Op = request.Op, Id = request.Id, Status = StatusFor(identity, id, null) };
+        OnStatusChanged(id!);
+        return new RelayResponse { Op = request.Op, Id = request.Id, Status = StatusFor(identity, id!) };
     }
 
-    private async Task FetchAsync(ClientState state, MqttSessionStatus session, RelayIdentity? identity, RelayRequest request)
+    /// <summary>
+    /// <c>access.request</c> with <see cref="HistoryOptions.AutoApproveAccessRequests"/> on: approved at once, as
+    /// <c>admin.approve</c> does (approval, then the lease asked for). Any earlier request or denial of this identity is
+    /// dropped. The asking session stays connected: access is checked per request, so it may lease at once, and the
+    /// answer (its own lease, <c>Mine</c>) tells the client it is approved now. Disconnecting it would lose that answer:
+    /// closing the socket right after writing can discard what is still in flight. The identity's other sessions are
+    /// disconnected afterwards so they reconnect as approved.
+    /// </summary>
+    private (RelayResponse Answer, Func<MqttServer, Task>? Afterwards) AutoApprove(RelayIdentity identity, RelayRequest request, string askingClient)
     {
-        if (!ConversationId.TryParse(request.Conversation, out var id)) { Respond(session, Error(request, RelayErrors.BadRequest)); return; }
-        if (Interlocked.CompareExchange(ref state.Fetching, 1, 0) != 0) { Respond(session, Error(request, RelayErrors.Busy)); return; }
-        var delivered = 0;
-        try
-        {
-            var limit = Math.Clamp(request.Limit ?? RelayProtocol.ThreadPageSize, 1, RelayProtocol.MaxFetchLimit);
-            var page = _store.Fetch(id,
-                request.SinceMs is { } s ? RelayWire.FromUnixMs(s) : null,
-                request.BeforeMs is { } b ? RelayWire.FromUnixMs(b) : null,
-                limit, out var more);
-            var ct = state.Cancel.Token;
+        var (id, error) = RequestedConversation(identity, request);
+        if (error is not null) return (error, null);
+        var key = KeyText.Of(identity.PublicKey);
+        var before = _requests.Pending(key)?.Conversation;
+        _requests.Forget(key);
+        _store.State.AddApproved(key, AccessRequests.CleanLabel(request.Label), HistoryOptions.AutoApprover);
+        if (_store.State.LeaseCount(key) < RelayStateStore.MaxLeasesPerIdentity) _store.AddLease(id!, key);
+        if (before is not null && before != id) OnStatusChanged(before);
+        OnStatusChanged(id!);
+        _logger.LogInformation("Auto-approved {Who} for {Conversation}.", KeyText.Node(identity.Node), id);
+        return (new RelayResponse { Op = request.Op, Id = request.Id, Status = StatusFor(identity, id!) }, server => DisconnectSessionsAsync(server, key, except: askingClient));
+    }
 
-            foreach (var p in page)
-            {
-                var message = new MqttApplicationMessageBuilder()
-                    .WithTopic(p.Topic)
-                    .WithPayload(p.Payload)
-                    .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
-                    .WithUserProperty(RelayProtocol.RelayTimeProperty, RelayWire.Property(RelayProtocol.RelayTimeProperty, RelayWire.ToUnixMs(p.ReceivedUtc)).ValueBuffer)
-                    .WithUserProperty(RelayProtocol.ReplayFlagProperty, RelayWire.Property(RelayProtocol.ReplayFlagProperty, 1).ValueBuffer)
-                    .Build();
-                if (!await EnqueueWhenRoomAsync(session, message, ct).ConfigureAwait(false))
-                {
-                    _logger.LogInformation("History fetch for {Client} given up after {Count} packets (client not draining).", session.Id, delivered);
-                    Respond(session, new RelayResponse { Op = request.Op, Id = request.Id, Error = RelayErrors.Busy, Count = delivered });
-                    return;
-                }
-                delivered++;
-            }
-
-            var answer = new RelayResponse
-            {
-                Op = request.Op, Id = request.Id, Count = page.Count, More = more,
-                OldestMs = page.Count > 0 ? RelayWire.ToUnixMs(page[0].ReceivedUtc) : null,
-                NewestMs = page.Count > 0 ? RelayWire.ToUnixMs(page[^1].ReceivedUtc) : null,
-                Status = StatusFor(identity, id, page.Count > 0 ? page[^1].ReceivedUtc : null),
-            };
-            var msg = new MqttApplicationMessageBuilder().WithTopic(RelayProtocol.ResponseTopic).WithPayload(RelayJson.Serialize(answer))
-                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce).Build();
-            // After the last packet, so the client has every packet when it reads the answer; waits for room like they did.
-            if (!await EnqueueWhenRoomAsync(session, msg, ct).ConfigureAwait(false))
-                Respond(session, new RelayResponse { Op = request.Op, Id = request.Id, Error = RelayErrors.Busy, Count = delivered });
-        }
-        finally { Interlocked.Exchange(ref state.Fetching, 0); }
+    /// <summary>The conversation an access request names: a channel, or a DM that includes the asker's own node.</summary>
+    private (ConversationId? Id, RelayResponse? Error) RequestedConversation(RelayIdentity identity, RelayRequest request)
+    {
+        if (!ConversationId.TryParse(request.Conversation, out var id)) return (null, Error(request, RelayErrors.BadRequest));
+        if (id.IsDirect && !id.Includes(identity.Node)) return (null, Error(request, RelayErrors.BadRequest));
+        return (id, null);
     }
 
     /// <summary>
@@ -325,7 +358,7 @@ public sealed class RelayRequestHandler
                 }
                 else _store.Unkeep(channel);
                 _logger.LogInformation("Admin {Node}: {Op} {Channel}.", adminNode, request.Op, channel);
-                return (Ok(StatusFor(admin, channel, null)), null);
+                return (Ok(StatusFor(admin, channel)), null);
 
             case RelayOps.AdminPurge:
             {
@@ -350,7 +383,7 @@ public sealed class RelayRequestHandler
                 if (_store.State.LeaseCount(key) < RelayStateStore.MaxLeasesPerIdentity) _store.AddLease(asked.Conversation, key);
                 OnStatusChanged(asked.Conversation);
                 _logger.LogInformation("Admin {Node} approved {Who} ({Label}) for {Conversation}.", adminNode, KeyText.Node(asked.Node), asked.Label, asked.Conversation);
-                return (Ok(StatusFor(admin, asked.Conversation, null)), server => DisconnectSessionsAsync(server, key));
+                return (Ok(StatusFor(admin, asked.Conversation)), server => DisconnectSessionsAsync(server, key));
             }
 
             case RelayOps.AdminDeny:
@@ -360,7 +393,7 @@ public sealed class RelayRequestHandler
                 if (denied is null) return (Error(request, RelayErrors.BadRequest), null);
                 OnStatusChanged(denied.Conversation);
                 _logger.LogInformation("Admin {Node} denied {Who}.", adminNode, KeyText.Node(denied.Node));
-                return (Ok(StatusFor(admin, denied.Conversation, null)), null);
+                return (Ok(StatusFor(admin, denied.Conversation)), null);
             }
 
             case RelayOps.AdminRevoke:
@@ -397,12 +430,13 @@ public sealed class RelayRequestHandler
     /// <summary>
     /// Disconnects every open session that proved this key (except admin sessions: config decides those). The client
     /// reconnects and proves again, and its new CONNACK carries the new access. Works from the broker's own session list,
-    /// so a session that never sent a relay request is found too.
+    /// so a session that never sent a relay request is found too. <paramref name="except"/> (a client id) is left connected.
     /// </summary>
-    private async Task DisconnectSessionsAsync(MqttServer server, string key)
+    private async Task DisconnectSessionsAsync(MqttServer server, string key, string? except = null)
     {
         foreach (var session in await server.GetSessionsAsync().ConfigureAwait(false))
         {
+            if (session.Id == except) continue;
             if (RelayIdentities.Get(session.Items) is not { Proven: true } who || who.Access == RelayAccess.Admin || KeyText.Of(who.PublicKey) != key) continue;
             try
             {
@@ -419,29 +453,13 @@ public sealed class RelayRequestHandler
     /// <summary>Puts an answer or push straight into the session (never published through the broker).</summary>
     private void Respond(MqttSessionStatus session, RelayResponse response)
     {
-        var message = new MqttApplicationMessageBuilder()
-            .WithTopic(RelayProtocol.ResponseTopic)
-            .WithPayload(RelayJson.Serialize(response))
-            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
-            .Build();
-        try { session.TryEnqueueApplicationMessage(message, out _); }
+        try { session.TryEnqueueApplicationMessage(ResponseMessage(response), out _); }
         catch (Exception ex) { _logger.LogDebug(ex, "Could not answer {Client} (already gone?).", session.Id); }
     }
 
-    /// <summary>
-    /// Waits until the client's queue has room, then queues the message. Returns false when the client stops draining
-    /// (gone or stuck).
-    /// </summary>
-    private async Task<bool> EnqueueWhenRoomAsync(MqttSessionStatus session, MqttApplicationMessage message, CancellationToken ct)
-    {
-        var waited = TimeSpan.Zero;
-        while (session.PendingApplicationMessagesCount >= QueueLimit)
-        {
-            if (waited >= StallTimeout) return false;
-            await Task.Delay(PollDelay, ct).ConfigureAwait(false);
-            waited += PollDelay;
-        }
-        ct.ThrowIfCancellationRequested();
-        return session.TryEnqueueApplicationMessage(message, out _);
-    }
+    internal static MqttApplicationMessage ResponseMessage(RelayResponse response) => new MqttApplicationMessageBuilder()
+        .WithTopic(RelayProtocol.ResponseTopic)
+        .WithPayload(RelayJson.Serialize(response))
+        .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
+        .Build();
 }

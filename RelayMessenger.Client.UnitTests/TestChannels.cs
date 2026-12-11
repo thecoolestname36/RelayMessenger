@@ -13,5 +13,5 @@ internal static class TestChannels
     public static void AlreadyParticipating(Mock<IStorageInterop> storage) => storage.Setup(s => s.GetItemAsync("mesh_participating")).ReturnsAsync("1");
 
     public static ChannelService WithLongFast(IStorageInterop storage) => new(storage, NullLogger<ChannelService>.Instance,
-        Microsoft.Extensions.Options.Options.Create(new DefaultChannelOptions { Name = "LongFast", Psk = ChannelService.DefaultPsk, SharesPosition = true }));
+        Microsoft.Extensions.Options.Options.Create(new DefaultChannelOptions { Name = "LongFast", Psk = ChannelService.DefaultPsk, BroadcastPosition = true }));
 }

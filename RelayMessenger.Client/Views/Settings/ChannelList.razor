@@ -38,7 +38,9 @@
                         <ChannelBadge Index="slot" Psk="@ch.Psk" />
                         <span class="chan-name">@ch.Name</span>
                         @if (slot == 0) { <span class="pref-primary">Primary</span> }
-                        @if (ch.SharesPosition) { <i class="bi bi-geo-alt-fill pos-icon on" title="@PositionChannelText.GoesOutHere(ch)" aria-label="Your position goes out on this channel" data-testid="channel-position-pin"></i> }
+                        @* Filled pin = broadcasts our position; outline = answers position requests only; none = both off. *@
+                        @if (ch.BroadcastPosition) { <i class="bi @PositionChannelText.PinClass(ch)" title="@PositionChannelText.PinTitle(ch)" aria-label="Broadcasts your position on this channel" data-testid="channel-position-pin"></i> }
+                        else if (ch.PositionRequests) { <i class="bi @PositionChannelText.PinClass(ch)" title="@PositionChannelText.PinTitle(ch)" aria-label="Answers position requests on this channel" data-testid="channel-requests-pin"></i> }
                     </span>
                     <span class="chan-card-sub @(valid ? "" : "text-danger")">@(valid ? ChannelKey.Describe(ch.Psk) : error)</span>
                     </span>
@@ -54,7 +56,7 @@
     }
     <p class="chan-cards-footer">
         Name and key must match the node's channel, which needs MQTT uplink and downlink on. "AQ==" is the default key (LongFast).
-        The primary channel is used for NodeInfo. The pin marks the channel your position goes out on.
+        The primary channel is used for NodeInfo. A filled pin marks the channel that broadcasts your position, an outline pin a channel that only answers position requests.
         To reorder, drag a channel by its grip, or press and hold it (the first one is the primary), then tap Save.
     </p>
 </div>

@@ -1,4 +1,3 @@
-using Google.Protobuf;
 using Meshtastic.Protobufs;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -17,7 +16,8 @@ public class NodeDatabaseTests
     {
         public readonly Dictionary<string, string> Items = new();
         public Task<string?> GetItemAsync(string key) => Task.FromResult(Items.TryGetValue(key, out var v) ? v : null);
-        public Task SetItemAsync(string key, string value) { Items[key] = value; return Task.CompletedTask; }
+        public int Sets;
+        public Task SetItemAsync(string key, string value) { Sets++; Items[key] = value; return Task.CompletedTask; }
     }
 
     // Whole milliseconds, so values survive the saved form exactly.
@@ -35,6 +35,20 @@ public class NodeDatabaseTests
     private static MeshUser User(uint num, byte[]? key, DateTime heard, string name = "") => new(num, name, name.Length > 0 ? name[..Math.Min(4, name.Length)] : "", key, "HeltecV3", heard, "Client");
 
     private static NodeStateModel Pos(uint id, double lat, double lon, DateTime t) => new() { Id = id, Latitude = lat, Longitude = lon, LastSeen = t, Timestamp = t, AltitudeMeters = 12, Region = "US", GatewayId = "!gw" };
+
+    [Fact]
+    public void PinChannel_IsTheNewestAmongTheChannelsWeHave_AndNullWithoutAPin()
+    {
+        var svc = New(now: At(1000));
+        svc.UpdateLocalNodeList(Pos(10, 45.1, -93.1, At(1)), "Old", At(1));
+        svc.UpdateLocalNodeList(Pos(10, 45.2, -93.2, At(2)), "New", At(2));
+        svc.UpdateLocalNodeList(Pos(10, 45.3, -93.3, At(3)), "Removed", At(3));
+        svc.UpdateLocalNodeList(Pos(11, 45.4, -93.4, At(4)), null, At(4)); // a direct message: no channel
+
+        Assert.Equal("New", svc.GetPinChannel(10, ["Old", "New"]));
+        Assert.Null(svc.GetPinChannel(10, ["Another"]));
+        Assert.Null(svc.GetPinChannel(11, ["Old", "New", "Removed"]));
+    }
 
     // ---- Persistence ----
 
@@ -70,6 +84,93 @@ public class NodeDatabaseTests
     }
 
     [Fact]
+    public async Task Flush_SavesAtOnceWhenChanged_AndDoesNothingWhenClean()
+    {
+        var storage = new MemoryStorage();
+        var svc = New(storage, At(1000));
+        svc.SaveDelay = TimeSpan.FromMinutes(5); // the timer would not fire within this test
+        await svc.FlushAsync();
+        Assert.Equal(0, storage.Sets); // nothing changed
+
+        svc.UpdateUser(User(10, Key(1), At(5), "Alice"), At(5));
+        Assert.Equal(0, storage.Sets); // waiting for the timer
+        await svc.FlushAsync();
+        Assert.Equal(1, storage.Sets);
+        await svc.FlushAsync();
+        Assert.Equal(1, storage.Sets); // clean again
+
+        var b = New(storage);
+        await b.LoadAsync();
+        Assert.Equal("Alice", b.GetUser(10)!.LongName);
+    }
+
+    [Fact]
+    public async Task Flush_AfterAFailedSave_TriesAgain()
+    {
+        var storage = new Mock<IStorageInterop>();
+        var fail = true;
+        var saved = 0;
+        storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string?)null);
+        storage.Setup(s => s.SetItemAsync("node_db", It.IsAny<string>())).Returns(() =>
+        {
+            if (fail) throw new InvalidOperationException("quota");
+            saved++;
+            return Task.CompletedTask;
+        });
+        var svc = new NodeService(NullLogger<NodeService>.Instance, storage.Object) { SaveDelay = TimeSpan.FromMinutes(5) };
+        svc.UpdateUser(User(10, Key(1), At(5), "Alice"), At(5));
+        await svc.FlushAsync();
+        Assert.Equal(0, saved);
+        fail = false;
+        await svc.FlushAsync();
+        Assert.Equal(1, saved);
+    }
+
+    [Fact]
+    public async Task PageHide_SavesTheNodesAndTheMessages_TogetherAndOnlyWhatChanged()
+    {
+        var storage = new MemoryStorage();
+        var nodes = New(storage, At(1000));
+        nodes.SaveDelay = TimeSpan.FromMinutes(5);
+        var store = new FakeMessageStore();
+        var archive = new MessageArchive(store, storage) { WriteDelay = TimeSpan.FromMinutes(5) };
+        archive.AddPageHideFlush(nodes.FlushAsync);
+        await archive.LoadAsync();
+        Assert.NotNull(store.Hidden); // the archive registered its page-hide hook
+
+        nodes.UpdateUser(User(10, Key(1), At(5), "Alice"), At(5));
+        archive.Save(new ChatMessage(1, 10, 0xFFFFFFFF, "Alice", "hi", "LongFast", false, false, At(6)), pending: false);
+        Assert.Empty(store.Rows);
+        Assert.False(storage.Items.ContainsKey("node_db"));
+
+        await store.Hidden!();
+
+        Assert.Single(store.Rows);
+        var reloaded = New(storage);
+        await reloaded.LoadAsync();
+        Assert.Equal("Alice", reloaded.GetUser(10)!.LongName);
+        var sets = storage.Sets;
+        await store.Hidden!(); // nothing changed since: no second node save
+        Assert.Equal(sets, storage.Sets);
+    }
+
+    [Fact]
+    public async Task PageHide_AFailingCallback_DoesNotStopTheOthers_OrTheArchiveFlush()
+    {
+        var storage = new MemoryStorage();
+        var store = new FakeMessageStore();
+        var archive = new MessageArchive(store, storage) { WriteDelay = TimeSpan.FromMinutes(5) };
+        var ran = false;
+        archive.AddPageHideFlush(() => throw new InvalidOperationException("boom"));
+        archive.AddPageHideFlush(() => { ran = true; return Task.CompletedTask; });
+        await archive.LoadAsync();
+        archive.Save(new ChatMessage(1, 10, 0xFFFFFFFF, "Alice", "hi", "LongFast", false, false, At(6)), pending: false);
+        await store.Hidden!();
+        Assert.True(ran);
+        Assert.Single(store.Rows);
+    }
+
+    [Fact]
     public async Task Load_UnknownVersionOrCorruptJson_StartsEmpty()
     {
         var storage = new MemoryStorage();
@@ -95,6 +196,78 @@ public class NodeDatabaseTests
         for (uint i = 1; i <= 20; i++) svc.UpdateUser(User(i, null, At((int)i), "N" + i), At((int)i));
         await Task.Delay(400);
         Assert.Equal(1, writes);
+    }
+
+    [Fact]
+    public async Task TimedSave_LetsTheBrowserWork_AndAPageHideInBetweenSavesEverything()
+    {
+        var storage = new MemoryStorage();
+        var svc = New(storage, At(1000));
+        var yielded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        svc.SaveDelay = TimeSpan.FromMilliseconds(1);
+        svc.SaveSlice = TimeSpan.Zero; // stops before every node
+        svc.YieldToBrowser = () => { yielded.TrySetResult(); return resume.Task; };
+        svc.UpdateUser(User(10, Key(1), At(5), "Alice"), At(5));
+        await yielded.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(0, storage.Sets); // the timed save is between slices
+
+        svc.UpdateUser(User(11, Key(2), At(6), "Bob"), At(6));
+        await svc.FlushAsync(); // the page hides now
+        Assert.Equal(1, storage.Sets);
+
+        svc.SaveDelay = TimeSpan.FromMinutes(5);
+        resume.SetResult();
+        await Task.Delay(100);
+        Assert.Equal(1, storage.Sets); // the older save gave up: it would have written the database without Bob
+        var b = New(storage);
+        await b.LoadAsync();
+        Assert.Equal(["Alice", "Bob"], b.GetUsers().Select(u => u.LongName).Order());
+    }
+
+    [Fact]
+    public async Task TimedSave_InSlices_WritesEveryNode_AndChangesMadeMeanwhile()
+    {
+        var storage = new MemoryStorage();
+        var svc = New(storage, At(1000));
+        svc.SaveDelay = TimeSpan.FromMilliseconds(1);
+        svc.SaveSlice = TimeSpan.FromTicks(1);
+        var late = 0;
+        svc.YieldToBrowser = () =>
+        {
+            if (Interlocked.Exchange(ref late, 1) == 0) svc.UpdateUser(User(1, null, At(500), "Renamed"), At(500)); // already written by this save
+            return Task.CompletedTask;
+        };
+        for (uint i = 1; i <= 50; i++) svc.UpdateUser(User(i, null, At((int)i), "N" + i), At((int)i));
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < until && !(storage.Items.GetValueOrDefault("node_db")?.Contains("Renamed") ?? false)) await Task.Delay(10);
+
+        var b = New(storage);
+        await b.LoadAsync();
+        Assert.Equal(50, b.GetUsers().Count);
+        Assert.Equal("Renamed", b.GetUser(1)!.LongName);
+    }
+
+    [Fact]
+    public async Task Save_WritesAgainWhatChangedSinceTheLastSave_AndDropsWhatWent()
+    {
+        var storage = new MemoryStorage();
+        var svc = New(storage, At(1000));
+        svc.UpdateUser(User(10, Key(1), At(5), "Alice"), At(5));
+        svc.UpdateUser(User(11, Key(2), At(5), "Bob"), At(5));
+        svc.UpdateLocalNodeList(Pos(10, 45.5, -93.25, At(6)), "LongFast", At(6));
+        await svc.SaveNowAsync();
+        svc.UpdateLocalNodeList(Pos(10, 46.5, -94.25, At(7)), "LongFast", At(7)); // only a channel position and the newest one
+        svc.RenameChannel("LongFast", "Renamed");
+        svc.RemoveNode(11);
+        await svc.SaveNowAsync();
+
+        var b = New(storage);
+        await b.LoadAsync();
+        Assert.Equal(46.5, b.GetNodesOnChannel("Renamed").Single().Latitude);
+        Assert.Empty(b.GetNodesOnChannel("LongFast"));
+        Assert.Null(b.GetUser(11));
+        Assert.Equal("Alice", b.GetUser(10)!.LongName);
     }
 
     [Fact]
@@ -353,7 +526,7 @@ public class NodeDatabaseTests
         Assert.Empty(s.GetNodes());
         Assert.Null(s.GetWaypoint(9));
 
-        // Newer: back, with whatever key it now announces as the first key of the new life.
+        // Later: back, with whatever key it now announces as the first key of the new life.
         s.UpdateUser(User(5, Key(7), At(150), "Eve"), At(150));
         Assert.Equal(Key(7), s.GetPublicKey(5));
         Assert.False(s.HasKeyMismatch(5));
@@ -445,14 +618,16 @@ public class NodeDatabaseTests
             { InboundSlice = TimeSpan.MaxValue };
         }
 
-        public void Raise(MeshPublish p, DateTime relay) => Mqtt.Raise(m => m.RawMessageReceived += null, new object[] { p.Topic, p.Payload, relay, false });
+        public void Raise(MeshPublish p, DateTime relay) => Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(p.Topic, p.Payload, relay, false));
     }
 
     [Fact]
     public async Task RequestUserInfo_SendsOurNodeInfoDirectlyWithWantResponse()
     {
         var rig = new RouterRig();
+        rig.Mqtt.SetupGet(m => m.IsConnected).Returns(true);
         await rig.Router.StartAsync();
+        rig.Nodes.NoteHeardOn(0x4242, "LongFast", DateTime.UtcNow); // requests go on the node's recorded channel
         rig.Sent.Clear();
 
         await rig.Router.RequestUserInfoAsync(0x4242);

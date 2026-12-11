@@ -12,11 +12,12 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
 - **Client (`RelayMessenger.Client`)**: Blazor WASM PWA acting as a virtual Meshtastic node.
   - `MqttService` handles the transport.
   - `MessageRouterService` handles send and receive, dedupe and dispatch.
+  - `Services/History/HistorySync` (with the pure `HoleBook`) keeps the device's history holes and streams them from the relay, newest first (`docs/history-sync-plan.md`).
   - `Services/Mesh/MeshCrypto` + `MeshPacketCodec` handle managed Meshtastic crypto and `ServiceEnvelope`s.
   - `MeshIdentityService` and `ChannelService` persist to localStorage.
   - `NodeService` holds LWW positions and the user directory.
   - UI: a single page (`/`) with bottom tabs: Conversations, Nodes, Map, Settings, Connection (`Views/`).
-- **Shared (`RelayMessenger.Shared`)**: `NodeStateModel`. Mesh wire data is Meshtastic protobufs only, so there are no custom wire DTOs.
+- **Shared (`RelayMessenger.Shared`)**: `NodeStateModel` and the relay contract (`RelayProtocol`, `RelayMessages`: the JSON on `relay/req` / `relay/resp`, never mesh data). Mesh wire data is Meshtastic protobufs only, so there are no custom wire DTOs.
 - **Tests**: xUnit projects.
   - `RelayMessenger.Client.UnitTests`: crypto, codec, router, node/MQTT services.
   - `RelayMessenger.Server.UnitTests`: ACL, DI smoke.
@@ -28,6 +29,7 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
 - **Critical Files**:
   - `RelayMessenger.Server/Program.cs`, `RelayMessenger.Server/Broker/TopicAcl.cs` (server folders: `Settings/`, `Hosting/`, `Broker/`, `Access/`, `History/`; see its AGENTS.md)
   - `RelayMessenger.Client/Services/Mesh/MeshCrypto.cs`, `RelayMessenger.Client/Services/Mesh/MeshPacketCodec.cs`
+  - `RelayMessenger.Client/Services/History/HistorySync.cs`, `RelayMessenger.Server/History/HistoryStreamer.cs` (history sync; read `docs/history-sync-plan.md`)
   - `RelayMessenger.Client/Services/MessageRouterService.cs`, `MqttService.cs`, `NodeService.cs`, `MeshIdentityService.cs`, `ChannelService.cs`
   - `RelayMessenger.Client/Pages/Messages.razor`, `RelayMessenger.Client/Pages/Index.razor`
 
@@ -41,7 +43,7 @@ dotnet test RelayMessenger.Server.UnitTests/RelayMessenger.Server.UnitTests.cspr
 ```
 
 ## Technical Specifications & Guardrails
-- **NEVER put old packets on the radio (fundamental)**: Meshtastic gateway nodes relay MQTT downlink onto RF, so delivering stored history to a gateway would transmit stale traffic over the air. History is stored only for channels an admin keeps and leaves the relay only in answer to a web session's `history.fetch` on `relay/req`, straight into that one session; it is never republished through the broker, never sent on connect, and radios cannot send relay requests or subscribe to `relay/`. Any change near `ConversationStore` / `RelayRequestHandler` / `HistoryWiring` must keep `ReplayEndToEndTests.RadioSafety_*` passing (`DeviceCannotSendRelayRequests`, `DeviceNeverReceivesFetchedHistory`, `RelayRequestsAreNeverForwarded`, `NothingIsSentOnConnect`).
+- **NEVER put old packets on the radio (fundamental)**: Meshtastic gateway nodes relay MQTT downlink onto RF, so delivering stored history to a gateway would transmit stale traffic over the air. History is stored only for channels an admin keeps (or conversations an approved user leased) and leaves the relay only in answer to a web session's `history.stream` on `relay/req`, straight into that one session (QoS 1, paced by its acknowledgments); it is never republished through the broker, never sent on connect, and radios cannot send relay requests or subscribe to `relay/`. Any change near `ConversationStore` / `RelayRequestHandler` / `HistoryWiring` / `HistoryStreamer` / `MqttSessionSink` must keep `ReplayEndToEndTests.RadioSafety_*` passing (`DeviceCannotSendRelayRequests`, `DeviceNeverReceivesStreamedHistory`, `RelayRequestsAreNeverForwarded`, `NothingIsSentOnConnect`, `StreamNeverReachesDevices`, `DeviceSetAndStreamAreDropped`, `APacketSentAgainAfterALostAcknowledgment_IsAcknowledgedButNotPassedOnAgain`, `AConfirmedWebPacket_ReachesTheRadioAsQoS0_SoNothingWaitsForTheRadio`).
 - **Strict Protocol Compliance**: All communication over MQTT within the `/msh/#` namespace must be strictly protocol-compliant with Meshtastic. JSON is forbidden for mesh data; only binary Protobuf payloads are permitted to ensure full interoperability between clients, servers, and physical nodes.
 - **Coordinate Normalization & Validation**: Divide raw Meshtastic `LatitudeI` and `LongitudeI` by `10,000,000` (`1e7`) for decimal degrees. **Always filter out `(0,0)` coordinates or missing telemetry** before updating node state in the client `NodeService`.
 - **`PortNum`**: Meshtastic 2.0.8 generates `PortNum` as an enum. Switch on `Data.Portnum` directly in `MessageRouterService`; the old reflection approach was removed.
@@ -65,6 +67,7 @@ dotnet test RelayMessenger.Server.UnitTests/RelayMessenger.Server.UnitTests.cspr
 
 ## Reference Code (local checkouts)
 Read these before guessing protocol or app behaviour; the README lists them, with their GitHub remotes, for attribution.
+- `~/git/meshtastic/firmware`: what radios actually do (position precision and replies, encryption, signing). A development branch can be ahead of released firmware.
 - `~/git/meshtastic/protobufs`: wire format (`mqtt.proto` `ServiceEnvelope`, `mesh.proto`, `channel.proto`).
 - `~/git/meshtastic/c-sharp`: the `Meshtastic` NuGet source (generated types, `PKIEncryption`).
 - `~/git/meshtastic/mqtt`, `~/git/meshtastic/dotnet-MQTTNet`: Meshtastic's MQTT topic and broker conventions.

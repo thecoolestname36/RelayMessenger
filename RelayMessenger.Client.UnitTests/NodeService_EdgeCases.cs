@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Threading.Tasks;
 using Xunit;
 using Moq;
 using Microsoft.Extensions.Logging;
@@ -118,7 +115,7 @@ public class NodeService_EdgeCases
             Name = "New Name"
         };
 
-        // Act - Simulate out-of-order arrival: Newer one arrives first
+        // Act - Simulate out-of-order arrival: the newer one arrives first
         service.UpdateLocalNodeList(newUpdate);
         service.UpdateLocalNodeList(oldUpdate);
 

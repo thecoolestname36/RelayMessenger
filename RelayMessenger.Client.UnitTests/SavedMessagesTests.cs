@@ -73,22 +73,21 @@ public class MessageTombstonesTests
     }
 
     [Fact]
-    public void DeletedConversation_StaysDeleted_UntilTheRelayStoredSomethingNewer()
+    public void DeletedConversation_RecordsUpToWhen_PerConversationAndForAll()
     {
+        // Streamed history older than this is dropped (replayed packets only), so a deleted DM thread stays away
+        // unless someone wrote after the deletion.
         var t = new MessageTombstones();
         var deletedAt = new DateTime(2026, 5, 1, 10, 0, 0, DateTimeKind.Utc);
         var ms = new DateTimeOffset(deletedAt).ToUnixTimeMilliseconds();
         var peer = ConversationKey.ForDirect(7);
-        Assert.False(t.StaysDeleted(peer, ms)); // never deleted
+        Assert.Null(t.DeletedUpTo(peer)); // never deleted
         t.DeleteConversation(peer, deletedAt);
-        Assert.True(t.StaysDeleted(peer, null));
-        Assert.True(t.StaysDeleted(peer, ms));            // only what was deleted
-        Assert.False(t.StaysDeleted(peer, ms + 60_000));  // written while we were away: the thread comes back
-        Assert.False(t.StaysDeleted(ConversationKey.ForDirect(8), ms));
+        Assert.Equal(ms, t.DeletedUpTo(peer));
+        Assert.Null(t.DeletedUpTo(ConversationKey.ForDirect(8)));
 
         t.DeleteAll(deletedAt.AddMinutes(5));               // also covers peers that had no record yet
-        Assert.True(t.StaysDeleted(ConversationKey.ForDirect(9), ms + 60_000));
-        Assert.False(t.StaysDeleted(ConversationKey.ForDirect(9), ms + 6 * 60_000));
+        Assert.Equal(ms + 5 * 60_000, t.DeletedUpTo(ConversationKey.ForDirect(9)));
     }
 
     [Fact]
@@ -183,19 +182,201 @@ public class MessageArchiveTests
         Assert.Equal(1, _store.Writes);
     }
 
+    private const uint Cap = MessageArchive.MaxPerConversation;
+
     [Fact]
-    public async Task Load_KeepsTheNewest500PerConversation_AndDropsTheRestFromTheStore()
+    public async Task Load_KeepsTheNewestPerConversation_AndDropsTheRestFromTheStore()
     {
         var ts = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
-        for (uint i = 0; i < 520; i++) _store.Rows[new(2, i)] = StoredMessage.Of(Msg(i, ts.AddSeconds(i)), false);
-        for (uint i = 0; i < 3; i++) _store.Rows[new(2, 1000 + i)] = StoredMessage.Of(Msg(1000 + i, ts.AddSeconds(i), "Other"), false);
+        for (uint i = 0; i < Cap + 20; i++) _store.Rows[new(2, i)] = StoredMessage.Of(Msg(i, ts.AddSeconds(i)), false);
+        for (uint i = 0; i < 3; i++) _store.Rows[new(2, 90_000 + i)] = StoredMessage.Of(Msg(90_000 + i, ts.AddSeconds(i), "Other"), false);
         var a = NewArchive();
         var snap = await a.LoadAsync();
-        Assert.Equal(503, snap.Messages.Count);
-        Assert.Equal(500, snap.Messages.Count(m => m.Channel == "LongFast"));
+        Assert.Equal((int)Cap + 3, snap.Messages.Count);
+        Assert.Equal((int)Cap, snap.Messages.Count(m => m.Channel == "LongFast"));
         Assert.DoesNotContain(snap.Messages, m => m.Channel == "LongFast" && m.PacketId < 20);
         await a.FlushAsync();
-        Assert.Equal(503, _store.Rows.Count);
+        Assert.Equal((int)Cap + 3, _store.Rows.Count);
+    }
+
+    [Fact]
+    public async Task RelayMs_IsSavedAndLoaded()
+    {
+        var a = NewArchive();
+        var ts = new DateTime(2026, 5, 1, 10, 0, 0, DateTimeKind.Utc);
+        a.Save(Msg(1, ts), pending: false, relayMs: 1_780_000_000_123);
+        a.Save(Msg(2, ts), pending: false);
+        await a.FlushAsync();
+        Assert.Equal(1_780_000_000_123, _store.Rows[new(2, 1)].RelayMs);
+        Assert.Null(_store.Rows[new(2, 2)].RelayMs);
+
+        // The store hands rows back; a second archive reads the same values and keeps them for its next save.
+        var b = NewArchive();
+        Assert.Equal(2, (await b.LoadAsync()).Messages.Count);
+        Assert.Equal(1_780_000_000_123, _store.Rows[new(2, 1)].RelayMs);
+    }
+
+    [Fact]
+    public void RelayMs_SurvivesTheJsonRoundTripOfTheInterop()
+    {
+        // MessageStoreInterop sends and reads StoredMessage through System.Text.Json with the web defaults (camelCase).
+        var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        var row = StoredMessage.Of(Msg(5, DateTime.UtcNow), false, 1_780_000_000_123);
+        var json = System.Text.Json.JsonSerializer.Serialize(row, options);
+        Assert.Contains("\"relayMs\":1780000000123", json);
+        Assert.Equal(row, System.Text.Json.JsonSerializer.Deserialize<StoredMessage>(json, options));
+
+        // A row saved before the field existed (no relayMs) loads with null.
+        var old = System.Text.Json.JsonSerializer.Deserialize<StoredMessage>(
+            "{\"from\":2,\"id\":5,\"to\":4294967295,\"fromName\":\"Bob\",\"text\":\"hi\",\"channel\":\"LongFast\",\"direct\":false,\"out\":false,\"ts\":1,\"pending\":false}", options);
+        Assert.Null(old!.RelayMs);
+    }
+
+    [Fact]
+    public async Task MoreThanTheLimitInOneConversation_LeaveTheNewestSaved_WithoutAnyHelpFromTheCaller()
+    {
+        var a = NewArchive();
+        var ts = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (uint i = 0; i < Cap + 700; i++) a.Save(Msg(i, ts.AddSeconds(i)), false); // never calls Remove, as when the router keeps them all
+        for (uint i = 0; i < 3; i++) a.Save(Msg(90_000 + i, ts.AddSeconds(i), "Other"), false);
+        await a.FlushAsync();
+
+        var kept = _store.Rows.Values.Where(r => r.Channel == "LongFast").Select(r => r.Id).OrderBy(x => x).ToList();
+        Assert.Equal((int)Cap, kept.Count);
+        Assert.Equal(700u, kept.First());
+        Assert.Equal(Cap + 699u, kept.Last());
+        Assert.Equal(3, _store.Rows.Values.Count(r => r.Channel == "Other"));
+    }
+
+    [Fact]
+    public async Task TheTrim_IsByRelayTime_SoStreamingBelowTheKeptOnesFindsEverythingTrimmed()
+    {
+        var a = NewArchive();
+        var ts = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        // A gateway with a slow clock: its texts look an hour older than when the relay got them.
+        for (uint i = 0; i < Cap + 20; i++) a.Save(Msg(i, ts.AddSeconds(i).AddHours(i % 7 == 0 ? -1 : 0)), false, relayMs: 1_000_000 + i);
+        await a.FlushAsync();
+        Assert.Equal((int)Cap, _store.Rows.Count);
+        Assert.Equal(1_000_020, _store.Rows.Values.Min(r => r.RelayMs)); // exactly the 20 lowest relay times went
+        Assert.Equal((int)Cap, (await NewArchive().LoadAsync()).Messages.Count);
+    }
+
+    [Fact]
+    public async Task TheTrim_IsByNewest_NotByArrival()
+    {
+        var a = NewArchive();
+        var ts = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (uint i = 0; i < Cap; i++) a.Save(Msg(i, ts.AddSeconds(1000 + i)), false);
+        a.Save(Msg(90_000, ts), false);                          // older than all of them (a history packet): not kept
+        a.Save(Msg(90_001, ts.AddSeconds(50_000)), false);         // newer: kept, the oldest goes
+        await a.FlushAsync();
+
+        Assert.False(_store.Rows.ContainsKey(new(2, 90_000)));
+        Assert.True(_store.Rows.ContainsKey(new(2, 90_001)));
+        Assert.False(_store.Rows.ContainsKey(new(2, 0)));
+        Assert.True(_store.Rows.ContainsKey(new(2, 1)));
+        Assert.Equal((int)Cap, _store.Rows.Count);
+    }
+
+    [Fact]
+    public async Task TheTrim_CountsWhatWasAlreadySavedAndLoaded_AndAChangedMessageCountsOnce()
+    {
+        var ts = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (uint i = 0; i < Cap; i++) _store.Rows[new(2, i)] = StoredMessage.Of(Msg(i, ts.AddSeconds(i)), false);
+        var a = NewArchive();
+        await a.LoadAsync();
+        a.Save(Msg(Cap - 1, ts.AddSeconds(Cap - 1), outgoing: false), pending: false); // the same message again: still one
+        await a.FlushAsync();
+        Assert.Equal((int)Cap, _store.Rows.Count);
+
+        a.Save(Msg(90_000, ts.AddSeconds(90_000)), false);
+        await a.FlushAsync();
+        Assert.Equal((int)Cap, _store.Rows.Count);
+        Assert.False(_store.Rows.ContainsKey(new(2, 0)));
+        Assert.True(_store.Rows.ContainsKey(new(2, 90_000)));
+    }
+
+    [Fact]
+    public async Task ARemovedMessage_MakesRoomForAnOlderOne()
+    {
+        var a = NewArchive();
+        var ts = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (uint i = 0; i < Cap; i++) a.Save(Msg(i, ts.AddSeconds(i)), false);
+        a.Remove([Msg(10, ts.AddSeconds(10))]);
+        a.Save(Msg(90_000, ts.AddSeconds(-5)), false);
+        await a.FlushAsync();
+        Assert.Equal((int)Cap, _store.Rows.Count);
+        Assert.True(_store.Rows.ContainsKey(new(2, 90_000)));
+        Assert.False(_store.Rows.ContainsKey(new(2, 10)));
+    }
+
+    [Fact]
+    public async Task OverTheTotal_TheLargestConversationLosesItsOldest_QuietOnesLoseNothing()
+    {
+        var a = NewArchive();
+        var ts = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        uint id = 0;
+        for (var i = 0; i < 40; i++) a.Save(Msg(id++, ts.AddSeconds(i), "Quiet"), false); // the oldest of all
+        foreach (var name in new[] { "Busy1", "Busy2", "Busy3" })
+            for (var i = 0; i < 4_000; i++) a.Save(Msg(id++, ts.AddHours(1).AddSeconds(i), name), false);
+        await a.FlushAsync();
+
+        Assert.Equal(MessageArchive.MaxTotal, _store.Rows.Count);
+        Assert.Equal(40, _store.Rows.Values.Count(r => r.Channel == "Quiet"));
+        Assert.All(new[] { "Busy1", "Busy2", "Busy3" }, n => Assert.InRange(_store.Rows.Values.Count(r => r.Channel == n), 3_319, 3_321));
+    }
+
+    [Fact]
+    public async Task Load_AppliesTheTotalToo_TheSameWay()
+    {
+        var ts = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        uint id = 0;
+        for (var i = 0; i < 40; i++) { _store.Rows[new(2, id)] = StoredMessage.Of(Msg(id, ts.AddSeconds(i), "Quiet"), false); id++; }
+        for (var c = 0; c < 10; c++) // what a device with a higher limit could have left behind
+            for (var i = 0; i < 2_000; i++) { _store.Rows[new(2, id)] = StoredMessage.Of(Msg(id, ts.AddSeconds(i), "Busy" + c), false); id++; }
+        var snap = await NewArchive().LoadAsync();
+        Assert.InRange(snap.Messages.Count, MessageArchive.MaxTotal - 10, MessageArchive.MaxTotal);
+        Assert.Equal(40, snap.Messages.Count(m => m.Channel == "Quiet"));
+        Assert.Equal(996, snap.Messages.Count(m => m.Channel == "Busy3"));
+    }
+
+    [Fact]
+    public async Task WasTrimmed_IsRememberedAcrossLoads_ForTheTrimmedConversationOnly()
+    {
+        var ts = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        var full = ConversationKey.ForChannel("LongFast");
+        var a = NewArchive();
+        await a.LoadAsync();
+        for (uint i = 0; i <= Cap; i++) a.Save(Msg(i, ts.AddSeconds(i)), false);
+        a.Save(Msg(90_000, ts, "Other"), false);
+        Assert.False(a.WasTrimmed(full)); // still in memory in this page load: nothing to ask the relay for
+        await a.FlushAsync();
+
+        var b = NewArchive();
+        var loaded = await b.LoadAsync();
+        Assert.True(b.WasTrimmed(full));
+        Assert.False(b.WasTrimmed(ConversationKey.ForChannel("Other")));
+
+        b.Remove(loaded.Messages.Where(m => m.Channel == "LongFast")); // the user deletes the conversation
+        await b.FlushAsync();
+        var c = NewArchive();
+        await c.LoadAsync();
+        Assert.False(c.WasTrimmed(full));
+    }
+
+    [Fact]
+    public async Task PageHide_FlushesTheArchive_ThenTheRegisteredCallbacks()
+    {
+        var a = NewArchive();
+        a.WriteDelay = TimeSpan.FromMinutes(5);
+        var order = new List<string>();
+        a.AddPageHideFlush(() => { order.Add("extra:" + _store.Rows.Count); return Task.CompletedTask; });
+        await a.LoadAsync();
+        Assert.NotNull(_store.Hidden);
+        a.Save(Msg(1, DateTime.UtcNow), false);
+        Assert.Empty(_store.Rows);
+        await _store.Hidden!();
+        Assert.Equal(["extra:1"], order); // the archive had written before the callback ran
     }
 
     [Fact]
@@ -222,12 +403,30 @@ public class MessageArchiveTests
         a.Save(Msg(2, DateTime.UtcNow, "Other"), false);
         await a.FlushAsync();
         _store.FailWrites = true;
+        var lost = 0;
+        a.DataLost += () => lost++;
         a.Remove([Msg(1, DateTime.UtcNow)]);
         await a.FlushAsync();
+        Assert.Equal(1, lost); // the next page load must get them from the relay again
         Assert.Empty(_store.Rows); // big hammer: the other conversation goes too (best effort)
 
         _store.FailWrites = false;
         Assert.Empty((await NewArchive().LoadAsync()).Messages);
+    }
+
+    [Fact]
+    public async Task AFailedWrite_IsReportedAsLost()
+    {
+        var a = NewArchive();
+        var lost = 0;
+        a.DataLost += () => lost++;
+        a.Save(Msg(1, DateTime.UtcNow), false);
+        await a.FlushAsync();
+        Assert.Equal(0, lost);
+        _store.FailWrites = true;
+        a.Save(Msg(2, DateTime.UtcNow), false);
+        await a.FlushAsync();
+        Assert.Equal(1, lost);
     }
 
     [Fact]
@@ -299,7 +498,7 @@ public class SavedMessagesFlowTests
     }
 
     private void Raise(MeshPublish pub, DateTime? relayTime = null, bool replayed = false)
-        => _mqtt.Raise(m => m.RawMessageReceived += null, new object[] { pub.Topic, pub.Payload, relayTime!, replayed });
+        => _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, relayTime!, replayed));
 
     private MeshPublish ChannelText(MeshIdentity from, string text)
         => MeshPacketCodec.BuildChannelPacket("US", from, _chan, MeshPacketCodec.TextData(text));
@@ -344,7 +543,34 @@ public class SavedMessagesFlowTests
         Assert.True(await second.Router.ResendAsync(m));
         await second.Archive.FlushAsync();
         var row = Assert.Single(_store.Rows.Values);
-        Assert.NotEqual(m.PacketId, row.Id);
+        Assert.Equal(m.PacketId, row.Id); // the same packet: the relay may have had it when the page closed
+        Assert.False(row.Pending);
+    }
+
+    [Fact]
+    public async Task ADirectMessageNotConfirmedAtClose_IsResentWithTheSameBytes()
+    {
+        var peer = MeshPacketCodecTests.NewIdentity();
+        _nodes.UpdateUser(new MeshUser(peer.NodeNum, "Bob", "BOB", peer.PublicKey, "", DateTime.UtcNow));
+        var sent = new List<byte[]>();
+        _mqtt.Setup(m => m.PublishAsync(It.Is<string>(t => t.Contains("/PKI/")), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns<string, byte[], CancellationToken>((_, p, _) => { sent.Add(p); return sent.Count == 1 ? new TaskCompletionSource().Task : Task.CompletedTask; });
+        var first = await StartAsync();
+        await first.Router.SendDirectTextAsync(peer.NodeNum, "psst");
+        for (var i = 0; i < 300 && sent.Count == 0; i++) await Task.Delay(10);
+        await first.Archive.FlushAsync(); // the page closes before the confirmation
+
+        var second = await StartAsync();
+        var m = Assert.Single(second.Router.Messages);
+        Assert.True(await second.Router.ResendAsync(m));
+        for (var i = 0; i < 300 && second.Router.IsQueued(m); i++) await Task.Delay(10);
+        await second.Archive.FlushAsync();
+
+        Assert.Equal(2, sent.Count);
+        Assert.Equal(sent[0], sent[1]); // so the relay drops it if it had the first
+        var row = Assert.Single(_store.Rows.Values);
+        Assert.False(row.Pending);
+        Assert.Null(row.Sealed);
     }
 
     [Fact]
@@ -369,7 +595,7 @@ public class SavedMessagesFlowTests
         second.Router.OnSendQueueChanged += () => changed++;
 
         // The relay's history has it.
-        foreach (var (topic, payload) in published) _mqtt.Raise(x => x.RawMessageReceived += null, new object[] { topic, payload, DateTime.UtcNow, true });
+        foreach (var (topic, payload) in published) _mqtt.Raise(x => x.RawMessageReceived += null, new MeshDelivery(topic, payload, DateTime.UtcNow, true));
         Assert.False(second.Router.IsFailed(Assert.Single(second.Router.Messages)));
         Assert.True(changed > 0); // the bubble re-renders
         await second.Archive.FlushAsync();
@@ -457,18 +683,20 @@ public class SavedMessagesFlowTests
     }
 
     [Fact]
-    public async Task EachConversation_KeepsOnlyItsNewest500()
+    public async Task EachConversation_KeepsOnlyItsNewestOnDisk_AllInMemory()
     {
         var app = await StartAsync();
         var other = MeshPacketCodecTests.NewIdentity();
         var t0 = DateTime.UtcNow.AddHours(-2);
-        for (var i = 0; i < 510; i++) Raise(ChannelText(other, "m" + i), t0.AddSeconds(i));
+        for (var i = 0; i < MessageArchive.MaxPerConversation + 10; i++) Raise(ChannelText(other, "m" + i), t0.AddSeconds(i));
         var msgs = app.Router.Messages;
-        Assert.Equal(500, msgs.Count);
-        Assert.Equal("m10", msgs[0].Text);
-        Assert.Equal("m509", msgs[^1].Text);
+        Assert.Equal((int)MessageArchive.MaxPerConversation + 10, msgs.Count); // memory keeps what a stream brings (docs/history-sync-plan.md §6)
+        Assert.Equal("m0", msgs[0].Text);
+        Assert.Equal($"m{MessageArchive.MaxPerConversation + 9}", msgs[^1].Text);
         await app.Archive.FlushAsync();
-        Assert.Equal(500, _store.Rows.Count);
+        Assert.Equal((int)MessageArchive.MaxPerConversation, _store.Rows.Count);
+        Assert.DoesNotContain(_store.Rows.Values, r => r.Text is "m0" or "m9");
+        Assert.All(_store.Rows.Values, r => Assert.NotNull(r.RelayMs)); // the relay time reaches the disk
     }
 
     [Fact]

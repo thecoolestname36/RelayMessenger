@@ -10,11 +10,18 @@
 .conv-back, ::deep .conv-back { border: 0; background: none; color: var(--text); font-size: 1.3rem; padding: 4px 8px; }
 .conv-messages, ::deep .conv-messages { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column-reverse; gap: 6px; padding: 12px; background: var(--app-bg); }
 .conv-bubble, ::deep .conv-bubble { max-width: 80%; padding: 6px 10px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); align-self: flex-start; }
-.conv-sender, ::deep .conv-sender { font-size: .72rem; font-weight: 700; color: var(--mesh-green-dark); }
+/* Who wrote the messages below it: the node's name chip and long name, as in the Meshtastic Android app; tapping it opens the node. */
+.conv-sender, ::deep .conv-sender { align-self: flex-start; max-width: 90%; display: flex; align-items: center; gap: 8px; margin: 6px 0 -2px; padding: 2px 0; border: 0; background: none; color: var(--text-2); font-size: .8rem; text-align: left; -webkit-touch-callout: none; user-select: none; touch-action: pan-y; }
+.conv-sender-chip, ::deep .conv-sender-chip { flex: 0 0 auto; min-width: 56px; height: 28px; padding: 0 8px; border-radius: 8px; background: var(--node-bg); color: var(--node-fg); font-weight: 700; display: flex; align-items: center; justify-content: center; white-space: nowrap; }
+.conv-sender-name, ::deep .conv-sender-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The next message of the same sender: closer, so a run reads as one. */
+.conv-bubble.grouped, ::deep .conv-bubble.grouped { margin-top: -3px; }
 .conv-text, ::deep .conv-text { white-space: pre-wrap; word-break: break-word; }
 .conv-bubble .conv-time, ::deep .conv-bubble .conv-time { text-align: right; color: var(--text-2); }
-.conv-status, ::deep .conv-status { margin-left: 3px; font-size: .85rem; vertical-align: -1px; }
-.conv-status-btn { padding: 0; margin: 0; border: 0; background: none; color: inherit; line-height: 1; cursor: pointer; }
+.conv-status, ::deep .conv-status { font-size: .85rem; }
+/* The status line under your own message; tapping it opens the status dialog. */
+.conv-status-btn, ::deep .conv-status-btn { display: flex; align-items: center; gap: 4px; padding: 2px 0; margin: 0; border: 0; background: none; color: rgba(0,0,0,.75); font-size: .75rem; line-height: 1.2; text-align: left; cursor: pointer; }
+.conv-status-btn.failed, ::deep .conv-status-btn.failed { color: #8f0019; font-weight: 700; }
 .conv-status-queued, ::deep .conv-status-queued { color: #e6b84d; }
 .conv-composer, ::deep .conv-composer { flex: 0 0 auto; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--surface); }
 .conv-composer-row, ::deep .conv-composer-row { display: flex; gap: 8px; align-items: flex-end; }
@@ -77,18 +84,10 @@
     .conv-back, ::deep .conv-back { display: none; }
 }
 
-/* Storage notice under the thread header: small, calm, secondary colour. */
-.conv-storage, ::deep .conv-storage { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 4px 14px; font-size: .75rem; color: var(--text-2); border-bottom: 1px solid var(--line); }
-.conv-storage-text, ::deep .conv-storage-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conv-storage-info, ::deep .conv-storage-info { flex: 0 0 auto; border: 0; background: transparent; color: var(--text-2); padding: 2px 6px; font-size: .9rem; }
-.conv-keep, ::deep .conv-keep { flex: 0 0 auto; margin: 0; min-height: 0; padding-left: 2.5em; display: flex; align-items: center; }
-.conv-keep-actions, ::deep .conv-keep-actions { display: flex; gap: 8px; margin-top: 6px; }
-.conv-storage-warning, ::deep .conv-storage-warning { flex: 0 0 auto; padding: 6px 14px; font-size: .75rem; color: var(--text-2); background: var(--surface); border-bottom: 1px solid var(--line); }
-.conv-storage-error, ::deep .conv-storage-error { flex: 0 0 auto; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; padding: 4px 14px; font-size: .75rem; color: #e6b84d; }
-.conv-earlier, ::deep .conv-earlier { align-self: center; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: var(--text-2); padding: 4px 14px; font-size: .8rem; }
-.conv-earlier:hover:not(:disabled), ::deep .conv-earlier:hover:not(:disabled) { background: var(--hover); }
-/* "New on the relay": a small dot, distinct from the unread count badge. */
-.conv-activity, ::deep .conv-activity { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--accent); }
+/* History on the relay: while a stream still has older messages to bring, a quiet row at the very top of the thread (the end of
+   the column-reverse list). .conv-top is the 1 px marker threadTop.js watches; it is empty and invisible. */
+.conv-loading-earlier, ::deep .conv-loading-earlier { flex: 0 0 auto; align-self: center; color: var(--text-2); font-size: .75rem; padding: 2px 0; }
+.conv-top, ::deep .conv-top { flex: 0 0 1px; height: 1px; }
 
 /* Key mismatch in a DM header: amber like the Nodes list's warning, still a normal icon button. */
 .conv-key-mismatch { color: #ffc107; }
@@ -115,8 +114,12 @@
 .conv-card.selected .conv-check, ::deep .conv-card.selected .conv-check { color: var(--accent); }
 .conv-bubble.selected, ::deep .conv-bubble.selected { box-shadow: 0 0 0 3px var(--accent); }
 
-.conv-pill, ::deep .conv-pill { width: 56px; border-radius: 18px; gap: 6px; border: 1px solid var(--line); background: var(--surface); } /* outlined: one button, two icons */
+/* The settings pill: one button with two or three icons (cloud, location pin, gear), so it is as wide as its icons. */
+.conv-pill, ::deep .conv-pill { width: auto; min-width: 56px; padding: 0 12px; border-radius: 18px; gap: 8px; border: 1px solid var(--line); background: var(--surface); }
 .conv-pill .bi, ::deep .conv-pill .bi { font-size: 1rem; }
+/* The pill's history cloud follows HistoryNotice.CloudStored: green when the relay stores the conversation, grey otherwise. */
+.channel-history-cloud, ::deep .channel-history-cloud { color: var(--text-2); }
+.channel-history-cloud.stored, ::deep .channel-history-cloud.stored { color: var(--accent); }
 
 /* The list's action row (Join link, Add) at the top, on the right; the selection bar replaces it while selecting. */
 .conv-toolbar, ::deep .conv-toolbar { flex: 0 0 auto; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px 4px; }

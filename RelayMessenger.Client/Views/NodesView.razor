@@ -1,14 +1,17 @@
 @* Nodes: the list and a node's details. Like Conversations, both panes are rendered: phones show one at a time (tap a
    node, Back to the list); from 1024 px they sit side by side (NodesView.razor.css). The selection lives in
    AppNavigationState.SelectedNode so it survives tab switches. *@
-@implements IDisposable
+@implements IAsyncDisposable
 @inject NodeService Nodes
 @inject MeshIdentityService Identity
 @inject MessageRouterService Router
 @inject AppNavigationState Nav
+@inject ChannelService Channels
+@inject OwnLocation Own
 @inject ILogger<NodesView> Logger
+@inject IJSRuntime JS
 
-@{ var sel = Nav.SelectedNode is { } sn ? _all.FirstOrDefault(r => r.NodeNum == sn) : null; }
+@{ var sel = Nav.SelectedNode is { } sn ? _all.FirstOrDefault(r => r.NodeNum == sn) ?? (_unlisted?.NodeNum == sn ? _unlisted : null) : null; }
 <div class="nodes-split @(sel is null ? "" : "has-node")">
     <div class="nodes-list">
         <div class="nodes-header">
@@ -37,8 +40,13 @@
         {
             @* This device first, then the most recently heard (Rebuild orders them). *@
             <ul class="app-list node-cards">
-                @foreach (var r in _rows) { @NodeRow(r, sel) }
+                @foreach (var r in _rows.Take(_drawn)) { @NodeRow(r, sel) }
             </ul>
+            @if (_rows.Count > _drawn)
+            {
+                @* Coming into view (listEnd.js) draws more. A new element each time, so it is watched again. *@
+                <div class="nodes-more" data-testid="nodes-more" @key="_drawn" @ref="_end" aria-hidden="true"></div>
+            }
         }
     </div>
 
@@ -52,8 +60,9 @@
     else
     {
         <div class="node-detail">
-            <div class="node-detail-bar">
-                <button type="button" class="node-back" aria-label="Back to nodes" @onclick="Nav.CloseNode"><i class="bi bi-arrow-left"></i></button>
+            @* From a message: the bar shows on wide screens too, since Back then goes to the conversation, not the list beside it. *@
+            <div class="node-detail-bar @(Nav.NodeReturnTo is null ? "" : "from-thread")">
+                <button type="button" class="node-back" aria-label="@(Nav.NodeReturnTo is null ? "Back to nodes" : "Back to conversation")" @onclick="Nav.CloseNode"><i class="bi bi-arrow-left"></i></button>
                 <span class="node-detail-bar-title">@sel.LongName</span>
             </div>
             <div class="pref-view node-detail-body">
@@ -77,17 +86,16 @@
                                 <i class="bi bi-chat-left-text"></i> Message
                             </button>
                         }
-                        <button type="button" class="btn btn-outline-success" disabled="@(sel.Position is null)"
-                                title="@(sel.Position is null ? "No position known" : null)" @onclick="() => Nav.ShowOnMap(sel.NodeNum)">
-                            <i class="bi bi-geo-alt"></i> Show on map
-                        </button>
                         @if (!sel.IsMe)
                         {
                             <button type="button" class="btn btn-outline-secondary" disabled="@_busy" @onclick="() => RequestUserInfoAsync(sel.NodeNum)"
                                     title="Send your NodeInfo to this node and ask it to answer with its own">
                                 <i class="bi bi-person-lines-fill"></i> Request user info
                             </button>
-                            <button type="button" class="btn btn-outline-danger" @onclick="() => AskRemove(sel)"><i class="bi bi-trash"></i> Remove node</button>
+                            @if (sel != _unlisted)
+                            {
+                                <button type="button" class="btn btn-outline-danger" @onclick="() => AskRemove(sel)"><i class="bi bi-trash"></i> Remove node</button>
+                            }
                         }
                     </div>
                     @if (sel.Mismatch)
@@ -100,8 +108,38 @@
                 </div>
 
                 <h2 class="pref-section-title">Position</h2>
+                @{ var mapTarget = MapTargetOf(sel); }
+                @if (!sel.IsMe || mapTarget is not null)
+                {
+                    var req = Router.GetPositionRequestStatus(sel.NodeNum);
+                    var reqText = sel.IsMe ? null : _posError is not null && _posErrorNode == sel.NodeNum ? _posError : PositionRequestText.Message(req);
+                    <div class="node-pos-request">
+                        <div class="node-pos-actions">
+                            @if (!sel.IsMe)
+                            {
+                                @* Always clickable, no cooldown (as in the Android app); how it went shows under the buttons. *@
+                                <button type="button" class="btn btn-sm btn-outline-success" data-testid="node-request-position"
+                                        title="Ask this node for its position, on the channel it was last heard on" @onclick="() => RequestPositionAsync(sel.NodeNum)">
+                                    <i class="bi bi-geo-alt"></i> Request position
+                                </button>
+                            }
+                            @if (mapTarget is not null)
+                            {
+                                <button type="button" class="btn btn-sm btn-outline-success" data-testid="node-show-on-map"
+                                        title="Show this node on the Map tab" @onclick="() => Nav.ShowOnMap(mapTarget)">
+                                    <i class="bi bi-map"></i> Show on map
+                                </button>
+                            }
+                        </div>
+                        @if (reqText is not null)
+                        {
+                            <div class="node-pos-request-status @(_posError is not null && _posErrorNode == sel.NodeNum || PositionRequestText.IsProblem(req) ? "text-danger" : "text-muted")" data-testid="node-request-position-status" role="status">@reqText</div>
+                        }
+                    </div>
+                }
                 @if (sel.Position is { } p)
                 {
+                    <NodeMiniMap NodeNum="sel.NodeNum" ShortName="@sel.Short" IsMe="sel.IsMe" Position="p" />
                     <div class="pref-box">
                         <InfoRow Icon="bi-geo-alt" Title="Coordinates" Value="@($"{p.Latitude:F5}, {p.Longitude:F5}")" />
                         @* Meshtastic sends 0 when the node has no altitude. *@
@@ -111,6 +149,7 @@
                             <InfoRow Icon="bi-compass" Title="From you" Value="@sel.DistanceText" Mono="false" />
                         }
                         <InfoRow Icon="bi-clock-history" Title="Reported" Value="@Absolute(p.LastSeen)" Mono="false" />
+                        @if (sel.PositionChannel is { } posChannel) { <InfoRow Icon="bi-broadcast" Title="Channel" Value="@posChannel" Mono="false" /> }
                     </div>
                 }
                 else
@@ -215,6 +254,31 @@
         run?.Invoke();
     }
 
+    /// <summary>Where "Show on map" goes; null (no button) when the node cannot have a pin: no position on a channel we have, or, for ours, location off.</summary>
+    private MapTarget? MapTargetOf(Row r)
+    {
+        if (r.IsMe) return Own.Current is null ? null : new MapTarget(r.NodeNum, null);
+        return Nodes.GetPinChannel(r.NodeNum, Channels.Configs.Select(c => c.Name)) is { } channel ? new MapTarget(r.NodeNum, channel) : null;
+    }
+
+    private string? _posError;
+    private uint _posErrorNode;
+
+    private async Task RequestPositionAsync(uint node)
+    {
+        _posError = null;
+        try
+        {
+            // How it went (waiting, no channel, no response, ...) is the router's request state, shown under the button.
+            await Router.RequestPositionAsync(node);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Requesting a position failed.");
+            _posError = "Could not send the request. Try again."; _posErrorNode = node;
+        }
+    }
+
     private async Task RequestUserInfoAsync(uint node)
     {
         _busy = true;
@@ -239,7 +303,8 @@
     private sealed record Row(
         uint NodeNum, string Short, string LongName, string HexId, string HwModel, byte[]? PublicKey,
         DateTime? LastHeard, string LastHeardText, NodeStateModel? Position, bool IsMe, string? DistanceText,
-        string Role = "", NodeTelemetry? Telemetry = null, NodeHops? Hops = null, bool Mismatch = false, byte[]? Offered = null);
+        string Role = "", NodeTelemetry? Telemetry = null, NodeHops? Hops = null, bool Mismatch = false, byte[]? Offered = null,
+        string? PositionChannel = null);
 
     /// <summary>Heard within this long counts as online (as in the Meshtastic app).</summary>
     private static readonly TimeSpan OnlineWindow = TimeSpan.FromHours(2);
@@ -248,12 +313,44 @@
 
     private List<Row> _all = new();
     private List<Row> _rows = new();
+    private Row? _unlisted; // the sender of a tapped message we know only by number (no NodeInfo or position yet): details, but not in the list
     private string _search = string.Empty;
+
+    // Cards drawn at first and added each time the end of the list comes into view: drawing every node (up to 2,000) at
+    // once, several times a second while packets stream in, froze the page (regression 26).
+    private const int Page = 50;
+    private int _drawn = Page;
+    private ElementReference _end;
+    private string? _watchedEnd;
+    private IJSObjectReference? _endModule;
+    private DotNetObjectReference<NodesView>? _self;
+    private bool _disposed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_rows.Count <= _drawn || _end.Id == _watchedEnd) return;
+        _watchedEnd = _end.Id;
+        try
+        {
+            _endModule ??= await JS.InvokeAsync<IJSObjectReference>("import", $"./js/listEnd.js?v={AppVersion.Current}");
+            if (_disposed) { await _endModule.DisposeAsync(); return; }
+            await _endModule.InvokeVoidAsync("watch", _end, _self ??= DotNetObjectReference.Create(this));
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { Logger.LogDebug(ex, "The end of the node list is not watched"); }
+    }
+
+    [JSInvokable]
+    public Task OnListEnd() => InvokeAsync(() =>
+    {
+        if (_disposed || _rows.Count <= _drawn) return;
+        _drawn += Page;
+        StateHasChanged();
+    });
 
     private string Search
     {
         get => _search;
-        set { _search = value ?? string.Empty; Filter(); }
+        set { _search = value ?? string.Empty; _drawn = Page; Filter(); }
     }
 
     // A Meshtastic-style node card: short-name chip, lock, name and last heard; then whatever the node has reported
@@ -262,7 +359,7 @@
     {
         var active = sel?.NodeNum == r.NodeNum;
         var t = r.Telemetry;
-        var hasMetrics = t is not null || r.Hops is not null || r.DistanceText is not null || (r.Position is { } p0 && p0.AltitudeMeters != 0);
+        var hasMetrics = t is not null || r.Hops is not null || r.DistanceText is not null || r.PositionChannel is not null || (r.Position is { } p0 && p0.AltitudeMeters != 0);
         <li class="app-list-item node-card @(active ? "nodes-active" : "") @(r.IsMe ? "node-card-me" : "")" @key="r.NodeNum" role="button" tabindex="0"
             style="@NodeColors.Style(r.NodeNum)" aria-current="@(active ? "true" : null)" @onclick="() => Nav.OpenNode(r.NodeNum)" @onkeydown="e => OnKey(e, r.NodeNum)">
             <div class="node-card-top">
@@ -311,6 +408,10 @@
                     @if (r.DistanceText is not null)
                     {
                         <span class="node-metric node-metric-dist"><i class="bi bi-compass"></i><b>@r.DistanceText</b></span>
+                    }
+                    @if (r.PositionChannel is { } pch)
+                    {
+                        <span class="node-metric node-metric-channel" title="The channel its newest position came in on" data-testid="node-position-channel"><i class="bi bi-geo-alt"></i><span class="node-metric-label">Position on</span> <b>@pch</b></span>
                     }
                     @if (t?.ChannelUtilization is { } cu)
                     {
@@ -369,8 +470,9 @@
     protected override void OnInitialized()
     {
         // Node updates come in bursts during a catch-up: rebuild a few times a second, not per packet.
-        _throttle = new RefreshThrottle(() => InvokeAsync(() => { Rebuild(); StateHasChanged(); }));
+        _throttle = new RefreshThrottle(() => InvokeAsync(() => { Rebuild(); StateHasChanged(); }), TimeSpan.FromMilliseconds(400));
         Nodes.OnNodesUpdated += _throttle.Request;
+        Router.OnPositionRequestChanged += OnRequestChanged;
         Identity.OnIdentityChanged += OnChanged;
         Nav.OnChanged += OnNav;
         Rebuild();
@@ -379,6 +481,9 @@
     private RefreshThrottle? _throttle;
 
     private void OnChanged() => _ = InvokeAsync(() => { Rebuild(); StateHasChanged(); });
+
+    // A request's state changes a few times at most (sent, answered, no reply): a plain re-render, no list rebuild.
+    private void OnRequestChanged() => _ = InvokeAsync(StateHasChanged);
 
     private uint? _statusNode;
 
@@ -399,14 +504,17 @@
         var me = Identity.Current;
         var users = Nodes.GetUsers().ToDictionary(u => u.NodeNum);
         var positions = Nodes.GetNodes().ToDictionary(n => n.Id);
+        var posChannels = Nodes.GetPositionChannels();
         var ids = new HashSet<uint>(users.Keys);
         ids.UnionWith(positions.Keys);
         if (me is not null) ids.Add(me.NodeNum);
 
         NodeStateModel? myPos = me is not null && positions.TryGetValue(me.NodeNum, out var mp) && HasPos(mp) ? mp : null;
         var now = DateTime.UtcNow;
-        var rows = new List<Row>();
-        foreach (var id in ids)
+        var rows = ids.Select(Build).ToList();
+        _unlisted = Nav is { NodeReturnTo: not null, SelectedNode: { } opened } && !ids.Contains(opened) ? Build(opened) : null;
+
+        Row Build(uint id)
         {
             users.TryGetValue(id, out var user);
             positions.TryGetValue(id, out var pos);
@@ -425,6 +533,8 @@
             if (user is not null && user.LastSeenUtc != default) heard = user.LastSeenUtc;
             if (pos is not null && pos.LastSeen != default && (heard is null || pos.LastSeen > heard)) heard = pos.LastSeen;
 
+            if (!ids.Contains(id)) heard = Nodes.GetLastHeard(id);
+
             var posOrNull = pos is not null && HasPos(pos) ? pos : null;
             string? dist = null;
             if (!isMe && myPos is not null && posOrNull is not null)
@@ -434,11 +544,12 @@
             }
 
             var key = isMe ? me!.PublicKey : user?.PublicKey;
-            rows.Add(new Row(id, shortName, longName, hex, user?.HwModel ?? string.Empty,
+            return new Row(id, shortName, longName, hex, user?.HwModel ?? string.Empty,
                 key is { Length: > 0 } ? key : null, heard,
                 isMe ? "This device" : RelativeTime(heard, now), posOrNull, isMe, dist,
                 user?.Role ?? string.Empty, Nodes.GetTelemetry(id), isMe ? null : Nodes.GetHops(id),
-                !isMe && Nodes.HasKeyMismatch(id), isMe ? null : Nodes.GetOfferedKey(id)));
+                !isMe && Nodes.HasKeyMismatch(id), isMe ? null : Nodes.GetOfferedKey(id),
+                posOrNull is not null && posChannels.TryGetValue(id, out var posChannel) ? posChannel : null);
         }
 
         _all = rows.OrderByDescending(r => r.IsMe)
@@ -489,10 +600,18 @@
     private static string Fingerprint(byte[] key)
         => Convert.ToBase64String(key, 0, Math.Min(8, key.Length));
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         if (_throttle is { } t) { Nodes.OnNodesUpdated -= t.Request; t.Dispose(); }
+        Router.OnPositionRequestChanged -= OnRequestChanged;
         Identity.OnIdentityChanged -= OnChanged;
         Nav.OnChanged -= OnNav;
+        try
+        {
+            if (_endModule is not null) { await _endModule.InvokeVoidAsync("unwatch"); await _endModule.DisposeAsync(); }
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+        _self?.Dispose();
     }
 }

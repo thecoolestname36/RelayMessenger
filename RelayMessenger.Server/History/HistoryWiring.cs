@@ -1,7 +1,6 @@
 using MQTTnet.Packets;
 using MQTTnet.Protocol;
 using MQTTnet.Server;
-using Microsoft.Extensions.Logging;
 using RelayMessenger.Shared;
 using RelayMessenger.Server.Access;
 using RelayMessenger.Server.Broker;
@@ -14,7 +13,8 @@ namespace RelayMessenger.Server.History;
 /// only while <c>ProcessPublish</c> is still true, so a rejected publish is never stored.
 /// <para>
 /// RADIO SAFETY (fundamental): nothing is ever sent on connect or subscribe. History leaves the store only in answer to
-/// a <c>history.fetch</c> from a web session (<see cref="RelayRequestHandler"/>), straight into that session's queue.
+/// a <c>history.stream</c> from a web session (<see cref="RelayRequestHandler"/>, <see cref="HistoryStreamer"/>),
+/// straight into that session's queue, QoS 1 for a stream, paced by the client's PUBACKs.
 /// Relay requests are never forwarded, and devices may not send them.
 /// </para>
 /// </summary>
@@ -22,12 +22,17 @@ public static class HistoryWiring
 {
     public static void Attach(MqttServer server, ConversationStore store, RelayRequestHandler handler, ILogger logger)
     {
-        // MQTT 5 clients learn the server clock from the CONNACK, so their time handling does not depend on their own clock.
+        // The store is in memory only, so nothing older than this process exists: the relay epoch (docs/history-sync-plan.md
+        // section 4). Taken on the store's clock, the one relay times come from.
+        var epochMs = RelayWire.ToUnixMs(store.NowUtc);
+
+        // MQTT 5 clients learn the server clock and the relay epoch from the CONNACK, so their time handling does not depend on their own clock.
         server.ValidatingConnectionAsync += e =>
         {
             if (e.ReasonCode != MqttConnectReasonCode.Success) return Task.CompletedTask; // refused by an earlier guard
             e.ResponseUserProperties ??= new List<MqttUserProperty>();
             e.ResponseUserProperties.Add(RelayWire.Property(RelayProtocol.ServerTimeProperty, RelayWire.ToUnixMs(store.NowUtc)));
+            e.ResponseUserProperties.Add(RelayWire.Property(RelayProtocol.RelayEpochProperty, epochMs));
             return Task.CompletedTask;
         };
 
@@ -66,6 +71,13 @@ public static class HistoryWiring
         server.ClientDisconnectedAsync += args =>
         {
             handler.OnDisconnected(args.ClientId);
+            return Task.CompletedTask;
+        };
+
+        // A history packet streamed to a web session is QoS 1: its PUBACK frees room in that session's window.
+        server.ClientAcknowledgedPublishPacketAsync += args =>
+        {
+            handler.OnAcknowledged(args.ClientId, args.AcknowledgePacket.PacketIdentifier);
             return Task.CompletedTask;
         };
 

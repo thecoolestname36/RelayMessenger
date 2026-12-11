@@ -29,12 +29,12 @@ public class PositionChannelTests
     public async Task MoveAsync_Reorders_KeepsEachChannelsChoices_AndTheFirstIsPrimary()
     {
         var c = NewChannels();
-        await c.SaveAsync(new List<ChannelConfig> { new("Alpha", "AQ==", 13, SharesPosition: true), new("Beta", Own, 12), new("Gamma", Own, 11) });
+        await c.SaveAsync(new List<ChannelConfig> { new("Alpha", "AQ==", 13, BroadcastPosition: true), new("Beta", Own, 12), new("Gamma", Own, 11) });
 
         await c.MoveAsync(2, 0); // Gamma becomes primary
         Assert.Equal(new[] { "Gamma", "Alpha", "Beta" }, c.Configs.Select(x => x.Name));
         Assert.Equal("Gamma", c.Primary?.Name);
-        Assert.Equal("Alpha", c.PositionChannel?.Name); // the pin travels with its channel
+        Assert.Equal("Alpha", c.BroadcastChannel?.Name); // the pin travels with its channel
         Assert.Equal(11, c.Configs[0].PositionPrecision);
         Assert.Contains("\"Gamma\"", _saved); // saved
 
@@ -105,16 +105,16 @@ public class PositionChannelTests
     {
         var c = NewChannels();
         await c.SaveAsync([new("A", Own, 13, true), new("B", Own, 16, false)]);
-        await c.SetPositionAsync(1);
-        Assert.Equal(1, c.PositionIndex);
-        Assert.False(c.Configs[0].SharesPosition);
+        await c.SetBroadcastAsync(1);
+        Assert.Equal(1, c.BroadcastIndex);
+        Assert.False(c.Configs[0].BroadcastPosition);
         Assert.Equal(13, c.Configs[0].PositionPrecision); // each channel remembers its precision
         Assert.Equal(16, c.Configs[1].PositionPrecision);
-        await c.SetPositionAsync(null);
-        Assert.Null(c.PositionIndex);
+        await c.SetBroadcastAsync(null);
+        Assert.Null(c.BroadcastIndex);
         await c.SaveAsync([new("A", Own, 13, true), new("B", Own, 16, true)]); // a safety net keeps the first
-        Assert.Equal(0, c.PositionIndex);
-        Assert.False(c.Configs[1].SharesPosition);
+        Assert.Equal(0, c.BroadcastIndex);
+        Assert.False(c.Configs[1].BroadcastPosition);
     }
 
     [Fact]
@@ -128,7 +128,7 @@ public class PositionChannelTests
         var again = NewChannels(_saved);
         await again.LoadAsync();
         Assert.Equal(15, again.Configs[0].PositionPrecision);
-        Assert.True(again.Configs[0].SharesPosition);
+        Assert.True(again.Configs[0].BroadcastPosition);
     }
 
     [Fact]
@@ -137,11 +137,11 @@ public class PositionChannelTests
         var c = NewChannels();
         await c.SaveAsync([new("LongFast", "AQ==", 13, true), new("Ops", Own, 17, false)]);
         await c.JoinAsync([new ChannelConfig("New", Own, 19, true)]);
-        Assert.False(c.Configs[2].SharesPosition);
-        Assert.Equal(0, c.PositionIndex);
+        Assert.False(c.Configs[2].BroadcastPosition);
+        Assert.Equal(0, c.BroadcastIndex);
         await c.JoinAsync([new ChannelConfig("Ops", "AQ==")]);
         Assert.Equal(15, c.Configs[1].PositionPrecision); // key now public: capped
-        Assert.False(c.Configs[1].SharesPosition);
+        Assert.False(c.Configs[1].BroadcastPosition);
     }
 
     private async Task<(MessageRouterService router, List<byte[]> sent, ChannelService channels)> RouterAsync(params ChannelConfig[] configs)

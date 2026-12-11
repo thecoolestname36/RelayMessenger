@@ -2,11 +2,14 @@
    position controls are a draft until Save (a new channel: Add), on the right of the title bar with Make primary (a
    toggle in the draft: the channel moves to slot 0 when saved) and Remove (acts at once, after a confirm). Save checks the name (unique: threads are keyed by name) and the
    key, saves and goes back. Leaving with unsaved changes (Back, the browser's Back, a tab) asks "Discard changes?"
-   (AppNavigationState.HasUnsavedEdits). What a save will do (a rename, taking the position over) is said beforehand. *@
+   (AppNavigationState.HasUnsavedEdits). What a save will do (a rename, a new key, taking broadcasting over) is said beforehand.
+   The History section acts at once (it is not part of the draft) and is off while the name or key differs from the saved one:
+   the relay identifies a channel by name and key. Removing, renaming or re-keying releases the keep on the old conversation first. *@
 @implements IDisposable
 @using System.Security.Cryptography
 @inject ChannelService Channels
 @inject ConversationService Conversations
+@inject RelayHistoryService History
 @inject AppNavigationState Nav
 
 <div class="pref-body">
@@ -14,7 +17,7 @@
         <Actions>
             @if (Current is null)
             {
-                <button type="button" class="pref-page-btn pref-page-btn-save" disabled="@(_nameText.Trim().Length == 0)" data-testid="channel-save" @onclick="SaveAsync">
+                <button type="button" class="pref-page-btn pref-page-btn-save" disabled="@(_nameText.Trim().Length == 0 || _busy)" data-testid="channel-save" @onclick="SaveAsync">
                     <i class="bi bi-check-lg" aria-hidden="true"></i><span>Add</span>
                 </button>
             }
@@ -27,11 +30,11 @@
                         <i class="bi @(_primary ? "bi-star-fill" : "bi-star")" aria-hidden="true"></i><span class="pref-page-btn-label">Make primary</span>
                     </button>
                 }
-                <button type="button" class="pref-page-btn pref-page-btn-save" disabled="@(!Dirty)" data-testid="channel-save" @onclick="SaveAsync">
+                <button type="button" class="pref-page-btn pref-page-btn-save" disabled="@(!Dirty || _busy)" data-testid="channel-save" @onclick="SaveAsync">
                     <i class="bi bi-check-lg" aria-hidden="true"></i><span>Save</span>
                 </button>
                 <button type="button" class="pref-page-btn pref-page-btn-danger" title="Remove" aria-label="Remove" data-testid="channel-remove"
-                        disabled="@(Channels.Configs.Count <= 1)" @onclick="() => _confirmRemove = true">
+                        disabled="@(Channels.Configs.Count <= 1 || _busy)" @onclick="() => _confirmRemove = true">
                     <i class="bi bi-trash" aria-hidden="true"></i><span class="pref-page-btn-label">Remove</span>
                 </button>
             }
@@ -52,7 +55,7 @@
             <label class="pref-field">
                 <span class="pref-title">Key (PSK, base64)</span>
                 <span class="pref-psk">
-                    <input class="form-control settings-mono" type="@(_reveal ? "text" : "password")" @bind="_keyText" @bind:event="oninput" @bind:after="() => _keyError = null" data-testid="channel-key"
+                    <input class="form-control settings-mono @(_reveal ? "" : "secret-field")" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" @bind="_keyText" @bind:event="oninput" @bind:after="() => _keyError = null" data-testid="channel-key"
                            @onchange="_ => _keyError = KeyProblem(_keyText.Trim())" />
                     <button type="button" class="btn btn-outline-secondary" title="Show/hide" aria-label="Show or hide key" @onclick="() => _reveal = !_reveal"><i class="bi @(_reveal ? "bi-eye-slash" : "bi-eye")"></i></button>
                 </span>
@@ -65,7 +68,18 @@
                     <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => SetKey(ChannelService.DefaultPsk)">Default key</button>
                 </div>
             </div>
-            <PositionPrecisionEditor @ref="_position" Channel="Draft" ChannelIndex="@(Current is null ? Channels.Configs.Count : Index)" SwitchNote="@SwitchNote" OnChanged="OnPositionChanged" />
+            <PositionPrecisionEditor @ref="_position" Channel="Draft" SwitchNote="@SwitchNote" OnChanged="OnPositionChanged" />
+            <div class="pref-field" data-testid="channel-map-section">
+                <label class="pref-row">
+                    <span class="pref-text">
+                        <span class="pref-title">Show markers on map</span>
+                        <span class="pref-summary">Show this channel's nodes and waypoints on the map.</span>
+                    </span>
+                    <span class="form-check form-switch pref-switch">
+                        <input class="form-check-input" type="checkbox" role="switch" data-testid="channel-show-on-map" checked="@_showOnMap" @onchange="e => _showOnMap = e.Value is true" />
+                    </span>
+                </label>
+            </div>
             @if (RenamedFrom is { } old)
             {
                 <div class="pref-field pref-warning" role="note" data-testid="channel-rename-note">
@@ -73,8 +87,18 @@
                     Messages are kept per channel name. After renaming, this thread starts empty; "@old" messages stay saved on this device, out of sight, and come back if you rename it back.
                 </div>
             }
+            @if (ChangesConversation && History.CanLease)
+            {
+                <div class="pref-field pref-warning" role="note" data-testid="channel-release-note">
+                    <i class="bi bi-exclamation-triangle"></i>
+                    @HistoryNotice.ChangeReleaseWarning
+                </div>
+            }
         </ChildContent>
         <Footer>The primary channel is used for NodeInfo. Changes are kept when you tap @(Current is null ? "Add" : "Save").</Footer>
+    </PrefSection>
+    <PrefSection Title="History">
+        <HistoryControls Key="HistoryKey" DefaultKey="@HistoryNotice.IsDefaultKey(Current?.Psk)" Disabled="@HistoryDisabled" />
     </PrefSection>
 
     @if (_status is not null)
@@ -92,9 +116,13 @@
                 Its key is deleted from this device@(MessageCount > 0 ? $" and its {MessageCount} stored message{(MessageCount == 1 ? "" : "s")} are deleted" : "").
                 This can't be undone.
             </p>
+            @if (History.CanLease)
+            {
+                <p data-testid="channel-remove-release">@HistoryNotice.ChangeReleaseWarning</p>
+            }
             <div class="app-modal-actions">
                 <button type="button" class="btn btn-outline-secondary" @onclick="() => _confirmRemove = false">Cancel</button>
-                <button type="button" class="btn btn-danger" data-testid="channel-remove-confirm" @onclick="RemoveAsync">Remove</button>
+                <button type="button" class="btn btn-danger" disabled="@_busy" data-testid="channel-remove-confirm" @onclick="RemoveAsync">Remove</button>
             </div>
         </div>
     </div>
@@ -105,12 +133,18 @@
 @code {
     private string? _savedName; // the saved channel being edited (null for a new one)
     private string _nameText = "", _keyText = ChannelService.DefaultPsk;
-    // The position controls' draft: on/off here and this channel's remembered precision.
+    // The position controls' draft: the two switches (_shares = Broadcast Position, _requests = Enable Position Requests) and this
+    // channel's remembered precision, used by both. A broadcasting channel always answers requests (Draft and Save fold that in).
     private bool _shares;
+    private bool _requests;
     private int _bits = PositionPrecision.DefaultBits;
     // Make primary is part of the draft too (the channel moves to slot 0 when saved), so the editor never moves under its own index.
     private bool _primary;
+    // Show markers on map: part of the draft. _openedShowOnMap is the value when the editor opened; if the draft still equals it
+    // at Save, the stored value is kept (a map checkbox toggled meanwhile wins).
+    private bool _showOnMap = true, _openedShowOnMap = true;
     private bool _reveal, _confirmRemove;
+    private bool _busy; // a save or remove is waiting for the relay to release the keep
     private string? _status, _nameError, _keyError;
     private PositionPrecisionEditor? _position;
     private Func<bool>? _guard;
@@ -121,17 +155,24 @@
 
     // The key the position controls judge by (precise needs a key of its own): the typed one when it is valid.
     private string DraftKey => KeyProblem(_keyText.Trim()) is null ? _keyText.Trim() : Current?.Psk ?? ChannelService.DefaultPsk;
-    private ChannelConfig Draft => new(_nameText.Trim().Length > 0 ? _nameText.Trim() : "New channel", DraftKey, _bits, _shares);
+    private ChannelConfig Draft => new(_nameText.Trim().Length > 0 ? _nameText.Trim() : "New channel", DraftKey, _bits, _shares, _requests || _shares);
 
     private bool Dirty => Current is { } c
-        ? _nameText.Trim() != c.Name || _keyText.Trim() != c.Psk || _shares != c.SharesPosition || _bits != c.PositionPrecision || (_primary && Index > 0)
-        : _nameText.Trim().Length > 0 || _keyText.Trim() != ChannelService.DefaultPsk || _shares || _bits != PositionPrecision.DefaultBits;
+        ? _nameText.Trim() != c.Name || _keyText.Trim() != c.Psk || _shares != c.BroadcastPosition || (_requests || _shares) != c.PositionRequests || _bits != c.PositionPrecision || _showOnMap != _openedShowOnMap || (_primary && Index > 0)
+        : _nameText.Trim().Length > 0 || _keyText.Trim() != ChannelService.DefaultPsk || _shares || _requests || !_showOnMap || _bits != PositionPrecision.DefaultBits;
+
+    // The relay identifies a channel by name and key: a different name or key is a new conversation there.
+    private bool ChangesConversation => Current is { } c && (_nameText.Trim() != c.Name || Channels.Match(c with { Psk = _keyText.Trim() }) == ChannelMatch.KeyDiffers);
+
+    // The History section needs the saved channel as it is: not for a new channel, nor while the name or key is being edited.
+    private bool HistoryDisabled => Current is not { } c || _nameText.Trim() != c.Name || _keyText.Trim() != c.Psk;
+    private ConversationKey HistoryKey => ConversationKey.ForChannel(Current?.Name ?? _nameText.Trim());
 
     private string? RenamedFrom => Current is { } c && _nameText.Trim().Length > 0 && _nameText.Trim() != c.Name ? c.Name : null;
 
-    // Said before saving: turning position on here moves it off the channel that has it now.
-    private string? SwitchNote => _shares && Current?.SharesPosition != true && Channels.PositionChannel is { } p && p.Name != _savedName
-        ? $"Saving moves your position here from \"{p.Name}\"."
+    // Said before saving: turning broadcast on here moves it off the channel that broadcasts now (which keeps answering requests).
+    private string? SwitchNote => _shares && Current?.BroadcastPosition != true && Channels.BroadcastChannel is { } p && p.Name != _savedName
+        ? PositionChannelText.SwitchNote(p.Name)
         : null;
 
     protected override void OnInitialized()
@@ -142,8 +183,10 @@
             _savedName = c.Name;
             _nameText = c.Name;
             _keyText = c.Psk;
-            _shares = c.SharesPosition;
+            _shares = c.BroadcastPosition;
+            _requests = c.PositionRequests;
             _bits = c.PositionPrecision;
+            _showOnMap = _openedShowOnMap = c.ShowOnMap;
         }
         _guard = () => Dirty;
         Nav.HasUnsavedEdits = _guard;
@@ -183,7 +226,8 @@
 
     private void OnPositionChanged(ChannelConfig changed)
     {
-        _shares = changed.SharesPosition;
+        _shares = changed.BroadcastPosition;
+        _requests = changed.PositionRequests;
         _bits = changed.PositionPrecision;
     }
 
@@ -199,22 +243,33 @@
         if (Current is { } c)
         {
             index = Index;
-            list[index] = c with { Name = name, Psk = key, PositionPrecision = _bits, SharesPosition = _shares };
+            // The history choice is never part of the draft: it comes from the stored record, as it is now (a switch flipped while open stays).
+            list[index] = ChannelService.MergeHistory(
+                new ChannelConfig(name, key, _bits, _shares, _requests || _shares, ChannelService.MergeShowOnMap(_showOnMap, _openedShowOnMap, c.ShowOnMap)), c);
         }
         else
         {
-            list.Add(new ChannelConfig(name, key, _bits, _shares));
+            list.Add(new ChannelConfig(name, key, _bits, _shares, _requests || _shares, _showOnMap));
             index = list.Count - 1;
         }
-        if (_shares) list = ChannelService.WithPosition(list, index); // one channel at a time
+        if (_shares) list = ChannelService.WithBroadcast(list, index); // one channel at a time
         if (_primary && index > 0)
         {
             var item = list[index];
             list.RemoveAt(index);
             list.Insert(0, item);
         }
-        try { await Channels.SaveAsync(list); } // re-applies the precision cap for the key
+        var rename = RenamedFrom is { } from ? (from, name) : ((string, string)?)null;
+        var ending = ChangesConversation ? OldConversation(Current!.Name) : [];
+        _busy = true;
+        try
+        {
+            // A rename or new key makes a new conversation on the relay: once saved, the keep on the old one is released
+            // (best effort). A save that fails releases nothing.
+            await History.ChangeThenReleaseAsync(ending, () => Channels.SaveAsync(list, rename)); // re-applies the precision cap for the key
+        }
         catch (ArgumentException ex) { _status = ex.Message; return; }
+        finally { _busy = false; }
         _status = null;
         _savedName = name;
         Leave();
@@ -226,12 +281,21 @@
         var removed = Current.Name;
         var list = Channels.Configs.ToList();
         list.RemoveAt(Index);
-        try { await Channels.SaveAsync(list); }
+        _busy = true;
+        try
+        {
+            await History.ChangeThenReleaseAsync(OldConversation(removed), () => Channels.SaveAsync(list));
+        }
         catch (ArgumentException ex) { _status = ex.Message; _confirmRemove = false; return; }
+        finally { _busy = false; }
         Conversations.ForgetChannel(removed);
         Nav.CloseConversationIfChannel(removed);
         Leave();
     }
+
+    // The old conversation's id, read before the change is saved (it follows the saved name and key).
+    private List<ConversationId> OldConversation(string savedName)
+        => History.ConversationIdFor(ConversationKey.ForChannel(savedName)) is { } oldId ? [oldId] : [];
 
     // Saved or removed: nothing left to lose, so going back is not asked about.
     private void Leave()

@@ -1,12 +1,6 @@
-using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using Moq;
 using Xunit;
 using MQTTnet;
-using MQTTnet.Packets;
-using MQTTnet.Protocol;
 using Microsoft.Extensions.Logging;
 using RelayMessenger.Client.Services;
 using RelayMessenger.Client.Interops;
@@ -27,10 +21,11 @@ public class MqttService_SubscriptionTests
     }
 
     [Fact]
-    public async Task SubscribeAsync_SubscribesAndKeepsNothingInStorage()
+    public async Task SubscribeAsync_WhileConnected_SubscribesAndKeepsNothingInStorage()
     {
         // Arrange
-        var service = new MqttService(_mockClient.Object, "ws://localhost", "test-region", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
+        _mockClient.SetupGet(c => c.IsConnected).Returns(true);
+        var service = new MqttService(() => _mockClient.Object, "ws://localhost", "test-region", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
         var topic = "msh/test-subscription";
 
         // Act
@@ -46,14 +41,21 @@ public class MqttService_SubscriptionTests
     }
 
     [Fact]
-    public async Task Connect_ResubscribesEverythingAskedFor()
+    public async Task Connect_SubscribesEverythingAskedForBeforeIt()
     {
-        // Arrange
-        var service = new MqttService(_mockClient.Object, "ws://localhost", "test-region", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
-        
-        // Add topics to state via SubscribeAsync (which also hits the client)
+        // Arrange: not connected yet, so asking only records the topics (the router subscribes before connecting).
+        var connected = false;
+        _mockClient.SetupGet(c => c.IsConnected).Returns(() => connected);
+        _mockClient.Setup(c => c.ConnectAsync(It.IsAny<MqttClientOptions>(), It.IsAny<CancellationToken>()))
+            .Callback(() => connected = true)
+            .ReturnsAsync(new MqttClientConnectResult());
+        _mockClient.Setup(c => c.SubscribeAsync(It.IsAny<MqttClientSubscribeOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MqttClientSubscribeResult(0, [], "", []));
+        var service = new MqttService(() => _mockClient.Object, "ws://localhost", "test-region", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
+
         await service.SubscribeAsync("msh/topic1");
         await service.SubscribeAsync("msh/topic2");
+        _mockClient.Verify(c => c.SubscribeAsync(It.IsAny<MqttClientSubscribeOptions>(), It.IsAny<CancellationToken>()), Times.Never);
 
         // Act: connecting subscribes everything this service was asked for (also what a reconnect does).
 
@@ -61,8 +63,8 @@ public class MqttService_SubscriptionTests
 
         // Assert: Verify that during ConnectAsync (which handles initial sync), it tried to subscribe to both
         _mockClient.Verify(c => c.SubscribeAsync(It.Is<MqttClientSubscribeOptions>(o => 
-            o.TopicFilters.Exists(f => f.Topic == "msh/topic1"))), Times.AtLeastOnce);
+            o.TopicFilters.Exists(f => f.Topic == "msh/topic1")), It.IsAny<CancellationToken>()), Times.AtLeastOnce);
         _mockClient.Verify(c => c.SubscribeAsync(It.Is<MqttClientSubscribeOptions>(o => 
-            o.TopicFilters.Exists(f => f.Topic == "msh/topic2"))), Times.AtLeastOnce);
+            o.TopicFilters.Exists(f => f.Topic == "msh/topic2")), It.IsAny<CancellationToken>()), Times.AtLeastOnce);
     }
 }

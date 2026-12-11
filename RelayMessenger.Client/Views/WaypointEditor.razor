@@ -1,4 +1,5 @@
 @* New / edit waypoint dialog (Meshtastic-style; no geofence). The parent decides what Send and Delete do. *@
+@inject ChannelService Channels
 
 <div class="app-modal-backdrop" @onclick="CancelAsync">
     <div class="wpe" role="dialog" aria-modal="true" aria-labelledby="wpe-title" @onclick:stopPropagation>
@@ -40,6 +41,26 @@
         {
             <input type="datetime-local" class="form-control wpe-when" aria-label="Expires at" @bind="_expiresLocal" @bind:format="yyyy-MM-ddTHH:mm" max="@MaxExpiryLocal" />
         }
+
+        @* A new waypoint picks its channel (the broadcast channel, else the first). An existing one went out on one channel and
+           edits and deletes go there too, so the dropdown shows it and is locked. *@
+        <div class="wpe-field wpe-channel">
+            <label for="wpe-channel" class="wpe-channel-label"><i class="bi bi-diagram-3"></i> Channel</label>
+            <select id="wpe-channel" class="form-select wpe-select" data-testid="waypoint-channel" disabled="@(!IsNew || Busy)" aria-label="Channel"
+                    @onchange="e => _channel = e.Value?.ToString()">
+                @if (!IsNew)
+                {
+                    <option value="@(Draft.Channel ?? "")" selected>@(Draft.Channel ?? "Unknown")</option>
+                }
+                else
+                {
+                    @foreach (var c in Channels.Configs)
+                    {
+                        <option value="@c.Name" selected="@(c.Name == ShownChannel)">@c.Name</option>
+                    }
+                }
+            </select>
+        </div>
 
         <div class="wpe-where"><i class="bi bi-geo-alt"></i> @Draft.Latitude.ToString("F5"), @Draft.Longitude.ToString("F5")</div>
 
@@ -89,7 +110,10 @@
     private bool _pickingIcon;
     private bool _confirmDelete; // Delete asks once more: it removes the waypoint from every map on the mesh
 
-    private bool CanSend => !string.IsNullOrWhiteSpace(_name);
+    private string? _channel; // a new waypoint's pick; null until the user picks (then the default shows)
+    private string? ShownChannel => WaypointChannels.Shown(IsNew, _channel,  Draft.Channel,
+        WaypointChannels.DefaultFor(Channels.Configs.Select(c => c.Name).ToList(), Channels.BroadcastIndex));
+    private bool CanSend => !string.IsNullOrWhiteSpace(_name) && (!IsNew || ShownChannel is not null);
     // Limits are in bytes (firmware); maxlength only counts characters, so accented or non-Latin text can still be over.
     private bool NameTooLong => System.Text.Encoding.UTF8.GetByteCount(_name.Trim()) > MessageRouterService.MaxWaypointNameBytes;
     private bool DescriptionTooLong => System.Text.Encoding.UTF8.GetByteCount(_description.Trim()) > MessageRouterService.MaxWaypointDescriptionBytes;
@@ -107,6 +131,7 @@
         _expiresLocal = (Draft.ExpiresUtc is { } e ? DateTime.SpecifyKind(e, DateTimeKind.Utc).ToLocalTime() : DefaultExpiry());
         _pickingIcon = false;
         _confirmDelete = false;
+        _channel = null;
     }
 
     // Eight hours out, as in the Meshtastic apps.
@@ -132,6 +157,7 @@
             Icon = _icon,
             Locked = _locked,
             ExpiresUtc = expires,
+            Channel = ShownChannel,
         });
     }
 

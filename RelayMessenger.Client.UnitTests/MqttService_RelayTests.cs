@@ -33,7 +33,7 @@ public class MqttService_RelayTests
         _client.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
             .Callback<MqttApplicationMessage, CancellationToken>((m, _) => _published.Add(m))
             .ReturnsAsync(new MqttClientPublishResult(0, MqttClientPublishReasonCode.Success, null, []));
-        return new MqttService(_client.Object, "ws://x/msh", "US", NullLogger<MqttService>.Instance, _identity);
+        return new MqttService(() => _client.Object, "ws://x/msh", "US", NullLogger<MqttService>.Instance, _identity);
     }
 
     private static ReadOnlyMemory<byte> Utf8(string v) => Encoding.UTF8.GetBytes(v);
@@ -105,15 +105,14 @@ public class MqttService_RelayTests
         var responses = new List<RelayResponse>();
         var raw = 0;
         service.RelayResponseReceived += responses.Add;
-        service.RawMessageReceived += (_, _, _, _) => raw++;
+        service.RawMessageReceived += _ => raw++;
 
-        var json = RelayJson.Serialize(new RelayResponse { Op = RelayOps.Fetch, Id = "h1", Count = 3, More = true });
+        var json = RelayJson.Serialize(new RelayResponse { Op = RelayOps.LeaseRemoveAll, Id = "h1", Count = 3 });
         await service.HandleIncomingAsync(Incoming(RelayProtocol.ResponseTopic, json));
 
         var r = Assert.Single(responses);
         Assert.Equal("h1", r.Id);
         Assert.Equal(3, r.Count);
-        Assert.True(r.More);
         Assert.Equal(0, raw);
     }
 
@@ -133,7 +132,7 @@ public class MqttService_RelayTests
     {
         var service = Create();
         var got = new List<(string Topic, DateTime? Time, bool Replayed)>();
-        service.RawMessageReceived += (t, _, time, replayed) => got.Add((t, time, replayed));
+        service.RawMessageReceived += d => got.Add((d.Topic, d.RelayTime, d.Replayed));
 
         await service.HandleIncomingAsync(Incoming("msh/US/2/e/LongFast/!1", [1], replayed: true, relayMs: 1_700_000_000_000));
         await service.HandleIncomingAsync(Incoming("msh/US/2/e/LongFast/!1", [2]));
@@ -148,7 +147,7 @@ public class MqttService_RelayTests
     public async Task SendRelayRequest_PublishesJsonToTheRequestTopic_Qos0_NotRetained()
     {
         var service = Create(connected: true);
-        await service.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.Watch, Id = "h9", Conversation = "ch:8:LongFast" });
+        await service.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.LeaseAdd, Id = "h9", Conversation = "ch:8:LongFast" });
 
         var m = Assert.Single(_published);
         Assert.Equal(RelayProtocol.RequestTopic, m.Topic);
@@ -156,14 +155,14 @@ public class MqttService_RelayTests
         Assert.False(m.Retain);
         var back = RelayJson.Deserialize<RelayRequest>(System.Buffers.BuffersExtensions.ToArray(m.Payload));
         Assert.Equal("h9", back!.Id);
-        Assert.Equal(RelayOps.Watch, back.Op);
+        Assert.Equal(RelayOps.LeaseAdd, back.Op);
     }
 
     [Fact]
     public async Task SendRelayRequest_WhenNotConnected_Throws()
     {
         var service = Create(connected: false);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.Summary }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.LeaseList }));
     }
 
     [Fact]
@@ -184,12 +183,82 @@ public class MqttService_RelayTests
         }));
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        await service.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.Summary });
+        await service.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.LeaseList });
         await service.PublishAsync("msh/US/2/e/LongFast/!1", [1]);
         Assert.True(sw.ElapsedMilliseconds < 200, "within the burst");
-        await service.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.Summary });
+        await service.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.LeaseList });
         Assert.True(sw.ElapsedMilliseconds >= 250, "the third waited for the pace (" + sw.ElapsedMilliseconds + " ms)");
         Assert.Equal(3, _published.Count);
+    }
+
+    [Fact]
+    public async Task MeshPublish_RaisesOnPublished_AfterSending()
+    {
+        var service = Create(connected: true);
+        var sentBefore = -1;
+        service.OnPublished += () => sentBefore = _published.Count;
+
+        await service.PublishAsync("msh/US/2/e/LongFast/!1", [1]);
+
+        Assert.Equal(1, sentBefore);
+    }
+
+    [Fact]
+    public async Task MeshPublish_AsksTheRelayToConfirm()
+    {
+        var service = Create(connected: true);
+        await service.PublishAsync("msh/US/2/e/LongFast/!1", [1]);
+        Assert.Equal(MQTTnet.Protocol.MqttQualityOfServiceLevel.AtLeastOnce, Assert.Single(_published).QualityOfServiceLevel);
+    }
+
+    [Theory]
+    [InlineData(MqttClientPublishReasonCode.NotAuthorized, typeof(ArgumentException))]              // never accepted: give up
+    [InlineData(MqttClientPublishReasonCode.QuotaExceeded, typeof(InvalidOperationException))]     // try again
+    [InlineData(MqttClientPublishReasonCode.NoMatchingSubscribers, null)]                          // accepted; nobody listens now
+    public async Task MeshPublish_TheRelaysAnswerDecides(MqttClientPublishReasonCode answer, Type? thrown)
+    {
+        var service = Create(connected: true);
+        var raised = 0;
+        service.OnPublished += () => raised++;
+        _client.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MqttClientPublishResult(1, answer, null, []));
+
+        var ex = await Record.ExceptionAsync(() => service.PublishAsync("msh/US/2/e/LongFast/!1", [1]));
+
+        Assert.Equal(thrown, ex?.GetType());
+        Assert.Equal(thrown is null ? 1 : 0, raised);
+    }
+
+    [Fact]
+    public async Task AFailingOnPublishedHandler_DoesNotFailTheSentPublish()
+    {
+        var service = Create(connected: true);
+        service.OnPublished += () => throw new InvalidOperationException("a broken subscriber");
+
+        await service.PublishAsync("msh/US/2/e/LongFast/!1", [1]); // must not throw: the packet went out
+
+        Assert.Single(_published);
+    }
+
+    [Fact]
+    public async Task OnPublished_IsNotRaised_WhenThePublishThrows_OrForRelayRequests()
+    {
+        var service = Create(connected: true);
+        var raised = 0;
+        service.OnPublished += () => raised++;
+        _client.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("link dropped"));
+
+        await Assert.ThrowsAsync<PublishUnconfirmedException>(() => service.PublishAsync("msh/US/2/e/LongFast/!1", [1]));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.PublishAsync(RelayProtocol.RequestTopic, [1]));
+        _client.SetupGet(c => c.IsConnected).Returns(false);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PublishAsync("msh/US/2/e/LongFast/!1", [1]));
+        Assert.Equal(0, raised);
+
+        var ok = Create(connected: true); // a working client again
+        ok.OnPublished += () => raised++;
+        await ok.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.LeaseList });
+        Assert.Equal(0, raised);
     }
 
     [Fact]

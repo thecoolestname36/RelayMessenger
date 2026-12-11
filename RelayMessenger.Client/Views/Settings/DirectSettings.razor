@@ -1,0 +1,55 @@
+@* The settings page of one direct message thread (opened from its header's pill): for now only its history, the same
+   section as a channel's. No Save: everything acts at once. Back returns to the tab it came from (the thread is kept); if the
+   thread is deleted meanwhile the page closes. The page watches the conversation so the relay's status stays current. *@
+@implements IDisposable
+@inject ConversationService Conversations
+@inject NodeService Nodes
+@inject AppNavigationState Nav
+
+@if (_peer is { } peer)
+{
+    <div class="pref-body">
+        <PrefPageHeader Title="@Conversations.TitleFor(peer)" />
+        <PrefSection Title="History">
+            <ChildContent>
+                <HistoryControls Key="ConversationKey.ForDirect(peer)" />
+            </ChildContent>
+            <Footer>Only you and @Conversations.TitleFor(peer) can keep this conversation on the relay.</Footer>
+        </PrefSection>
+    </div>
+}
+
+@code {
+    private uint? _peer;
+    private RefreshThrottle? _throttle;
+
+    protected override void OnInitialized()
+    {
+        _peer = Nav.EditingDirect;
+        if (_peer is not { } peer) return;
+        _throttle = new RefreshThrottle(() => InvokeAsync(RefreshAsync));
+        Conversations.OnChanged += _throttle.Request;
+        Nodes.OnNodesUpdated += _throttle.Request;
+        if (!ThreadExists(peer)) Nav.CloseSettingsPage();
+    }
+
+    // A thread deleted meanwhile (its list card) leaves nothing to set.
+    private bool ThreadExists(uint peer) => Conversations.GetConversations().Any(c => c.Key.DirectNode == peer);
+
+    private Task RefreshAsync()
+    {
+        if (_peer is { } peer && !ThreadExists(peer)) Nav.CloseSettingsPage();
+        else StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+        if (_throttle is { } t)
+        {
+            Conversations.OnChanged -= t.Request;
+            Nodes.OnNodesUpdated -= t.Request;
+            t.Dispose();
+        }
+    }
+}

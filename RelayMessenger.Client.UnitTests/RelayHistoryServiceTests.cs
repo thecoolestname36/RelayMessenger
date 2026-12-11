@@ -1,4 +1,3 @@
-using Google.Protobuf;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RelayMessenger.Client.Interops;
@@ -8,6 +7,11 @@ using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
+/// <summary>
+/// The relay's per-user side of history: access, keeper leases and access requests, admin operations and the load switch.
+/// What the relay stores and the packets themselves are <c>HistorySync</c>'s (<see cref="HistorySyncTests"/>), which also
+/// absorbs the status that lease, keep and access answers carry.
+/// </summary>
 public class RelayHistoryServiceTests
 {
     private readonly Mock<IMqttService> _mqtt = new();
@@ -17,7 +21,6 @@ public class RelayHistoryServiceTests
     private readonly ChannelService _channels;
     private readonly List<RelayRequest> _requests = new();
     private Func<RelayRequest, RelayResponse?> _responder = r => new RelayResponse { Op = r.Op };
-    private IEnumerable<uint> _peers = [];
     private string _access = RelayAccess.Anonymous;
 
     public RelayHistoryServiceTests()
@@ -40,21 +43,15 @@ public class RelayHistoryServiceTests
     private async Task<RelayHistoryService> CreateAsync()
     {
         await _identity.GetAsync();
-        _mqtt.SetupGet(m => m.IsConnected).Returns(false); // constructed before the connect: no summary until it happens
-        var service = new RelayHistoryService(_mqtt.Object, _channels, _identity, _storage.Object, () => _peers, NullLogger<RelayHistoryService>.Instance)
+        return new RelayHistoryService(_mqtt.Object, _channels, _identity, _storage.Object, NullLogger<RelayHistoryService>.Instance)
         {
             RequestTimeout = TimeSpan.FromMilliseconds(300),
         };
-        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
-        return service;
     }
 
     private static readonly ConversationKey Chan = ConversationKey.ForChannel("LongFast");
 
     private string ChanId(RelayHistoryService s) => s.ConversationIdFor(Chan)!.ToString();
-
-    private static RelayResponse Page(string op, int count, long oldest, long newest, bool more = false, ConversationStatus? status = null)
-        => new() { Op = op, Count = count, More = more, OldestMs = oldest, NewestMs = newest, Status = status };
 
     [Fact]
     public async Task ConversationIdFor_ChannelUsesTheHashOfItsKey_AndDirectUsesBothNodes()
@@ -69,32 +66,26 @@ public class RelayHistoryServiceTests
     }
 
     [Fact]
-    public async Task Summary_IsSentOnConnect_WithChannelsDmPeersAndSeenTimes_AndSetsTheDots()
+    public async Task NothingIsSentOnItsOwn_NotOnConnect_NotOnAChannelChange()
     {
-        _peers = [0x1234];
         var s = await CreateAsync();
-        var chan = ChanId(s);
-        var dm = s.ConversationIdFor(ConversationKey.ForDirect(0x1234))!.ToString();
-        _store[RelayHistoryService.SeenStorageKey] = $"{{\"{chan}\":777}}";
-        _responder = r => new RelayResponse
-        {
-            Op = r.Op,
-            Statuses = [new ConversationStatus(chan, true, true, 5, 900), new ConversationStatus(dm, false, false, 0, null)],
-        };
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
+        await _channels.SaveAsync([new ChannelConfig("LongFast", "AQ=="), new ChannelConfig("Other", "AQ==")]);
+        await Task.Delay(50);
+        Assert.Empty(_requests); // the sync set and the stream are HistorySync's
+        Assert.NotNull(s);
+    }
+
+    [Fact]
+    public async Task Connect_RaisesChanged_BecauseAccessMayHaveChanged()
+    {
+        var s = await CreateAsync();
         var changed = 0;
         s.OnChanged += () => changed++;
 
         _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
-        await Eventually(() => s.HasActivity(Chan));
 
-        var req = Assert.Single(_requests);
-        Assert.Equal(RelayOps.Summary, req.Op);
-        Assert.Equal(new[] { chan, dm }, req.Conversations);
-        Assert.Equal(777, req.SeenMs![chan]);
-        Assert.False(req.SeenMs!.ContainsKey(dm));
-        Assert.True(s.GetStatus(Chan)!.Kept);
-        Assert.False(s.HasActivity(ConversationKey.ForDirect(0x1234)));
-        Assert.True(changed > 0);
+        Assert.Equal(1, changed);
     }
 
     [Fact]
@@ -114,222 +105,11 @@ public class RelayHistoryServiceTests
     }
 
     [Fact]
-    public async Task Summary_ReportsStoredDmsWithNewPeers_SoTheirThreadsCanBeAdded()
-    {
-        _peers = [0x1234];
-        var s = await CreateAsync();
-        var me = _identity.Current!.NodeNum;
-        var known = ConversationId.Direct(me, 0x1234).ToString();
-        var newcomer = ConversationId.Direct(me, 0x5678).ToString();
-        var others = ConversationId.Direct(0x1111, 0x2222).ToString(); // not ours: never added
-        _responder = r => new RelayResponse
-        {
-            Op = r.Op,
-            Statuses = [new ConversationStatus(known, true, false, 1, 9), new ConversationStatus(newcomer, true, false, 2, 10), new ConversationStatus(others, true, false, 1, 9)],
-        };
-        IReadOnlyList<uint>? found = null;
-        s.DirectConversationsFound += p => found = p;
-
-        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
-        await Eventually(() => found is not null);
-
-        Assert.Equal(new uint[] { 0x5678 }, found);
-        Assert.True(s.HasActivity(ConversationKey.ForDirect(0x5678)));
-    }
-
-    [Fact]
-    public async Task Open_FirstFetchesTheNewestPage_ThenOnlyWhatIsNewer_AndMarksSeen()
-    {
-        var s = await CreateAsync();
-        var chan = ChanId(s);
-        _responder = r => r.Op switch
-        {
-            RelayOps.Fetch when r.SinceMs is null => Page(r.Op!, 100, 1000, 5000, more: true, new ConversationStatus(chan, true, true, 100, 5000)),
-            RelayOps.Fetch => Page(r.Op!, 2, 5100, 5200),
-            _ => new RelayResponse { Op = r.Op },
-        };
-
-        var first = await s.OpenAsync(Chan);
-
-        Assert.Equal(new HistoryFetchResult(true, 100, true, null), first);
-        Assert.Equal([RelayOps.Watch, RelayOps.Fetch], _requests.Select(r => r.Op));
-        Assert.Equal(chan, _requests[0].Conversation);
-        Assert.Equal(RelayProtocol.ThreadPageSize, _requests[1].Limit);
-        Assert.Null(_requests[1].SinceMs);
-        Assert.True(s.CanLoadEarlier(Chan));
-        Assert.False(s.HasActivity(Chan));
-        Assert.Contains("5000", _store[RelayHistoryService.SeenStorageKey]);
-
-        _requests.Clear();
-        var second = await s.OpenAsync(Chan);
-
-        Assert.Equal(new HistoryFetchResult(true, 2, false, null), second);
-        Assert.Equal(5000, _requests[1].SinceMs);
-        Assert.Null(_requests[1].BeforeMs);
-        Assert.True(s.CanLoadEarlier(Chan), "an incremental fetch does not change what is above the oldest loaded packet");
-    }
-
-    [Fact]
-    public async Task Open_WithALongGap_PagesBackThroughIt()
-    {
-        var s = await CreateAsync();
-        _responder = r => r switch
-        {
-            { Op: RelayOps.Fetch, SinceMs: null } => Page(r.Op, 3, 1000, 2000),
-            { Op: RelayOps.Fetch, BeforeMs: null } => Page(r.Op, 100, 3000, 9000, more: true),
-            { Op: RelayOps.Fetch } => Page(r.Op, 5, 2100, 2900),
-            _ => new RelayResponse { Op = r.Op },
-        };
-        await s.OpenAsync(Chan);
-        _requests.Clear();
-
-        var result = await s.OpenAsync(Chan);
-
-        Assert.Equal(new HistoryFetchResult(true, 105, false, null), result);
-        var fetches = _requests.Where(r => r.Op == RelayOps.Fetch).ToList();
-        Assert.Equal(2, fetches.Count);
-        Assert.Equal(2000, fetches[0].SinceMs);
-        Assert.Equal(3000, fetches[1].BeforeMs);
-        Assert.Equal(2000, fetches[1].SinceMs);
-    }
-
-    [Fact]
-    public async Task LoadEarlier_FetchesBeforeTheOldestLoaded_AndUpdatesCanLoadEarlier()
-    {
-        var s = await CreateAsync();
-        _responder = r => r.Op == RelayOps.Fetch
-            ? (r.BeforeMs is null ? Page(r.Op, 100, 1000, 5000, more: true) : Page(r.Op, 40, 200, 900))
-            : new RelayResponse { Op = r.Op };
-        await s.OpenAsync(Chan);
-        Assert.True(s.CanLoadEarlier(Chan));
-
-        var result = await s.LoadEarlierAsync(Chan);
-
-        Assert.Equal(new HistoryFetchResult(true, 40, false, null), result);
-        Assert.Equal(1000, _requests.Last().BeforeMs);
-        Assert.False(s.CanLoadEarlier(Chan));
-
-        _requests.Clear();
-        await s.OpenAsync(Chan); // the newest end did not move down
-        Assert.Equal(5000, _requests.Last().SinceMs);
-    }
-
-    [Fact]
-    public async Task Close_WatchesNothing()
-    {
-        var s = await CreateAsync();
-        await s.OpenAsync(Chan);
-        _requests.Clear();
-        await s.CloseAsync();
-        var r = Assert.Single(_requests);
-        Assert.Equal(RelayOps.Watch, r.Op);
-        Assert.Null(r.Conversation);
-    }
-
-    [Fact]
-    public async Task Close_ByAViewThatWasReplaced_LeavesTheNewViewsWatchAlone()
-    {
-        var s = await CreateAsync();
-        var oldView = new object();
-        var newView = new object();
-        await s.OpenAsync(Chan, oldView);
-        await s.OpenAsync(Chan, newView); // the same thread, now shown by another view
-        _requests.Clear();
-
-        await s.CloseAsync(oldView); // the old view is disposed after the new one opened
-
-        Assert.Empty(_requests);
-        await s.CloseAsync(newView);
-        Assert.Equal(RelayOps.Watch, Assert.Single(_requests).Op);
-    }
-
-    [Fact]
-    public async Task Map_FetchesThePrimaryChannelOncePerPageLoad()
-    {
-        var s = await CreateAsync();
-        _responder = r => Page(r.Op, 50, 1, 2);
-
-        var first = await s.LoadMapAsync();
-        var second = await s.LoadMapAsync();
-
-        Assert.True(first.Ok);
-        Assert.Equal(50, first.Count);
-        Assert.True(second.Ok);
-        var fetch = Assert.Single(_requests);
-        Assert.Equal(RelayProtocol.MaxFetchLimit, fetch.Limit);
-        Assert.Equal(ChanId(s), fetch.Conversation);
-    }
-
-    [Fact]
-    public async Task Open_NotStoredOnTheRelay_FetchesNothing_AndIsNoError()
-    {
-        var s = await CreateAsync();
-        var chan = ChanId(s);
-        _responder = r => r.Op == RelayOps.Watch
-            ? new RelayResponse { Op = r.Op, Status = new ConversationStatus(chan, false, false, 0, null) }
-            : Page(r.Op!, 5, 1, 2);
-
-        var result = await s.OpenAsync(Chan);
-
-        Assert.Equal(new HistoryFetchResult(true, 0, false, null), result);
-        Assert.Null(HistoryNotice.ErrorText(result));
-        Assert.DoesNotContain(_requests, r => r.Op == RelayOps.Fetch);
-    }
-
-    [Fact]
-    public async Task Open_StoredButEmpty_IsNoError()
-    {
-        var s = await CreateAsync();
-        var chan = ChanId(s);
-        var status = new ConversationStatus(chan, true, false, 0, null);
-        _responder = r => r.Op == RelayOps.Watch
-            ? new RelayResponse { Op = r.Op, Status = status }
-            : new RelayResponse { Op = r.Op, Count = 0, Status = status };
-
-        var result = await s.OpenAsync(Chan);
-
-        Assert.Equal(new HistoryFetchResult(true, 0, false, null), result);
-        Assert.Null(HistoryNotice.ErrorText(result));
-        Assert.Contains(_requests, r => r.Op == RelayOps.Fetch);
-    }
-
-    [Fact]
-    public async Task Map_AfterAFailure_CanBeTriedAgain()
-    {
-        var s = await CreateAsync();
-        _responder = r => new RelayResponse { Op = r.Op, Error = RelayErrors.Busy };
-        Assert.False((await s.LoadMapAsync()).Ok);
-        _responder = r => Page(r.Op, 1, 1, 2);
-        Assert.True((await s.LoadMapAsync()).Ok);
-        Assert.Equal(2, _requests.Count);
-    }
-
-    [Fact]
-    public async Task SeenTimes_AreSavedAndLoadedAgain()
-    {
-        var s = await CreateAsync();
-        _responder = r => r.Op == RelayOps.Fetch ? Page(r.Op, 1, 100, 4242) : new RelayResponse { Op = r.Op };
-        await s.OpenAsync(Chan);
-        var saved = _store[RelayHistoryService.SeenStorageKey];
-        Assert.Contains(ChanId(s), saved);
-        Assert.Contains("4242", saved);
-
-        var again = await CreateAsync(); // a new page load
-        _requests.Clear();
-        _peers = [];
-        await again.RefreshSummaryAsync();
-        Assert.Equal(4242, _requests[0].SeenMs![ChanId(again)]);
-    }
-
-    [Fact]
     public async Task ErrorAnswers_AreResults_NotExceptions()
     {
         var s = await CreateAsync();
         _responder = r => new RelayResponse { Op = r.Op, Error = RelayErrors.Busy };
-        var result = await s.OpenAsync(Chan);
-        Assert.Equal(new HistoryFetchResult(false, 0, false, RelayErrors.Busy), result);
 
-        Assert.False((await s.LoadEarlierAsync(Chan)).Ok);
         Assert.Equal(RelayErrors.Busy, (await s.AdminListAsync()).Error);
         Assert.Equal(new RelayResult(false, RelayErrors.Busy), await s.KeepAsync(s.ConversationIdFor(Chan)!));
         Assert.Equal(RelayErrors.Busy, (await s.PurgeAsync(null)).Error);
@@ -340,10 +120,9 @@ public class RelayHistoryServiceTests
     {
         var s = await CreateAsync();
         _responder = _ => null;
-        var result = await s.OpenAsync(Chan);
+        var result = await s.AdminListAsync();
         Assert.False(result.Ok);
         Assert.Equal("timeout", result.Error);
-        Assert.False(s.IsFetching);
     }
 
     [Fact]
@@ -351,7 +130,7 @@ public class RelayHistoryServiceTests
     {
         var s = await CreateAsync();
         _mqtt.Setup(m => m.SendRelayRequestAsync(It.IsAny<RelayRequest>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("not connected"));
-        var result = await s.OpenAsync(Chan);
+        var result = await s.AdminListAsync();
         Assert.Equal("not-connected", result.Error);
     }
 
@@ -359,8 +138,6 @@ public class RelayHistoryServiceTests
     public async Task Answers_AreMatchedById_NotByOrder()
     {
         var s = await CreateAsync();
-        RelayResponse? stray = null;
-        _responder = r => { stray = new RelayResponse { Op = RelayOps.AdminPurge, Id = "other", Count = 99 }; return null; };
         _mqtt.Setup(m => m.SendRelayRequestAsync(It.IsAny<RelayRequest>(), It.IsAny<CancellationToken>()))
             .Returns((RelayRequest r, CancellationToken _) =>
             {
@@ -369,7 +146,22 @@ public class RelayHistoryServiceTests
                 return Task.CompletedTask;
             });
         Assert.Equal(7, (await s.PurgeAsync(null)).Value);
-        Assert.Null(stray);
+    }
+
+    [Fact]
+    public async Task Disconnect_FailsWaitingRequestsAtOnce()
+    {
+        var s = await CreateAsync();
+        s.RequestTimeout = TimeSpan.FromSeconds(30);
+        _responder = _ => null;
+
+        var waiting = s.AdminListAsync();
+        await Eventually(() => _requests.Any(r => r.Op == RelayOps.AdminList));
+        _mqtt.SetupGet(m => m.IsConnected).Returns(false);
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, false);
+
+        var result = await waiting.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal("not-connected", result.Error);
     }
 
     [Fact]
@@ -381,16 +173,14 @@ public class RelayHistoryServiceTests
         _responder = r => r.Op switch
         {
             RelayOps.AdminList => new RelayResponse { Op = r.Op, Admin = overview },
-            RelayOps.AdminKeep => new RelayResponse { Op = r.Op, Status = new ConversationStatus(chan.ToString(), true, true, 0, null) },
+            RelayOps.AdminKeep => new RelayResponse { Op = r.Op, Status = new ConversationStatus(chan.ToString(), true, true) },
             RelayOps.AdminPurge => new RelayResponse { Op = r.Op, Count = 12 },
             _ => new RelayResponse { Op = r.Op },
         };
 
         Assert.Equal(overview, (await s.AdminListAsync()).Value);
         Assert.True((await s.KeepAsync(chan)).Ok);
-        Assert.True(s.GetStatus(Chan)!.Kept);
         Assert.True((await s.UnkeepAsync(chan)).Ok);
-        Assert.False(s.GetStatus(Chan)!.Kept);
         Assert.Equal(12, (await s.PurgeAsync(chan)).Value);
         Assert.Equal(12, (await s.PurgeAsync(null)).Value);
 
@@ -399,15 +189,15 @@ public class RelayHistoryServiceTests
         Assert.Null(_requests[4].Conversation);
     }
 
-    // ---- Phase 2a: leases, access requests, admin ops ----
+    // ---- Leases, access requests, admin ops ----
 
     [Fact]
-    public async Task AddLease_SendsTheConversation_AndAppliesTheAnswersStatus()
+    public async Task AddLease_SendsTheConversation_AndRaisesChanged()
     {
         _access = RelayAccess.Approved;
         var s = await CreateAsync();
         var id = ChanId(s);
-        _responder = r => new RelayResponse { Op = r.Op, Status = new ConversationStatus(id, true, false, 0, 5, Mine: true) };
+        _responder = r => new RelayResponse { Op = r.Op, Status = new ConversationStatus(id, true, false, Mine: true) };
         var changed = 0;
         s.OnChanged += () => changed++;
 
@@ -416,25 +206,19 @@ public class RelayHistoryServiceTests
 
         var req = Assert.Single(_requests);
         Assert.Equal((RelayOps.LeaseAdd, id), (req.Op, req.Conversation));
-        Assert.True(s.GetStatus(Chan)!.Mine);
         Assert.True(changed > 0);
     }
 
     [Fact]
-    public async Task AddLease_WithoutStatusInTheAnswer_MarksItMineLocally()
-    {
-        var s = await CreateAsync();
-        Assert.True((await s.AddLeaseAsync(Chan)).Ok);
-        Assert.True(s.GetStatus(Chan) is { Mine: true, Stored: true });
-    }
-
-    [Fact]
-    public async Task AddLease_Refused_ReturnsTheRelaysError_AndKeepsTheStatus()
+    public async Task AddLease_Refused_ReturnsTheRelaysError_AndRaisesNothing()
     {
         var s = await CreateAsync();
         _responder = r => new RelayResponse { Op = r.Op, Error = RelayErrors.Forbidden };
+        var changed = 0;
+        s.OnChanged += () => changed++;
+
         Assert.Equal(new RelayResult(false, RelayErrors.Forbidden), await s.AddLeaseAsync(Chan));
-        Assert.Null(s.GetStatus(Chan));
+        Assert.Equal(0, changed);
     }
 
     [Fact]
@@ -449,27 +233,52 @@ public class RelayHistoryServiceTests
     }
 
     [Fact]
-    public async Task RemoveLease_ClearsMine_AndKeepsWhatOthersStillStore()
+    public async Task RemoveLease_ByKeyOrById_SendsLeaseRemove()
     {
         var s = await CreateAsync();
         var id = ChanId(s);
-        await s.AddLeaseAsync(Chan);
-        _responder = r => new RelayResponse { Op = r.Op, Status = new ConversationStatus(id, true, false, 0, null, Mine: false) };
         Assert.True((await s.RemoveLeaseAsync(Chan)).Ok);
-        Assert.Equal(RelayOps.LeaseRemove, _requests[^1].Op);
-        Assert.True(s.GetStatus(Chan) is { Mine: false, Stored: true });
-
-        _responder = r => new RelayResponse { Op = r.Op };
         Assert.True((await s.RemoveLeaseAsync(id)).Ok); // by id (the lease list in Settings)
-        Assert.True(s.GetStatus(Chan) is { Mine: false, Stored: false });
+        Assert.Equal([(RelayOps.LeaseRemove, id), (RelayOps.LeaseRemove, id)], _requests.Select(r => (r.Op, r.Conversation!)));
     }
 
     [Fact]
-    public async Task RequestAccess_SendsMyLongNameAsLabel_AndShowsPending()
+    public async Task RequestAccess_AnsweredWithOurOwnLease_CountsAsApproved_UntilTheNextConnect()
+    {
+        _access = RelayAccess.Anonymous;
+        var s = await CreateAsync();
+        var id = ChanId(s);
+        _responder = r => new RelayResponse { Op = r.Op, Status = new ConversationStatus(id, true, false, Mine: true) };
+        Assert.False(s.CanLease);
+
+        Assert.True((await s.RequestAccessAsync(Chan)).Ok);
+
+        Assert.Equal(RelayAccess.Approved, s.Access); // the relay approved at once (auto-approve): no reconnect needed
+        Assert.True(s.CanLease);
+
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, false); // a new connect proves again
+        Assert.Equal(RelayAccess.Anonymous, s.Access);
+    }
+
+    [Fact]
+    public async Task RequestAccess_Pending_StaysAnonymous()
+    {
+        _access = RelayAccess.Anonymous;
+        var s = await CreateAsync();
+        var id = ChanId(s);
+        _responder = r => new RelayResponse { Op = r.Op, Status = new ConversationStatus(id, false, false, Request: RelayRequestStates.Pending) };
+
+        Assert.True((await s.RequestAccessAsync(Chan)).Ok);
+
+        Assert.Equal(RelayAccess.Anonymous, s.Access);
+    }
+
+    [Fact]
+    public async Task RequestAccess_SendsMyLongNameAsLabel()
     {
         var s = await CreateAsync();
         var id = ChanId(s);
-        _responder = r => new RelayResponse { Op = r.Op, Status = new ConversationStatus(id, false, false, 0, null, Request: RelayRequestStates.Pending) };
+        _responder = r => new RelayResponse { Op = r.Op, Status = new ConversationStatus(id, false, false, Request: RelayRequestStates.Pending) };
 
         Assert.True((await s.RequestAccessAsync(Chan)).Ok);
 
@@ -477,7 +286,6 @@ public class RelayHistoryServiceTests
         Assert.Equal(RelayOps.AccessRequest, req.Op);
         Assert.Equal(id, req.Conversation);
         Assert.Equal(_identity.Current!.LongName, req.Label);
-        Assert.Equal(RelayRequestStates.Pending, s.GetStatus(Chan)!.Request);
     }
 
     [Fact]
@@ -486,19 +294,6 @@ public class RelayHistoryServiceTests
         var s = await CreateAsync();
         _responder = r => new RelayResponse { Op = r.Op, Error = RelayErrors.Busy };
         Assert.Equal(RelayErrors.Busy, (await s.RequestAccessAsync(Chan)).Error);
-    }
-
-    [Fact]
-    public async Task StatusAnswers_KeepTheSummarysDot_WhileTakingMineAndRequest()
-    {
-        var s = await CreateAsync();
-        var id = ChanId(s);
-        _responder = r => r.Op == RelayOps.Summary
-            ? new RelayResponse { Op = r.Op, Statuses = [new ConversationStatus(id, true, false, 4, 9)] }
-            : new RelayResponse { Op = r.Op, Status = new ConversationStatus(id, true, false, 99, 9, Mine: true) };
-        await s.RefreshSummaryAsync();
-        await s.AddLeaseAsync(Chan);
-        Assert.True(s.GetStatus(Chan) is { Mine: true, Newer: 4 });
     }
 
     [Fact]
@@ -515,15 +310,13 @@ public class RelayHistoryServiceTests
     }
 
     [Fact]
-    public async Task RemoveAllLeases_ClearsMineFlags_AndReturnsTheCount()
+    public async Task RemoveAllLeases_ReturnsTheCount()
     {
         var s = await CreateAsync();
-        await s.AddLeaseAsync(Chan);
         _responder = r => new RelayResponse { Op = r.Op, Count = 3 };
         var result = await s.RemoveAllLeasesAsync();
         Assert.Equal(3, result.Value);
         Assert.Equal(RelayOps.LeaseRemoveAll, _requests[^1].Op);
-        Assert.False(s.GetStatus(Chan)!.Mine);
     }
 
     [Fact]
@@ -626,256 +419,154 @@ public class RelayHistoryServiceTests
         Assert.Equal(RelayAccess.Admin, s.Access);
     }
 
+    // ---- The load switch, release on change ----
+
+    private static readonly ConversationKey Dm = ConversationKey.ForDirect(0x1234);
+
     [Fact]
-    public async Task StatusPush_UpdatesTheStatus_AndTheOpenThreadStaysSeen()
+    public async Task SetLoadHistory_SavesTheChoice_AndRaisesChanged()
     {
         var s = await CreateAsync();
-        var chan = ChanId(s);
-        var other = ConversationId.Channel("Other", 9).ToString();
-        await _channels.SaveAsync([new ChannelConfig("LongFast", "AQ=="), new ChannelConfig("Other", "AQ==")]);
-        await s.OpenAsync(Chan);
+        var changed = 0;
+        s.OnChanged += () => changed++;
 
-        _mqtt.Raise(m => m.RelayResponseReceived += null, new RelayResponse { Op = RelayOps.Status, Status = new ConversationStatus(chan, true, false, 3, 8000) });
-        await Eventually(() => s.GetStatus(Chan)?.NewestMs == 8000);
-        Assert.False(s.HasActivity(Chan), "the thread is open: what arrives is in front of the user");
+        await s.SetLoadHistoryAsync(Chan, false);
+        await s.SetLoadHistoryAsync(Dm, false);
 
-        var otherKey = ConversationKey.ForChannel("Other");
-        var otherId = s.ConversationIdFor(otherKey)!.ToString();
-        _mqtt.Raise(m => m.RelayResponseReceived += null, new RelayResponse { Op = RelayOps.Status, Status = new ConversationStatus(otherId, true, false, 2, 10) });
-        Assert.True(s.GetStatus(otherKey)?.Stored);
-        // A push counts Newer against no seen time (everything stored), so only the summary may light the dot.
-        Assert.False(s.HasActivity(otherKey));
-        Assert.NotNull(other);
+        Assert.False(s.LoadsHistory(Chan));
+        Assert.False(s.LoadsHistory(Dm));
+        Assert.False(_channels.Configs.Single(c => c.Name == "LongFast").LoadHistory);
+        Assert.True(changed >= 2);
+        Assert.Empty(_requests); // a per-device choice: never sent to the relay here (HistorySync re-sends the set)
+
+        await s.SetLoadHistoryAsync(Chan, true);
+        Assert.True(s.LoadsHistory(Chan));
     }
 
     [Fact]
-    public async Task Reconnect_WatchesAndFetchesTheOpenThreadAgain()
+    public async Task Dm_ChoiceIsLoadedBeforeTheFirstUse_SoAnOffDmStaysOff()
     {
-        var s = await CreateAsync();
-        _responder = r => r.Op == RelayOps.Fetch ? Page(r.Op, 1, 100, 500) : new RelayResponse { Op = r.Op };
-        await s.OpenAsync(Chan);
-        _requests.Clear();
+        var s0 = await CreateAsync();
+        await s0.SetLoadHistoryAsync(Dm, false); // saved in history_dm_choice
+        s0.Dispose();
 
-        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
-        await Eventually(() => _requests.Any(r => r.Op == RelayOps.Fetch));
+        var s = await CreateAsync(); // a new page load
+        await s.Choices.EnsureLoadedAsync();
 
-        Assert.Contains(_requests, r => r.Op == RelayOps.Watch);
-        Assert.Equal(500, _requests.First(r => r.Op == RelayOps.Fetch).SinceMs);
+        Assert.False(s.LoadsHistory(Dm));
     }
 
     [Fact]
-    public async Task Fetching_IsReportedWhileAFetchRuns()
+    public async Task LoadSwitch_AQuickOffThenOn_EndsOn_EvenWhileTheFirstSaveIsStillWriting()
     {
         var s = await CreateAsync();
-        var release = new TaskCompletionSource();
-        var during = false;
-        _mqtt.Setup(m => m.SendRelayRequestAsync(It.IsAny<RelayRequest>(), It.IsAny<CancellationToken>()))
-            .Returns(async (RelayRequest r, CancellationToken _) =>
-            {
-                if (r.Op == RelayOps.Fetch) { during = s.IsFetching; await release.Task; }
-                _mqtt.Raise(m => m.RelayResponseReceived += null, Page(r.Op, 0, 0, 0) with { Id = r.Id });
-            });
-        release.SetResult();
-        await s.OpenAsync(Chan);
-        Assert.True(during);
-        Assert.False(s.IsFetching);
-    }
-
-    // ---- Review fixes: gaps, live packets, disconnects, open order, map ----
-
-    private byte[] ChannelPacket(uint from, uint id) => new Meshtastic.Protobufs.ServiceEnvelope
-    {
-        Packet = new Meshtastic.Protobufs.MeshPacket { From = from, To = 0xFFFFFFFF, Channel = _channels.Channels[0].Hash, Id = id },
-        ChannelId = "LongFast",
-        GatewayId = "!gate",
-    }.ToByteArray();
-
-    private void Live(byte[] payload, long relayMs, bool replayed = false, string topic = "msh/US/2/e/LongFast/!gate")
-        => _mqtt.Raise(m => m.RawMessageReceived += null, topic, payload, DateTimeOffset.FromUnixTimeMilliseconds(relayMs).UtcDateTime, replayed);
-
-    private long? Seen(RelayHistoryService s)
-        => _store.TryGetValue(RelayHistoryService.SeenStorageKey, out var json)
-            && System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, long>>(json)!.TryGetValue(ChanId(s), out var v) ? v : null;
-
-    [Fact]
-    public async Task Open_GapPageFails_TheLoadedRangeStays_SoTheNextOpenAsksForTheWholeGapAgain()
-    {
-        var s = await CreateAsync();
-        _responder = r => r switch
+        var gate = new TaskCompletionSource();
+        var held = 0;
+        // The first channel save waits on the gate (a slow storage write); later ones go through.
+        _storage.Setup(x => x.SetItemAsync(It.IsAny<string>(), It.IsAny<string>())).Returns(async (string k, string v) =>
         {
-            { Op: RelayOps.Fetch, SinceMs: null } => Page(r.Op, 3, 1000, 2000),
-            { Op: RelayOps.Fetch, BeforeMs: null } => Page(r.Op, 100, 3000, 9000, more: true),
-            { Op: RelayOps.Fetch } => new RelayResponse { Op = r.Op, Error = RelayErrors.Busy },
-            _ => new RelayResponse { Op = r.Op },
-        };
-        await s.OpenAsync(Chan);
+            if (k == "mesh_channels" && Interlocked.Increment(ref held) == 1) await gate.Task;
+            _store[k] = v;
+        });
 
-        Assert.False((await s.OpenAsync(Chan)).Ok); // page 1 arrived, page 2 failed
-        _requests.Clear();
-        await s.OpenAsync(Chan);
+        var off = s.SetLoadHistoryAsync(Chan, false);
+        var on = s.SetLoadHistoryAsync(Chan, true);
+        gate.SetResult();
+        await Task.WhenAll(off, on).WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal(2000, _requests.First(r => r.Op == RelayOps.Fetch).SinceMs); // not 9000: nothing between 2000 and 3000 is skipped
+        Assert.True(s.LoadsHistory(Chan)); // the last tap wins
+        Assert.True(_channels.Configs.Single(c => c.Name == "LongFast").LoadHistory);
     }
 
     [Fact]
-    public async Task Open_GapLongerThanThePageCap_KeepsTheNewestPart_AndLoadEarlierContinuesThroughTheRest()
+    public async Task ReleaseForChange_SendsLeaseRemoveForTheOldId()
     {
+        _access = RelayAccess.Approved;
         var s = await CreateAsync();
-        _responder = r => r switch
-        {
-            { Op: RelayOps.Fetch, SinceMs: null, BeforeMs: null } => Page(r.Op, 3, 1000, 2000),
-            { Op: RelayOps.Fetch, SinceMs: not null } => Page(r.Op, 100, (r.BeforeMs ?? 100_000) - 1000, (r.BeforeMs ?? 100_000) - 1, more: true),
-            { Op: RelayOps.Fetch } => Page(r.Op, 100, r.BeforeMs!.Value - 1000, r.BeforeMs.Value - 1, more: true),
-            _ => new RelayResponse { Op = r.Op },
-        };
-        await s.OpenAsync(Chan);
+        var old = ConversationId.Channel("Old", 0x42);
         _requests.Clear();
 
-        var result = await s.OpenAsync(Chan);
+        await s.ReleaseForChangeAsync(old);
 
-        Assert.Equal(new HistoryFetchResult(true, 100 * RelayHistoryService.MaxGapPages, true, null), result);
-        Assert.Equal(RelayHistoryService.MaxGapPages, _requests.Count(r => r.Op == RelayOps.Fetch));
-        Assert.True(s.CanLoadEarlier(Chan));
-        _requests.Clear();
-        await s.LoadEarlierAsync(Chan);
-        Assert.Equal(80_000, _requests.Single(r => r.Op == RelayOps.Fetch).BeforeMs); // down from the oldest page of the gap
-        _requests.Clear();
-        await s.OpenAsync(Chan);
-        Assert.Equal(99_999, _requests.First(r => r.Op == RelayOps.Fetch).SinceMs);
+        var req = Assert.Single(_requests);
+        Assert.Equal(RelayOps.LeaseRemove, req.Op);
+        Assert.Equal(old.ToString(), req.Conversation);
     }
 
     [Fact]
-    public async Task LivePackets_InTheOpenThread_AreSeen_AndExtendTheLoadedRange()
+    public async Task ChangeThenRelease_ReleasesOnlyAfterTheChangeIsSaved()
     {
+        _access = RelayAccess.Approved;
         var s = await CreateAsync();
-        _responder = r => r.Op == RelayOps.Fetch ? Page(r.Op, 1, 100, 500) : new RelayResponse { Op = r.Op };
-        Live(ChannelPacket(0x1111, 1), 300); // before the thread is open: nothing
-        await s.OpenAsync(Chan);
-        Assert.Equal(500, Seen(s));
-
-        Live(ChannelPacket(0x1111, 2), 900);
-        await Eventually(() => Seen(s) == 900);
-        Live(ChannelPacket(0x1111, 3), 950, replayed: true); // history is not "live"
-        Live(ChannelPacket(0x1111, 4), 990, topic: "msh/US/2/e/PKI/!gate"); // another conversation
-        await Task.Delay(30);
-        Assert.Equal(900, Seen(s));
-
+        var old = ConversationId.Channel("Old", 0x42);
         _requests.Clear();
-        await s.OpenAsync(Chan);
-        Assert.Equal(900, _requests.First(r => r.Op == RelayOps.Fetch).SinceMs);
+        var sentDuringChange = -1;
+
+        await s.ChangeThenReleaseAsync([old], () => { sentDuringChange = _requests.Count; return Task.CompletedTask; });
+
+        Assert.Equal(0, sentDuringChange); // nothing reached the relay before the save
+        var req = Assert.Single(_requests);
+        Assert.Equal((RelayOps.LeaseRemove, old.ToString()), (req.Op, req.Conversation));
     }
 
     [Fact]
-    public async Task LivePackets_AfterADisconnect_WaitForTheGapToBeLoaded()
+    public async Task ChangeThenRelease_AFailedSave_ReleasesNothing_AndThrows()
     {
+        _access = RelayAccess.Approved;
         var s = await CreateAsync();
-        _responder = r => r.Op == RelayOps.Fetch ? Page(r.Op, 1, 100, 500) : new RelayResponse { Op = r.Op };
-        await s.OpenAsync(Chan);
+        _requests.Clear();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            s.ChangeThenReleaseAsync([ConversationId.Channel("Old", 0x42)], () => throw new InvalidOperationException("storage full")));
+
+        Assert.Empty(_requests); // the channel still uses that conversation: its keep (and history) stays
+    }
+
+    [Fact]
+    public async Task ReleaseForChange_IsNotSentWhenAnonymous()
+    {
+        _access = RelayAccess.Anonymous;
+        var s = await CreateAsync();
+        _requests.Clear();
+
+        await s.ReleaseForChangeAsync(ConversationId.Channel("Old", 0x42));
+
+        Assert.Empty(_requests);
+    }
+
+    [Fact]
+    public async Task ReleaseForChange_IsNotSentWhenOffline()
+    {
+        _access = RelayAccess.Approved;
+        var s = await CreateAsync();
         _mqtt.SetupGet(m => m.IsConnected).Returns(false);
-        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, false);
-
-        Live(ChannelPacket(0x1111, 2), 900); // the gap since 500 is not loaded yet: this must not move the range past it
-        await Task.Delay(30);
-
         _requests.Clear();
-        await s.OpenAsync(Chan);
-        Assert.Equal(500, _requests.First(r => r.Op == RelayOps.Fetch).SinceMs);
+
+        await s.ReleaseForChangeAsync(ConversationId.Channel("Old", 0x42));
+
+        Assert.Empty(_requests);
     }
 
     [Fact]
-    public async Task Disconnect_FailsWaitingRequestsAtOnce_AndTheReconnectReopensWithoutWaiting()
+    public async Task ReleaseForChange_ARelayThatNeverAnswers_DoesNotBlockBeyondTheShortTimeout()
     {
+        _access = RelayAccess.Approved;
         var s = await CreateAsync();
+        s.ReinstallTimeout = TimeSpan.FromMilliseconds(100);
         s.RequestTimeout = TimeSpan.FromSeconds(30);
-        var answerFetches = false;
-        _responder = r => r.Op != RelayOps.Fetch ? new RelayResponse { Op = r.Op } : answerFetches ? Page(r.Op, 1, 100, 500) : null;
+        _responder = _ => null;
 
-        var open = s.OpenAsync(Chan);
-        await Eventually(() => _requests.Any(r => r.Op == RelayOps.Fetch));
-        _mqtt.SetupGet(m => m.IsConnected).Returns(false);
-        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, false);
-
-        var result = await open.WaitAsync(TimeSpan.FromSeconds(2));
-        Assert.Equal("not-connected", result.Error);
-        Assert.Equal("not-connected", s.OpenResult?.Error); // the thread shows "Couldn't load history … Tap to retry"
-
-        answerFetches = true;
-        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
-        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
-        await Eventually(() => s.OpenResult is { Ok: true }); // reopened by itself; the error clears
+        await s.ReleaseForChangeAsync(ConversationId.Channel("Old", 0x42)).WaitAsync(TimeSpan.FromSeconds(3));
     }
 
     [Fact]
-    public async Task Opens_RunInTheOrderAsked_AndOnesReplacedWhileWaitingAreSkipped()
+    public async Task ReleaseForChange_NeverThrows_WhenTheSendFails()
     {
-        await _channels.SaveAsync([new ChannelConfig("LongFast", "AQ=="), new ChannelConfig("B", "AQ=="), new ChannelConfig("C", "AQ=="), new ChannelConfig("D", "AQ==")]);
+        _access = RelayAccess.Approved;
         var s = await CreateAsync();
-        var b = ConversationKey.ForChannel("B");
-        var bId = s.ConversationIdFor(b)!.ToString();
-        RelayRequest? held = null;
-        _responder = r =>
-        {
-            if (r is { Op: RelayOps.Watch } && r.Conversation == bId && held is null) { held = r; return null; } // B's watch answers late
-            return r.Op == RelayOps.Fetch ? Page(r.Op, 1, 100, 500) : new RelayResponse { Op = r.Op };
-        };
+        _mqtt.Setup(m => m.SendRelayRequestAsync(It.IsAny<RelayRequest>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("closed"));
 
-        var openB = s.OpenAsync(b);
-        var openC = s.OpenAsync(ConversationKey.ForChannel("C")); // replaced by D before its turn
-        var openD = s.OpenAsync(ConversationKey.ForChannel("D"));
-        await Task.Delay(30);
-        Assert.Single(_requests, r => r.Op == RelayOps.Watch); // C and D wait for B
-
-        _mqtt.Raise(m => m.RelayResponseReceived += null, new RelayResponse { Op = RelayOps.Watch, Id = held!.Id });
-        await Task.WhenAll(openB, openC, openD).WaitAsync(TimeSpan.FromSeconds(2));
-
-        var watched = _requests.Where(r => r.Op == RelayOps.Watch).Select(r => r.Conversation).ToList();
-        Assert.Equal(new[] { bId, s.ConversationIdFor(ConversationKey.ForChannel("D"))!.ToString() }, watched);
-        Assert.Equal("cancelled", (await openC).Error);
-        Assert.True(s.OpenResult?.Ok);
-    }
-
-    [Fact]
-    public async Task Map_ChannelNotStoredYet_IsAskedAgain_AndAnotherPrimaryIsLoadedToo()
-    {
-        var s = await CreateAsync();
-        var stored = false;
-        _responder = r => Page(r.Op, stored ? 5 : 0, 1, 2, status: new ConversationStatus(r.Conversation!, stored, false, 0, null));
-
-        await s.LoadMapAsync();
-        stored = true;
-        await s.LoadMapAsync(); // not stored the first time: asked again
-        await s.LoadMapAsync(); // now loaded: not asked
-        Assert.Equal(2, _requests.Count);
-
-        await _channels.SaveAsync([new ChannelConfig("Other", "AQ=="), new ChannelConfig("LongFast", "AQ==")]);
-        await s.LoadMapAsync();
-        Assert.Equal(3, _requests.Count);
-        Assert.Equal(s.ConversationIdFor(ConversationKey.ForChannel("Other"))!.ToString(), _requests.Last().Conversation);
-    }
-
-    [Fact]
-    public async Task Map_AFailedAskForAChannelKnownNotStored_IsNoError_AndItIsStillAskedAgain()
-    {
-        var s = await CreateAsync();
-        var fail = false;
-        _responder = r => fail
-            ? new RelayResponse { Op = r.Op, Error = RelayErrors.Busy }
-            : Page(r.Op, 0, 1, 2, status: new ConversationStatus(r.Conversation!, false, false, 0, null));
-
-        await s.LoadMapAsync(); // learns "not stored"
-        fail = true;
-        var result = await s.LoadMapAsync(); // asked again (an admin may keep it by now); the failure is not shown
-        Assert.Equal(2, _requests.Count);
-        Assert.True(result.Ok);
-        Assert.Null(HistoryNotice.ErrorText(result));
-    }
-
-    [Fact]
-    public async Task Map_AFailedAskWithNoKnownStatus_IsStillAnError()
-    {
-        var s = await CreateAsync();
-        _responder = r => new RelayResponse { Op = r.Op, Error = RelayErrors.Busy };
-        Assert.NotNull(HistoryNotice.ErrorText(await s.LoadMapAsync()));
+        await s.ReleaseForChangeAsync(ConversationId.Channel("Old", 0x42));
     }
 
     private static async Task Eventually(Func<bool> condition)

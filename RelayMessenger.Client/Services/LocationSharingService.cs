@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Options;
@@ -17,6 +16,11 @@ public enum LocationStatus
     Active,
     /// <summary>Sharing, but the last fix or send failed.</summary>
     Error,
+    /// <summary>
+    /// Sharing, but the browser has no position (geolocation code 2): the device's location is off, or there is no GPS or
+    /// network fix. A page cannot tell the two apart, so it reads "off or unavailable". Cleared by the next fix.
+    /// </summary>
+    Unavailable,
     /// <summary>The browser denied location permission.</summary>
     Blocked,
 }
@@ -37,6 +41,12 @@ public static class LocationHelp
     public const string InsecureText = "Location sharing needs a secure connection (HTTPS or localhost). Open the app over HTTPS to use it.";
     public const string NoSupportText = "This browser does not support location. Try a current version of Chrome, Safari, Firefox or Edge.";
     public const string BlockedTitle = "Location is blocked for this site.";
+
+    /// <summary>
+    /// The error for geolocation code 2 (no position). Must match <c>_message</c> in <c>wwwroot/js/geolocation.js</c> exactly:
+    /// <see cref="LocationSharingService.Status"/> recognises it by this text.
+    /// </summary>
+    public const string PositionUnavailableText = "Your position is not available right now (no GPS or network location). Check that location services are on.";
 
     /// <summary>Short generic steps to allow location again; browsers never let a page re-open their own prompt once blocked.</summary>
     public static readonly string[] BlockedSteps =
@@ -89,6 +99,7 @@ public sealed class LocationSharingService : IAsyncDisposable
     private bool _enabledSaved;
 
     private readonly LocationSharingOptions _options;
+    private readonly OwnLocation _own;
 
     // Stored in localStorage (browser preference, not mesh data). Until one is saved, the configured defaults apply
     // (appsettings "LocationSharing").
@@ -107,8 +118,10 @@ public sealed class LocationSharingService : IAsyncDisposable
         IStorageInterop storage,
         ILogger<LocationSharingService> logger,
         TimeProvider? timeProvider = null,
-        IOptions<LocationSharingOptions>? options = null)
+        IOptions<LocationSharingOptions>? options = null,
+        OwnLocation? ownLocation = null)
     {
+        _own = ownLocation ?? new OwnLocation();
         _options = options?.Value ?? new LocationSharingOptions();
         Settings = _options.ToSettings();
         _geo = geo;
@@ -119,10 +132,17 @@ public sealed class LocationSharingService : IAsyncDisposable
         _router.Channels.OnChannelsChanged += OnChannelsChanged;
     }
 
-    /// <summary>True while sharing is on but no channel carries our position (nothing can be sent).</summary>
-    public bool NoPositionChannel => _router.Channels.PositionChannel is null;
+    /// <summary>Both position switches are off on every channel: nothing can be sent or answered (B2).</summary>
+    public bool NoPositionChannel => !_router.Channels.AnySharesPosition;
 
-    // A channel was picked for our position: do not wait out the retry delay of the failed send.
+    /// <summary>
+    /// Requests are enabled on some channel but none broadcasts (B1): sharing keeps running so requests can be answered, nothing
+    /// is broadcast, and the status says "Answering requests only". Not an error.
+    /// </summary>
+    public bool AnsweringRequestsOnly => _router.Channels.BroadcastChannel is null && _router.Channels.AnySharesPosition;
+
+    // A channel was switched on for our position: do not wait out the retry delay of the failed send. A new broadcast channel
+    // wakes the loop too (a broadcast that was waiting on none starts at once).
     private void OnChannelsChanged()
     {
         if (LastError == NoPositionChannelException.Text && !NoPositionChannel)
@@ -131,6 +151,7 @@ public sealed class LocationSharingService : IAsyncDisposable
             LastError = null;
             Wake();
         }
+        else if (IsSharing && !AnsweringRequestsOnly) Wake();
         Raise();
     }
 
@@ -172,14 +193,14 @@ public sealed class LocationSharingService : IAsyncDisposable
     /// it shows whenever sharing is not working (off, denied, or failing) unless the user opted out (<see cref="OptedOut"/>),
     /// and "Not now" hides it for this visit only, so the next load asks again. <paramref name="attempted"/> is true
     /// once the user tapped Enable in the banner, which then stays until a first fix. Sharing that is on with no channel
-    /// carrying the position (the user chose None) is their choice: the header icon and Settings → Position say so, the banner does not.
+    /// sharing the position (both switches off everywhere) is their choice: the header icon and Settings → Position say so, the banner does not.
     /// </summary>
     public bool ShowPrompt(bool attempted)
     {
         if (!IsLoaded || _sessionDismissed) return false;
         if (attempted) return Status != LocationStatus.Active;
         if (IsSharing && LastError == NoPositionChannelException.Text) return false;
-        return !OptedOut && Status is LocationStatus.Off or LocationStatus.Blocked or LocationStatus.Error;
+        return !OptedOut && Status is LocationStatus.Off or LocationStatus.Blocked or LocationStatus.Error or LocationStatus.Unavailable;
     }
 
     public PositionBroadcastSettings Settings { get; private set; }
@@ -198,6 +219,7 @@ public sealed class LocationSharingService : IAsyncDisposable
     public LocationStatus Status
         => IsBlocked ? LocationStatus.Blocked
         : !IsSharing ? LocationStatus.Off
+        : LastError == LocationHelp.PositionUnavailableText ? LocationStatus.Unavailable
         : LastError is not null ? LocationStatus.Error
         : LatestFix is null ? LocationStatus.Searching
         : LocationStatus.Active;
@@ -212,6 +234,7 @@ public sealed class LocationSharingService : IAsyncDisposable
         var changed = state != PermissionState || blocked != IsBlocked;
         PermissionState = state;
         IsBlocked = blocked;
+        if (blocked) _own.Clear(); // the browser no longer allows location: our own pin goes
         if (changed) Raise();
     }
 
@@ -230,6 +253,7 @@ public sealed class LocationSharingService : IAsyncDisposable
             LastError = null;
             _geoError = false;
             PermissionState = "granted";
+            PublishOwnLocation(fix);
             Raise();
             if (IsSharing) await StartSharingAsync(ct).ConfigureAwait(false);
             return true;
@@ -249,10 +273,13 @@ public sealed class LocationSharingService : IAsyncDisposable
     /// <summary>Gets the current position and publishes it once (also resets the smart-position baseline).</summary>
     public async Task SendOnceAsync(CancellationToken ct = default)
     {
+        // Not a failure of sharing (so no error state, no banner): the user asked for a broadcast and none is chosen.
+        if (AnsweringRequestsOnly) throw new InvalidOperationException(PositionChannelText.NoBroadcastChannel);
         try
         {
             var fix = await _geo.GetCurrentPositionAsync(ct).ConfigureAwait(false);
             LatestFix = fix;
+            PublishOwnLocation(fix);
             await SendAsync(fix, PositionSendReason.None, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -269,8 +296,8 @@ public sealed class LocationSharingService : IAsyncDisposable
     /// <summary>Starts watching the browser location and broadcasting per <see cref="Settings"/>.</summary>
     public async Task StartSharingAsync(CancellationToken ct = default)
     {
-        // Turning sharing on never picks a position channel: with none chosen (the operator's default or the user's own
-        // choice) nothing is sent until the user selects one in Settings → Position.
+        // Turning sharing on never switches a channel's position on: with both switches off everywhere (the operator's default or
+        // the user's own choice) nothing is sent until the user turns one on; with requests only, requests are answered.
         // Ask the browser for the watch before anything else is awaited: when this runs from a button tap, the
         // permission prompt must be raised inside the user gesture (iOS Safari and installed PWAs insist on it).
         IsSharing = true;
@@ -285,6 +312,7 @@ public sealed class LocationSharingService : IAsyncDisposable
             // The watch could not even start: sharing is not on, and nothing about it is saved.
             SetError(ex);
             IsSharing = false;
+            _own.Clear();
             await StopLoopAsync().ConfigureAwait(false);
             Raise();
             return;
@@ -316,6 +344,7 @@ public sealed class LocationSharingService : IAsyncDisposable
         try { await _geo.StopWatchAsync().ConfigureAwait(false); }
         catch (Exception ex) { _logger.LogDebug(ex, "Stopping geolocation watch failed"); }
         IsSharing = false;
+        _own.Clear(); // the user turned location off: our own pin goes, including a previous fix
         OptedOut = true;
         _enabledSaved = false;
         await PersistAsync().ConfigureAwait(false);
@@ -391,6 +420,7 @@ public sealed class LocationSharingService : IAsyncDisposable
         if (IsBlocked) { IsBlocked = false; LastError = null; _geoError = false; }
         else if (_geoError) { LastError = null; _geoError = false; } // a fix after a timeout or unavailable error: recovered
         if (PermissionState is "prompt" or "denied") PermissionState = "granted";
+        PublishOwnLocation(fix);
         if (IsSharing && !_enabledSaved)
         {
             // The first fix: sharing really works now, so it is remembered (and the first-run prompt is done).
@@ -401,6 +431,17 @@ public sealed class LocationSharingService : IAsyncDisposable
         }
         Wake();
         Raise();
+    }
+
+    /// <summary>
+    /// Our own fix for the router (position replies, our requests) and the map's own pin: set on every fix while sharing is on
+    /// and the browser allows it, cleared when either stops.
+    /// </summary>
+    private void PublishOwnLocation(GeoPosition fix)
+    {
+        if (!IsSharing || IsBlocked) { _own.Clear(); return; }
+        var alt = fix.Altitude is { } a && !double.IsNaN(a) ? a : (double?)null;
+        _own.Set(new OwnFix(fix.Latitude, fix.Longitude, alt, _time.GetUtcNow().UtcDateTime));
     }
 
     private static TaskCompletionSource NewWake() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -415,6 +456,7 @@ public sealed class LocationSharingService : IAsyncDisposable
     {
         var now = _time.GetUtcNow();
         if (_lastFailureAt is { } failed && now - failed < RetryDelay) return PositionSendReason.None;
+        if (AnsweringRequestsOnly) return PositionSendReason.None; // B1: nothing to broadcast; the router answers requests from OwnLocation
 
         var reason = PositionBroadcastPolicy.Evaluate(LatestFix, LastSent, _lastSentAt, now, Settings);
         if (reason == PositionSendReason.None) return reason;
@@ -458,6 +500,7 @@ public sealed class LocationSharingService : IAsyncDisposable
                 var now = _time.GetUtcNow();
                 var next = PositionBroadcastPolicy.NextCheck(LatestFix, LastSent, _lastSentAt, now, Settings);
                 if (_lastFailureAt is { } failed && failed + RetryDelay > next) next = failed + RetryDelay;
+                if (AnsweringRequestsOnly) next = now + Settings.Interval; // nothing to time; a fix or a channel change wakes the loop
                 var wait = next - now;
                 if (wait < TimeSpan.FromSeconds(1)) wait = TimeSpan.FromSeconds(1);
 
@@ -533,7 +576,7 @@ public sealed class LocationSharingService : IAsyncDisposable
     private void NoteError(string message)
     {
         LastError = message;
-        if (message.Contains("denied", StringComparison.OrdinalIgnoreCase)) { IsBlocked = true; DenialReported = true; }
+        if (message.Contains("denied", StringComparison.OrdinalIgnoreCase)) { IsBlocked = true; DenialReported = true; _own.Clear(); }
         Raise();
     }
 
@@ -542,12 +585,13 @@ public sealed class LocationSharingService : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _router.Channels.OnChannelsChanged -= OnChannelsChanged;
+        _own.Clear();
         await StopLoopAsync().ConfigureAwait(false);
         await _geo.StopWatchAsync().ConfigureAwait(false);
     }
 }
 
-/// <summary>No channel carries our position, so nothing was sent (Settings → Position, or a channel's location button, picks one).</summary>
+/// <summary>Both position switches are off on every channel, so nothing was sent (a channel's Position section turns one on).</summary>
 public sealed class NoPositionChannelException : InvalidOperationException
 {
     public const string Text = "No channel shares your position";

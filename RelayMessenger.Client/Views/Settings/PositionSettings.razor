@@ -9,24 +9,34 @@
             <label class="pref-row">
                 <span class="pref-text">
                     <span class="pref-title">Share my location</span>
-                    <span class="pref-summary">Watch this device's location and broadcast it to the mesh</span>
+                    <span class="pref-summary">Use this device's location: broadcast it and answer position requests, on the channels you choose</span>
                 </span>
                 <span class="form-check form-switch pref-switch">
                     <input class="form-check-input" type="checkbox" role="switch" checked="@Location.IsSharing" @onchange="ToggleSharingAsync" />
                 </span>
                 <span class="pref-onoff">@(Location.IsSharing ? "On" : "Off")</span>
             </label>
+            @* A summary of the channels that share our position (the pins of Settings → Channels); tapping it opens the broadcast channel picker. *@
             <button type="button" class="pref-item" data-testid="position-channel-row" @onclick="() => _picking = true">
-                <span class="pref-icon"><i class="bi @(Channels.PositionChannel is null ? "bi-geo-alt pos-icon" : "bi-geo-alt-fill pos-icon on")"></i></span>
+                <span class="pref-icon"><i class="bi @(Channels.BroadcastChannel is null ? "bi-geo-alt pos-icon" : "bi-geo-alt-fill pos-icon on")"></i></span>
                 <span class="pref-text">
-                    <span class="pref-title">Channel</span>
-                    @if (Channels.PositionChannel is { } pc)
+                    <span class="pref-title">@PositionChannelText.PickerTitle</span>
+                    @if (!Channels.AnySharesPosition)
                     {
-                        <span class="pref-summary" data-testid="position-channel-summary">@PositionChannelText.Row(pc)</span>
+                        <span class="pref-summary text-danger" data-testid="position-channel-summary">@PositionChannelText.NoChannel: tap to pick a broadcast channel</span>
                     }
                     else
                     {
-                        <span class="pref-summary text-danger" data-testid="position-channel-summary">@PositionChannelText.NoChannel: tap to pick one</span>
+                        @if (Location.IsSharing && Channels.BroadcastChannel is null)
+                        {
+                            <span class="pref-summary" data-testid="position-answering-only">@PositionChannelText.AnsweringOnly</span>
+                        }
+                        <span class="pref-summary" data-testid="position-channel-summary">
+                            @foreach (var c in Channels.Configs.Where(c => c.SharesPosition))
+                            {
+                                <span class="d-block" data-testid="position-channel-line"><i class="bi @PositionChannelText.PinClass(c)" aria-hidden="true"></i> @PositionChannelText.Row(c)</span>
+                            }
+                        </span>
                     }
                 </span>
                 <i class="bi bi-chevron-right pref-chevron"></i>
@@ -34,7 +44,7 @@
             <div class="pref-row">
                 <span class="pref-text">
                     <span class="pref-title">Send now</span>
-                    <span class="pref-summary">Broadcast your current position once</span>
+                    <span class="pref-summary">Broadcast your current position once, on the broadcast channel</span>
                 </span>
                 <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" @onclick="SendNowAsync"><i class="bi bi-geo-alt"></i> Send</button>
             </div>

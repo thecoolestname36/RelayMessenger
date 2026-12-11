@@ -6,9 +6,9 @@ import { open, ok, done, closeAll, sleep, A_URL } from './lib.mjs';
 
 const KEY = crypto.randomBytes(16).toString('base64');
 const chans = JSON.stringify([
-  { Name: 'LongFast', Psk: 'AQ==', PositionPrecision: 13, SharesPosition: false },
-  { Name: 'Hike13', Psk: KEY, PositionPrecision: 17, SharesPosition: true },
-  { Name: 'Ridge', Psk: KEY, PositionPrecision: 12, SharesPosition: false },
+  { Name: 'LongFast', Psk: 'AQ==', PositionPrecision: 13, BroadcastPosition: false, PositionRequests: false },
+  { Name: 'Hike13', Psk: KEY, PositionPrecision: 17, BroadcastPosition: true, PositionRequests: true },
+  { Name: 'Ridge', Psk: KEY, PositionPrecision: 12, BroadcastPosition: false, PositionRequests: true },
 ]);
 const saved = p => p.ev(`JSON.parse(localStorage.getItem('mesh_channels') || '[]').map(c => c.Name)`);
 const shown = p => p.ev(`[...document.querySelectorAll('.chan-row .chan-name')].map(t => t.textContent.trim())`);
@@ -56,7 +56,13 @@ ok('CO.6 a drag does not open the channel editor', await A.ev(`!!document.queryS
 await A.ev(`document.querySelector('[data-testid=channel-order-save]').click()`); await sleep(800);
 ok('CO.4b Save keeps the order (the first one is now the primary)', JSON.stringify(await saved(A)) === JSON.stringify(order) && JSON.stringify(await shown(A)) === JSON.stringify(order) && !await saveOn(), JSON.stringify(await saved(A)));
 const all = await A.ev(`JSON.parse(localStorage.getItem('mesh_channels'))`);
-ok('CO.5 every channel keeps its key, precision and the position pin', all.find(c => c.Name === 'Hike13').SharesPosition && all.find(c => c.Name === 'Ridge').PositionPrecision === 12 && all.find(c => c.Name === 'Ridge').Psk === KEY);
+const hike = all.find(c => c.Name === 'Hike13'), ridge = all.find(c => c.Name === 'Ridge');
+ok('CO.5 every channel keeps its key, precision and both position switches (Hike13 broadcasts, Ridge only answers requests)',
+  hike.BroadcastPosition === true && hike.PositionRequests === true && ridge.BroadcastPosition === false && ridge.PositionRequests === true && ridge.PositionPrecision === 12 && ridge.Psk === KEY, JSON.stringify(all));
+const pinOf = name => A.ev(`(()=>{const c=[...document.querySelectorAll('.chan-card')].find(c=>c.querySelector('.chan-name')?.textContent.trim()===${JSON.stringify(name)}); return { filled: !!c?.querySelector('[data-testid=channel-position-pin]'), outline: !!c?.querySelector('[data-testid=channel-requests-pin]') }})()`);
+ok('CO.5b the pins follow the channels to their new places: filled on Hike13, outline on Ridge, none on LongFast',
+  JSON.stringify(await pinOf('Hike13')) === '{"filled":true,"outline":false}' && JSON.stringify(await pinOf('Ridge')) === '{"filled":false,"outline":true}' && JSON.stringify(await pinOf('LongFast')) === '{"filled":false,"outline":false}',
+  JSON.stringify([await pinOf('Hike13'), await pinOf('Ridge'), await pinOf('LongFast')]));
 
 // Keyboard: ArrowDown on the focused grip moves the card one place and the grip keeps focus.
 await A.ev(`document.querySelectorAll('.chan-row')[0].querySelector('.chan-grip').focus()`);

@@ -2,9 +2,10 @@
 # Stops what start-stack.sh started (by the process groups it recorded), and waits until they have exited, so
 # start-stack.sh can run straight after (Chromium takes a moment to release its port).
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
+RUN="${REG_RUN:-$PROJECT/run}"
 groups=()
 for name in chrome client relay; do
-  f="$PROJECT/run/$name.pid"
+  f="$RUN/$name.pid"
   if [ -f "$f" ]; then
     pg="$(cat "$f")"; groups+=("$pg")
     kill -- -"$pg" 2>/dev/null

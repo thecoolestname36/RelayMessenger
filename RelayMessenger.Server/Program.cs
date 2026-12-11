@@ -1,6 +1,4 @@
-using Microsoft.AspNetCore.Server.Kestrel.Core;
 using MQTTnet.AspNetCore;
-using MQTTnet.Server;
 using RelayMessenger.Server.Access;
 using RelayMessenger.Server.Broker;
 using RelayMessenger.Server.History;
@@ -45,7 +43,7 @@ builder.Services.AddHostedMqttServer(optionsBuilder =>
         .WithMaxPendingMessagesPerClient(2_000); // room for a replay burst; the dispatcher also paces itself
 });
 
-// Opt-in history: encrypted packets of kept channels, handed to a web client only when it asks (history.fetch).
+// Opt-in history: encrypted packets of kept channels, handed to a web client only when it asks (history.stream).
 builder.Services.AddOptions<HistoryOptions>().Bind(builder.Configuration.GetSection(HistoryOptions.SectionName));
 builder.Services.AddSingleton(sp =>
 {

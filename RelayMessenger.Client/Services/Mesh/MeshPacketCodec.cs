@@ -84,14 +84,14 @@ public static class MeshPacketCodec
     public static string RegionSubscription(string region) => $"msh/{region}/2/e/#";
 
     /// <summary>Builds a channel-encrypted (or plaintext, for keyless channels) packet.</summary>
-    public static MeshPublish BuildChannelPacket(string region, MeshIdentity me, MeshChannel channel, Data data, uint to = BroadcastAddress, uint? packetId = null)
+    public static MeshPublish BuildChannelPacket(string region, MeshIdentity me, MeshChannel channel, Data data, uint to = BroadcastAddress, uint? packetId = null, uint hopLimit = DefaultHopLimit)
     {
         ArgumentNullException.ThrowIfNull(me);
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(data);
 
         var id = packetId ?? MeshCrypto.NewPacketId();
-        var packet = NewPacket(me.NodeNum, to, id);
+        var packet = NewPacket(me.NodeNum, to, id, hopLimit);
         packet.Channel = channel.Hash;
 
         PrepareData(data);
@@ -108,7 +108,7 @@ public static class MeshPacketCodec
     }
 
     /// <summary>Builds a PKI (X25519/AES-CCM) direct message to <paramref name="to"/>.</summary>
-    public static MeshPublish BuildPkiPacket(string region, MeshIdentity me, uint to, byte[] recipientPublicKey, Data data, uint? packetId = null)
+    public static MeshPublish BuildPkiPacket(string region, MeshIdentity me, uint to, byte[] recipientPublicKey, Data data, uint? packetId = null, uint hopLimit = DefaultHopLimit)
     {
         ArgumentNullException.ThrowIfNull(me);
         ArgumentNullException.ThrowIfNull(recipientPublicKey);
@@ -116,7 +116,7 @@ public static class MeshPacketCodec
         if (to == BroadcastAddress) throw new ArgumentException("PKI packets must be addressed to a single node.", nameof(to));
 
         var id = packetId ?? MeshCrypto.NewPacketId();
-        var packet = NewPacket(me.NodeNum, to, id);
+        var packet = NewPacket(me.NodeNum, to, id, hopLimit);
         packet.Channel = 0;
         packet.PkiEncrypted = true;
         packet.PublicKey = ByteString.CopyFrom(me.PublicKey);
@@ -212,7 +212,8 @@ public static class MeshPacketCodec
     /// the coordinates are rounded to that many bits, centred in their cell, as Meshtastic firmware does, and
     /// <c>precision_bits</c> is set (32 = full precision).
     /// </summary>
-    public static Data PositionData(double latitude, double longitude, int? altitudeMeters = null, DateTimeOffset? time = null, int precisionBits = 32)
+    /// <param name="requestId">Set on a reply: the packet id of the request it answers (<c>Data.request_id</c>).</param>
+    public static Data PositionData(double latitude, double longitude, int? altitudeMeters = null, DateTimeOffset? time = null, int precisionBits = 32, uint requestId = 0)
     {
         var pos = new Position
         {
@@ -223,7 +224,40 @@ public static class MeshPacketCodec
             LocationSource = Position.Types.LocSource.LocExternal,
         };
         if (altitudeMeters.HasValue) pos.Altitude = altitudeMeters.Value;
-        return new Data { Portnum = PortNum.PositionApp, Payload = pos.ToByteString() };
+        return new Data { Portnum = PortNum.PositionApp, Payload = pos.ToByteString(), RequestId = requestId };
+    }
+
+    /// <summary>
+    /// POSITION_APP request (<c>want_response</c>), as Android's request position sends it: with our position (rounded as
+    /// <see cref="PositionData"/> does) or, when <paramref name="position"/> is null, only the time.
+    /// </summary>
+    public static Data PositionRequestData(DateTimeOffset time, (double Latitude, double Longitude, int? AltitudeMeters)? position = null, int precisionBits = 32)
+    {
+        var data = position is { } p
+            ? PositionData(p.Latitude, p.Longitude, p.AltitudeMeters, time, precisionBits)
+            : new Data { Portnum = PortNum.PositionApp, Payload = new Position { Time = (uint)time.ToUnixTimeSeconds() }.ToByteString() };
+        data.WantResponse = true;
+        return data;
+    }
+
+    /// <summary>ROUTING_APP "received, no error": the acknowledgment of packet <paramref name="requestId"/> (firmware: <c>allocAckNak</c>).</summary>
+    public static Data AckData(uint requestId) => new()
+    {
+        Portnum = PortNum.RoutingApp,
+        RequestId = requestId,
+        Payload = new Routing { ErrorReason = Routing.Types.Error.None }.ToByteString(),
+    };
+
+    /// <summary>
+    /// The hops an answer to <paramref name="packet"/> needs: those it took plus two, as the way back may differ, so it costs
+    /// no more airtime than it must (firmware: <c>getHopLimitForResponse</c>). Our default when they are not known.
+    /// </summary>
+    public static uint ResponseHopLimit(MeshPacket packet)
+    {
+        ArgumentNullException.ThrowIfNull(packet);
+        if (packet.HopStart == 0 || packet.HopStart < packet.HopLimit || packet.HopStart > 7) return DefaultHopLimit;
+        var used = packet.HopStart - packet.HopLimit;
+        return used > DefaultHopLimit ? used : Math.Min(used + 2, DefaultHopLimit);
     }
 
     /// <summary>WAYPOINT_APP payload.</summary>
@@ -234,10 +268,12 @@ public static class MeshPacketCodec
     };
 
     /// <summary>NODEINFO_APP payload announcing our names and public key (lets nodes DM us).</summary>
-    public static Data NodeInfoData(MeshIdentity me, bool wantResponse = false) => new()
+    /// <param name="requestId">Set on the answer to a NodeInfo request: the request's packet id.</param>
+    public static Data NodeInfoData(MeshIdentity me, bool wantResponse = false, uint requestId = 0) => new()
     {
         Portnum = PortNum.NodeinfoApp,
         WantResponse = wantResponse,
+        RequestId = requestId,
         Payload = new User
         {
             Id = me.UserId,
@@ -249,13 +285,13 @@ public static class MeshPacketCodec
         }.ToByteString(),
     };
 
-    private static MeshPacket NewPacket(uint from, uint to, uint id) => new()
+    private static MeshPacket NewPacket(uint from, uint to, uint id, uint hopLimit) => new()
     {
         From = from,
         To = to,
         Id = id,
-        HopLimit = DefaultHopLimit,
-        HopStart = DefaultHopLimit,
+        HopLimit = hopLimit,
+        HopStart = hopLimit,
     };
 
     private static void PrepareData(Data data) => data.Bitfield |= BitfieldOkToMqtt;

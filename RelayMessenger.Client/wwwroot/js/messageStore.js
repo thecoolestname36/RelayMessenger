@@ -1,6 +1,6 @@
 // IndexedDB store for the chat messages kept on this device (Services/MessageArchive). Its own database, so it never
 // shares a version number with layerStore.js; ui.reinstall deletes every database of the site.
-// Records: { from, id, to, fromName, text, channel, direct, out, ts, pending }, keyed by [from, id].
+// Records: { from, id, to, fromName, text, channel, direct, out, ts, pending, relayMs, sealed }, keyed by [from, id].
 window.relayMessenger = window.relayMessenger || {};
 window.relayMessenger.messageStore = (function () {
     const DB = 'relay-messenger-messages', STORE = 'messages';
@@ -32,6 +32,17 @@ window.relayMessenger.messageStore = (function () {
             const db = await open();
             return new Promise((resolve, reject) => {
                 const req = db.transaction(STORE, 'readonly').objectStore(STORE).getAll();
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+        },
+        // The next `count` records in key order after { from, id } (null = from the start). Waits a task first, so the page can draw.
+        getPage: async (after, count) => {
+            const db = await open();
+            await new Promise(r => setTimeout(r));
+            return new Promise((resolve, reject) => {
+                const range = after ? IDBKeyRange.lowerBound([after.from, after.id], true) : null;
+                const req = db.transaction(STORE, 'readonly').objectStore(STORE).getAll(range, count);
                 req.onsuccess = () => resolve(req.result);
                 req.onerror = () => reject(req.error);
             });
