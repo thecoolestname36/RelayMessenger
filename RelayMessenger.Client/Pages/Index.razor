@@ -17,6 +17,8 @@
 @inject ChannelService Channels
 @inject ChannelInvites Invites
 @inject OutboundQueue Outbound
+@inject NotificationService Notifications
+@inject INotificationInterop NotifyInterop
 
 <PageTitle>RelayMessenger · @Title(Nav.CurrentView)</PageTitle>
 
@@ -47,6 +49,10 @@
                 <span class="app-side-icon"><i class="bi @LocIcon"></i>@LocPulse</span>
                 <span class="app-side-label">@LocShort</span>
             </button>
+            <button type="button" class="app-side-item app-side-loc app-side-notify @NotifyClass" data-testid="side-notify" data-tip="@NotifyShort" title="@NotifyText" aria-label="@NotifyText" @onclick="OnNotifyClick">
+                <span class="app-side-icon"><i class="bi @NotifyIcon"></i></span>
+                <span class="app-side-label">@NotifyShort</span>
+            </button>
             @if (Identity.Current is { } me)
             {
                 <button type="button" class="app-side-item app-side-me" data-tip="@me.LongName" title="@me.UserId · open your user settings"
@@ -69,6 +75,9 @@
         <span class="app-bar-status">
             <button type="button" class="app-bar-btn app-loc @LocClass @LocPointed" aria-label="@LocText" title="@LocText" @onclick="OnLocationClick">
                 <i class="bi @LocIcon"></i>@LocPulse
+            </button>
+            <button type="button" class="app-bar-btn app-notify @NotifyClass" data-testid="app-notify" aria-label="@NotifyText" title="@NotifyText" @onclick="OnNotifyClick">
+                <i class="bi @NotifyIcon"></i>
             </button>
             @if (Identity.Current is { } self)
             {
@@ -329,6 +338,14 @@
 
     private void OnLocationClick() => Nav.OpenSettingsGroup(SettingsGroup.Position);
 
+    // The header's bell (Services/NotificationText `NotificationBell`): the pin's colours, its shape says on, asking or off.
+    private string NotifyClass => NotificationBell.CssClass(Notifications.Signal);
+    private string NotifyIcon => NotificationBell.Icon(Notifications.Signal, Notifications.IsOn, Notifications.Availability);
+    private string NotifyText => NotificationBell.Title(Notifications.Signal, Notifications.IsOn, Notifications.Availability);
+    private string NotifyShort => NotificationBell.Short(Notifications.Signal, Notifications.Availability);
+
+    private void OnNotifyClick() => Nav.OpenSettingsGroup(SettingsGroup.Notifications);
+
     protected override void OnInitialized()
     {
         Nav.OnChanged += Refresh;
@@ -340,6 +357,7 @@
         Outbound.OnSent += HandleSent;
         Updates.OnChanged += Refresh;
         Location.OnChanged += Refresh;
+        Notifications.OnChanged += Refresh;
         // Unread counts change per packet while history loads: refresh a few times a second at most.
         _throttle = new RefreshThrottle(() => InvokeAsync(() => { _unread = Conversations.TotalUnread; UpdateSyncSince(); StateHasChanged(); }), TimeSpan.FromMilliseconds(250));
         Conversations.OnChanged += _throttle.Request;
@@ -353,6 +371,7 @@
     {
         if (!firstRender) return;
         var invite = TakeInvite(); // cleans the address first: Back's first entry must not hold the link
+        var open = TakeOpen();     // a tapped notification that had to open a new window (#open=<conversation id>), cleaned the same way
         // The phone's Back button steps back through tabs, threads and screens instead of leaving the app. Started before the
         // invite opens its page, so Back from there (and from the joined channel) shows the app's first screen.
         await Back.StartAsync();
@@ -362,12 +381,34 @@
         _self = DotNetObjectReference.Create(this);
         try { await JS.InvokeVoidAsync("relayMessenger.ui.onVisible", _self); }
         catch (Microsoft.JSInterop.JSException) { }
+        await StartNotificationsAsync(open);
+    }
+
+    // Notifications: read the saved choice and the permission (never asks), listen for taps that come from the service
+    // worker, then open the conversation of a notification that opened this window. Best effort: it never throws.
+    private async Task StartNotificationsAsync(string? open)
+    {
+        try
+        {
+            await Notifications.LoadAsync();
+            await NotifyInterop.ListenAsync(Notifications.OnOpenedAsync);
+            if (open is null) return;
+            await Channels.EnsureLoadedAsync(); // an unknown channel opens nothing, so the saved ones must be known
+            await Notifications.OnOpenedAsync(open);
+        }
+        catch (Exception) { } // a notification is never worth a broken start
     }
 
     private DotNetObjectReference<Index>? _self;
 
     [JSInvokable]
-    public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckOnVisibleAsync(), Location.CheckNowAsync());
+    public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckOnVisibleAsync(), Location.CheckNowAsync(), RefreshNotificationsAsync());
+
+    private async Task RefreshNotificationsAsync()
+    {
+        try { await Notifications.RefreshPermissionAsync(); }
+        catch (Exception) { }
+    }
 
     /// <summary>
     /// Opened with a channel invite (<c>#channel=...</c> or <c>?channel=...</c>, Services/ChannelLink): takes it out of the
@@ -379,6 +420,17 @@
         if (!ChannelLink.TryTakeFromUri(NavManager.Uri, out var link, out var clean)) return null;
         NavManager.NavigateTo(clean, replace: true);
         return link;
+    }
+
+    /// <summary>
+    /// Opened by a tapped notification when no window was open (<c>#open=</c>, Services/OpenLink): cleaned out of the address at
+    /// once, like the invite, so a reload does not open it again. Returns the conversation id.
+    /// </summary>
+    private string? TakeOpen()
+    {
+        if (!OpenLink.TryTake(NavManager.Uri, out var id, out var clean)) return null;
+        NavManager.NavigateTo(clean, replace: true);
+        return id;
     }
 
     private async Task OfferInviteAsync(string link)
@@ -420,6 +472,7 @@
         Outbound.OnSent -= HandleSent;
         Updates.OnChanged -= Refresh;
         Location.OnChanged -= Refresh;
+        Notifications.OnChanged -= Refresh;
         _self?.Dispose();
         if (_throttle is { } t)
         {

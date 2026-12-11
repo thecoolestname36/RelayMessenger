@@ -119,7 +119,7 @@ key) and replacing a key from an invite link.
 - Sent whenever you are approved or admin and connected, without relying on a cached status: releasing a conversation you
   do not keep is harmless (the relay answers with its status).
 - Best effort with a short wait (5 s, like the reinstall withdrawal): if the relay cannot be reached or does not answer,
-  the change goes ahead and the keep stays until you remove it in Settings → History or an admin clears it.
+  the change goes ahead and the keep stays until you remove it in Connection → History or an admin clears it.
 
 ### Known limits (accepted)
 - History is deleted when the last keeper stops, even if others are loading it.
@@ -197,7 +197,7 @@ Replace the single toggle rule with:
 - `Views/MapView.razor` (+ `.css`): the shared icon and colors in the Layers panel (grey even when stored today).
 - Switch styling for muted green "off". The keeper button is a real button with an `aria-label` saying its state, so it does
   not rely on color.
-- `Views/Settings/HistorySettings.razor`: update the help for the two controls and where to find them.
+- `Views/HistorySection.razor` (Connection tab; formerly `Views/Settings/HistorySettings.razor`): update the help for the two controls and where to find them.
 
 ## Tests
 

@@ -788,3 +788,39 @@ A shares its location (interval 5 min, smart position 100 m / 5 s) on When36; B 
 | PW.5 | Save "Precise location" in the channel's editor | B has the precise position within seconds |
 | PW.6 | Broadcast on the other channel instead, Save | Sent there at once, at its precision |
 | PW.7 | A precision saved but not sent before closing; open again | Sent, although the interval is not over |
+
+## 37-notifications: web notifications (`browser/37-notifications.mjs`)
+
+Real notifications in headless Chromium: the permission is the browser's (`Browser.grantPermissions` / `setPermission`), `showNotification` and `getNotifications()` are real. The init script stubs only what the page is told: `Notification.requestPermission` waits for the script's answer (the "asking" state), `Notification.permission` follows it, `np.none` removes `Notification`, `np.noWorker` hides the service worker registration, and `visibilityState` is stubbed (hidden) with a dispatched `visibilitychange`. A tap is a `NotificationEvent('notificationclick')` dispatched in the service worker's DevTools target (a script-dispatched event is untrusted, so `waitUntil`, `focus()` and `openWindow()` throw inside it; the check is the page's reaction and the notification being gone). Admin identity, two channels (one with Notify off).
+
+| ID | Check | Expected |
+|---|---|---|
+| NT.1a | Never tried | Switch off and grey, the "browser will ask" note, grey crossed-out bell with the "Open notification settings." label, summary "Off", the browser not asked on load |
+| NT.1b | Asking (the question pending) | Switch on and yellow, "Waiting for your browser's permission…", yellow hollow bell |
+| NT.1c, 1c2 | Allowed | Switch on, green, "On: you'll be notified…", green filled bell, footer; saved as `notify_prefs` `{Enabled: true, ShowText: true}` |
+| NT.1d | Question closed | Switch off and red, "The question was closed…", red crossed-out bell |
+| NT.1e | Refused (denied after a request) | Off and red, the blocked note, `notify-steps` (the Computer steps), summary "Blocked by the browser" |
+| NT.1f | Was on, now blocked (`setPermission` denied, page shown again) | On and red, "Your browser now blocks…", steps, red filled bell |
+| NT.1g | Was on, now back to `default` | On and red, "Your browser no longer allows…", no steps, summary "Needs permission again" |
+| NT.1h | Showing fails (no service worker) | Off and red, "Couldn't show a notification: <reason>", red crossed-out bell, `Enabled` not saved |
+| NT.2 | Retry from blocked (question pending again) | The steps stay, the footer does not move, the note keeps its height |
+| NT.3 | The test notification | One, tag `relay-test`, "Relay Messenger" / "Notifications are on. You'll get them while the app is running.", shown with the page in front |
+| NT.4 | A browser without `Notification` | Switch disabled, `notify-unavailable` says so, grey crossed-out bell, "Not available here" |
+| NT.5, 5b, 5c | Reload with it on; the bell; the sidebar bell | Still on and green and the browser was not asked; the bell opens Settings with the Notifications group open; `side-notify` has the label and colour |
+| NT.6 | A live channel text while hidden | One notification: tag = conversation id, channel name as title, `Sender: text` as body, `icon-192.png`, `renotify`, `data.conversation`, no badge |
+| NT.7 | The next text | Replaces it: still one, new body |
+| NT.8 | A text while the page is in front | No notification |
+| NT.9 | History streamed (slowly, the relay stores the channel) while the page is hidden | Arrives, notifies nothing |
+| NT.10 | A message of our own sent while hidden | No notification (also not for its copy from the relay) |
+| NT.11 | "Show message text" off (saved at once) | Body "New message from <sender>" only |
+| NT.12 | A channel with Notify off, then one with it on | Only the second notifies |
+| NT.13 | A direct message while hidden | Its own tag (`d:`), the sender as title, the text as body |
+| NT.14 | Hidden with the thread open, then shown | The notification stays while hidden and closes when the page is back on that thread |
+| NT.15 | Shown on another tab; then the thread opened | It stays; opening the thread clears it |
+| NT.16 | A tap (dispatched `notificationclick`) from another tab | Conversations opens that thread; the notification is gone |
+| NT.17 | Switch off | Every notification closed, `Enabled` false saved, grey bell |
+| NT.18, 18b, 18c | Channel editor | Notify switch off for the channel left off, on for an old record; with the device switch off the amber hint (text and link) shows and the link opens the Notifications group |
+| NT.19 | Settings order | Node: User, Security, Channels; Device: Position, Notifications, Node database; no History accordion |
+| NT.20 | Connection | `history-section` ("History") sits between "Set up a radio" and Admin |
+
+Not covered here: the 5-minute age guard (unit tests), real taps from the OS tray, `openWindow` with no window (`#open=`; the unit tests cover `OpenLink`), phones (Android installed app, iPhone Home Screen app: the user's to check).

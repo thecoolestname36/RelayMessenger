@@ -1,0 +1,79 @@
+@implements IDisposable
+@inject NotificationService Notifications
+
+@* Settings → Device → Notifications. Like "Share my location" (PositionSettings): the switch acts on tap, StartAsync asks the browser for
+   permission before anything else is awaited (a "pull start" inside the user's gesture), and the line under it, the colours and the steps
+   for a blocked site come from the service, so what is said and shown can be unit-tested there. "Show message text" acts on tap and is saved
+   at once. Which channels notify is set in each channel's editor. *@
+<div class="pref-body">
+    <PrefSection>
+        <ChildContent>
+            <label class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">Notify me about new messages</span>
+                    <span class="pref-summary @(Available ? "pref-summary-steady notify-note" : "") @Tint("pref-summary")" role="status" data-testid="notify-switch-note">@(Available ? Notifications.Note : "")</span>
+                </span>
+                <span class="form-check form-switch pref-switch @Tint("pref-switch")">
+                    @* bind, not checked + onchange: a start that fails flips the switch back. *@
+                    <input class="form-check-input" type="checkbox" role="switch" data-testid="notify-switch" disabled="@(!Available)" @bind:get="Notifications.IsOn" @bind:set="ToggleAsync" />
+                </span>
+                <span class="pref-onoff">@(Notifications.IsOn ? "On" : "Off")</span>
+            </label>
+            @if (!Available)
+            {
+                <div class="pref-status pref-status-in text-danger" role="alert" data-testid="notify-unavailable">@Notifications.UnavailableText</div>
+            }
+            else if (Notifications.ShowBlockedSteps)
+            {
+                <div class="pref-status pref-status-in" role="note" data-testid="notify-steps">@NotificationHelp.BlockedSteps(Notifications.Device)</div>
+            }
+        </ChildContent>
+        <Footer><span data-testid="notify-footer">@Notifications.Footer</span></Footer>
+    </PrefSection>
+
+    <PrefSection>
+        <ChildContent>
+            <label class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">Show message text</span>
+                    <span class="pref-summary">Off shows only "New message from &lt;name&gt;".</span>
+                </span>
+                <span class="form-check form-switch pref-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" data-testid="notify-show-text" checked="@Notifications.ShowText"
+                           @onchange="e => Notifications.SetShowTextAsync(e.Value is true)" />
+                </span>
+                <span class="pref-onoff">@(Notifications.ShowText ? "On" : "Off")</span>
+            </label>
+        </ChildContent>
+    </PrefSection>
+</div>
+
+@code {
+    private bool Available => Notifications.Availability == NotificationAvailability.Available;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Notifications.OnChanged += Refresh;
+        await Notifications.LoadAsync(); // idempotent; the shell loads it too
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>Red while there is a problem, yellow while the browser is asked.</summary>
+    private string Tint(string name) => Notifications.Signal switch
+    {
+        NotificationSignal.Problem => name + "-red",
+        NotificationSignal.Looking => name + "-yellow",
+        _ => "",
+    };
+
+    private async Task ToggleAsync(bool on)
+    {
+        // Straight from the tap: StartAsync asks the browser for permission before awaiting anything else, so the prompt is raised
+        // inside the user gesture (iOS Safari, installed PWAs).
+        if (on) await Notifications.StartAsync();
+        else await Notifications.StopAsync();
+    }
+
+    public void Dispose() => Notifications.OnChanged -= Refresh;
+}

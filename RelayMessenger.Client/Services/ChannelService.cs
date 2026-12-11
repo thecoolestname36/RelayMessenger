@@ -33,9 +33,11 @@ public enum ChannelMatch
 /// <paramref name="HistoryFromMs"/> the relay time it was last turned back on (null = no starting point: nothing older is
 /// loaded once set). Both are local choices too: invite links never carry them, and a rename or key change (a new conversation
 /// on the relay) clears the starting point and keeps the switch.
+/// <paramref name="Notify"/> lets this channel's new messages show a notification while the app is not in front (default on; a
+/// channel saved before the field existed loads as on). A local choice as well: invite links never carry it, and joining keeps it.
 /// </summary>
 public sealed record ChannelConfig(string Name, string Psk, int PositionPrecision = Services.PositionPrecision.DefaultBits,
-    bool BroadcastPosition = false, bool PositionRequests = false, bool ShowOnMap = true, bool LoadHistory = true, long? HistoryFromMs = null)
+    bool BroadcastPosition = false, bool PositionRequests = false, bool ShowOnMap = true, bool LoadHistory = true, long? HistoryFromMs = null, bool Notify = true)
 {
     /// <summary>Either switch is on: this channel may carry our position (broadcast, request replies, our requests).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -327,7 +329,8 @@ public sealed class ChannelService
     /// <summary>
     /// What joining does to a saved channel: the link's key and position sharing replace the saved ones. Requests and
     /// precision come from the link (off when it carries none); broadcasting is never started by a link, kept while the
-    /// link still shares, and ends when it turns sharing off. Name and slot stay; <see cref="SaveAsync(IEnumerable{ChannelConfig}, CancellationToken)"/> re-applies the key's precision cap.
+    /// link still shares, and ends when it turns sharing off. Name and slot stay, and so do the local choices (map, history, notifications):
+    /// the link carries none of them. <see cref="SaveAsync(IEnumerable{ChannelConfig}, CancellationToken)"/> re-applies the key's precision cap.
     /// </summary>
     internal static ChannelConfig ApplyOffer(ChannelConfig saved, ChannelConfig offered)
     {

@@ -32,7 +32,7 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .app-bar-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .app-bar-logo { flex: 0 0 31px; width: 31px; height: 31px; } /* the bare circles, no tile */
 .app-bar-title { font-size: 1.25rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.app-bar-status { display: flex; align-items: center; gap: 10px; font-size: 1.2rem; }
+.app-bar-status { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; font-size: 1.2rem; } /* pin, bell and the short-name pill stay whole at 360 px: the title gives way */
 .app-bar-btn { border: 0; background: none; color: inherit; padding: 0; line-height: 1; cursor: pointer; }
 .app-bar-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .app-bar-node { font-size: .8rem; font-weight: 700; background: var(--mesh-green); color: #000; border-radius: 12px; padding: 4px 10px; }
@@ -42,12 +42,12 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .app-node-warn { color: #b45309; font-size: .85em; line-height: 1; }
 .app-avatar { position: relative; }
 .app-avatar .app-node-warn { position: absolute; top: -4px; right: -4px; background: #fff; border-radius: 50%; color: #d97706; font-size: .8rem; }
-.app-loc { position: relative; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
-.app-loc:hover { background: rgba(255,255,255,.12); }
-.app-loc.ok { color: var(--accent); }
-.app-loc.wait { color: #ffc107; }
-.app-loc.off { color: #ff6b6b; }
-.app-loc.idle { color: rgba(255,255,255,.6); }
+.app-loc, .app-notify { position: relative; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+.app-loc:hover, .app-notify:hover { background: rgba(255,255,255,.12); }
+.app-loc.ok, .app-notify.ok { color: var(--accent); }
+.app-loc.wait, .app-notify.wait { color: #ffc107; }
+.app-loc.off, .app-notify.off { color: #ff6b6b; }
+.app-loc.idle, .app-notify.idle { color: rgba(255,255,255,.6); }
 /* The thin location bar under the header, and the little arrow in the header that points from it to the pin. */
 .loc-bar { --loc-bg: #4a2327; --loc-fg: #ffc9c9; display: flex; align-items: center; background: var(--loc-bg); color: var(--loc-fg); font-size: .85rem; }
 .loc-bar.info, .app-loc.pointed.info { --loc-bg: #1e4427; --loc-fg: #c6f5c6; }

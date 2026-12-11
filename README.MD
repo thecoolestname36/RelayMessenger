@@ -11,6 +11,7 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
   - Channel chat (PSK, AES-CTR) and PKI direct messages.
   - Node map from POSITION packets.
   - Sharing the browser's location as a Meshtastic position.
+  - Notifications for new messages while the app is open but not in front: opt-in, switchable per channel, shown by the browser on this device only. It is not Web Push: nothing is sent from a server, so it stops when the phone pauses the page, and an iPhone shows them only for an app added to the Home Screen.
 
 ## Architecture
 - **Server (`RelayMessenger.Server`)**: Thin relay with an embedded MQTT broker (`MQTTnet.Server`):

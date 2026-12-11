@@ -3,6 +3,7 @@
 @inject MeshIdentityService Identity
 @inject ChannelService Channels
 @inject LocationSharingService Location
+@inject NotificationService Notifications
 @inject AppNavigationState Nav
 
 <div class="pref-view">
@@ -26,7 +27,6 @@
         <SecuritySettings />
     </PrefAccordion>
 
-    <h2 class="pref-section-title">Mesh</h2>
     @* Channels is a drill-down (list → editor), not an accordion, so other tabs can link straight to it. *@
     <div class="pref-acc">
         <button type="button" class="pref-acc-head pref-link" @onclick="Nav.OpenChannelList">
@@ -38,11 +38,13 @@
             <i class="bi bi-chevron-right pref-chevron"></i>
         </button>
     </div>
+
+    <h2 class="pref-section-title">Device</h2>
     <PrefAccordion Group="SettingsGroup.Position" Icon="bi-geo-alt" Title="Position" Summary="@PositionSummary">
         <PositionSettings />
     </PrefAccordion>
-    <PrefAccordion Group="SettingsGroup.History" Icon="bi-clock-history" Title="History" Summary="@HistorySummary">
-        <HistorySettings />
+    <PrefAccordion Group="SettingsGroup.Notifications" Icon="bi-bell" Title="Notifications" Summary="@Notifications.Summary" TestId="settings-notifications">
+        <NotificationSettings />
     </PrefAccordion>
     <PrefAccordion Group="SettingsGroup.NodeDatabase" Icon="bi-database" Title="Node database" Summary="Clean up or reset the nodes this device knows">
         <NodeDatabaseSettings />
@@ -76,16 +78,16 @@
         }
     }
 
-    private string HistorySummary => "Loads when you open a conversation; keep conversations on the relay";
-
     protected override async Task OnInitializedAsync()
     {
         Nav.OnChanged += Refresh;
         Identity.OnIdentityChanged += Refresh;
         Channels.OnChannelsChanged += Refresh;
         Location.OnChanged += Refresh;
+        Notifications.OnChanged += Refresh;
         await Identity.GetAsync();
         await Location.LoadAsync();
+        await Notifications.LoadAsync(); // idempotent; the shell loads it too
     }
 
     private void Refresh() => _ = InvokeAsync(StateHasChanged);
@@ -96,5 +98,6 @@
         Identity.OnIdentityChanged -= Refresh;
         Channels.OnChannelsChanged -= Refresh;
         Location.OnChanged -= Refresh;
+        Notifications.OnChanged -= Refresh;
     }
 }

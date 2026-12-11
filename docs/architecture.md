@@ -40,12 +40,13 @@
      - **Conversations**: channels + DM threads with unread counts, then a chat thread (`ConversationService`). Chat is kept on the device (IndexedDB, newest 5,000 per conversation and 10,000 in all, plain text; `MessageArchive`; up to 50,000 per conversation in memory while streamed history arrives) and can be deleted per message, conversation or all; deleted history streamed from the relay later is dropped (`MessageTombstones`).
      - **Nodes**: known nodes (names, last heard, distance, key, position channel); details have "Message", "Request position" and a small map of the node.
      - **Map**: MapLibre GL (vendored in `wwwroot/lib/`, loaded on first map use) with OpenFreeMap tiles, light/dark by system theme; styles and an optional default view set in `appsettings` `Map`. No API key and no third-party script. The view is always mounted and only hidden. Shows every channel the user leaves checked (all by default), one pin per node at its newest report, and our own pin from the browser's current fix.
-     - **Settings**:
-       - user/identity;
-       - channels editor;
+     - **Settings**: Node (user/identity, security, channels editor) and Device:
        - location sharing (`LocationSharingService`): sends on change via Meshtastic-style smart position (interval, minimum distance, minimum interval), all configurable;
-     - **Connection**: MQTT status, reconnect, device setup, and Debug:
+       - notifications (`NotificationService`, see below);
+       - node database.
+     - **Connection**: MQTT status, reconnect, device setup, History (the keeps this identity has on the relay, `HistorySection`), Admin (admins only) and Debug:
        - a live packet stream, not stored. Decrypted packets are shown in full; undecryptable ones show only header fields and a truncated ciphertext preview.
+     - **Notifications** (`NotificationService`, `Interops/NotificationInterop` + `js/notifications.js`; `docs/web-notifications-plan.md`): an opt-in notification for a new live channel text or DM while the page is hidden. Client only: no relay change, nothing is published, and history is never notified. They are browser notifications shown through the service worker (`showNotification`), not Web Push, so nothing arrives once the browser or phone pauses the page. A channel can turn them off (`ChannelConfig.Notify`, never carried by invite links); the header bell next to the location pin shows the state and opens Settings → Notifications. `wwwroot/service-worker.js` has a second job beside caching map layers: a tap (`notificationclick`) brings the app to the conversation.
 
 ## Interoperating with physical nodes
 - Endpoints:

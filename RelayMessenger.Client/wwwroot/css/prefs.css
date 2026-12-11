@@ -85,6 +85,9 @@
 .pref-switch-red .form-check-input:checked, .pref-switch-yellow .form-check-input:checked { --bs-form-switch-bg: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%23000'/%3e%3c/svg%3e") !important; background-color: var(--sw) !important; border-color: var(--sw) !important; }
 /* Room for the longest usual text, so what it says can change without moving the rows below. */
 .pref-summary-steady { min-height: 6em; }
+/* Notifications: its longest note (a refused or blocked site) is five lines on a phone, so a retry that swaps it for "Waiting…" must not pull the page up. */
+.pref-summary-steady.notify-note { min-height: 7.6em; }
+@media (min-width: 600px) { .pref-summary-steady.notify-note { min-height: 3.2em; } } /* wider: the same note takes two lines */
 .pref-summary-red { color: #ff8f8f; }
 .pref-summary-yellow { color: #ffc107; }
 .pref-switch .form-check-input:checked { background-color: var(--accent); border-color: var(--accent); }

@@ -194,7 +194,7 @@ AUTH  HMAC-SHA256(X25519(myPrivate, ephemeralKey),
    - shows pins and markers only from the **primary channel**. `NodeService` records which channel each position and waypoint came from.
    - Opening the map fetches the primary channel (up to 2,000 packets).
    - The map shows the same cloud icon per channel in its Layers panel, and fetches only channels with loading on.
-6. **Settings → History:**
+6. **Connection → History** (`Views/HistorySection.razor`, between "Set up a radio" and Admin; it was the Settings → History accordion, `HistorySettings`, until the notifications change):
    - The catch-up window setting is removed.
    - The group becomes a list of this identity's leases, with **Withdraw all**, and explains the load switch and the Keeper button.
 7. **Settings → Security:** private key reveal, copy and paste (§8).
@@ -308,12 +308,12 @@ If the admin has never exchanged DMs with Alice, the line reads "No key on recor
   - the storage notice;
   - the map limited to the primary channel;
   - the Admin section (kept channels, storage, purge);
-  - Settings → History reduced to the notice.
+  - Connection → History reduced to the notice.
 
 **Phase 2a: approved users and leases.**
 
 - **Relay:** access requests (§5.6 limits); approve, deny, revoke, clear lease(s), clear requests; leases for channels and own DMs; DM storage; the summary includes every stored DM with an approved user's own node; trust for approved identities; approve/revoke disconnect that identity's sessions so they reconnect with the new access.
-- **Client:** the load switch and Keeper button and their states (channel editor and DM settings page); Admin requests (with the key check), approved users, leases, clear requests; Settings → History lease list with Withdraw all; withdrawing leases before Erase and reinstall.
+- **Client:** the load switch and Keeper button and their states (channel editor and DM settings page); Admin requests (with the key check), approved users, leases, clear requests; Connection → History lease list with Withdraw all; withdrawing leases before Erase and reinstall.
 
 **Phase 2b: node database and keys** (§8): the saved node database with the relay-time key rule, mismatch warning, Remove node, Clean / Reset node database, Request user info; private key reveal / copy / paste.
 
@@ -387,9 +387,9 @@ If the admin has never exchanged DMs with Alice, the line reads "No key on recor
 - `MqttService`: the identity check in the connect (MQTT 5 enhanced authentication with `relay-x25519`); reads `relay-access`; removes the catch-up (`replay-seconds`, cursor, `IsCatchingUp`, `ReplayStarted`, `ReplayCompleted`, `HistoryWindow`); exposes `string RelayAccess`, `Task SendRelayRequestAsync(RelayRequest, CancellationToken)` and `event Action<RelayResponse> RelayResponseReceived`.
 - New `RelayHistoryService` (scoped): request/answer matching by id (timeout), summary on every connect, seen times in localStorage, loaded ranges, `OpenAsync` / `LoadEarlierAsync` / `CloseAsync` / `LoadMapAsync`, `GetStatus`, `HasActivity`, `IsAdmin`, admin calls, `OnChanged`, and `ConversationIdFor(ConversationKey)` (channel hash from `MeshCrypto.ChannelHash`).
 - `MessageRouterService` and friends: no catch-up window (keep chat for the page load, capped as today); never answer a NODEINFO request carried by a replayed packet.
-- Removes `ReplayPreference` and the hours setting (Settings → History becomes a short notice; C2 polishes it).
+- Removes `ReplayPreference` and the hours setting (Connection → History becomes a short notice; C2 polishes it).
 
-**C2, UI** (wave 2): thread lazy loading, Load earlier, the storage notice, activity dots, map (primary channel only, fetch on open, notice), Connection tab access line and Admin section (kept channels from my channels, storage usage, purge), Settings → History text.
+**C2, UI** (wave 2): thread lazy loading, Load earlier, the storage notice, activity dots, map (primary channel only, fetch on open, notice), Connection tab access line and Admin section (kept channels from my channels, storage usage, purge), Connection → History text.
 
 ### Phase 1 notes (as built)
 
@@ -418,7 +418,7 @@ If the admin has never exchanged DMs with Alice, the line reads "No key on recor
 ### Pieces (run in parallel)
 
 - **R (relay)**: `RelayStateStore` (approved, leases), `ConversationStore` (stored = kept or leased; per-identity status), `RelayIdentity`/`RelayGuards` (proven flag, approved lookup), `RelayRequestHandler` (the new ops), tests incl. radio safety still passing.
-- **C (client, leases)**: `RelayHistoryService` (lease, request and admin calls; status with Mine/Request), thread toggle, Admin section additions with the key check, Settings → History lease list, Erase and reinstall withdrawal.
+- **C (client, leases)**: `RelayHistoryService` (lease, request and admin calls; status with Mine/Request), thread toggle, Admin section additions with the key check, Connection → History lease list, Erase and reinstall withdrawal.
 - **K (client, keys)**: Settings → Security private key, Settings → Node database (Clean / Reset), the history-key rule in `NodeService` / `MessageRouterService`.
 
 ## 14. Hosting without a proxy (Phase 2c)

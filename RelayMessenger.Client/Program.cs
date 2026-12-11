@@ -71,6 +71,9 @@ builder.Services.AddScoped<RelayHistoryService>(sp => new RelayHistoryService(
     sp.GetRequiredService<HistoryChoiceService>()));
 // History sync (docs/history-sync-plan.md): holes streamed newest first. Created early (Pages/Index.razor) so it sees every connect.
 builder.Services.AddScoped<IPageVisibility, PageVisibilityInterop>();
+// Web notifications for new messages while the app is not in front (docs/web-notifications-plan.md); client only.
+builder.Services.AddScoped<INotificationInterop, NotificationInterop>();
+builder.Services.AddScoped<NotificationService>();
 builder.Services.AddScoped<HistorySync>(sp =>
 {
     var archive = sp.GetRequiredService<MessageArchive>();

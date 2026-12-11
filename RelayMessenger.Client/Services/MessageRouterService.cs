@@ -269,6 +269,9 @@ public sealed class MessageRouterService
 
     public event Action<ChatMessage>? OnChatMessage;
 
+    /// <summary>A live text from someone else (not history, not ours, never a duplicate or a deleted one): what a notification may be shown for.</summary>
+    public event Action<ChatMessage>? OnIncomingText;
+
     /// <summary>Raised when messages were restored from this device or removed (deleted, trimmed, a channel removed).</summary>
     public event Action? OnMessagesChanged;
     /// <summary>Every decoded inbound packet: topic, packet, and whether the relay sent it as stored history (a fetch) rather than live.</summary>
@@ -997,6 +1000,8 @@ public sealed class MessageRouterService
         if (trimmed.Contains(msg)) return; // older than the newest kept ones of its conversation
         _archive?.Save(msg, pending, sealedPacket: sealedPacket);
         OnChatMessage?.Invoke(msg);
+        // An inbound message is never pending, and our own copies from another device come in as outgoing.
+        if (!replayed && !msg.IsOutgoing) OnIncomingText?.Invoke(msg);
     }
 
     /// <summary>

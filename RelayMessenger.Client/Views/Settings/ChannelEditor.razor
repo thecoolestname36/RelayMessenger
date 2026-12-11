@@ -16,6 +16,7 @@
 @inject AppNavigationState Nav
 @inject IMqttService Mqtt
 @inject LocationSharingService Location
+@inject NotificationService Notifications
 
 <div class="pref-body">
     <PrefPageHeader Title="@Title" OnCancel="@(_invite is null ? default : EventCallback.Factory.Create(this, () => LeaveInvite(null)))">
@@ -114,6 +115,24 @@
                     </span>
                 </label>
             </div>
+            <div class="pref-field" data-testid="channel-notify-section">
+                <label class="pref-row">
+                    <span class="pref-text">
+                        <span class="pref-title">Notify me about this channel</span>
+                        <span class="pref-summary">New messages here show a notification while the app isn't in front.</span>
+                    </span>
+                    <span class="form-check form-switch pref-switch">
+                        <input class="form-check-input" type="checkbox" role="switch" data-testid="channel-notify" checked="@_notify" @onchange="e => _notify = e.Value is true" />
+                    </span>
+                </label>
+                @if (!Notifications.IsOn)
+                {
+                    <div class="pref-warning" role="note" data-testid="channel-notify-hint">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <span>Notifications are off on this device. <button type="button" class="btn btn-link p-0 align-baseline" @onclick="() => Nav.OpenSettingsGroup(SettingsGroup.Notifications)">Turn them on in Settings</button></span>
+                    </div>
+                }
+            </div>
             @if (RenamedFrom is { } old)
             {
                 <div class="pref-field pref-warning" role="note" data-testid="channel-rename-note">
@@ -173,8 +192,8 @@
         set => _editedName = value;
     }
     private ChannelConfig? _invite; // the channel an invite link offers, when this page answers one
-    private (string, string, bool, bool, int, bool) _opened; // the invite's draft as it opened: leaving it untouched asks nothing
-    private (string, string, bool, bool, int, bool) DraftState => (_nameText, _keyText, _shares, _requests, _bits, _showOnMap);
+    private (string, string, bool, bool, int, bool, bool) _opened; // the invite's draft as it opened: leaving it untouched asks nothing
+    private (string, string, bool, bool, int, bool, bool) DraftState => (_nameText, _keyText, _shares, _requests, _bits, _showOnMap, _notify);
     private bool ReplacesKey => Current is { } c && Channels.Match(c with { Psk = _keyText.Trim() }) == ChannelMatch.KeyDiffers;
     private string JoinText => Current is null ? "Join" : ReplacesKey ? "Replace key" : "Update";
     private string Title => _invite is null ? Current?.Name ?? "New channel" : Current is null ? "Join channel" : Current.Name;
@@ -189,6 +208,8 @@
     // Show markers on map: part of the draft. _openedShowOnMap is the value when the editor opened; if the draft still equals it
     // at Save, the stored value is kept (a map checkbox toggled meanwhile wins).
     private bool _showOnMap = true, _openedShowOnMap = true;
+    // Notify me about this channel: part of the draft, kept like Show markers on map (the same merge rule at Save).
+    private bool _notify = true, _openedNotify = true;
     private bool _reveal, _confirmRemove;
     private bool _busy; // a save or remove is waiting for the relay to release the keep
     private string? _status, _nameError, _keyError;
@@ -204,8 +225,8 @@
     private ChannelConfig Draft => new(_nameText.Trim().Length > 0 ? _nameText.Trim() : "New channel", DraftKey, _bits, _shares, _requests || _shares);
 
     private bool Dirty => _invite is not null ? DraftState != _opened : Current is { } c
-        ? _nameText.Trim() != c.Name || _keyText.Trim() != c.Psk || _shares != c.BroadcastPosition || (_requests || _shares) != c.PositionRequests || _bits != c.PositionPrecision || _showOnMap != _openedShowOnMap || (_primary && Index > 0)
-        : _nameText.Trim().Length > 0 || _keyText.Trim() != ChannelService.DefaultPsk || _shares || _requests || !_showOnMap || _bits != PositionPrecision.DefaultBits;
+        ? _nameText.Trim() != c.Name || _keyText.Trim() != c.Psk || _shares != c.BroadcastPosition || (_requests || _shares) != c.PositionRequests || _bits != c.PositionPrecision || _showOnMap != _openedShowOnMap || _notify != _openedNotify || (_primary && Index > 0)
+        : _nameText.Trim().Length > 0 || _keyText.Trim() != ChannelService.DefaultPsk || _shares || _requests || !_showOnMap || !_notify || _bits != PositionPrecision.DefaultBits;
 
     // The relay identifies a channel by name and key: a different name or key is a new conversation there.
     private bool ChangesConversation => Current is { } c && (_nameText.Trim() != c.Name || Channels.Match(c with { Psk = _keyText.Trim() }) == ChannelMatch.KeyDiffers);
@@ -231,6 +252,7 @@
             _invite = offered;
             (_nameText, _keyText, _shares, _requests, _bits) = (name, c.Psk, c.BroadcastPosition, c.PositionRequests, c.PositionPrecision);
             _showOnMap = _openedShowOnMap = c.ShowOnMap;
+            _notify = _openedNotify = c.Notify; // invite links never carry it: a channel we have keeps its own, a new one starts on
             _opened = DraftState;
         }
         else if (Nav.EditingChannel is { } i && i < Channels.Configs.Count)
@@ -243,10 +265,13 @@
             _requests = c.PositionRequests;
             _bits = c.PositionPrecision;
             _showOnMap = _openedShowOnMap = c.ShowOnMap;
+            _notify = _openedNotify = c.Notify;
         }
+        _ = Notifications.LoadAsync(); // idempotent; the hint below needs to know whether notifications are on
         _guard = () => Dirty;
         Nav.HasUnsavedEdits = _guard;
         Channels.OnChannelsChanged += OnChannels;
+        Notifications.OnChanged += OnChannels; // the hint follows the device switch
         Mqtt.OnConnectionStatusChanged += OnConnection; // an invite opened with the app shows before the relay has said what we may do
     }
 
@@ -304,11 +329,12 @@
             index = Index;
             // The history choice is never part of the draft: it comes from the stored record, as it is now (a switch flipped while open stays).
             list[index] = ChannelService.MergeHistory(
-                new ChannelConfig(name, key, _bits, _shares, _requests || _shares, ChannelService.MergeShowOnMap(_showOnMap, _openedShowOnMap, c.ShowOnMap)), c);
+                new ChannelConfig(name, key, _bits, _shares, _requests || _shares, ChannelService.MergeShowOnMap(_showOnMap, _openedShowOnMap, c.ShowOnMap),
+                    Notify: ChannelService.MergeShowOnMap(_notify, _openedNotify, c.Notify)), c);
         }
         else
         {
-            list.Add(new ChannelConfig(name, key, _bits, _shares, _requests || _shares, _showOnMap));
+            list.Add(new ChannelConfig(name, key, _bits, _shares, _requests || _shares, _showOnMap, Notify: _notify));
             index = list.Count - 1;
         }
         if (_shares) list = ChannelService.WithBroadcast(list, index); // one channel at a time
@@ -393,6 +419,7 @@
     {
         Mqtt.OnConnectionStatusChanged -= OnConnection;
         Channels.OnChannelsChanged -= OnChannels;
+        Notifications.OnChanged -= OnChannels;
         if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null;
     }
 }

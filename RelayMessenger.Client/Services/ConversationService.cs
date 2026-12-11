@@ -75,6 +75,15 @@ public sealed class ConversationService : IDisposable
 
     public event Action? OnChanged;
 
+    /// <summary>Raised by every <see cref="MarkRead"/> call, also when the marker did not move.</summary>
+    public event Action<ConversationKey>? ConversationRead;
+
+    /// <summary>A conversation was deleted (<see cref="DeleteConversations"/>) or its channel forgotten (<see cref="ForgetChannel"/>).</summary>
+    public event Action<ConversationKey>? ConversationRemoved;
+
+    /// <summary>Every conversation was deleted (<see cref="DeleteAllAsync"/>).</summary>
+    public event Action? AllRemoved;
+
     public int TotalUnread => GetConversations().Sum(c => c.UnreadCount);
 
     public IReadOnlyList<ChatMessage> GetMessages(ConversationKey key)
@@ -107,6 +116,7 @@ public sealed class ConversationService : IDisposable
             if (changed) _readMarkers[key] = latest;
         }
         if (changed) { SaveReadMarkers(); OnChanged?.Invoke(); }
+        ConversationRead?.Invoke(key);
     }
 
     /// <summary>
@@ -164,6 +174,7 @@ public sealed class ConversationService : IDisposable
         lock (_gate) { _readMarkers.Remove(ConversationKey.ForChannel(name)); }
         SaveReadMarkers();
         OnChanged?.Invoke();
+        ConversationRemoved?.Invoke(ConversationKey.ForChannel(name));
         return removed;
     }
 
@@ -195,6 +206,7 @@ public sealed class ConversationService : IDisposable
             SaveReadMarkers();
         }
         OnChanged?.Invoke();
+        foreach (var k in set) ConversationRemoved?.Invoke(k);
         return removed.Count;
     }
 
@@ -223,6 +235,7 @@ public sealed class ConversationService : IDisposable
             await _archive.ClearAsync().ConfigureAwait(false);
         }
         OnChanged?.Invoke();
+        AllRemoved?.Invoke();
         return removed.Count;
     }
 

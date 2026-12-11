@@ -2,8 +2,10 @@
 @inject RelayHistoryService History
 @inject NodeService Nodes
 
-@* Settings → History. History is on request: nothing loads in the background. Approved users and admins see the
-   conversations they keep on the relay (leases); anonymous users learn how to ask. *@
+@* Connection → History (between "Set up a radio" and Admin). History is on request: nothing loads in the background. Approved
+   users and admins see the conversations they keep on the relay (leases); anonymous users learn how to ask. The title is a direct
+   child of the Connection page's pref-view, so it looks like the other titles there. *@
+<h2 class="pref-section-title" data-testid="history-section">History</h2>
 <div class="pref-body">
     @if (History.CanLease)
     {

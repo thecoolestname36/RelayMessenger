@@ -5,7 +5,7 @@
 
 <details @ref="_el" class="pref-acc" open="@Nav.IsSettingsGroupOpen(Group)">
     @* We toggle the state ourselves (and stop the browser's own toggle) so the DOM always matches it. *@
-    <summary class="pref-acc-head" aria-expanded="@(Nav.IsSettingsGroupOpen(Group) ? "true" : "false")"
+    <summary class="pref-acc-head" data-testid="@TestId" aria-expanded="@(Nav.IsSettingsGroupOpen(Group) ? "true" : "false")"
              @onclick="() => Nav.ToggleSettingsGroup(Group)" @onclick:preventDefault>
         <span class="pref-icon"><i class="bi @Icon"></i></span>
         <span class="pref-text">
@@ -33,5 +33,7 @@
     [Parameter, EditorRequired] public string Icon { get; set; } = "";
     [Parameter, EditorRequired] public string Title { get; set; } = "";
     [Parameter] public string? Summary { get; set; }
+    /// <summary>Optional <c>data-testid</c> of the summary row (the header); omitted when null.</summary>
+    [Parameter] public string? TestId { get; set; }
     [Parameter] public RenderFragment? ChildContent { get; set; }
 }
