@@ -226,10 +226,10 @@ ok('SM.29 setup: A is Admin and keeps a new private channel on the relay', (awai
 
 await sleep(1500); await A2.close(); // A is away: the relay stores what the radio says meanwhile
 const sendStart = Date.now();
-// A pause after the 100 that trimBusy(500) drops: texts of one second are shown in the order they arrive, so if the oldest kept
-// text shared its second with dropped ones, those would rightly come back below it and move what is on the screen (SM.35).
-const busyTexts = series('busy', 600);
-await bulk(busyTexts.slice(0, 100)); await sleep(2500); await bulk(busyTexts.slice(100));
+// No pause where trimBusy(500) cuts: the oldest kept texts then share their second with dropped ones, which must come back above
+// them (the thread orders one second by relay time). Filed by arrival they land between the bubbles on the screen, which pushes
+// the ones above them up, because the browser holds the lowest bubble in place (SM.35).
+await bulk(series('busy', 600));
 const sendSeconds = Math.round((Date.now() - sendStart) / 1000);
 // Every connect streams again from a minute before the last time it heard the relay (HoleOverlapMs, 60 s): let that minute pass
 // without texts, or the last minute of them would come back after the reload and the device would not hold exactly what it saved.

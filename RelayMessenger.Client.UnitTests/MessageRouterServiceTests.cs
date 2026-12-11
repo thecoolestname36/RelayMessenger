@@ -1180,6 +1180,25 @@ public class MessageRouterServiceTests
     }
 
     [Fact]
+    public async Task TextsOfOneSecond_StreamedNewestFirst_ComeOutInRelayOrder_AboveTheNewerOnes()
+    {
+        await StartAsync();
+        var sender = Other();
+        // A radio stamps whole seconds; the relay received these 10 ms apart within the same one.
+        var second = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 3600).UtcDateTime;
+        for (var i = 19; i >= 0; i--)
+        {
+            var pub = MeshPacketCodec.BuildChannelPacket("US", sender, _chan, MeshPacketCodec.TextData($"m{i:00}"));
+            var envelope = ServiceEnvelope.Parser.ParseFrom(pub.Payload);
+            envelope.Packet.RxTime = (uint)new DateTimeOffset(second).ToUnixTimeSeconds();
+            Deliver(new MeshDelivery(pub.Topic, envelope.ToByteArray(), second.AddMilliseconds(300 + 10 * i), true));
+        }
+
+        Assert.All(_router.Messages, m => Assert.Equal(second, m.TimestampUtc));
+        Assert.Equal(Enumerable.Range(0, 20).Select(i => $"m{i:00}"), _router.Messages.Select(m => m.Text));
+    }
+
+    [Fact]
     public async Task MoreThanFiveHundredTexts_InOneConversation_AreKeptInMemory()
     {
         await StartAsync();

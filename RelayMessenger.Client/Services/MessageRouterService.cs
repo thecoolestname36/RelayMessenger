@@ -111,12 +111,22 @@ public sealed class MessageRouterService
 
     private readonly object _gate = new();
 
-    /// <summary>A kept message and its arrival number: equal times stay in arrival order.</summary>
-    private readonly record struct Entry(ChatMessage Message, long Seq);
+    /// <summary>
+    /// A kept message and its arrival number. Radios stamp whole seconds, so messages of one second are ordered by relay
+    /// time: history streams newest first and the saved copy loads in no particular order, so arrival order would show them
+    /// the wrong way round (and drop older ones between the bubbles being read). Arrival decides only when both are equal.
+    /// </summary>
+    private readonly record struct Entry(ChatMessage Message, long Seq) : IComparable<Entry>
+    {
+        private (long Ticks, long RelayMs, long Seq) Key => (Message.TimestampUtc.Ticks,
+            Message.RelayMs ?? (Message.TimestampUtc.Ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond, Seq);
+
+        public int CompareTo(Entry other) => Key.CompareTo(other.Key);
+    }
 
     /// <summary>
     /// The messages, one list per conversation (<see cref="MessageTombstones.ConversationId(ChatMessage)"/>), each sorted by
-    /// (time, arrival) so an insert is a binary search and a trim cuts the front.
+    /// <see cref="Entry"/>'s order (time, relay time, arrival) so an insert is a binary search and a trim cuts the front.
     /// </summary>
     private readonly Dictionary<string, List<Entry>> _threads = new(StringComparer.Ordinal);
     private long _entrySeq;
@@ -990,23 +1000,22 @@ public sealed class MessageRouterService
     }
 
     /// <summary>
-    /// Adds the message to its conversation's list, in time order (history and live traffic can interleave; equal times
-    /// keep arrival order). A binary search, so older messages arriving last (newest-first streams) stay cheap.
+    /// Adds the message to its conversation's list, in <see cref="Entry"/>'s order (history and live traffic can
+    /// interleave). A binary search, so older messages arriving last (newest-first streams) stay cheap.
     /// Call under <c>_gate</c>.
     /// </summary>
     private void InsertLocked(ChatMessage msg)
     {
         var id = MessageTombstones.ConversationId(msg);
         if (!_threads.TryGetValue(id, out var list)) _threads[id] = list = new List<Entry>();
-        // The new entry has the highest arrival number, so it goes after every entry that is not newer than it.
+        var entry = new Entry(msg, _entrySeq++);
         int lo = 0, hi = list.Count;
-        var ticks = msg.TimestampUtc.Ticks;
         while (lo < hi)
         {
             var mid = (lo + hi) >>> 1;
-            if (list[mid].Message.TimestampUtc.Ticks <= ticks) lo = mid + 1; else hi = mid;
+            if (list[mid].CompareTo(entry) < 0) lo = mid + 1; else hi = mid;
         }
-        list.Insert(lo, new Entry(msg, _entrySeq++));
+        list.Insert(lo, entry);
         StaleLocked(id);
     }
 
@@ -1031,7 +1040,7 @@ public sealed class MessageRouterService
         return removed;
     }
 
-    /// <summary>Every message in time order (equal times in arrival order): a merge of the sorted per-conversation lists. Call under <c>_gate</c>.</summary>
+    /// <summary>Every message in <see cref="Entry"/>'s order: a merge of the sorted per-conversation lists. Call under <c>_gate</c>.</summary>
     private ChatMessage[] BuildSnapshotLocked()
     {
         var total = 0;
@@ -1044,13 +1053,13 @@ public sealed class MessageRouterService
             return all;
         }
         var next = new int[lists.Length];
-        var heap = new PriorityQueue<int, (long Ticks, long Seq)>(lists.Length);
+        var heap = new PriorityQueue<int, Entry>(lists.Length);
         for (var k = 0; k < lists.Length; k++)
-            if (lists[k].Count > 0) heap.Enqueue(k, (lists[k][0].Message.TimestampUtc.Ticks, lists[k][0].Seq));
+            if (lists[k].Count > 0) heap.Enqueue(k, lists[k][0]);
         for (var n = 0; heap.TryDequeue(out var k, out _); n++)
         {
             all[n] = lists[k][next[k]].Message;
-            if (++next[k] < lists[k].Count) heap.Enqueue(k, (lists[k][next[k]].Message.TimestampUtc.Ticks, lists[k][next[k]].Seq));
+            if (++next[k] < lists[k].Count) heap.Enqueue(k, lists[k][next[k]]);
         }
         return all;
     }
@@ -1125,8 +1134,7 @@ public sealed class MessageRouterService
             if (gone.Count > 0) StaleLocked(null);
         }
         // Newest first, as the single list was walked from its end.
-        gone.Sort((a, b) => b.Message.TimestampUtc.Ticks != a.Message.TimestampUtc.Ticks
-            ? b.Message.TimestampUtc.Ticks.CompareTo(a.Message.TimestampUtc.Ticks) : b.Seq.CompareTo(a.Seq));
+        gone.Sort((a, b) => b.CompareTo(a));
         var removed = gone.Select(e => e.Message).ToList();
         if (removed.Count == 0) return removed;
         _archive?.Remove(removed);
