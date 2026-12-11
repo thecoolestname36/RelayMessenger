@@ -33,6 +33,11 @@ window.relayMessenger.ui = {
         return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     },
 
+    // Which steps to show for a blocked permission.
+    device: function () {
+        return window.relayMessenger.ui.isIos() ? 'ios' : /Android/.test(navigator.userAgent) ? 'android' : 'desktop';
+    },
+
     // Calls ref.OnAppVisible() each time the page comes back to the foreground (an installed app resumed, a tab switched
     // back to, a window clicked back into focus, a page restored from the back/forward cache or thawed by the browser)
     // and when the network comes back while it is in front. Pages/Index.razor uses it to check the relay connection
@@ -142,6 +147,65 @@ window.relayMessenger.ui = {
         location.reload();
     }
 };
+
+// Runs light through the Connection icon (Shared/ConnLight.razor; .conn-light in css/app.css) for a mesh packet: 'sent' goes up
+// through the arcs, lifts off the top and fades; 'received' comes down them and rests in the dot. About 2.3 s in all, slow on
+// purpose (faster is distracting). Packets that come while the light is running start nothing; the next one after that runs
+// it again, and what still rests in the dot stays, so steady traffic keeps it lit without flicker.
+(function () {
+    const RUN = 1500, HOLD = 1500, END = 2300; // ms: the light's way through, when it starts to fade, when it is gone
+    const EASE = 'cubic-bezier(.35,.05,.45,1)'; // one clock for every part, or they drift apart
+    const REACHES = { received: [.035, .177, .319, .453], sent: [.466, .324, .181, .048] }; // when the light gets to each arc, top first
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const shown = new WeakMap(); // the drawing -> { life: its fade, run: the part that ends last, all }
+    const at = function (offset, opacity, y, scale) { return { offset: offset, opacity: opacity, transform: 'translateY(' + y + 'px) scale(' + scale + ')' }; };
+
+    window.relayMessenger.connLight = function (which) {
+        if (document.visibilityState !== 'visible') return; // a hidden page would play it on return
+        for (const el of document.querySelectorAll('.conn-light.conn-' + which)) {
+            if (!el.animate || el.getBoundingClientRect().width === 0) continue; // the other navigation, not on screen
+            const was = shown.get(el);
+            if (was && was.run && was.run.playState === 'running') continue;
+            // Still lit: the fade has not begun, or began under 250 ms ago (ease-in, so it has dimmed about 10%). The new run
+            // brightens the dot back up rather than letting it go dark and start over, which would be the flicker.
+            const lit = !!was && was.life.playState === 'running' && was.life.currentTime < HOLD + 250;
+            let life;
+            if (lit) { life = was.life; life.currentTime = 0; }
+            else {
+                if (was) was.all.forEach(function (a) { a.cancel(); });
+                life = el.animate([{ opacity: 1 }, { opacity: 1, offset: HOLD / END, easing: 'ease-in' }, { opacity: 0 }], { duration: END });
+            }
+            const now = { life: life, run: null, all: [life] };
+            shown.set(el, now);
+            if (calm.matches) continue; // only what rests, fading away
+
+            const part = function (selector) { return el.querySelector(selector); };
+            const play = function (target, frames, timing) {
+                const a = target.animate(frames, timing || { duration: RUN, easing: EASE, fill: 'backwards' });
+                now.all.push(a);
+                return a;
+            };
+            el.querySelectorAll('.conn-arc').forEach(function (arc, i) {
+                const t = REACHES[which][i];
+                now.run = play(arc, [{ opacity: 0 }, { opacity: 0, offset: Math.max(0, t - .05) }, { opacity: 1, offset: t + .02 }, { opacity: 0, offset: t + .3 }, { opacity: 0 }]);
+            });
+            // .conn-core shows instead of the arcs and the dot while history loads; both always run, as that can change midway.
+            if (which === 'received') {
+                const dim = lit ? 1 : 0, size = lit ? 1.25 : 1;
+                play(part('.conn-rest'), [at(0, dim, 0, size), at(.4, dim, 0, size), at(.52, 1, 0, 1.6), at(.78, 1, 0, 1.25), at(1, 1, 0, 1.25)]);
+                play(part('.conn-core'), lit
+                    ? [at(0, 1, 0, 1), at(.4, 1, 0, 1), at(.52, 1, 0, 1.35), at(.78, 1, 0, 1), at(1, 1, 0, 1)]
+                    : [at(0, 0, -9, .8), at(.14, .8, -7.5, .9), at(.46, 1, 0, 1), at(.54, 1, 0, 1.35), at(.78, 1, 0, 1), at(1, 1, 0, 1)]);
+            } else {
+                play(part('.conn-core'), [at(0, 0, 0, .5), at(.14, 1, 0, 1), at(.28, .9, -2, 1), at(.46, 0, -6.5, 1.1), at(1, 0, -6.5, 1.1)]);
+                // The glow stays behind the arc and goes first; the mist, soft on every side, drifts up out of it.
+                const rise = { duration: 1400, delay: 540, easing: 'cubic-bezier(.3,.2,.6,1)' };
+                play(part('.conn-lift'), [{ opacity: 0 }, { opacity: 1, offset: .14 }, { opacity: .75, offset: .3 }, { opacity: 0, offset: .62 }, { opacity: 0 }], rise);
+                now.run = play(part('.conn-mist'), [at(0, 0, 2.2, 1), at(.2, .6, 1.4, 1), at(.45, 1, -.2, 1), at(.72, .6, -1.8, 1), at(1, 0, -3.2, 1)], rise);
+            }
+        }
+    };
+})();
 
 // On-screen keyboard (phones): the app keeps its top fixed and the content shrinks above the keyboard, and the keyboard
 // takes the bottom tabs' place. Chrome and Firefox on Android shrink the page from the viewport meta

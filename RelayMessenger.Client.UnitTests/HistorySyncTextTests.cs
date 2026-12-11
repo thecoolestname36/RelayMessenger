@@ -58,11 +58,11 @@ public class HistorySyncTextTests
     public void Reason_SaysWhatHappened(string? error, string expected) => Assert.Equal(expected, HistorySyncText.Reason(error));
 
     [Fact]
-    public void Ring_ShowsOnlyAfterTheDelay()
+    public void Loading_ShowsOnlyAfterTheDelay()
     {
-        Assert.False(HistorySyncText.RingShown(null, T0));
-        Assert.False(HistorySyncText.RingShown(T0, T0.AddMilliseconds(399)));
-        Assert.True(HistorySyncText.RingShown(T0, T0.AddMilliseconds(400)));
-        Assert.True(HistorySyncText.RingShown(T0, T0.AddSeconds(30)));
+        Assert.False(HistorySyncText.LoadingShown(null, T0));
+        Assert.False(HistorySyncText.LoadingShown(T0, T0.AddMilliseconds(399)));
+        Assert.True(HistorySyncText.LoadingShown(T0, T0.AddMilliseconds(400)));
+        Assert.True(HistorySyncText.LoadingShown(T0, T0.AddSeconds(30)));
     }
 }

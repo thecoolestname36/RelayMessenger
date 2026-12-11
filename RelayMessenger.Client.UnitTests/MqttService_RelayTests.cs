@@ -192,11 +192,11 @@ public class MqttService_RelayTests
     }
 
     [Fact]
-    public async Task MeshPublish_RaisesOnPublished_AfterSending()
+    public async Task MeshPublish_RaisesSent_AfterSending()
     {
         var service = Create(connected: true);
         var sentBefore = -1;
-        service.OnPublished += () => sentBefore = _published.Count;
+        service.OnActivity += k => { Assert.Equal(LinkActivity.Sent, k); sentBefore = _published.Count; };
 
         await service.PublishAsync("msh/US/2/e/LongFast/!1", [1]);
 
@@ -219,7 +219,7 @@ public class MqttService_RelayTests
     {
         var service = Create(connected: true);
         var raised = 0;
-        service.OnPublished += () => raised++;
+        service.OnActivity += _ => raised++;
         _client.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MqttClientPublishResult(1, answer, null, []));
 
@@ -230,10 +230,10 @@ public class MqttService_RelayTests
     }
 
     [Fact]
-    public async Task AFailingOnPublishedHandler_DoesNotFailTheSentPublish()
+    public async Task AFailingActivityHandler_DoesNotFailTheSentPublish()
     {
         var service = Create(connected: true);
-        service.OnPublished += () => throw new InvalidOperationException("a broken subscriber");
+        service.OnActivity += _ => throw new InvalidOperationException("a broken subscriber");
 
         await service.PublishAsync("msh/US/2/e/LongFast/!1", [1]); // must not throw: the packet went out
 
@@ -241,11 +241,11 @@ public class MqttService_RelayTests
     }
 
     [Fact]
-    public async Task OnPublished_IsNotRaised_WhenThePublishThrows_OrForRelayRequests()
+    public async Task NoActivity_WhenThePublishThrows_OrForRelayRequests()
     {
         var service = Create(connected: true);
         var raised = 0;
-        service.OnPublished += () => raised++;
+        service.OnActivity += _ => raised++;
         _client.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("link dropped"));
 
@@ -256,9 +256,38 @@ public class MqttService_RelayTests
         Assert.Equal(0, raised);
 
         var ok = Create(connected: true); // a working client again
-        ok.OnPublished += () => raised++;
+        var seen = new List<LinkActivity>();
+        ok.OnActivity += seen.Add;
         await ok.SendRelayRequestAsync(new RelayRequest { Op = RelayOps.LeaseList });
-        Assert.Equal(0, raised);
+        Assert.Empty(seen);
+    }
+
+    [Fact]
+    public async Task WhatComesIn_IsReceivedOnlyWhenLive_AndRelayAnswersAreNot()
+    {
+        var service = Create(connected: true);
+        var seen = new List<LinkActivity>();
+        service.OnActivity += seen.Add;
+
+        await service.HandleIncomingAsync(Incoming("msh/US/2/e/LongFast/!1", [1], replayed: true, relayMs: 1_700_000_000_000)); // history: not news
+        Assert.Empty(seen);
+        await service.HandleIncomingAsync(Incoming("msh/US/2/e/SomeoneElses/!1", [2]));
+        Assert.Equal([LinkActivity.Received], seen);
+        await service.HandleIncomingAsync(Incoming(RelayProtocol.ResponseTopic, Encoding.UTF8.GetBytes("{\"op\":\"lease.list\",\"ok\":true}")));
+        Assert.Equal([LinkActivity.Received], seen);
+    }
+
+    [Fact]
+    public async Task AFailingActivityHandler_DoesNotLoseAReceivedPacket()
+    {
+        var service = Create(connected: true);
+        var received = 0;
+        service.OnActivity += _ => throw new InvalidOperationException("a broken subscriber");
+        service.RawMessageReceived += _ => received++;
+
+        await service.HandleIncomingAsync(Incoming("msh/US/2/e/LongFast/!1", [2]));
+
+        Assert.Equal(1, received);
     }
 
     [Fact]

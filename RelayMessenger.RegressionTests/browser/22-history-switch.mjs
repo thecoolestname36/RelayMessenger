@@ -248,8 +248,8 @@ await A.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(50
 const linkFor = (l, to) => l.replace(new URL(A_URL).origin, new URL(to).origin);
 await B.close();
 B = await open(linkFor(link, B_URL), opts(initB));
-await B.waitFor(`!!document.querySelector('[data-testid=invite-dialog]')`, 15000);
-await B.clickExact('[data-testid=invite-dialog] button', 'Join'); await sleep(3000);
+await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
+await B.ev(`document.querySelector('[data-testid=invite-join]').click(); true`); await sleep(3000);
 await openHistory(B);
 h = await historyState(B);
 await sleep(5000);
@@ -295,11 +295,12 @@ const link2 = await A.ev(`document.querySelector('[data-testid=share-link] .shar
 await A.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(500);
 await B.close();
 B = await open(linkFor(link2, B_URL), opts(initB));
-await B.waitFor(`!!document.querySelector('[data-testid=invite-dialog]')`, 15000);
-const dlg = await B.ev(`document.querySelector('[data-testid=invite-dialog]')?.innerText ?? ''`);
+await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
+await B.waitFor(`!!document.querySelector('[data-testid=invite-release]')`, 15000); // shown once the relay has said what B may do
+const dlg = await B.ev(`(document.querySelector('[data-testid=invite-existing]')?.innerText ?? '') + ' | ' + document.querySelector('[data-testid=invite-join]')?.innerText`);
 ok('HS.17 an invite with another key for Join22 asks "Replace the key" and warns that the keep is released and the history may be deleted',
-  dlg.includes(`Replace the key of "${JOIN}"?`) && /Your keep on the relay is released/.test(await B.ev(`document.querySelector('[data-testid=invite-release]')?.innerText ?? ''`)), dlg.replace(/\n/g, ' | '));
-await B.clickExact('[data-testid=invite-dialog] button', 'Replace key'); await sleep(5000);
+  dlg.includes(`"${JOIN}" with a different key`) && /Replace key/.test(dlg) && /Your keep on the relay is released/.test(await B.ev(`document.querySelector('[data-testid=invite-release]')?.innerText ?? ''`)), dlg.replace(/\n/g, ' | '));
+await B.ev(`document.querySelector('[data-testid=invite-join]').click(); true`); await sleep(5000);
 ok('HS.17b replacing the key released B\'s keep on the old conversation (its lease is gone)', !hasLease(b.pub, JOIN), JSON.stringify(leases().filter(l => l.channel === JOIN)));
 
 // ---- Remove releases too ----

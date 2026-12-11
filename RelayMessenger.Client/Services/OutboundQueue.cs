@@ -13,6 +13,8 @@ public enum OutboundKind
     Text,
     Position,
     NodeInfo,
+    /// <summary>Our names ahead of the first text we write on a channel since they changed; its slot is the channel.</summary>
+    ChannelNodeInfo,
     /// <summary>A position request to one node; its slot is the node, so a second request to it replaces the first.</summary>
     PositionRequest,
     /// <summary>The answer to a NodeInfo request, sent to the asker (not our broadcast announce, which is <see cref="NodeInfo"/>).</summary>
@@ -80,7 +82,7 @@ public sealed class OutboundQueue : IDisposable
         /// <summary>The relay sent us our own copy of it: it has it, whatever becomes of this send.</summary>
         public bool Arrived { get; set; }
         /// <summary>The latest state of something, not an event: it never gets too old to send, a newer one replaces it.</summary>
-        public bool IsState => Kind is OutboundKind.NodeInfo or OutboundKind.Waypoint;
+        public bool IsState => Kind is OutboundKind.NodeInfo or OutboundKind.ChannelNodeInfo or OutboundKind.Waypoint;
     }
 
     private readonly IMqttService _mqtt;
@@ -108,8 +110,8 @@ public sealed class OutboundQueue : IDisposable
     /// <summary>Raised when a packet is queued or leaves the queue (the UI shows queued messages as pending).</summary>
     public event Action? OnChanged;
 
-    /// <summary>Raised after the relay confirmed a packet, with its kind (the header's location pin pulses on positions).</summary>
-    public event Action<OutboundKind>? OnSent;
+    /// <summary>Raised after the relay confirmed a packet, with its kind (the header's location pin pulses on positions) and packet id.</summary>
+    public event Action<OutboundKind, uint>? OnSent;
 
     /// <summary>The time kept between publishes: ours, or the relay's if it asks for more.</summary>
     public TimeSpan Interval => _mqtt.MinPublishInterval > _baseInterval ? _mqtt.MinPublishInterval : _baseInterval;
@@ -289,7 +291,7 @@ public sealed class OutboundQueue : IDisposable
 
                 _lastSentTicks = Environment.TickCount64;
                 lock (_gate) { _inFlight = null; }
-                try { OnSent?.Invoke(item.Kind); }
+                try { OnSent?.Invoke(item.Kind, item.Publish.Packet.Id); }
                 catch (Exception ex) { _logger.LogWarning(ex, "An OnSent handler failed (the packet was sent)."); }
                 OnChanged?.Invoke();
             }

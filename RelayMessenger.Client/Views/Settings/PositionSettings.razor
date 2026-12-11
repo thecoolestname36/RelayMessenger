@@ -1,6 +1,7 @@
 @implements IDisposable
 @inject LocationSharingService Location
 @inject ChannelService Channels
+@inject IJSRuntime Js
 
 <div class="pref-body">
     @if (_picking) { <PositionChannelPicker OnClose="() => _picking = false" /> }
@@ -9,16 +10,25 @@
             <label class="pref-row">
                 <span class="pref-text">
                     <span class="pref-title">Share my location</span>
-                    <span class="pref-summary">Use this device's location: broadcast it and answer position requests, on the channels you choose</span>
+                    <span class="pref-summary pref-summary-steady @Tint("pref-summary")" role="status" data-testid="location-switch-note">@LocationPin.SwitchNote(Location.Signal, Location.Status, Location.IsSharing, Location.LatestFix is not null, Location.LastError, Location.Availability)</span>
                 </span>
-                <span class="form-check form-switch pref-switch">
-                    <input class="form-check-input" type="checkbox" role="switch" checked="@Location.IsSharing" @onchange="ToggleSharingAsync" />
+                <span class="form-check form-switch pref-switch @Tint("pref-switch")">
+                    @* bind, not checked + onchange: a start that fails flips the switch back. *@
+                    <input class="form-check-input" type="checkbox" role="switch" data-testid="location-switch" @bind:get="Location.IsSharing" @bind:set="ToggleSharingAsync" />
                 </span>
                 <span class="pref-onoff">@(Location.IsSharing ? "On" : "Off")</span>
             </label>
+            @if (LocationHelp.UnavailableText(Location.Availability) is { } unavailable)
+            {
+                <div class="pref-status pref-status-in text-danger" role="alert" data-testid="position-unavailable">@unavailable</div>
+            }
+            else if (Location.ShowBlockedHelp)
+            {
+                <div class="pref-status pref-status-in" role="note" data-testid="position-blocked">@LocationHelp.BlockedSteps(_device)</div>
+            }
             @* A summary of the channels that share our position (the pins of Settings → Channels); tapping it opens the broadcast channel picker. *@
             <button type="button" class="pref-item" data-testid="position-channel-row" @onclick="() => _picking = true">
-                <span class="pref-icon"><i class="bi @(Channels.BroadcastChannel is null ? "bi-geo-alt pos-icon" : "bi-geo-alt-fill pos-icon on")"></i></span>
+                <span class="pref-icon"><i class="bi @(Channels.BroadcastChannel is { } bc ? PositionChannelText.PinClass(bc) : Channels.AnySharesPosition ? "bi-geo-alt pos-icon on" : "bi-geo-alt pos-icon")"></i></span>
                 <span class="pref-text">
                     <span class="pref-title">@PositionChannelText.PickerTitle</span>
                     @if (!Channels.AnySharesPosition)
@@ -48,23 +58,7 @@
                 </span>
                 <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" @onclick="SendNowAsync"><i class="bi bi-geo-alt"></i> Send</button>
             </div>
-            @if (LocationHelp.UnavailableText(Location.Availability) is { } unavailable)
-            {
-                <div class="pref-status pref-status-in text-danger" role="alert" data-testid="position-unavailable">@unavailable</div>
-            }
-            else if (Location.IsBlocked)
-            {
-                <div class="pref-status pref-status-in text-danger" role="alert" data-testid="position-blocked">
-                    <strong>@LocationHelp.BlockedTitle</strong> Allow it for this site, then switch sharing on again or tap the location icon in the header to try again.
-                    <ul class="mb-0">
-                        @foreach (var step in LocationHelp.BlockedSteps)
-                        {
-                            <li>@step</li>
-                        }
-                    </ul>
-                </div>
-            }
-            else if ((_error ?? Location.LastError) is { } error && error != NoPositionChannelException.Text)
+            @if (_error is { } error)
             {
                 <div class="pref-status pref-status-in text-danger" role="alert">@error</div>
             }
@@ -155,7 +149,7 @@
 
 @code {
     private bool _busy, _picking;
-    private string? _error;
+    private string? _error, _device;
     private readonly CancellationTokenSource _cts = new();
 
     protected override async Task OnInitializedAsync()
@@ -163,6 +157,8 @@
         Location.OnChanged += Refresh;
         Channels.OnChannelsChanged += Refresh;
         await Location.LoadAsync();
+        try { _device = await Js.InvokeAsync<string>("relayMessenger.ui.device"); }
+        catch (JSException) { } // the steps for a computer then
     }
 
     private void Refresh() => _ = InvokeAsync(StateHasChanged);
@@ -175,12 +171,20 @@
         finally { _busy = false; }
     }
 
-    private async Task ToggleSharingAsync(ChangeEventArgs e)
+    /// <summary>Red while there is no location, yellow while it is looked for.</summary>
+    private string Tint(string name) => Location.Signal switch
+    {
+        LocationSignal.Problem => name + "-red",
+        LocationSignal.Looking => name + "-yellow",
+        _ => "",
+    };
+
+    private async Task ToggleSharingAsync(bool on)
     {
         _error = null;
         // Straight from the tap: StartSharingAsync asks the browser for the location before awaiting anything else,
         // so the permission prompt is raised inside the user gesture (iOS Safari, installed PWAs).
-        if (e.Value is true) await Location.StartSharingAsync(_cts.Token);
+        if (on) await Location.StartSharingAsync(_cts.Token);
         else await Location.StopSharingAsync();
     }
 
@@ -196,6 +200,7 @@
         PositionSendReason.Initial => "sharing started",
         PositionSendReason.Interval => "interval",
         PositionSendReason.Moved => "moved",
+        PositionSendReason.Changed => "channel or precision changed",
         _ => "sent manually",
     };
 

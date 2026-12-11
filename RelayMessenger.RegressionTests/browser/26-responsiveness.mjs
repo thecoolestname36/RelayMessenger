@@ -35,8 +35,8 @@ const quiet = { PositionPrecision: 13, BroadcastPosition: false, PositionRequest
 const savedChannels = JSON.stringify(CHANNELS.map(c => ({ Name: c.name, Psk: c.key.toString('base64'), ...quiet })));
 const STAGE = `try { if (localStorage.getItem('staged26') !== '${TAG}') { localStorage.setItem('staged26', '${TAG}'); localStorage.setItem('mesh_identity', ${adminIdentity}); localStorage.setItem('mesh_channels', ${JSON.stringify(savedChannels)}); localStorage.setItem('mesh_participating', '1'); } } catch {}`;
 // What the page records on its own clock (performance.now(), the same one the long task entries use): when the app first
-// showed its tabs, and when the Connection icon's ring (a history stream is running) appeared and went.
-const RECORDER = `try { window.__ur = { ready: null, ring: [] }; const sample = () => { const t = Math.round(performance.now()); const u = window.__ur; if (u.ready === null && document.querySelector('.app-tab')) u.ready = t; const on = !!document.querySelector('.conn-glyph .conn-ring'); const last = u.ring[u.ring.length - 1]; if (!last || last.on !== on) u.ring.push({ t, on }); }; new MutationObserver(sample).observe(document, { subtree: true, childList: true }); } catch {}`;
+// showed its tabs, and when the Connection icon's sync arrows (a history stream is running) appeared and went.
+const RECORDER = `try { window.__ur = { ready: null, syncing: [] }; const sample = () => { const t = Math.round(performance.now()); const u = window.__ur; if (u.ready === null && document.querySelector('.app-tab')) u.ready = t; const on = !!document.querySelector('.conn-glyph .conn-sync'); const last = u.syncing[u.syncing.length - 1]; if (!last || last.on !== on) u.syncing.push({ t, on }); }; new MutationObserver(sample).observe(document, { subtree: true, childList: true }); } catch {}`;
 
 // ---- The radio: Meshtastic packets and a bare MQTT publisher ----
 const varint = n => { const b = []; n = Number(n); while (n > 127) { b.push((n % 128) | 128); n = Math.floor(n / 128); } b.push(n); return Buffer.from(b); };
@@ -130,9 +130,9 @@ async function publish(packets) {
 
 // ---- Measuring in the page ----
 const PROBE = `window.__urMeasure = (kind, arg) => new Promise(res => {
-  const ring = () => !!document.querySelector('.conn-glyph .conn-ring');
+  const syncing = () => !!document.querySelector('.conn-glyph .conn-sync');
   const t0 = performance.now(), start = Math.round(t0);
-  const finish = ms => res({ ms: ms === null ? null : Math.round(ms), start, end: Math.round(performance.now()), ring: ring() });
+  const finish = ms => res({ ms: ms === null ? null : Math.round(ms), start, end: Math.round(performance.now()), syncing: syncing() });
   const until = test => { const tick = () => { if (test()) return finish(performance.now() - t0); if (performance.now() - t0 > 8000) return finish(null); requestAnimationFrame(tick); }; tick(); };
   const tabs = {
     Nodes: () => !!document.querySelector('.nodes-split'),
@@ -200,12 +200,12 @@ const ready = await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`
 await A.ev(PROBE);
 const samples = [];
 const record = (what, r) => { if (r) samples.push({ what, ...r }); return r; };
-const ringState = () => A.ev(`(()=>{ const u = window.__ur; const last = u?.ring[u.ring.length - 1]; return { ready: u?.ready ?? null, on: !!last?.on, edges: u?.ring.length ?? 0, now: Math.round(performance.now()) }; })()`);
-let cycle = 0, quietSince = null, sawRing = false;
+const syncingState = () => A.ev(`(()=>{ const u = window.__ur; const last = u?.syncing[u.syncing.length - 1]; return { ready: u?.ready ?? null, on: !!last?.on, edges: u?.syncing.length ?? 0, now: Math.round(performance.now()) }; })()`);
+let cycle = 0, quietSince = null, sawSyncing = false;
 const deadline = Date.now() + 240000;
 while (Date.now() < deadline) {
-  const s = await ringState();
-  if (s.on) { sawRing = true; quietSince = null; } else if (sawRing) { quietSince ??= Date.now(); if (Date.now() - quietSince > 3000) break; }
+  const s = await syncingState();
+  if (s.on) { sawSyncing = true; quietSince = null; } else if (sawSyncing) { quietSince ??= Date.now(); if (Date.now() - quietSince > 3000) break; }
   cycle++;
   for (const t of ['Nodes', 'Settings', 'Connection', 'Conversations']) { record('tab ' + t, await measure(A, 'tab', t)); await sleep(500); }
   await A.ev(`document.querySelector('.conv-back')?.click()`); await A.waitFor(`!!document.querySelector('.conv-card')`, 10000); await sleep(300);
@@ -217,12 +217,12 @@ while (Date.now() < deadline) {
 }
 const ur = await A.ev(`window.__ur`);
 const readyAt = ur.ready;
-const first = ur.ring.find(e => e.on), lastOnIndex = ur.ring.map(e => e.on).lastIndexOf(true), lastOff = lastOnIndex >= 0 ? ur.ring[lastOnIndex + 1] : undefined;
-ok('UR.3 the app starts under 4x CPU throttling, connects and shows the history stream (the Connection icon\'s ring)', ready && !!first && !!lastOff, `ready ${readyAt} ms, ring ${JSON.stringify(ur.ring)}`);
+const first = ur.syncing.find(e => e.on), lastOnIndex = ur.syncing.map(e => e.on).lastIndexOf(true), lastOff = lastOnIndex >= 0 ? ur.syncing[lastOnIndex + 1] : undefined;
+ok('UR.3 the app starts under 4x CPU throttling, connects and shows the history stream (the Connection icon\'s sync arrows)', ready && !!first && !!lastOff, `ready ${readyAt} ms, syncing ${JSON.stringify(ur.syncing)}`);
 if (!first || !lastOff) { await throttleCpu(A, 1); done(); }
 
 // ---- Results ----
-const winStart = first.t - 400, winEnd = lastOff.t; // the ring shows once a stream has run 0.4 s
+const winStart = first.t - 400, winEnd = lastOff.t; // the sync arrows show once a stream has run 0.4 s
 const all = await longTasks(A);
 const inWin = all.tasks.filter(t => t.start + t.duration >= winStart && t.start <= winEnd);
 const d = inWin.map(t => t.duration);

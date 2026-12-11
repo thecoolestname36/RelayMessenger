@@ -3,7 +3,7 @@
 // broadcasts). Each channel remembers its precision, the editor keeps a draft until Save, and what the browser sends (seen by a
 // second browser on the same channels) follows the broadcast channel.
 import crypto from 'node:crypto';
-import { open, ok, done, closeAll, sleep, identity, A_URL, B_URL } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, identity, A_URL, B_URL, shareLocation } from './lib.mjs';
 
 const origin = new URL(A_URL).origin;
 const KEY = crypto.randomBytes(16).toString('base64');
@@ -34,14 +34,15 @@ await closeAll();
 let A = await open(A_URL);
 await A.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(chans(true, 0))}); localStorage.removeItem('location_sharing'); true`);
 await A.close(); A = await open(A_URL);
-await A.ev(`[...document.querySelectorAll('[data-testid=location-prompt-dismiss]')].forEach(b => b.click()); true`); // "Not now" lasts this visit
+await A.ev(`[...document.querySelectorAll('[data-testid=location-bar-dismiss]')].forEach(b => b.click()); true`); // its X lasts this visit
 let B = await open(B_URL);
 await B.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(chans(true, null))}); true`);
 await B.close(); B = await open(B_URL);
 
-// One pill in the thread header: a gear and the location pin (green filled = broadcasts, outline = answers requests only, none = off).
+// One pill in the thread header: a gear and the location pin (green filled = broadcasts (with a crosshair: precise), green outline = answers requests only, grey crossed out = off).
 const pin = p => p.ev(`document.querySelector('[data-testid=channel-settings-button] [data-testid=channel-position-pin]')?.className ?? ''`);
 const requestsPin = p => p.ev(`document.querySelector('[data-testid=channel-settings-button] [data-testid=channel-requests-pin]')?.className ?? ''`);
+const offPin = p => p.ev(`document.querySelector('[data-testid=channel-settings-button] [data-testid=channel-off-pin]')?.className ?? ''`);
 const pillTitle = p => q(p, '[data-testid=channel-settings-button]', 'title');
 // The pill's label: the position wording, then the history cloud's (whatever the relay stores for that channel).
 const HISTORY = ' · History: (stored, loading|stored, not loading|not stored)';
@@ -53,7 +54,7 @@ ok('PC.1 the header has one settings pill with a gear and a green filled pin on 
   && titled(await pillTitle(A), 'Channel and location settings · broadcasts your position here')
   && await A.ev(`getComputedStyle(document.querySelector('[data-testid=channel-position-pin]')).color`) === await A.ev(`getComputedStyle(document.documentElement).getPropertyValue('--accent') && (()=>{const e=document.createElement('i');e.style.color='var(--accent)';document.body.appendChild(e);const c=getComputedStyle(e).color;e.remove();return c})()`), await pin(A));
 await openThread(A, HIKE);
-ok('PC.2 a channel with both switches off shows no pin at all and plain wording', await pin(A) === '' && await requestsPin(A) === '' && titled(await pillTitle(A), 'Channel and location settings'), `${await pin(A)} ${await requestsPin(A)} | ${await pillTitle(A)}`);
+ok('PC.2 a channel with both switches off shows the grey crossed-out pin and says it does not share', await pin(A) === '' && await requestsPin(A) === '' && /pos-off/.test(await offPin(A)) && !/\bon\b/.test(await offPin(A)) && titled(await pillTitle(A), 'Channel and location settings · does not share your position here'), `${await pin(A)} ${await requestsPin(A)} | ${await pillTitle(A)}`);
 const fit = async w => {
   await A.send('Emulation.setDeviceMetricsOverride', { width: w, height: 892, deviceScaleFactor: 1, mobile: true }); await sleep(600);
   return A.ev(`(()=>{const h=document.querySelector('.conv-thread .conv-header'), b=document.querySelector('[data-testid=channel-settings-button]'), sh=document.querySelector('.conv-thread .conv-share'), t=document.querySelector('.conv-thread .conv-header-title');
@@ -122,10 +123,15 @@ ok('PC.10c Save keeps it all and goes back: broadcasting moves off the other cha
   s[1].BroadcastPosition === true && s[1].PositionRequests === true && s[0].BroadcastPosition === false && s[0].PositionRequests === true && s[0].PositionPrecision === 13 && s[1].PositionPrecision === 19 && s[1].Psk === KEY
   && !await editorOpen() && !await A.ev(`!!document.querySelector('[data-testid=discard-changes]')`), JSON.stringify(s));
 await openThread(A, 'LongFast');
-ok('PC.10c2 the channel broadcasting was moved away from is left with the outline pin (answers requests only)',
-  await pin(A) === '' && /bi-geo-alt(?!-fill)/.test(await requestsPin(A)) && !/\bon\b/.test(await requestsPin(A)) && titled(await pillTitle(A), 'Channel and location settings · answers position requests here'), `${await pin(A)} | ${await requestsPin(A)} | ${await pillTitle(A)}`);
+ok('PC.10c2 the channel broadcasting was moved away from is left with the green outline pin (answers requests only)',
+  await pin(A) === '' && /bi-geo-alt(?!-fill)/.test(await requestsPin(A)) && /\bon\b/.test(await requestsPin(A)) && titled(await pillTitle(A), 'Channel and location settings · answers position requests here'), `${await pin(A)} | ${await requestsPin(A)} | ${await pillTitle(A)}`);
 await openThread(A, HIKE);
 ok('PC.10c3 the new broadcast channel has the filled pin', /bi-geo-alt-fill/.test(await pin(A)) && /\bon\b/.test(await pin(A)));
+await A.ev(`localStorage.setItem('mesh_channels', JSON.stringify(JSON.parse(localStorage.getItem('mesh_channels')).map(c => c.Name === ${JSON.stringify(HIKE)} ? { ...c, PositionPrecision: 32 } : c))); true`);
+await A.close(); A = await open(A_URL); await openThread(A, HIKE);
+ok('PC.10c4 broadcasting the precise position: the filled pin with a crosshair, drawn at the size of the others, and the pill says precise',
+  /pos-precise/.test(await pin(A)) && /\bon\b/.test(await pin(A)) && titled(await pillTitle(A), 'Channel and location settings · broadcasts your precise position here')
+  && await A.ev(`(()=>{const r=document.querySelector('[data-testid=channel-settings-button] .pos-precise').getBoundingClientRect(), g=document.querySelector('[data-testid=channel-settings-button] .bi-gear').getBoundingClientRect(); return Math.abs(r.width-g.width)<1 && Math.abs(r.top-g.top)<2})()`), `${await pin(A)} | ${await pillTitle(A)}`);
 await openEditor(A, HIKE);
 await click(A, '[data-testid=position-enabled]'); await settle();
 await A.tab('Nodes');
@@ -226,8 +232,7 @@ await A.send('Browser.grantPermissions', { origin, permissions: ['geolocation'] 
 await A.send('Emulation.setGeolocationOverride', { latitude: LAT, longitude: LON, accuracy: 10 });
 await A.send('Page.reload'); await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(4000);
 await A.tab('Conversations');
-await A.ev(`document.querySelector('.app-bar .app-loc')?.click()`);
-await A.waitFor(`/\\b(ok|wait)\\b/.test(document.querySelector('.app-bar .app-loc')?.className ?? '')`, 15000);
+await shareLocation(A);
 await openThread(A, 'LongFast');
 ok('PC.22 a requests-only channel: the thread header has the outline pin (not the filled one) and says it answers requests',
   await pin(A) === '' && /bi-geo-alt(?!-fill)/.test(await requestsPin(A)) && titled(await pillTitle(A), 'Channel and location settings · answers position requests here'), `${await pin(A)} | ${await requestsPin(A)} | ${await pillTitle(A)}`);

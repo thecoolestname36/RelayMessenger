@@ -37,10 +37,11 @@ public interface IMqttService
     /// </summary>
     Task PublishAsync(string topic, byte[] payload, CancellationToken ct = default);
     /// <summary>
-    /// The relay has a mesh packet of ours (raised after <see cref="PublishAsync"/> was confirmed, never when it threw; relay
-    /// requests do not count). The Connection icon pulses on it.
+    /// A mesh packet crossed the relay link: one of ours (after <see cref="PublishAsync"/> was confirmed, never when it threw) or
+    /// a live one that came in (never history, nor relay requests and answers). For show (the light in the Connection icon): a
+    /// failing handler costs nothing.
     /// </summary>
-    event Action? OnPublished;
+    event Action<LinkActivity>? OnActivity;
 
     bool IsConnected { get; }
 
@@ -157,7 +158,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     public event Action<MeshDelivery>? RawMessageReceived;
     public event Action<MeshDelivery>? ReplayHandled;
     public event Action<RelayResponse>? RelayResponseReceived;
-    public event Action? OnPublished;
+    public event Action<LinkActivity>? OnActivity;
 
     public string RelayAccess { get; private set; } = RelayMessenger.Shared.RelayAccess.Anonymous;
 
@@ -350,6 +351,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
 
         var relayMs = ReadLong(message.UserProperties, RelayProtocol.RelayTimeProperty);
         var replayed = ReadLong(message.UserProperties, RelayProtocol.ReplayFlagProperty) == 1;
+        if (!replayed) RaiseActivity(LinkActivity.Received);
         var hole = message.UserProperties?.FirstOrDefault(p => p.Name == RelayProtocol.HoleProperty)?.ReadValueAsString();
         var payload = System.Buffers.BuffersExtensions.ToArray(message.Payload);
         DateTime? relayTime = relayMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : null;
@@ -678,10 +680,17 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
                 throw new ArgumentException(refusal, nameof(topic)); // never accepted, however often
             throw new InvalidOperationException(refusal);
         }
-        // The relay has the packet: a subscriber (the Connection icon's pulse) must not turn that into a failed send, which the
-        // queue would retry and the user might resend, a duplicate on the mesh.
-        try { OnPublished?.Invoke(); }
-        catch (Exception ex) { _logger.LogWarning(ex, "An OnPublished handler failed (the packet was sent)."); }
+        RaiseActivity(LinkActivity.Sent);
+    }
+
+    /// <summary>
+    /// Never throws: a subscriber (the light in the Connection icon) must not turn a packet the relay has into a failed send, which
+    /// the queue would retry and the user might resend, a duplicate on the mesh.
+    /// </summary>
+    private void RaiseActivity(LinkActivity kind)
+    {
+        try { OnActivity?.Invoke(kind); }
+        catch (Exception ex) { _logger.LogWarning(ex, "An OnActivity handler failed ({Kind}).", kind); }
     }
 
     public async Task SendRelayRequestAsync(RelayRequest request, CancellationToken ct = default)

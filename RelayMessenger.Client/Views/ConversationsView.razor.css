@@ -14,25 +14,36 @@
 .conv-sender, ::deep .conv-sender { align-self: flex-start; max-width: 90%; display: flex; align-items: center; gap: 8px; margin: 6px 0 -2px; padding: 2px 0; border: 0; background: none; color: var(--text-2); font-size: .8rem; text-align: left; -webkit-touch-callout: none; user-select: none; touch-action: pan-y; }
 .conv-sender-chip, ::deep .conv-sender-chip { flex: 0 0 auto; min-width: 56px; height: 28px; padding: 0 8px; border-radius: 8px; background: var(--node-bg); color: var(--node-fg); font-weight: 700; display: flex; align-items: center; justify-content: center; white-space: nowrap; }
 .conv-sender-name, ::deep .conv-sender-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-sender-time, ::deep .conv-sender-time { flex: 0 0 auto; font-size: .75rem; white-space: nowrap; }
+/* The time above your own messages, where the sender line stands for received ones. */
+.conv-sent-time, ::deep .conv-sent-time { align-self: flex-end; margin: 6px 10px -2px 0; color: var(--text-2); font-size: .75rem; }
 /* The next message of the same sender: closer, so a run reads as one. */
 .conv-bubble.grouped, ::deep .conv-bubble.grouped { margin-top: -3px; }
 .conv-text, ::deep .conv-text { white-space: pre-wrap; word-break: break-word; }
-.conv-bubble .conv-time, ::deep .conv-bubble .conv-time { text-align: right; color: var(--text-2); }
 .conv-status, ::deep .conv-status { font-size: .85rem; }
 /* The status line under your own message; tapping it opens the status dialog. */
 .conv-status-btn, ::deep .conv-status-btn { display: flex; align-items: center; gap: 4px; padding: 2px 0; margin: 0; border: 0; background: none; color: rgba(0,0,0,.75); font-size: .75rem; line-height: 1.2; text-align: left; cursor: pointer; }
 .conv-status-btn.failed, ::deep .conv-status-btn.failed { color: #8f0019; font-weight: 700; }
 .conv-status-queued, ::deep .conv-status-queued { color: #e6b84d; }
-.conv-composer, ::deep .conv-composer { flex: 0 0 auto; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--surface); }
-.conv-composer-row, ::deep .conv-composer-row { display: flex; gap: 8px; align-items: flex-end; }
-.conv-composer textarea, ::deep .conv-composer textarea { resize: none; max-height: 120px; }
-.conv-send, ::deep .conv-send { flex: 0 0 44px; height: 44px; border-radius: 50%; border: 0; background: var(--mesh-green); color: #000; font-size: 1.1rem; }
-.conv-send:disabled, ::deep .conv-send:disabled { opacity: .4; }
-.conv-counter, ::deep .conv-counter { font-size: .72rem; color: var(--text-2); text-align: right; }
-.conv-note, ::deep .conv-note { font-size: .8rem; color: #e6b84d; padding-bottom: 4px; }
-.conv-error, ::deep .conv-error { font-size: .8rem; color: #ff6b6b; padding-bottom: 4px; }
+.conv-composer, ::deep .conv-composer { flex: 0 0 auto; padding: 4px 8px 8px; background: var(--app-bg); }
+/* The message field, as in the Meshtastic Android app: an outlined pill, green while typing, red over the limit, Send inside. */
+.conv-field, ::deep .conv-field { display: flex; align-items: center; min-height: 52px; padding: 2px 4px 2px 18px; border: 1px solid var(--text-2); border-radius: 26px; }
+.conv-field:focus-within, ::deep .conv-field:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.conv-field.over, ::deep .conv-field.over { border-color: #ff6b6b; }
+.conv-field.over:focus-within, ::deep .conv-field.over:focus-within { box-shadow: inset 0 0 0 1px #ff6b6b; }
+/* The text and its unseen copy share one grid cell: the copy gives the height, up to three lines, then the text scrolls. */
+.conv-grow, ::deep .conv-grow { flex: 1 1 auto; min-width: 0; display: grid; max-height: 4.5em; line-height: 1.5; }
+.conv-grow::after, ::deep .conv-grow::after { content: attr(data-text); visibility: hidden; }
+.conv-grow::after, ::deep .conv-grow::after, .conv-grow textarea, ::deep .conv-grow textarea { grid-area: 1 / 1; min-width: 0; max-height: 4.5em; margin: 0; padding: 0; border: 0; font: inherit; line-height: inherit; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden auto; }
+.conv-grow textarea, ::deep .conv-grow textarea { width: 100%; height: 100%; resize: none; outline: 0; background: none; color: var(--text); scrollbar-width: none; }
+.conv-grow::after, ::deep .conv-grow::after { scrollbar-width: none; }
+.conv-grow textarea::placeholder, ::deep .conv-grow textarea::placeholder { color: var(--text-2); }
+.conv-send, ::deep .conv-send { flex: 0 0 44px; height: 44px; padding: 0; border-radius: 50%; border: 0; background: none; color: var(--accent); display: flex; align-items: center; justify-content: center; }
+.conv-send:disabled, ::deep .conv-send:disabled { color: var(--text-2); }
+.conv-counter, ::deep .conv-counter { font-size: .72rem; color: var(--text-2); text-align: right; padding: 2px 16px 0; }
+.conv-note, ::deep .conv-note { font-size: .8rem; color: #e6b84d; padding: 0 10px 4px; }
+.conv-error, ::deep .conv-error { font-size: .8rem; color: #ff6b6b; padding: 0 10px 4px; }
 .conv-bubble.out, ::deep .conv-bubble.out { align-self: flex-end; background: var(--mesh-green); border-color: var(--mesh-green); color: #000; }
-.conv-bubble.out .conv-time, ::deep .conv-bubble.out .conv-time { color: rgba(0,0,0,.62); }
 /* Queued (not yet handed to the relay): a dark clock and a faded bubble until it goes out. */
 .conv-bubble.out .conv-status-queued, ::deep .conv-bubble.out .conv-status-queued { color: #000; }
 .conv-status-failed, ::deep .conv-status-failed { color: #b00020; }

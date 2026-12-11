@@ -124,7 +124,7 @@ DevTools: check them by hand with an installed app.
 | TB.8 | Its identity | The saved one (same node, key and new name), never a stale copy |
 | TB.9 | HTTPS or localhost | No HTTP warning |
 | TB.12–TB.12b | F5 on the active tab | Starts as the active tab again, and stays so |
-| TB.13–TB.13b | A tab opened with a channel invite (`#channel=`) while another tab is the node | Runs the app and asks "Join "Tab06"?"; the old tab waits |
+| TB.13–TB.13b | A tab opened with a channel invite (`#channel=`) while another tab is the node | Runs the app and opens the channel page with "Tab06" filled in and Join; the old tab waits |
 | TB.10–TB.11 | Plain http on the machine's network address (`INSECURE_URL` to override) | The app runs with a persistent warning: "Not secure (HTTP): use one tab only", and to use HTTPS |
 
 ## 07-location: location sharing is opt-in (`browser/07-location.mjs`)
@@ -135,21 +135,22 @@ prompt cannot be answered in headless Chromium, so the "prompt" state is covered
 
 | ID | Check | Expected |
 |---|---|---|
-| LO.1 | First run | The banner "Share your location?" with Enable / Not now |
-| LO.2 | First run | Sharing is off (nothing saved as enabled, header icon grey) |
-| LO.1b | The seeded LongFast broadcasts | The banner (`location-prompt-channel`) says you will show on the mesh map for everyone on "LongFast" |
-| LO.1c | Requests on, no broadcast channel | The banner (`location-prompt-requests`) says nodes on "LongFast" can ask for your position and get it, and nothing is broadcast |
-| LO.1d | Both switches off on every channel | The banner (`location-prompt-nochannel`) says no channel shares your position yet |
-| LO.3 | "Not now", then reload | The banner stays gone |
-| LO.4 | Header location icon while off, the browser never asked | Its label says location is not shared yet (also right where the browser has no Permissions API) |
-| LO.4b | Tap it | Opens Settings → Position; sharing stays off, nothing is asked or saved |
-| LO.4c | Permission granted, reload | Its label says a tap shares the location |
+| LO.1 | New user, no channel shares a position | Grey crossed-out pin; a thin green bar "You can share your location on the map. Settings" |
+| LO.1b | Its X; open the app again; then a channel that answers requests | Gone, and stays away; the red bar shows |
+| LO.2a-LO.2c | New user, a channel answers requests / broadcasts / broadcasts precisely | Red pin: hollow / filled / with a crosshair; red bar "You're not sharing your location."; nothing is switched on |
+| LO.2d | The bar | At most 40 px high, right under the header, an arrow under the pin |
+| LO.3-LO.3b | Its X; open the app again | Bar and arrow gone, nothing opens; then it is back |
+| LO.4 | Tap the bar elsewhere | Settings → Position: the switch is off and red, its note says to turn it on |
 | LO.4d | Settings → Position | Share my location is listed before the "Broadcast position channel" row |
-| LO.5 | Tap it (permission already granted) | Sharing turns on and is saved; the view does not change |
-| LO.6 | Tap it while on | Opens Settings → Position |
-| LO.7 | Sharing off, site blocked, tap it | The browser refuses; the icon shows Blocked |
-| LO.8 | Tap it while Blocked | Asks again, then Settings → Position shows how to allow it |
-| LO.8b | Blocked help placement | In Settings → Position it is the last row of the Sharing section, under Send now, not after Last sent |
+| LO.5 | Tap the pin (the browser allows location) | Opens the same settings, starts nothing |
+| LO.6 | Switch on | Switch on and green, saved; pin green with the crosshair; no bar |
+| LO.7a-LO.7c | Location works; approximate broadcast / requests only / no channel shares it | Green pin: filled / hollow / hollow (not an error) |
+| LO.8a-LO.8c | Switch off | Grey pin, the same shape crossed out; no bar |
+| LO.9-LO.9b | Switch on, the browser refuses | Off and red again, the note and the bar say the browser blocks it; the steps to allow it, for this device only, right under the switch |
+| LO.9c | Switch on again while blocked, positions noted every frame | Nothing on the page moves |
+| LO.10 | Allow it, switch on again | It works |
+| LO.11 | Switch on, the device has no location | Off and red again, the note says to check location services |
+| LO.12-LO.12b | Location works, then is lost; then back | Yellow, the switch stays on, no bar; green again by itself |
 
 ## 08-map-chat: the conversations docked on the Map tab (`browser/08-map-chat.mjs`)
 
@@ -170,7 +171,7 @@ layers, Message from a popup) is `11-map`.
 | MC.11 | Reload | Still docked |
 | MC.12 | Chat button again | Chat gone, saved off |
 | MC.13 | iOS user agent, saved "docked" | No button, nothing docked, no mark |
-| MC.14 | (removed) | The "Loading history" banner is gone (history streams in the background; progress is the Connection icon's ring and the Connection tab's sync row), so there is nothing to overlay; the number is not reused |
+| MC.14 | (removed) | The "Loading history" banner is gone (history streams in the background; progress is the Connection icon's sync arrows and the Connection tab's sync row), so there is nothing to overlay; the number is not reused |
 | MC.15 | 1700 px wide, Conversations | The page fills the content width (no empty side bands) |
 
 ## 09-invite: channel invite links (`browser/09-invite.mjs`)
@@ -183,19 +184,23 @@ Browser A shares a channel with its own AES-256 key; browser B (its own origin) 
 | IN.2 | Share dialog | The link is `<origin>/#channel=...` (fragment, no query); a channel with its own key gets the red danger note ("contain the channel's key") |
 | IN.2b | Share dialog of a channel with no position setting | `share-position` says "This link does not share a position" |
 | IN.3 | Share dialog | The link is not a text box: the whole link is one Copy button (Share… only where `navigator.share` exists) |
-| IN.4 | B opens the link | Asks "Join "Invite09"?" and names the key (AES-256 key) |
+| IN.4–IN.4b | B opens the link; then Cancel | The channel page ("Join channel") with the link's name and key, Cancel in orange instead of the arrow, Join on the right, no popup; Cancel joins nothing and asks nothing |
 | IN.5 | B's address bar | The invite is gone from it |
-| IN.6 | Join | Added after B's channels (primary unchanged), its thread opens |
+| IN.6–IN.6b | Join; then Back | Added after B's channels (primary unchanged), its thread opens; Back does not return to the invite |
 | IN.7 | A sends on the channel | B reads it |
 | IN.8 | B opens the same link again | No question, the thread opens |
 | IN.9 | A damaged link | "Can't read this invite" |
 | IN.10 | "+" → Join from a link, a Meshtastic link (default LongFast) | Read; already joined, so the LongFast thread opens. B's channels share no position here (the link carries none): a link that changed that would ask (IN.13) |
 | IN.11 | Share dialog of a channel that answers requests (16 bits) | "Includes position sharing: ±… m/km" |
-| IN.12 | B opens that link | The join dialog warns before joining: "This channel will share your position (±…)" (`invite-position`) |
+| IN.12–IN.12d | B opens that link; changes the position switches; leaves | "This channel will share your position (±…)" below the Cancel and Join row and above the fields (`invite-position`); it follows the switches ("precise", gone when off); leaving after a change asks "Discard changes?" |
 | IN.12b | B joins | Position requests on at the link's precision, broadcasting never |
 | IN.13a | A turns both switches off, shares again | "This link does not share a position" |
-| IN.13 | B (same channel, same key, requests on) opens that link | The dialog asks `Update "InvPos09"?` with "Position sharing will turn off on this channel" and an Update button (before, it opened the thread without asking) |
+| IN.13, IN.13c | B (same channel, same key, requests on) opens that link; types another name | The page says B already has it, with "Position sharing will turn off on this channel" and an Update button; another name makes it Join (a channel of its own) |
 | IN.13b | Update | B's position requests are off |
+| IN.14 | A link with two channels | The dialog, listing both |
+| IN.15-IN.15b | Join a channel that shares a position while location is off; Skip | Joined, "Turn on location?" over its thread; the pin stays grey (hollow, crossed out) and the bar green, with the question open and after Skip |
+| IN.15c-IN.15d | Enable, refused; Enable, allowed | One attempt, then the thread: pin red and the bar says the browser blocks it; pin green, no bar |
+| IN.15e-IN.15f | Add a channel by hand with requests on, location working; then switched off | Nothing asked; asked, over the new channel's thread |
 
 ## 10-radio-setup: Connection → "Set up a radio" (`browser/10-radio-setup.mjs`)
 
@@ -252,12 +257,12 @@ browser B (another origin) on the same channels, which reads what A sent from it
 through DevTools. Rounding is computed in the script as firmware does (`lat_i & (UINT32_MAX << (32 - bits))` plus half a step).
 Each channel has "Broadcast Position" (`position-enabled`; one channel at most) and "Enable Position Requests"
 (`position-requests`; locked on while broadcasting). Pins: filled `channel-position-pin` = broadcasts, outline
-`channel-requests-pin` = answers requests only, none = both off.
+`channel-requests-pin` = answers requests only, none = both off (the thread header: `channel-off-pin`, crossed out).
 
 | ID | Check | Expected |
 |---|---|---|
 | PC.1 | Thread header, broadcast channel | One settings pill (history cloud + location pin + gear), pin filled in the accent green, "Channel and location settings · broadcasts your position here · History: …"; no other location button |
-| PC.2 | A channel with both switches off | No pin at all, "Channel and location settings · History: …" |
+| PC.2 | A channel with both switches off | The grey crossed-out pin, "Channel and location settings · does not share your position here · History: …" |
 | PC.3 | Pill size (on the broadcast channel: cloud, pin and gear) | About 90 px wide (86–94), as tall as Share, inside the header at 412 and 320 px without wrapping; the title keeps room |
 | PC.3b | Tap the pill | Opens the channel editor at the top; the Position section comes right after name and key |
 | PC.4a | Both switches off | The precise switch and slider are hidden |
@@ -275,8 +280,9 @@ Each channel has "Broadcast Position" (`position-enabled`; one channel at most) 
 | PC.10g | Typing a name | A live count under the field reads "8/11" for "LongFast"; the field takes at most 11 characters |
 | PC.10b | Back with unsaved changes | "Discard changes?"; Keep editing stays in the editor |
 | PC.10c | Save | Broadcasting moves to Hike13 (requests on there); LongFast stops broadcasting but keeps answering requests; each keeps its precision; the editor closes |
-| PC.10c2 | LongFast's thread header after that | The outline pin (not the filled one), "Channel and location settings · answers position requests here · History: …" |
+| PC.10c2 | LongFast's thread header after that | The green outline pin (not the filled one), "Channel and location settings · answers position requests here · History: …" |
 | PC.10c3 | Hike13's thread header | The filled pin |
+| PC.10c4 | Hike13 at full precision | The filled pin with a crosshair, as large as the gear; "broadcasts your precise position here" |
 | PC.10d | Another tab with unsaved changes | Asks too; Discard goes to the tab and nothing is saved |
 | PC.10e–PC.10f | Make primary | A draft toggle: nothing moves until Save, which makes the channel the first one |
 | PC.11 | Settings → Channels | A filled pin on the broadcast channel only (the other has requests off, so no outline pin) |
@@ -315,7 +321,7 @@ uses right-click (`contextmenu`), which selects the same way.
 | SM.22–SM.23 | Cap | A thread of 5,020 saved messages opens with its newest 500 drawn; the storage is cut to the newest 5,000 (`MessageArchive.MaxPerConversation`) |
 | SM.24–SM.28 | Relay history | A reload shows the saved LongFast thread at once; the relay's history adds no duplicates; after deleting the conversation, opening the thread (which fetches nothing now; was: a relay fetch) brings nothing back; only newer traffic remains after a reload |
 | SM.29–SM.32 | Busy conversation (new in the history sync) | A (admin) keeps a new private channel; 600 texts arrive while A is closed (then a minute passes so the next connect's 60 s overlap does not stream them again). Back, the card shows the newest and an unread count of 600; the thread opens with its newest 500 drawn and, scrolled to the top, holds all 600, each once; the device saves all 600 |
-| SM.33–SM.35 | Scrolling back past what the device kept | The script trims the saved copy to the newest 500 the way the archive does at its limit (oldest by relay time, noted in `mesh_messages_meta`; reaching the real 5,000 would take thousands of texts). After a reload the thread holds exactly the newest 500 and nothing streams the rest back by itself; at the top of the thread the older texts stream back (all 600, the earlier 500 still there, the older ones above them); the text near the top of the screen (the 12th oldest, clear of same-second ties) does not move |
+| SM.33–SM.35 | Scrolling back past what the device kept | The script trims the saved copy to the newest 500 the way the archive does at its limit (oldest by relay time, noted in `mesh_messages_meta`; reaching the real 5,000 would take thousands of texts). After a reload the thread holds exactly the newest 500 and nothing streams the rest back by itself; at the top of the thread the older texts stream back (all 600, the earlier 500 still there, the older ones above them); the text near the top of the screen (the 12th oldest) does not move, although the cut falls inside a burst, so dropped and kept texts share a second |
 | SM.36–SM.38 | Priority | While A is closed 300 more texts arrive. The page starts hidden (no stream; `visibilityState` overridden), the thread is open with its 500; made visible and scrolled to the top in one step, the older texts are in (all of them) before the newer connect hole finishes (a recorder in the page samples the thread every 20 ms; the 300 late ones are not all in yet when the older ones are); in the end the thread has all 300 late and all 600 earlier texts, each once |
 | SM.39 | Reinstall the app | A message that exists only on this device is gone, and no `mesh_messages_meta` is left (was SM.29). Changed: it no longer asks for an empty store, because the reinstalled app joins LongFast as a first run and the relay still keeps that history, so LongFast texts stream back in |
 | SM.40 | Reinstall the app, the app still saving | Before the reinstall, the app's save on `pagehide` writes `history_sync`; after `relayMessenger.storage.close()` (which the reinstall does before it clears the storage) it writes nothing, so the old install cannot leave state for the new one |
@@ -363,7 +369,7 @@ the stream brought.
 | HS.15b–HS.15c | The admin keeps a channel and a radio sends a text; B adds the channel in Settings → Channels → Add, without opening it | **A joined channel arrives read:** its stored text streams in by itself and the card shows it with no unread badge |
 | HS.15d–HS.15e | A radio sends another text; B opens the channel | The badge is 1 (not 2: only what came after the join is unread); the thread holds both texts |
 | HS.16a–HS.16c | A types a new key in the channel editor | The editor warns that the keep is released and its history may be deleted, and the History section is disabled ("Save the channel to change history settings"); saving releases A's lease on the old conversation (B's stays) |
-| HS.17–HS.17b | B opens an invite with another key for the same name | "Replace the key of ..." and the same release warning (`invite-release`); replacing releases B's lease |
+| HS.17–HS.17b | B opens an invite with another key for the same name | The channel page says B has the name with a different key, the button reads "Replace key", and the same release warning (`invite-release`); replacing releases B's lease |
 | HS.18a–HS.18 | A removes a kept channel | Its Remove confirm carries the release warning (`channel-remove-release`); the lease is gone |
 | HS.19a–HS.19d | A renames a kept channel whose load switch is off and has a starting point | The editor warns (`channel-release-note`) and disables the History section; saving releases the keep on the old name; the new name has no starting point, the switch keeps its position (off); its page says not stored |
 | HS.20 | A DM thread header | One settings pill with cloud and gear (no location pin), the encryption lock stays, no cloud button |
@@ -385,7 +391,7 @@ re-streaming a channel, to exercise the per-connection guard. IDs are `HS.S*` be
 | HS.S1 | A NodeInfo sent while the tab was closed | On the Nodes tab after reopening, with no thread or map opened first |
 | HS.S2 | A first DM from a stranger (its NodeInfo, older, never seen live; the DM leased by the admin) | Arrives through the stream and shows in Conversations (name from the NodeInfo, the text as preview) |
 | HS.S3 | 66 DMs from 66 new senders, each newer than its sender's NodeInfo (so the stream brings every DM first and holds it for the key) | All 66 shown: none dropped by the router's 64 hold cap |
-| HS.S4 | 8,000 texts stored (`HS_FILL`) while the tab is closed; the tab reloads at 6x CPU throttle (`HS_THROTTLE`), and while the stream runs (the Connection ring shows) a live text is sent | The live text shows on the large channel's card within 8 s (including about 1 s for the radio tool to start) and the stream was still running when it did |
+| HS.S4 | 8,000 texts stored (`HS_FILL`) while the tab is closed; the tab reloads at 6x CPU throttle (`HS_THROTTLE`), and while the stream runs (the Connection icon's sync arrows show) a live text is sent | The live text shows on the large channel's card within 8 s (including about 1 s for the radio tool to start) and the stream was still running when it did |
 | HS.S4b | Afterwards | The sync says "Up to date" again (the hole completes) |
 | HS.S5 | Eight channel joins in a row (each a new `history.stream`) and thread opens | The app stays connected and synced (Admin), and the relay log has no `History guard` line |
 | HS.S6 | `webstream` on the small channel (under the per-request allowance), 14 starts | Never disconnected |
@@ -402,7 +408,7 @@ Release build: no freeze over about 100 ms, every tap answered within about 200 
 | ID | Step | Expected |
 |---|---|---|
 | UR.0–2 | Setup | A is the admin, seven conversations are kept, a live text from the script's radio arrives |
-| UR.3 | The tab comes back | The app starts, connects, and the ring shows the stream |
+| UR.3 | The tab comes back | The app starts, connects, and the sync arrows show the stream |
 | UR.4 | Main-thread long tasks during the stream | None over 300 ms |
 | UR.5 | The probes | At least 5 tab switches, 2 thread opens and 6 scrolls fell within the stream |
 | UR.6–8 | Tab switches, opening a thread, scrolling | Each answered within 300 ms |
@@ -439,6 +445,9 @@ Browser A, phone-sized (the last check at 1280 px), in LongFast. Writes `run/mes
 | MS.7–MS.8 | Tap the nameless radio's chip; afterwards the Nodes tab | Its id and "Request user info", no "Remove node"; the list does not name it |
 | MS.9 | Right-click a message, tap another, tap a third one's name chip | Three messages are selected, nothing opens |
 | MS.10 | 1280 px wide: from a name chip, and from the node list | The arrow shows only when it leads back to the conversation |
+| MS.11 | Two messages of my own in a row; the sender lines | The time stands above the messages, once per group: beside the sender's name, on the right above mine; none in a bubble |
+| MS.12 | The message field: empty, one line, three, ten | Send is inside it, off while empty; one to three lines high, then it scrolls |
+| MS.13 | 180 and 201 bytes typed | The count shows only from 180/200; over the limit the field is red and Send is off |
 
 ## 29-relay-restart: the relay is replaced while the app is open (`browser/29-relay-restart.mjs`)
 
@@ -603,6 +612,7 @@ Fake radios: CH1 on LongFast and CH2 on Hike19 (both with positions), CH3 with a
 | MX.10 | Waypoint editor (new) | A channel dropdown with every channel, the broadcast channel (Hike19) preselected |
 | MX.11 | Waypoint editor (edit) | The dropdown is locked to the channel the waypoint was made on |
 | MX.12 | Node details of CH1 with LongFast unchecked on the main map | A mini map with CH1 on it, zoom in / out and a distance badge; no error note |
+| MX.12b | The same details at 1280 x 700 | The mini map is still 180 px high and the details scroll |
 | MX.13 | "Show on map" in CH1's details | The Map tab, centred on CH1 (zoom 14) with its popup open; LongFast is checked again |
 | MX.13b | Back | CH1's details again |
 | MX.14 | Node details of CH3 (no position) | No mini map, no "Show on map", "No position known" |
@@ -642,7 +652,7 @@ packets pass, then everything from the relay is held, so a history stream stays 
 `visibilitychange` / `online` events the app listens for, or a DevTools freeze.
 
 Changed with history sync: the map no longer loads history of its own, so the old map loading bar and "Loading history"
-banner checks (RC.7, RC.7b, RC.7c) now check the one place sync shows (the Connection icon's ring and the Connection tab's
+banner checks (RC.7, RC.7b, RC.7c) now check the one place sync shows (the Connection icon's sync arrows and the Connection tab's
 row) and that the Map tab shows nothing extra; RC.9 is new.
 
 | ID | Check | Expected |
@@ -655,9 +665,9 @@ row) and that the Map tab shows nothing extra; RC.9 is new.
 | RC.4 | Same, and the app comes back while it hangs | The old attempt is abandoned; connected at once |
 | RC.5 | Page frozen for 40 s, then thawed | Connected within seconds |
 | RC.6 | A fresh load that cannot reach the relay; the network comes back (`online`) | Connected at once |
-| RC.7 | The app is away while radios send, then wakes with its stream held mid-way | The Connection icon has its ring and says "Loading history"; the sync row says loading |
+| RC.7 | The app is away while radios send, then wakes with its stream held mid-way | The Connection icon turns into the sync arrows and says "Loading history"; the sync row says loading |
 | RC.7b | Same, on the Map tab | No loading bar and no banner there, and the map stage does not move |
-| RC.7c | The stream ends | The row says "Up to date", the ring goes, the map never moved |
+| RC.7c | The stream ends | The row says "Up to date", the sync arrows go, the map never moved |
 | RC.8 | The first connect of a load hangs | Connects after the 20 s limit, and a radio's message then arrives (start-up finished and subscribed) |
 | RC.9.0 / RC.9.1 | A radio sends two texts and a heartbeat text (70 s later); the app is cut off (Debug packet stream open), three texts and a NodeInfo are sent while it is away; it comes back | Away, then connected again |
 | RC.9a | The Debug packet stream (shows every packet the relay streamed, tagged "history") | Holds the three missed texts and the NodeInfo |
@@ -695,26 +705,34 @@ it gets. Not covered: a real radio stopping its retries (check by hand).
 | DA.2 | A's thread | Shows the message |
 | DA.3 | The relay keeps the conversation; A is closed, the radio sends another, A opens | A shows it; no acknowledgment (it came from history) |
 
-## 23-send-pulse: the Connection icon pulses on every sent packet (`browser/23-send-pulse.mjs`)
+## 23-send-pulse: the light in the Connection icon (`browser/23-send-pulse.mjs`)
 
-As the Meshtastic Android app does, each mesh packet the browser sends (`IMqttService.OnPublished`) ripples two green rings
-out of the Connection icon. Relay requests (history) do not pulse; that, and no pulse when a publish fails, is unit-tested
-(`MqttService_RelayTests`).
+Light runs through the icon for each mesh packet: up for one the browser sent, down for a live one that came in
+(`IMqttService.OnActivity`, `relayMessenger.connLight` in `ui.js`, drawn by `Shared/ConnLight`); nothing shows when idle. Relay
+requests, their answers and streamed history light nothing (unit-tested, `MqttService_RelayTests`). While history streams the
+sync arrows (`.conn-sync`) replace the WiFi icon (21-reconnect, 25-history-sync). A recorder in the page notes each run as it
+starts. How it looks (smooth glow, no hard edges) is for the eye.
 
 | ID | Check | Expected |
 |---|---|---|
-| SP.1 | Send a message (phone) | A new `.conn-pulse` in the bottom tabs' Connection icon, both rings animating |
-| SP.1b | Same | The ring is the accent green; `aria-hidden` |
-| SP.2 | About a second later | The pulse element is removed from the page, no animation left |
-| SP.2b | Hide the bottom tabs and show them again (what the on-screen keyboard does) | No pulse plays: it is not mistaken for a send |
-| SP.3 | Send another | A new pulse element (a new `@key`), animating again |
-| SP.4 | Same at 1000 px | The tablet rail's Connection icon pulses |
-| SP.5 | Same at 1400 px | The desktop sidebar's Connection icon pulses |
-| SP.6 | `prefers-reduced-motion: reduce`, send | The pulse is hidden, nothing animates |
+| SP.1 | Send a message (phone) | Light runs up through the icon in the bottom tabs |
+| SP.1b | Look at it | Drawn exactly over the WiFi symbol; the icon centred in its tab and level with the others; `aria-hidden` |
+| SP.1c | A radio sends a text | Light runs down, none up |
+| SP.1d | 40 packets from a radio within a few seconds | A run is never cut short: the next starts after it ended |
+| SP.2 | A few seconds later | Nothing shows, no animation left |
+| SP.2c | Received, stopped at four moments | The arcs light from the top down, then only the dot stays lit |
+| SP.2d | Sent, stopped at four moments | The arcs light from the dot up, then the glow lifts off the top |
+| SP.2e | Both with the sync arrows showing (class set by the script) | The light rests in, or rises out of, their empty middle; no arcs, no dot |
+| SP.2f | Another received packet while the dot is lit | The dot stays lit |
+| SP.2g | Reduced motion | Nothing moves: the lit dot shows and fades |
+| SP.2b | Hide the bottom tabs and show them again (what the on-screen keyboard does) | Nothing lights |
+| SP.3 | Send another | The light runs again |
+| SP.4 | Same at 1000 px | In the tablet rail, inside the rail |
+| SP.5 | Same at 1400 px | In the desktop sidebar, clear of the label |
 | SP.7 | Location granted, tap the Off location pin (sharing starts, first fix broadcast) | A soft glow (`.loc-pulse`, animation `loc-pulse`) runs out of the app bar's location pin |
 | SP.8 | Inspect it | No border (not a ring): a green box-shadow from `rgba(75,224,75,.35)` spreading 12 px to transparent; `aria-hidden` |
 | SP.9 | Wait | It runs once (~1.2 s) and is gone |
-| SP.10 | Send a text message | The Connection icon pulses, the location pin does not |
+| SP.10 | Send a text message | The light runs up, the location pin does not glow |
 | SP.11 | Sharing off, 1400 px, Settings → Position → Send now | The sidebar's location pin glows |
 
 ## 24-tablet-layout: small tablets in portrait get the sidebar (`browser/24-tablet-layout.mjs`)
@@ -736,3 +754,37 @@ slim rail (tighter, and scrolling if needed, on a short screen); phones below 60
 | TL.6c | 568x320 landscape | Below 600 px: top bar and bottom tabs, no sidebar |
 | TL.6b | 852x393 landscape | The sidebar (a rail, as from 600 px) |
 | TL.7 | 768x1024 portrait | The sidebar with the 72 px rail |
+
+## 34-name-change: a new name reaches the people you talk to (`browser/34-name-change.mjs`)
+
+Browsers A and B share a stored private channel, which is nobody's primary. B changes its names in Settings → User each time.
+
+| Check | What | Expected |
+|---|---|---|
+| NC.1 | Both online with the same primary channel | A sees B's new name |
+| NC.2 | A is closed while B renames itself and writes; A opens again and reads the message from history | A sees the new name (the announce on the unstored primary is gone for A) |
+| NC.3 | B's primary is a channel A does not have | A sees the new name with B's next message |
+
+## 35-map-crowded: crowded nodes on the map (`browser/35-map-crowded.mjs`)
+
+Fourteen radios about 100 m apart and three more on one spot 5 km away. Writes `run/map-crowded.png`, `map-opened.png`, `map-stack.png`.
+
+| Check | What | Expected |
+|---|---|---|
+| CL.1-CL.2 | The first view, fitted to every node | The fourteen are one blue bubble with the number 14, without pins of their own |
+| CL.3 | Tap the bubble (again if it is still one) | The map zooms in and the fourteen are pins |
+| CL.4 | The three on one spot | One pin with a 3 on it |
+| CL.5-CL.6 | Tap it, then a node in the list | "Nodes at this location (3)" with their names; that node's details |
+
+## 36-position-when: when our position is broadcast (`browser/36-position-when.mjs`)
+
+A shares its location (interval 5 min, smart position 100 m / 5 s) on When36; B is on the same channels and receives it.
+
+| Check | What | Expected |
+|---|---|---|
+| PW.1 | First open, never broadcast there | The position goes out |
+| PW.2-PW.3 | Reload; return to the app, not moved | Nothing is sent |
+| PW.4 | Move 222 m | Sent (smart position) |
+| PW.5 | Save "Precise location" in the channel's editor | B has the precise position within seconds |
+| PW.6 | Broadcast on the other channel instead, Save | Sent there at once, at its precision |
+| PW.7 | A precision saved but not sent before closing; open again | Sent, although the interval is not over |

@@ -1,0 +1,57 @@
+@* The connected WiFi symbol and, over it, the light that runs through it for each mesh packet (Pages/Index.razor ConnGlyph). The
+   symbol is drawn here and not by the icon font, which browsers move to whole pixels: the light would sit beside it. The light is
+   unseen until ui.js (connLight) plays it. Received: the arcs light from the top down and the light
+   comes to rest in the dot. Sent: from the dot up, and the light lifts off the top arc and fades upwards. While history loads
+   the sync arrows stand in for the symbol: the light rests in, or rises out of, their empty middle (.conn-core; css/app.css).
+   No parameters, so it renders once. Needs ConnLightDefs in the page. *@
+<svg class="conn-symbol" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+    @foreach (var part in Parts)
+    {
+        <path d="@part" />
+    }
+</svg>
+<svg class="conn-light conn-received" viewBox="0 0 16 16" aria-hidden="true">
+    @Arcs("#e4ffdc", "#6ff26a")
+    <g transform="translate(8 8)"><g class="conn-core"><circle r="3.6" fill="url(#cl-received)" /><circle r="1.15" fill="#eaffe2" /></g></g>
+    <g transform="translate(8 12.5)"><g class="conn-rest"><circle r="3" fill="url(#cl-received)" /><path transform="translate(0 .6)" fill="#eaffe2" d="M1.06 -.66c.196-.196.198-.52-.04-.66A2 2 0 0 0 0-1.6a2 2 0 0 0-1.02.28c-.238.14-.236.464-.04.66l.706.706a.5.5 0 0 0 .707 0z" /></g></g>
+</svg>
+<svg class="conn-light conn-sent" viewBox="0 0 16 16" aria-hidden="true">
+    @Arcs("#f2fffa", "#9ff0d0")
+    <g transform="translate(8 8)"><g class="conn-core"><circle r="3" fill="url(#cl-sent)" /></g></g>
+    <g transform="translate(8 16.5)">
+        <g class="conn-off">
+            <g class="conn-lift"><rect x="-13" y="-24" width="26" height="16" fill="url(#cl-lift)" mask="url(#cl-sides)" /></g>
+            <g class="conn-mist"><rect x="-13" y="-24" width="26" height="16" fill="url(#cl-mist)" mask="url(#cl-sides)" /></g>
+        </g>
+    </g>
+</svg>
+
+@code {
+    // The parts of Bootstrap's wifi glyph, top arc to dot. ui.js lights them in this order, or the other way round.
+    private static readonly string[] Parts =
+    [
+        "M15.384 6.115a.485.485 0 0 0-.047-.736A12.44 12.44 0 0 0 8 3C5.259 3 2.723 3.882.663 5.379a.485.485 0 0 0-.048.736.52.52 0 0 0 .668.05A11.45 11.45 0 0 1 8 4c2.507 0 4.827.802 6.716 2.164.205.148.49.13.668-.049",
+        "M13.229 8.271a.482.482 0 0 0-.063-.745A9.46 9.46 0 0 0 8 6c-1.905 0-3.68.56-5.166 1.526a.48.48 0 0 0-.063.745.525.525 0 0 0 .652.065A8.46 8.46 0 0 1 8 7a8.46 8.46 0 0 1 4.576 1.336c.206.132.48.108.653-.065",
+        "M11.046 10.454c.226-.226.185-.605-.1-.75A6.5 6.5 0 0 0 8 9c-1.06 0-2.062.254-2.946.704-.285.145-.326.524-.1.75l.015.015c.16.16.407.19.611.09A5.5 5.5 0 0 1 8 10c.868 0 1.69.201 2.42.56.203.1.45.07.61-.091z",
+        "M9.06 12.44c.196-.196.198-.52-.04-.66A2 2 0 0 0 8 11.5a2 2 0 0 0-1.02.28c-.238.14-.236.464-.04.66l.706.706a.5.5 0 0 0 .707 0z",
+    ];
+
+    // Strokes on top of each other, wide and faint to narrow: a soft halo, where a single one would look like an outline.
+    private static readonly (string Width, string Opacity)[] Halo = [("2.6", ".06"), ("2.1", ".07"), ("1.6", ".09"), ("1.1", ".11"), (".6", ".14")];
+
+    private static RenderFragment Arcs(string fill, string halo) => __builder =>
+    {
+        <g fill="@fill" stroke="@halo" stroke-linejoin="round">
+            @foreach (var part in Parts)
+            {
+                <g class="conn-arc">
+                    @foreach (var (width, opacity) in Halo)
+                    {
+                        <path fill="none" stroke-width="@width" stroke-opacity="@opacity" d="@part" />
+                    }
+                    <path stroke="none" d="@part" />
+                </g>
+            }
+        </g>
+    };
+}

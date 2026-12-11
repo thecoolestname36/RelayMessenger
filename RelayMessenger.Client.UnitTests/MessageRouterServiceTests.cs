@@ -397,12 +397,14 @@ public class MessageRouterServiceTests
         await StartAsync();
         var other = Other();
         RaisePosition(other, 45, -93, DateTimeOffset.UtcNow.AddYears(4)); // bad clock (or spoofed)
-        // Wait until it is handled (under heavy test load the inbound pump can lag), then leave a whole second: reports
-        // carry whole seconds, as a real node's next report (minutes later) would.
+        // Wait until it is handled (under heavy test load the inbound pump can lag). Then real reports, until one is a whole
+        // second later: they carry whole seconds, and the clock of a virtual machine may step back a little.
         for (var i = 0; i < 200 && !_nodes.GetNodes().Any(n => n.Id == other.NodeNum); i++) await Task.Delay(10);
-        await Task.Delay(1100);
-        RaisePosition(other, 46, -94, DateTimeOffset.UtcNow); // a real, later report
-        for (var i = 0; i < 200 && !_nodes.GetNodes().Any(n => n.Id == other.NodeNum && n.Latitude == 46); i++) await Task.Delay(10);
+        for (var i = 0; i < 100 && !_nodes.GetNodes().Any(n => n.Id == other.NodeNum && n.Latitude == 46); i++)
+        {
+            RaisePosition(other, 46, -94, DateTimeOffset.UtcNow);
+            await Task.Delay(100);
+        }
 
         var node = Assert.Single(_nodes.GetNodes(), n => n.Id == other.NodeNum);
         Assert.Equal((46.0, -94.0), (node.Latitude, node.Longitude));
@@ -1175,6 +1177,25 @@ public class MessageRouterServiceTests
         Deliver(TextDelivery(sender, other, "d", t.AddSeconds(-1)));
 
         Assert.Equal(["d", "a", "b", "c"], _router.Messages.Select(m => m.Text));
+    }
+
+    [Fact]
+    public async Task TextsOfOneSecond_StreamedNewestFirst_ComeOutInRelayOrder_AboveTheNewerOnes()
+    {
+        await StartAsync();
+        var sender = Other();
+        // A radio stamps whole seconds; the relay received these 10 ms apart within the same one.
+        var second = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 3600).UtcDateTime;
+        for (var i = 19; i >= 0; i--)
+        {
+            var pub = MeshPacketCodec.BuildChannelPacket("US", sender, _chan, MeshPacketCodec.TextData($"m{i:00}"));
+            var envelope = ServiceEnvelope.Parser.ParseFrom(pub.Payload);
+            envelope.Packet.RxTime = (uint)new DateTimeOffset(second).ToUnixTimeSeconds();
+            Deliver(new MeshDelivery(pub.Topic, envelope.ToByteArray(), second.AddMilliseconds(300 + 10 * i), true));
+        }
+
+        Assert.All(_router.Messages, m => Assert.Equal(second, m.TimestampUtc));
+        Assert.Equal(Enumerable.Range(0, 20).Select(i => $"m{i:00}"), _router.Messages.Select(m => m.Text));
     }
 
     [Fact]

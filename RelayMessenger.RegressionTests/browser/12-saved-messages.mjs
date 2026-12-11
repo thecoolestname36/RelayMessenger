@@ -226,6 +226,9 @@ ok('SM.29 setup: A is Admin and keeps a new private channel on the relay', (awai
 
 await sleep(1500); await A2.close(); // A is away: the relay stores what the radio says meanwhile
 const sendStart = Date.now();
+// No pause where trimBusy(500) cuts: the oldest kept texts then share their second with dropped ones, which must come back above
+// them (the thread orders one second by relay time). Filed by arrival they land between the bubbles on the screen, which pushes
+// the ones above them up, because the browser holds the lowest bubble in place (SM.35).
 await bulk(series('busy', 600));
 const sendSeconds = Math.round((Date.now() - sendStart) / 1000);
 // Every connect streams again from a minute before the last time it heard the relay (HoleOverlapMs, 60 s): let that minute pass
@@ -275,7 +278,7 @@ const shift = await A2.ev(`(() => {
 const keptSet = new Set(b), olderPart = after.filter(t => !keptSet.has(t));
 ok('SM.34 at the top of the thread the older texts stream back from the relay (all 600), above the 500 from before, which stay', filled && after.length === 600 && new Set(after).size === after.length
   && b.every(t => after.includes(t)) && olderPart.length >= 90 && olderPart.every(t => index(t) <= 140) && olderPart.filter(t => after.indexOf(t) < 130).length >= olderPart.length - 5, `${after.length} texts; first ${after[0]}, last ${after.at(-1)}`);
-ok('SM.35 they appear above: what is on the screen at the top of the thread stays where it was (no jump)', shift !== null && Math.abs(shift) <= 2, `${probe.text} moved by ${shift} px`);
+ok('SM.35 they appear above: what is on the screen at the top of the thread stays where it was (no jump)', shift !== null && Math.abs(shift) <= 2, `${probe.text} moved by ${shift} px; ${olderPart.filter(t => after.indexOf(t) > after.indexOf(probe.text)).length} older texts below it`);
 
 // Priority: texts that arrive during a second absence stream from the connect hole, which would go first; scrolling to the top asks
 // for the older ones, which must go before it. The page starts hidden (no stream) so the order is not a race with the first paint.

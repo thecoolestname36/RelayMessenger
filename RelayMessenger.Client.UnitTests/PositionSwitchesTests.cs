@@ -257,17 +257,29 @@ public class PositionSwitchesTests
     public void ThePin_IsFilledForBroadcast_OutlineForRequestsOnly_AndAbsentForNeither()
     {
         Assert.Equal("bi-geo-alt-fill pos-icon on", PositionChannelText.PinClass(Broadcasting()));
-        Assert.Equal("bi-geo-alt pos-icon", PositionChannelText.PinClass(Answering()));
+        Assert.Equal("bi-geo-alt pos-icon on", PositionChannelText.PinClass(Answering()));
         Assert.Null(PositionChannelText.PinClass(Silent()));
+        Assert.Equal("pos-off pos-icon", PositionChannelText.HeaderPinClass(Silent())); // the thread header shows it crossed out
+        Assert.Equal(PositionChannelText.PinClass(Answering()), PositionChannelText.HeaderPinClass(Answering()));
         Assert.Null(PositionChannelText.PinTitle(Silent()));
         Assert.StartsWith("Broadcasts your position here", PositionChannelText.PinTitle(Broadcasting()));
         Assert.StartsWith("Answers position requests here", PositionChannelText.PinTitle(Answering()));
     }
 
     [Fact]
+    public void ThePin_HasACrosshair_OnlyWhereOurExactPositionIsBroadcast()
+    {
+        var precise = new ChannelConfig("Hike", Own, PositionPrecision.Precise, true, true);
+        Assert.Equal("pos-precise pos-icon on", PositionChannelText.PinClass(precise));
+        Assert.Contains("broadcasts your precise position", PositionChannelText.SettingsLabel(precise));
+        Assert.Equal("bi-geo-alt-fill pos-icon on", PositionChannelText.PinClass(precise with { Psk = "AQ==" })); // a public key caps it
+        Assert.Equal("bi-geo-alt pos-icon on", PositionChannelText.PinClass(precise with { BroadcastPosition = false }));
+    }
+
+    [Fact]
     public void TheThreadHeaderLabel_SaysWhatTheChannelDoesWithYourPosition()
     {
-        Assert.Equal("Channel and location settings", PositionChannelText.SettingsLabel(Silent()));
+        Assert.Equal("Channel and location settings · does not share your position here", PositionChannelText.SettingsLabel(Silent()));
         Assert.Contains("broadcasts your position", PositionChannelText.SettingsLabel(Broadcasting()));
         Assert.Contains("answers position requests", PositionChannelText.SettingsLabel(Answering()));
     }
@@ -296,7 +308,7 @@ public class PositionSwitchesTests
         Assert.Equal("Broadcast position channel", PositionChannelText.PickerTitle);
         foreach (var text in new[] { PositionChannelText.PickerIntro, PositionChannelText.PickerNone, PositionChannelText.BroadcastSummary,
                      PositionChannelText.RequestsSummary, PositionChannelText.RequestsLocked, PositionChannelText.NoChannel,
-                     PositionChannelText.Switched("A", "B"), PositionChannelText.Stopped(true), PositionChannelText.PromptNone })
+                     PositionChannelText.Switched("A", "B"), PositionChannelText.Stopped(true) })
             Assert.DoesNotContain("primary-channel", text, StringComparison.OrdinalIgnoreCase); // E13: no "maps show primary-channel positions only" note
     }
 
@@ -326,18 +338,4 @@ public class PositionSwitchesTests
     [InlineData(true, true, false, "Not sharing")]
     public void TheSettingsStatus_KeepsBroadcastingAndAnsweringApart(bool anyShares, bool broadcasts, bool sharing, string expected)
         => Assert.Equal(expected, PositionChannelText.Status(anyShares, broadcasts, sharing, "Sharing every 5 min"));
-
-    [Fact]
-    public void TheBannerText_IsSeparateForBroadcastingAnsweringAndNeither()
-    {
-        var broadcast = PositionChannelText.PromptBroadcast(Broadcasting());
-        var answering = PositionChannelText.PromptAnswering([Silent(), Answering("Hike"), Answering("Ridge")]);
-
-        Assert.Contains("show on the mesh map", broadcast);
-        Assert.Contains("\"LongFast\"", broadcast);
-        Assert.StartsWith("Nodes on \"Hike\", \"Ridge\" can ask for your position", answering);
-        Assert.Contains("Nothing is broadcast", answering);
-        Assert.DoesNotContain("Quiet", answering);
-        Assert.Contains("Nothing is sent", PositionChannelText.PromptNone);
-    }
 }

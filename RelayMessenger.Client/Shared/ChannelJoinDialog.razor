@@ -1,10 +1,11 @@
-@* Asks before joining the channels of an invite link (Services/ChannelInvites). Already joined as offered: opens the thread, no question. A link that changes a joined channel's position sharing asks, with the sharing warning. A replaced key is a new conversation on the relay: the keep on the old one is released first, and the dialog says so. *@
+@* An invite link's channels (Services/ChannelInvites). Already joined as offered: opens the thread, no question. One channel: the channel page opens with it filled in (Nav.OpenChannelInvite), where it can be changed before joining. Several: this dialog asks. A replaced key is a new conversation on the relay: the keep on the old one is released, and the dialog says so. *@
 @implements IDisposable
 @inject ChannelInvites Invites
 @inject ChannelService Channels
 @inject RelayHistoryService History
 @inject IMqttService Mqtt
 @inject AppNavigationState Nav
+@inject LocationSharingService Location
 
 @if (Invites.Error is { } error)
 {
@@ -18,58 +19,35 @@
         </div>
     </div>
 }
-else if (Invites.Pending is { Count: > 0 } offered)
+else if (Invites.Pending is { Count: > 1 } offered)
 {
     var rows = offered.Select(c => (Channel: c, Match: Channels.Match(c), Warning: ChannelInviteText.Warning(c, Channels.Find(c.Name.Trim())))).ToList();
     var replaces = rows.Count(r => r.Match == ChannelMatch.KeyDiffers);
-    var single = rows.Count == 1 ? rows[0] : default;
     <div class="app-modal-backdrop" @onclick="Invites.Dismiss">
         <div class="app-modal invite-modal" role="alertdialog" aria-modal="true" aria-labelledby="invite-title" @onclick:stopPropagation data-testid="invite-dialog">
-            @if (rows.Count == 1)
+            <h3 id="invite-title">Join @rows.Count channels?</h3>
+            <ul class="invite-list">
+                @foreach (var (c, match, warning) in rows)
+                {
+                    <li>
+                        <strong>@c.Name</strong> · @ChannelKey.Describe(c.Psk)
+                        @if (match == ChannelMatch.Joined) { <span class="invite-note">already joined</span> }
+                        else if (match == ChannelMatch.KeyDiffers) { <span class="invite-note invite-warn">replaces your key</span> }
+                        else if (match == ChannelMatch.PositionDiffers) { <span class="invite-note invite-warn">changes position sharing</span> }
+                        @if (warning is not null) { <div class="invite-position" data-testid="invite-position">@warning</div> }
+                    </li>
+                }
+            </ul>
+            @if (replaces > 0)
             {
-                <h3 id="invite-title">@(single.Match switch { ChannelMatch.KeyDiffers => $"Replace the key of \"{single.Channel.Name}\"?", ChannelMatch.PositionDiffers => $"Update \"{single.Channel.Name}\"?", _ => $"Join \"{single.Channel.Name}\"?" })</h3>
-                <p class="invite-key"><i class="bi @LockIcon(single.Channel.Psk)"></i> @ChannelKey.Describe(single.Channel.Psk)</p>
-                @if (single.Match == ChannelMatch.KeyDiffers)
-                {
-                    <p>You already have a channel named "@single.Channel.Name" with a different key. Joining replaces your key with the one in the link, so you only read people who use the new key.</p>
-                    @if (History.CanLease) { <p data-testid="invite-release">@HistoryNotice.ChangeReleaseWarning</p> }
-                }
-                else if (single.Match == ChannelMatch.PositionDiffers)
-                {
-                    <p>You already have "@single.Channel.Name" with this key. The link changes its position sharing.</p>
-                }
-                else
-                {
-                    <p>You'll see its messages and can send on it. It is added after your other channels.</p>
-                }
-                @if (single.Warning is { } warning) { <p class="invite-position" role="alert" data-testid="invite-position">@warning</p> }
-            }
-            else
-            {
-                <h3 id="invite-title">Join @rows.Count channels?</h3>
-                <ul class="invite-list">
-                    @foreach (var (c, match, warning) in rows)
-                    {
-                        <li>
-                            <strong>@c.Name</strong> · @ChannelKey.Describe(c.Psk)
-                            @if (match == ChannelMatch.Joined) { <span class="invite-note">already joined</span> }
-                            else if (match == ChannelMatch.KeyDiffers) { <span class="invite-note invite-warn">replaces your key</span> }
-                            else if (match == ChannelMatch.PositionDiffers) { <span class="invite-note invite-warn">changes position sharing</span> }
-                            @if (warning is not null) { <div class="invite-position" data-testid="invite-position">@warning</div> }
-                        </li>
-                    }
-                </ul>
-                @if (replaces > 0)
-                {
-                    <p>You already have @(replaces == 1 ? "a channel" : $"{replaces} channels") by these names with a different key; joining uses the key in the link.</p>
-                    @if (History.CanLease) { <p data-testid="invite-release">@HistoryNotice.ChangeReleaseWarning</p> }
-                }
+                <p>You already have @(replaces == 1 ? "a channel" : $"{replaces} channels") by these names with a different key; joining uses the key in the link.</p>
+                @if (History.CanLease) { <p data-testid="invite-release">@HistoryNotice.ChangeReleaseWarning</p> }
             }
             @if (_error is not null) { <p class="text-danger" role="alert">@_error</p> }
             <div class="app-modal-actions">
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Invites.Dismiss">Cancel</button>
                 <button type="button" class="btn btn-sm btn-success" disabled="@_busy" @onclick="() => JoinAsync(offered)">
-                    @(rows.Count == 1 ? single.Match switch { ChannelMatch.KeyDiffers => "Replace key", ChannelMatch.PositionDiffers => "Update", _ => "Join" } : "Join")
+                    Join
                 </button>
             </div>
         </div>
@@ -79,20 +57,6 @@ else if (Invites.Pending is { Count: > 0 } offered)
 @code {
     private bool _busy;
     private string? _error;
-
-    // The Conversations list's lock (Shared/ChannelBadge): red open = no key, amber open = a one-byte default key, green closed = its own key.
-    private static string LockIcon(string psk)
-    {
-        int length;
-        try { length = string.IsNullOrWhiteSpace(psk) ? 0 : Convert.FromBase64String(psk.Trim()).Length; }
-        catch (FormatException) { length = 0; }
-        return length switch
-        {
-            0 => "bi-unlock-fill chan-key chan-key-none",
-            1 => "bi-unlock-fill chan-key chan-key-default",
-            _ => "bi-lock-fill chan-key chan-key-private",
-        };
-    }
 
     protected override void OnInitialized()
     {
@@ -115,6 +79,11 @@ else if (Invites.Pending is { Count: > 0 } offered)
             Invites.Dismiss();
             Nav.OpenConversation(ConversationKey.ForChannel(first));
         }
+        else if (Invites.Pending is [var one])
+        {
+            Invites.Dismiss();
+            Nav.OpenChannelInvite(one);
+        }
         StateHasChanged();
     });
 
@@ -129,11 +98,13 @@ else if (Invites.Pending is { Count: > 0 } offered)
             var released = offered.Where(c => Channels.Match(c) == ChannelMatch.KeyDiffers)
                 .Select(c => History.ConversationIdFor(ConversationKey.ForChannel(c.Name.Trim())))
                 .OfType<ConversationId>().ToList();
+            Location.BeforeAdding();
             await History.ChangeThenReleaseAsync(released, () => Channels.JoinAsync(offered));
             Invites.Dismiss();
             Nav.OpenConversation(ConversationKey.ForChannel(offered[0].Name.Trim()));
+            Location.AskIfNeeded(offered.Select(c => Channels.Find(c.Name.Trim())).FirstOrDefault(c => c is { SharesPosition: true }));
         }
-        catch (ArgumentException ex) { _error = ex.Message; }
+        catch (ArgumentException ex) { _error = ex.Message; Location.AskIfNeeded(null); }
         finally { _busy = false; }
     }
 

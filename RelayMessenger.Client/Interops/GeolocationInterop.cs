@@ -66,8 +66,8 @@ public sealed class GeolocationInterop : IAsyncDisposable
 
     public async Task StopWatchAsync()
     {
-        var id = _watchId;
-        _watchId = null;
+        var (id, callback) = (_watchId, _callbackRef); // taken before anything is awaited: a new watch may start meanwhile
+        (_watchId, _callbackRef) = (null, null);
         if (id.HasValue)
         {
             try
@@ -78,8 +78,7 @@ public sealed class GeolocationInterop : IAsyncDisposable
             {
             }
         }
-        _callbackRef?.Dispose();
-        _callbackRef = null;
+        callback?.Dispose();
     }
 
     public async ValueTask DisposeAsync() => await StopWatchAsync();

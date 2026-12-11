@@ -46,9 +46,15 @@ public static class PositionChannelText
     public static string? Role(ChannelConfig c)
         => c.BroadcastPosition ? "broadcasting" : c.PositionRequests ? "answering requests" : null;
 
-    /// <summary>The pin's CSS classes: filled = broadcasts, outline = answers requests only, null (no pin) = both off.</summary>
+    /// <summary>The pin's CSS classes, green: filled = broadcasts (with a crosshair: precise), outline = answers requests only; null (no pin) = both off.</summary>
     public static string? PinClass(ChannelConfig c)
-        => c.BroadcastPosition ? "bi-geo-alt-fill pos-icon on" : c.PositionRequests ? "bi-geo-alt pos-icon" : null;
+        => c.BroadcastPosition ? (IsPrecise(c) ? "pos-precise pos-icon on" : "bi-geo-alt-fill pos-icon on") : c.PositionRequests ? "bi-geo-alt pos-icon on" : null;
+
+    /// <summary>The thread header's pin: as <see cref="PinClass"/>, and a grey crossed-out one when both are off.</summary>
+    public static string HeaderPinClass(ChannelConfig c) => PinClass(c) ?? "pos-off pos-icon";
+
+    /// <summary>Our exact position goes out on this channel (never on a public key, whatever is stored).</summary>
+    public static bool IsPrecise(ChannelConfig c) => PositionPrecision.WireBits(c) >= PositionPrecision.Precise;
 
     /// <summary>The pin's tooltip, or null when there is no pin: "Broadcasts your position here (approximate ±2.9 km)".</summary>
     public static string? PinTitle(ChannelConfig c)
@@ -58,9 +64,9 @@ public static class PositionChannelText
 
     /// <summary>The thread header pill's label: the channel settings, and what it does with our position.</summary>
     public static string SettingsLabel(ChannelConfig c)
-        => c.BroadcastPosition ? "Channel and location settings · broadcasts your position here"
+        => c.BroadcastPosition ? $"Channel and location settings · broadcasts your {(IsPrecise(c) ? "precise " : "")}position here"
          : c.PositionRequests ? "Channel and location settings · answers position requests here"
-         : "Channel and location settings";
+         : "Channel and location settings · does not share your position here";
 
     /// <summary>"LongFast · broadcasting · approximate ±2.9 km": one line of the Settings → Position summary.</summary>
     public static string Row(ChannelConfig c)
@@ -79,17 +85,4 @@ public static class PositionChannelText
 
     /// <summary>"It goes out approximate (±2.9 km)." / "It goes out precise." (the channel's own precision; switching never changes it).</summary>
     public static string GoesOutAs(ChannelConfig c) => $"It goes out {PositionPrecision.Mode(c.PositionPrecision, c.Psk)}.";
-
-    // The first-run banner (LocationPrompt): what enabling location does, said separately for broadcasting and answering.
-
-    /// <summary>Broadcasting on a channel (it answers requests there too).</summary>
-    public static string PromptBroadcast(ChannelConfig c)
-        => $"You'll show on the mesh map for everyone on \"{c.Name}\" ({PositionPrecision.Summary(c.PositionPrecision, c.Psk)}), and nodes there can ask for your position. Change it any time in Settings → Position.";
-
-    /// <summary>Requests enabled somewhere, no broadcast channel.</summary>
-    public static string PromptAnswering(IEnumerable<ChannelConfig> channels)
-        => $"Nodes on {string.Join(", ", channels.Where(c => c.PositionRequests).Select(c => $"\"{c.Name}\""))} can ask for your position and get it. Nothing is broadcast until you pick a broadcast channel in Settings → Position.";
-
-    /// <summary>Both switches off everywhere.</summary>
-    public const string PromptNone = "No channel shares your position yet: turn on Broadcast Position or Enable Position Requests on a channel in Settings → Channels. Nothing is sent until you do.";
 }

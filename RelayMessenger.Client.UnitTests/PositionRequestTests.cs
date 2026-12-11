@@ -318,6 +318,83 @@ public class PositionRequestTests
         Assert.Equal(PortNum.PositionApp, sent[1].Data!.Portnum);
     }
 
+    // ---- Our names on the channels we write on ----
+
+    /// <summary>What went out, as "channel:names" for a NodeInfo and "channel:text" for a text.</summary>
+    private static List<string> Log(Rig rig) => rig.Sent.Select(s =>
+    {
+        var d = MeshPacketCodec.TryDecode(s.Payload, [rig.Public, rig.Private])!;
+        return d.ChannelName + ":" + (d.Data!.Portnum == PortNum.NodeinfoApp ? "<" + User.Parser.ParseFrom(d.Data.Payload).LongName + ">" : d.Data.Payload.ToStringUtf8());
+    }).ToList();
+
+    [Fact]
+    public async Task AfterANameChange_TheFirstTextOnEachChannel_IsPrecededByOurNamesThere_Once()
+    {
+        var rig = new Rig();
+        await rig.StartAsync(); // announced on the primary channel only
+        await rig.Identity.UpdateNamesAsync("Old", "OLD");
+        await rig.Router.SendNodeInfoAsync();
+        await rig.Router.SendTextAsync("a", "Private");
+        await rig.Identity.UpdateNamesAsync("New", "NEW");
+        await rig.Router.SendNodeInfoAsync(); // Settings → User → Save
+        await rig.Router.SendTextAsync("b", "Private");
+        await rig.Router.SendTextAsync("c", "Private");
+        await rig.Router.SendTextAsync("d", "LongFast");
+
+        Assert.Equal(["LongFast:<Old>", "Private:<Old>", "Private:a", "LongFast:<New>", "Private:<New>", "Private:b", "Private:c", "LongFast:d"], Log(rig));
+        Assert.All(rig.Sent, s => Assert.Equal(MeshPacketCodec.BroadcastAddress, MeshPacketCodec.TryDecode(s.Payload, [rig.Public, rig.Private])!.Packet.To));
+    }
+
+    [Fact]
+    public async Task TheNamesAChannelHas_AreRememberedAcrossAReload()
+    {
+        var saved = new Dictionary<string, string?>();
+        Rig Open()
+        {
+            var r = new Rig();
+            r.Storage.Setup(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>())).Callback<string, string>((k, v) => saved[k] = v).Returns(Task.CompletedTask);
+            r.Storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string k) => saved.GetValueOrDefault(k) ?? (k == "mesh_participating" ? "1" : null));
+            return r;
+        }
+        var first = Open();
+        await first.StartAsync();
+        await first.Router.SendTextAsync("a", "Private");
+        Assert.Equal(2, first.Sent.Count);
+        Assert.DoesNotContain(PrivatePsk, saved["mesh_channel_names"]);
+
+        var second = Open();
+        await second.StartAsync();
+        await second.Router.SendTextAsync("b", "Private");
+        Assert.Equal(["Private:b"], Log(second));
+    }
+
+    [Fact]
+    public async Task NamesThatDidNotGetOut_AreNotSavedAsKnown()
+    {
+        var rig = new Rig();
+        await rig.StartAsync();
+        rig.Storage.Invocations.Clear();
+        rig.Mqtt.SetupGet(m => m.IsConnected).Returns(false);
+        rig.Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("offline"));
+        await rig.Router.SendTextAsync("a", "Private");
+        await rig.Router.SendTextAsync("b", "Private");
+
+        Assert.Equal(3, rig.Router.QueuedCount); // the names once, then both texts
+        rig.Storage.Verify(s => s.SetItemAsync("mesh_channel_names", It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ADirectMessage_SendsNoNamesOnAnyChannel()
+    {
+        var rig = new Rig();
+        await rig.StartAsync();
+        var peer = MeshPacketCodecTests.NewIdentity();
+        rig.Raise(MeshPacketCodec.BuildChannelPacket("US", peer, rig.Private, MeshPacketCodec.NodeInfoData(peer)));
+        await rig.Identity.UpdateNamesAsync("New", "NEW");
+        await rig.Router.SendDirectTextAsync(peer.NodeNum, "hi");
+        Assert.Single(rig.Sent);
+    }
+
     // ---- C10: NodeInfo requests ----
 
     private static Data NodeInfoRequest(MeshIdentity from) => MeshPacketCodec.NodeInfoData(from, wantResponse: true);
