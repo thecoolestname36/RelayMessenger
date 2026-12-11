@@ -56,6 +56,11 @@ public sealed class BackNavigation : IAsyncDisposable
             _ = Safe(_history.BackAsync());
             return;
         }
+        if (_nav.ReplacesStep || _steps[^1].EditingInvite is not null && step.EditingInvite is null)
+        {
+            _steps[^1] = step; // an invite was answered or a channel added: that page is no step to go back to
+            return;
+        }
         _steps.Add(step);
         _ = Safe(_history.PushAsync(_steps.Count - 1));
     }
@@ -83,7 +88,11 @@ public sealed class BackNavigation : IAsyncDisposable
         }
         _steps.RemoveRange(depth + 1, current - depth);
         _restoring = true;
-        try { _nav.Restore(_steps[^1]); }
+        try
+        {
+            _nav.Restore(_steps[^1]);
+            _steps[^1] = _nav.Snapshot(); // not the step asked for when that was an answered invite
+        }
         finally { _restoring = false; }
     }
 

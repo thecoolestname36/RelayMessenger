@@ -92,7 +92,7 @@ public class OutboundQueueTests
     {
         var kinds = new List<OutboundKind>();
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero);
-        queue.OnSent += k => { lock (kinds) kinds.Add(k); throw new InvalidOperationException("a bad handler must not stop the queue"); };
+        queue.OnSent += (k, _) => { lock (kinds) kinds.Add(k); throw new InvalidOperationException("a bad handler must not stop the queue"); };
 
         queue.Enqueue(Pos(40.1), OutboundKind.Position);
         queue.Enqueue(Text("t"), OutboundKind.Text);

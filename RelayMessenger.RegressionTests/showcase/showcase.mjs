@@ -52,7 +52,7 @@ await p.send('Emulation.setGeolocationOverride', { latitude: me.lat, longitude: 
 await p.send('Page.reload'); // the app reads its time zone when it starts
 await p.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
 await sleep(5000);
-await p.ev(`[...document.querySelectorAll('[data-testid=location-prompt-dismiss]')].forEach(b => b.click()); true`); // no first-run banner in the pictures
+await p.ev(`[...document.querySelectorAll('[data-testid=location-bar-dismiss]')].forEach(b => b.click()); true`); // no first-run banner in the pictures
 await p.ev(`document.querySelector('.app-bar .app-loc')?.click()`); // share location (the header icon turns it on)
 await sleep(2000);
 const self = await identity(p);

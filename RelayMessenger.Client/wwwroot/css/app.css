@@ -48,7 +48,15 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .app-loc.wait { color: #ffc107; }
 .app-loc.off { color: #ff6b6b; }
 .app-loc.idle { color: rgba(255,255,255,.6); }
-.app-loc.blocked::after, .app-loc.unavailable::after { content: ""; position: absolute; width: 2px; height: 24px; background: currentColor; transform: rotate(45deg); box-shadow: 0 0 0 1px var(--app-bar-bg); }
+/* The thin location bar under the header, and the little arrow in the header that points from it to the pin. */
+.loc-bar { --loc-bg: #4a2327; --loc-fg: #ffc9c9; display: flex; align-items: center; background: var(--loc-bg); color: var(--loc-fg); font-size: .85rem; }
+.loc-bar.info, .app-loc.pointed.info { --loc-bg: #1e4427; --loc-fg: #c6f5c6; }
+.loc-bar-go { flex: 1 1 auto; min-width: 0; min-height: 36px; padding: 6px 0 6px 16px; border: 0; background: none; color: inherit; text-align: left; }
+.loc-bar-go u { margin-left: 4px; font-weight: 600; color: #fff; text-underline-offset: 2px; white-space: nowrap; }
+.loc-bar-x { flex: 0 0 44px; align-self: stretch; border: 0; background: none; color: inherit; font-size: .85rem; }
+.loc-bar-go:focus-visible, .loc-bar-x:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.app-loc.pointed { --loc-bg: #4a2327; }
+.app-loc.pointed::before { content: ""; position: absolute; left: 50%; bottom: calc((var(--app-bar-height) - 32px) / -2); transform: translateX(-50%); border: 8px solid transparent; border-top: 0; border-bottom-color: var(--loc-bg); }
 
 .app-content { flex: 1 1 auto; position: relative; overflow-y: auto; overflow-x: hidden; overscroll-behavior-y: contain; }
 .app-map-host { position: absolute; inset: 0; }
@@ -117,7 +125,6 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .app-modal ul { padding-left: 18px; }
 .app-modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
 /* Channel invites (Shared/ChannelJoinDialog) and sharing (ConversationsView). */
-.app-modal .invite-key { display: flex; align-items: center; gap: 8px; color: var(--text); }
 .app-modal .invite-list { list-style: none; padding: 0; }
 .app-modal .invite-list li { padding: 4px 0; }
 .invite-note { margin-left: 6px; font-size: .8rem; color: var(--text-2); }
@@ -150,6 +157,15 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .map-node-pin { position: relative; cursor: pointer; }
 .map-node-age { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); margin-top: 2px; padding: 0 5px; display: inline-flex; align-items: center; gap: 3px; border-radius: 8px; background: rgba(32,32,32,.85); color: #fff; font: 600 10px/1.5 system-ui, sans-serif; white-space: nowrap; pointer-events: none; }
 .map-node-age[hidden] { display: none; }
+/* Crowded pins: the count of nodes on one spot, the bubble of many pins close together, and the list of a spot's nodes. */
+.map-node-count { position: absolute; top: -8px; right: -9px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: var(--accent); color: #000; font: 700 11px/18px system-ui, sans-serif; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.map-node-count[hidden] { display: none; }
+.map-node-cluster { display: flex; align-items: center; justify-content: center; border: 3px solid rgba(255,255,255,.6); border-radius: 50%; background-clip: padding-box; color: #fff; font: 700 14px/1 system-ui, sans-serif; box-shadow: 0 1px 5px rgba(0,0,0,.45); cursor: pointer; }
+.map-stack-list { max-height: 220px; margin-top: 6px; overflow-y: auto; }
+.map-stack-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 4px 2px; border: 0; background: none; color: var(--text); text-align: left; }
+.map-stack-row:hover { background: var(--hover); }
+.map-stack-chip { flex: 0 0 auto; min-width: 48px; padding: 4px 6px; border-radius: 8px; font-weight: 700; text-align: center; white-space: nowrap; }
+.map-stack-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-node-age .bi { font-size: 9px; }
 .map-node-chip-stale ~ .map-node-age { opacity: .55; }
 .map-node-chip-me ~ .map-node-age { pointer-events: auto; } /* our line has a tooltip ("Last position broadcast"); a tap still opens the pin */
@@ -277,7 +293,6 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .app-side-loc.ok .app-side-icon { color: var(--accent); }
 .app-side-loc.wait .app-side-icon { color: #ffc107; }
 .app-side-loc.off .app-side-icon { color: #ff6b6b; }
-.app-side-loc.blocked .app-side-icon::after, .app-side-loc.unavailable .app-side-icon::after { content: ""; position: absolute; width: 2px; height: 22px; background: currentColor; transform: rotate(45deg); box-shadow: 0 0 0 1px #181818; }
 .app-side-me { min-height: 52px; }
 .app-side-avatar { flex: 0 0 32px; width: 32px; height: 32px; font-size: .62rem; margin-left: -4px; }
 .app-side-me-text { display: flex; flex-direction: column; line-height: 1.25; }
@@ -351,4 +366,10 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 /* Position pin: the header location icon's own colours (muted when off, the accent when on) */
 .pos-icon { color: rgba(255,255,255,.6); }
 .pos-icon.on { color: var(--accent); }
+/* Pins the icon font lacks, drawn over its own pin shapes: filled with a crosshair (precise), and the three crossed out (sharing is off). */
+.pos-precise::before, .pos-off::before, .pos-fill-off::before, .pos-precise-off::before { content: ""; display: inline-block; width: 1em; height: 1em; vertical-align: -.125em; background: currentColor; }
+.pos-precise::before { -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Cpath fill='%23fff' d='M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10'/%3E%3Cg fill='none' stroke='%23000' stroke-width='1.1'%3E%3Ccircle cx='8' cy='6' r='2.7'/%3E%3Cpath d='M8 1.0999999999999996v2.2M8 8.7v2.2M3.0999999999999996 6h2.2M10.7 6h2.2'/%3E%3C/g%3E%3Ccircle cx='8' cy='6' r='1'/%3E%3C/mask%3E%3Cpath mask='url%28%23m%29' d='M0 0h16v16H0z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Cpath fill='%23fff' d='M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10'/%3E%3Cg fill='none' stroke='%23000' stroke-width='1.1'%3E%3Ccircle cx='8' cy='6' r='2.7'/%3E%3Cpath d='M8 1.0999999999999996v2.2M8 8.7v2.2M3.0999999999999996 6h2.2M10.7 6h2.2'/%3E%3C/g%3E%3Ccircle cx='8' cy='6' r='1'/%3E%3C/mask%3E%3Cpath mask='url%28%23m%29' d='M0 0h16v16H0z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.pos-off::before { -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Cpath fill='%23fff' d='M0 0h16v16H0z'/%3E%3Cpath stroke='%23000' stroke-width='3' d='M1.5 1.5l13 13'/%3E%3C/mask%3E%3Cpath mask='url%28%23m%29' fill-rule='evenodd' d='M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10M12.166 8.94c-.524 1.062-1.234 2.12-1.96 3.07A32 32 0 0 1 8 14.58a32 32 0 0 1-2.206-2.57c-.726-.95-1.436-2.008-1.96-3.07C3.304 7.867 3 6.862 3 6a5 5 0 0 1 10 0c0 .862-.305 1.867-.834 2.94M8 8a2 2 0 1 1 0-4 2 2 0 0 1 0 4m0 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6'/%3E%3Cpath stroke='%23000' stroke-width='1.1' stroke-linecap='round' d='M1.7 1.7l12.6 12.6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Cpath fill='%23fff' d='M0 0h16v16H0z'/%3E%3Cpath stroke='%23000' stroke-width='3' d='M1.5 1.5l13 13'/%3E%3C/mask%3E%3Cpath mask='url%28%23m%29' fill-rule='evenodd' d='M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10M12.166 8.94c-.524 1.062-1.234 2.12-1.96 3.07A32 32 0 0 1 8 14.58a32 32 0 0 1-2.206-2.57c-.726-.95-1.436-2.008-1.96-3.07C3.304 7.867 3 6.862 3 6a5 5 0 0 1 10 0c0 .862-.305 1.867-.834 2.94M8 8a2 2 0 1 1 0-4 2 2 0 0 1 0 4m0 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6'/%3E%3Cpath stroke='%23000' stroke-width='1.1' stroke-linecap='round' d='M1.7 1.7l12.6 12.6'/%3E%3C/svg%3E") center / contain no-repeat; }
+.pos-fill-off::before { -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Cpath fill='%23fff' d='M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10'/%3E%3Ccircle cx='8' cy='6' r='3'/%3E%3Cpath stroke='%23000' stroke-width='3' d='M1.5 1.5l13 13'/%3E%3C/mask%3E%3Cpath mask='url%28%23m%29' d='M0 0h16v16H0z'/%3E%3Cpath stroke='%23000' stroke-width='1.1' stroke-linecap='round' d='M1.7 1.7l12.6 12.6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Cpath fill='%23fff' d='M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10'/%3E%3Ccircle cx='8' cy='6' r='3'/%3E%3Cpath stroke='%23000' stroke-width='3' d='M1.5 1.5l13 13'/%3E%3C/mask%3E%3Cpath mask='url%28%23m%29' d='M0 0h16v16H0z'/%3E%3Cpath stroke='%23000' stroke-width='1.1' stroke-linecap='round' d='M1.7 1.7l12.6 12.6'/%3E%3C/svg%3E") center / contain no-repeat; }
+.pos-precise-off::before { -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Cpath fill='%23fff' d='M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10'/%3E%3Cg fill='none' stroke='%23000' stroke-width='1.1'%3E%3Ccircle cx='8' cy='6' r='2.7'/%3E%3Cpath d='M8 1.1v2.2M8 8.7v2.2M3.1 6h2.2M10.7 6h2.2'/%3E%3C/g%3E%3Ccircle cx='8' cy='6' r='1'/%3E%3Cpath stroke='%23000' stroke-width='3' d='M1.5 1.5l13 13'/%3E%3C/mask%3E%3Cpath mask='url%28%23m%29' d='M0 0h16v16H0z'/%3E%3Cpath stroke='%23000' stroke-width='1.1' stroke-linecap='round' d='M1.7 1.7l12.6 12.6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Cpath fill='%23fff' d='M8 16s6-5.686 6-10A6 6 0 0 0 2 6c0 4.314 6 10 6 10'/%3E%3Cg fill='none' stroke='%23000' stroke-width='1.1'%3E%3Ccircle cx='8' cy='6' r='2.7'/%3E%3Cpath d='M8 1.1v2.2M8 8.7v2.2M3.1 6h2.2M10.7 6h2.2'/%3E%3C/g%3E%3Ccircle cx='8' cy='6' r='1'/%3E%3Cpath stroke='%23000' stroke-width='3' d='M1.5 1.5l13 13'/%3E%3C/mask%3E%3Cpath mask='url%28%23m%29' d='M0 0h16v16H0z'/%3E%3Cpath stroke='%23000' stroke-width='1.1' stroke-linecap='round' d='M1.7 1.7l12.6 12.6'/%3E%3C/svg%3E") center / contain no-repeat; }
 .pref-pin { margin-left: 6px; }

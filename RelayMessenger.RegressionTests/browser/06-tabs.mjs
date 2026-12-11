@@ -54,10 +54,10 @@ const settings = Buffer.concat([bytes(0x12, crypto.randomBytes(16)), bytes(0x1a,
 const invite = `${new URL(A_URL).origin}/#channel=${bytes(0x0a, settings).toString('base64url')}`;    // ChannelSet.settings
 const third = await open(invite, { app: false });
 ok('TB.13 a tab opened with a channel invite while another tab is the node runs the app and asks to join',
-  await third.waitFor(`${running} && /Join "${chan}"\\?/.test(document.querySelector('[data-testid=invite-dialog]')?.innerText ?? '')`, 30000),
-  await third.ev(`document.querySelector('[data-testid=invite-dialog]')?.innerText ?? '(no dialog)'`));
+  await third.waitFor(`${running} && document.querySelector('[data-testid=invite-join]') !== null && document.querySelector('[data-testid=channel-name]')?.value === '${chan}'`, 30000),
+  await third.ev(`document.querySelector('[data-testid=channel-name]')?.value ?? '(no invite page)'`));
 ok('TB.13b the tab that was the node now waits', await second.waitFor(elsewhere, 30000), await second.state());
-await third.ev(`[...document.querySelectorAll('[data-testid=invite-dialog] button')].find(b => b.textContent.trim() === 'Cancel')?.click(); true`);
+await third.ev(`document.querySelector('[data-testid=page-cancel]')?.click(); true`);
 
 // Plain http on a network address (not localhost) has no Web Locks: the app runs, with a warning that stays.
 const lan = process.env.INSECURE_URL ?? (() => {

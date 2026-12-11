@@ -1155,6 +1155,7 @@ public sealed class MessageRouterService
         var me = await _identity.GetAsync(ct).ConfigureAwait(false);
         var channel = ResolveChannel(channelName);
         await EnsureParticipatingAsync(ct).ConfigureAwait(false);
+        await AnnounceNamesOnAsync(channel, me).ConfigureAwait(false);
 
         var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel, MeshPacketCodec.TextData(text));
         // Shown first, then queued: the bubble is marked pending until the packet is handed to the relay.
@@ -1193,7 +1194,7 @@ public sealed class MessageRouterService
         if (!IsFailed(message)) return false;
         var me = await _identity.GetAsync(ct).ConfigureAwait(false);
         var data = MeshPacketCodec.TextData(message.Text);
-        if (!message.IsDirect) ResolveChannel(message.Channel); // throws when it was removed
+        if (!message.IsDirect) await AnnounceNamesOnAsync(ResolveChannel(message.Channel), me).ConfigureAwait(false); // throws when it was removed
         var refused = _outbound.IsFailed(message.PacketId) && _outbound.Unconfirmed(message.PacketId) is null;
         if (!refused && me.NodeNum == message.From) return Again(message, me, data);
         var publish = message.IsDirect
@@ -1281,6 +1282,7 @@ public sealed class MessageRouterService
 
         var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel,
             MeshPacketCodec.PositionData(latitude, longitude, altitudeMeters, now, bits));
+        lock (_gate) { _positionSending = (publish.Packet.Id, PositionKey(config, me), latitude, longitude, bits); }
         _outbound.Enqueue(publish, OutboundKind.Position);
 
         _nodes.UpdateLocalNodeList(new NodeStateModel
@@ -1325,14 +1327,87 @@ public sealed class MessageRouterService
         var channel = ResolveChannel(null);
 
         var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel, MeshPacketCodec.NodeInfoData(me, wantResponse));
+        await ClaimNamesAsync(channel, me, publish.Packet.Id, always: true).ConfigureAwait(false);
         _outbound.Enqueue(publish, OutboundKind.NodeInfo);
         _lastNodeInfoUtc = Clock(); // saved only once the relay has it (OnOutboundSent): a reload before that announces again
     }
 
-    private void OnOutboundSent(OutboundKind kind)
+    private void OnOutboundSent(OutboundKind kind, uint packetId)
     {
         if (kind == OutboundKind.NodeInfo) _ = _identity.SetLastAnnouncedAsync(Clock()); // never throws
+        if (kind is OutboundKind.NodeInfo or OutboundKind.ChannelNodeInfo) ConfirmNames(packetId);
+        if (kind == OutboundKind.Position)
+        {
+            (uint Id, string Key, double Latitude, double Longitude, int Bits)? sent;
+            lock (_gate) { sent = _positionSending; }
+            if (sent is { } p && p.Id == packetId) OnPositionConfirmed?.Invoke(p.Key, p.Latitude, p.Longitude, p.Bits);
+        }
     }
+
+    // The latest broadcast position handed to the queue: a newer one replaces one still waiting, so only the latest counts.
+    private (uint Id, string Key, double Latitude, double Longitude, int Bits)? _positionSending;
+
+    /// <summary>The relay has our broadcast position: the channel's <see cref="PositionKeyAsync"/>, where, and the precision it went out at.</summary>
+    public event Action<string, double, double, int>? OnPositionConfirmed;
+
+    /// <summary>What a broadcast on this channel is remembered by: our node and the channel (name and key, hashed).</summary>
+    public async Task<string> PositionKeyAsync(ChannelConfig config) => PositionKey(config, await _identity.GetAsync().ConfigureAwait(false));
+
+    private static string PositionKey(ChannelConfig config, MeshIdentity me)
+        => $"{MeshPacketCodec.FormatNodeId(me.NodeNum)}:{ChannelId(MeshChannel.FromBase64(config.Name, config.Psk))}";
+
+    // The names announced on each channel, by channel id: confirmed by the relay (saved), and queued in this page load. A
+    // reload loses the queue, so only the confirmed ones count then.
+    private Task<Dictionary<string, string>>? _namesRead;
+    private readonly Dictionary<string, string> _namesQueued = new();
+    private readonly Dictionary<uint, (string Channel, string Names)> _namesSending = new();
+
+    /// <summary>
+    /// Our announce goes out on the primary channel only (as a radio's), so whoever talks with us on another one, or was away and
+    /// reads it from stored history, would keep our old names. So the first text on a channel since they changed is preceded by
+    /// a NodeInfo there. A channel we only read never gets one.
+    /// </summary>
+    private async Task AnnounceNamesOnAsync(MeshChannel channel, MeshIdentity me)
+    {
+        var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel, MeshPacketCodec.NodeInfoData(me));
+        if (await ClaimNamesAsync(channel, me, publish.Packet.Id).ConfigureAwait(false))
+            _outbound.Enqueue(publish, OutboundKind.ChannelNodeInfo, unchecked((uint)ChannelId(channel).GetHashCode()));
+    }
+
+    /// <summary>Notes that <paramref name="packetId"/> carries our names to a channel. False (nothing noted, unless <paramref name="always"/>) when it already has them, or they are on their way.</summary>
+    private async Task<bool> ClaimNamesAsync(MeshChannel channel, MeshIdentity me, uint packetId, bool always = false)
+    {
+        Task<Dictionary<string, string>> read;
+        lock (_gate) { read = _namesRead ??= _identity.GetChannelNamesAsync(); }
+        var confirmed = await read.ConfigureAwait(false);
+        var id = ChannelId(channel);
+        var names = $"{MeshPacketCodec.FormatNodeId(me.NodeNum)}|{me.ShortName}|{me.LongName}";
+        lock (_gate)
+        {
+            if ((_namesQueued.TryGetValue(id, out var known) || confirmed.TryGetValue(id, out known)) && known == names && !always) return false;
+            _namesQueued[id] = names;
+            _namesSending[packetId] = (id, names);
+            return true;
+        }
+    }
+
+    private void ConfirmNames(uint packetId)
+    {
+        Dictionary<string, string> save;
+        var current = _channels.Channels.Select(ChannelId).ToHashSet();
+        lock (_gate)
+        {
+            if (!_namesSending.Remove(packetId, out var sent) || _namesRead is not { IsCompletedSuccessfully: true } read) return;
+            read.Result[sent.Channel] = sent.Names;
+            foreach (var gone in read.Result.Keys.Where(k => !current.Contains(k)).ToList()) read.Result.Remove(gone);
+            save = new(read.Result);
+        }
+        _ = _identity.SetChannelNamesAsync(save); // never throws
+    }
+
+    /// <summary>A channel as others see it, name and key, without storing the key a second time.</summary>
+    private static string ChannelId(MeshChannel c)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData([.. Encoding.UTF8.GetBytes(c.Name), 0, .. c.Key]).AsSpan(0, 8));
 
     /// <summary>
     /// Android's "Request user info": sends our NodeInfo straight to <paramref name="to"/>, asking it to answer with its own

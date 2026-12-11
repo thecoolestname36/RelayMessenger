@@ -4,18 +4,29 @@
    key, saves and goes back. Leaving with unsaved changes (Back, the browser's Back, a tab) asks "Discard changes?"
    (AppNavigationState.HasUnsavedEdits). What a save will do (a rename, a new key, taking broadcasting over) is said beforehand.
    The History section acts at once (it is not part of the draft) and is off while the name or key differs from the saved one:
-   the relay identifies a channel by name and key. Removing, renaming or re-keying releases the keep on the old conversation first. *@
+   the relay identifies a channel by name and key. Removing, renaming or re-keying releases the keep on the old conversation first.
+   An invite link with one channel opens this page too (Nav.EditingInvite): its channel filled in, Cancel instead of the arrow, what
+   joining does above the fields, and Join, which opens the thread. The typed name decides what Join does: a name we already
+   have replaces that channel's key or updates it, any other name adds a channel. *@
 @implements IDisposable
 @using System.Security.Cryptography
 @inject ChannelService Channels
 @inject ConversationService Conversations
 @inject RelayHistoryService History
 @inject AppNavigationState Nav
+@inject IMqttService Mqtt
+@inject LocationSharingService Location
 
 <div class="pref-body">
-    <PrefPageHeader Title="@(Current?.Name ?? "New channel")">
+    <PrefPageHeader Title="@Title" OnCancel="@(_invite is null ? default : EventCallback.Factory.Create(this, () => LeaveInvite(null)))">
         <Actions>
-            @if (Current is null)
+            @if (_invite is not null)
+            {
+                <button type="button" class="pref-page-btn pref-page-btn-save" disabled="@(_nameText.Trim().Length == 0 || _busy)" data-testid="invite-join" @onclick="SaveAsync">
+                    <i class="bi bi-check-lg" aria-hidden="true"></i><span>@JoinText</span>
+                </button>
+            }
+            else if (Current is null)
             {
                 <button type="button" class="pref-page-btn pref-page-btn-save" disabled="@(_nameText.Trim().Length == 0 || _busy)" data-testid="channel-save" @onclick="SaveAsync">
                     <i class="bi bi-check-lg" aria-hidden="true"></i><span>Add</span>
@@ -40,6 +51,29 @@
             }
         </Actions>
     </PrefPageHeader>
+    @if (_invite is not null)
+    {
+        <div class="pref-notices" role="status" data-testid="invite-notices">
+            @if (Current is { } have)
+            {
+                <div data-testid="invite-existing">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <span>@(ReplacesKey
+                        ? $"You already have a channel named \"{have.Name}\" with a different key. Joining replaces your key, so you only read people who use the new one."
+                        : $"You already have \"{have.Name}\" with this key. Joining updates its settings.")
+                        <small>To keep both, give this one another name.</small></span>
+                </div>
+                @if (ChangesConversation && History.CanLease) { <div data-testid="invite-release"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><span>@HistoryNotice.ChangeReleaseWarning</span></div> }
+            }
+            @if (ChannelInviteText.Warning(Draft, Current) is { } warning)
+            {
+                <div data-testid="invite-position">
+                    <i class="bi @(Draft.SharesPosition ? "bi-geo-alt-fill" : "bi-geo-alt")" aria-hidden="true"></i>
+                    <span><span data-testid="invite-position-text">@warning</span><small>You can change this below before you join.</small></span>
+                </div>
+            }
+        </div>
+    }
     <PrefSection>
         <ChildContent>
             <label class="pref-field">
@@ -87,7 +121,7 @@
                     Messages are kept per channel name. After renaming, this thread starts empty; "@old" messages stay saved on this device, out of sight, and come back if you rename it back.
                 </div>
             }
-            @if (ChangesConversation && History.CanLease)
+            @if (_invite is null && ChangesConversation && History.CanLease)
             {
                 <div class="pref-field pref-warning" role="note" data-testid="channel-release-note">
                     <i class="bi bi-exclamation-triangle"></i>
@@ -95,10 +129,10 @@
                 </div>
             }
         </ChildContent>
-        <Footer>The primary channel is used for NodeInfo. Changes are kept when you tap @(Current is null ? "Add" : "Save").</Footer>
+        <Footer>The primary channel is used for NodeInfo. Changes are kept when you tap @(_invite is not null ? JoinText : Current is null ? "Add" : "Save").</Footer>
     </PrefSection>
     <PrefSection Title="History">
-        <HistoryControls Key="HistoryKey" DefaultKey="@HistoryNotice.IsDefaultKey(Current?.Psk)" Disabled="@HistoryDisabled" />
+        <HistoryControls Key="HistoryKey" DefaultKey="@HistoryNotice.IsDefaultKey(Current?.Psk)" Disabled="@HistoryDisabled" DisabledText="@(_invite is null ? null : "Join the channel to change history settings")" />
     </PrefSection>
 
     @if (_status is not null)
@@ -128,10 +162,22 @@
     </div>
 }
 
-<DiscardChangesDialog Message="@(Current is null ? "This new channel is not saved." : $"Your changes to \"{Current.Name}\" are not saved.")" />
+<DiscardChangesDialog Message="@(_invite is not null ? "You have not joined this channel yet." : Current is null ? "This new channel is not saved." : $"Your changes to \"{Current.Name}\" are not saved.")" />
 
 @code {
-    private string? _savedName; // the saved channel being edited (null for a new one)
+    private string? _editedName;
+    // The saved channel being edited (null for a new one); for an invite, the one that has the typed name already.
+    private string? _savedName
+    {
+        get => _invite is null ? _editedName : Channels.Configs.FirstOrDefault(c => c.Name == _nameText.Trim())?.Name;
+        set => _editedName = value;
+    }
+    private ChannelConfig? _invite; // the channel an invite link offers, when this page answers one
+    private (string, string, bool, bool, int, bool) _opened; // the invite's draft as it opened: leaving it untouched asks nothing
+    private (string, string, bool, bool, int, bool) DraftState => (_nameText, _keyText, _shares, _requests, _bits, _showOnMap);
+    private bool ReplacesKey => Current is { } c && Channels.Match(c with { Psk = _keyText.Trim() }) == ChannelMatch.KeyDiffers;
+    private string JoinText => Current is null ? "Join" : ReplacesKey ? "Replace key" : "Update";
+    private string Title => _invite is null ? Current?.Name ?? "New channel" : Current is null ? "Join channel" : Current.Name;
     private string _nameText = "", _keyText = ChannelService.DefaultPsk;
     // The position controls' draft: the two switches (_shares = Broadcast Position, _requests = Enable Position Requests) and this
     // channel's remembered precision, used by both. A broadcasting channel always answers requests (Draft and Save fold that in).
@@ -157,7 +203,7 @@
     private string DraftKey => KeyProblem(_keyText.Trim()) is null ? _keyText.Trim() : Current?.Psk ?? ChannelService.DefaultPsk;
     private ChannelConfig Draft => new(_nameText.Trim().Length > 0 ? _nameText.Trim() : "New channel", DraftKey, _bits, _shares, _requests || _shares);
 
-    private bool Dirty => Current is { } c
+    private bool Dirty => _invite is not null ? DraftState != _opened : Current is { } c
         ? _nameText.Trim() != c.Name || _keyText.Trim() != c.Psk || _shares != c.BroadcastPosition || (_requests || _shares) != c.PositionRequests || _bits != c.PositionPrecision || _showOnMap != _openedShowOnMap || (_primary && Index > 0)
         : _nameText.Trim().Length > 0 || _keyText.Trim() != ChannelService.DefaultPsk || _shares || _requests || !_showOnMap || _bits != PositionPrecision.DefaultBits;
 
@@ -177,7 +223,17 @@
 
     protected override void OnInitialized()
     {
-        if (Nav.EditingChannel is { } i && i < Channels.Configs.Count)
+        if (Nav.EditingInvite is not null && Nav.InviteChannel is { } offered)
+        {
+            var name = offered.Name.Trim();
+            // As joining applies it: a channel we have keeps what the link says nothing about; a link never turns broadcasting on.
+            var c = ChannelService.ApplyOffer(Channels.Find(name) ?? new ChannelConfig(name, offered.Psk), offered);
+            _invite = offered;
+            (_nameText, _keyText, _shares, _requests, _bits) = (name, c.Psk, c.BroadcastPosition, c.PositionRequests, c.PositionPrecision);
+            _showOnMap = _openedShowOnMap = c.ShowOnMap;
+            _opened = DraftState;
+        }
+        else if (Nav.EditingChannel is { } i && i < Channels.Configs.Count)
         {
             var c = Channels.Configs[i];
             _savedName = c.Name;
@@ -191,7 +247,10 @@
         _guard = () => Dirty;
         Nav.HasUnsavedEdits = _guard;
         Channels.OnChannelsChanged += OnChannels;
+        Mqtt.OnConnectionStatusChanged += OnConnection; // an invite opened with the app shows before the relay has said what we may do
     }
+
+    private void OnConnection(bool connected) => OnChannels();
 
     private void OnChannels() => _ = InvokeAsync(StateHasChanged);
 
@@ -260,6 +319,8 @@
             list.Insert(0, item);
         }
         var rename = RenamedFrom is { } from ? (from, name) : ((string, string)?)null;
+        var added = _invite is null && Current is null;
+        if (added || _invite is not null) Location.BeforeAdding();
         var ending = ChangesConversation ? OldConversation(Current!.Name) : [];
         _busy = true;
         try
@@ -268,10 +329,27 @@
             // (best effort). A save that fails releases nothing.
             await History.ChangeThenReleaseAsync(ending, () => Channels.SaveAsync(list, rename)); // re-applies the precision cap for the key
         }
-        catch (ArgumentException ex) { _status = ex.Message; return; }
+        catch (ArgumentException ex) { _status = ex.Message; if (added || _invite is not null) Location.AskIfNeeded(null); return; }
         finally { _busy = false; }
         _status = null;
+        var saved = Channels.Find(name);
+        if (_invite is not null)
+        {
+            LeaveInvite(ConversationKey.ForChannel(name));
+            Location.AskIfNeeded(saved); // over the thread
+            return;
+        }
         _savedName = name;
+        if (added)
+        {
+            Location.AskIfNeeded(saved);
+            if (Location.AskFor is not null)
+            {
+                if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null;
+                Nav.OpenAddedChannel(ConversationKey.ForChannel(name)); // what the question is about, behind it
+                return;
+            }
+        }
         Leave();
     }
 
@@ -304,8 +382,16 @@
         Nav.CloseSettingsPage();
     }
 
+    /// <summary>Joined (its thread opens) or cancelled (null): the draft is dropped without asking.</summary>
+    private void LeaveInvite(ConversationKey? joined)
+    {
+        if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null;
+        Nav.FinishInvite(joined);
+    }
+
     public void Dispose()
     {
+        Mqtt.OnConnectionStatusChanged -= OnConnection;
         Channels.OnChannelsChanged -= OnChannels;
         if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null;
     }

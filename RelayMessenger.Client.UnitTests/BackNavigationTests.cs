@@ -236,6 +236,81 @@ public class BackNavigationTests
     }
 
     [Fact]
+    public async Task AnInvite_OpensTheChannelPage_AndJoiningLeavesNoStepBackToIt()
+    {
+        await _back.StartAsync();
+        _nav.OpenChannelInvite(new ChannelConfig("Hike", "AQ=="));
+        Assert.Equal((AppView.Settings, SettingsPage.Channel, "Hike"), (_nav.CurrentView, _nav.SettingsPage, _nav.InviteChannel?.Name));
+
+        _nav.FinishInvite(ConversationKey.ForChannel("Hike"));
+
+        Assert.Equal((AppView.Conversations, ConversationKey.ForChannel("Hike"), SettingsPage.Root), (_nav.CurrentView, _nav.OpenThread!, _nav.SettingsPage));
+        Assert.Equal(1, _back.Depth); // the thread took the invite's place
+        _back.OnPopState(0);
+        Assert.Equal(AppView.Conversations, _nav.CurrentView);
+        Assert.Null(_nav.OpenThread);
+        Assert.Null(_nav.EditingInvite);
+    }
+
+    [Fact]
+    public async Task CancellingAnInvite_GoesBackToWhereItWasOpened()
+    {
+        await _back.StartAsync();
+        _nav.Navigate(AppView.Map);
+        _nav.OpenChannelInvite(new ChannelConfig("Hike", "AQ=="));
+        _nav.FinishInvite(null);
+        Assert.Equal((AppView.Map, (ChannelConfig?)null), (_nav.CurrentView, _nav.InviteChannel));
+        Assert.Equal("back", _history.Calls[^1]);
+    }
+
+    [Fact]
+    public async Task AnInviteOpenWhenTheAppStarts_IsNoStepOnceAnswered()
+    {
+        _nav.OpenChannelInvite(new ChannelConfig("Hike", "AQ==")); // the link the app was opened with
+        await _back.StartAsync();
+        _nav.FinishInvite(null);
+        Assert.Equal(AppView.Conversations, _nav.CurrentView);
+        Assert.Equal(0, _back.Depth);
+    }
+
+    [Fact]
+    public async Task AnInviteSurvivesAnotherTab_ButAnAnsweredOneNeverComesBack()
+    {
+        await _back.StartAsync();
+        _nav.OpenChannelInvite(new ChannelConfig("Hike", "AQ=="));
+        _nav.SelectTab(AppView.Nodes);
+        _nav.SelectTab(AppView.Settings);
+        Assert.NotNull(_nav.EditingInvite);
+        Assert.Equal("Hike", _nav.InviteChannel?.Name);
+
+        _nav.FinishInvite(null);
+        _back.OnPopState(1); // the step from before visiting Nodes still names the invite
+        Assert.Null(_nav.EditingInvite);
+        Assert.Equal(SettingsPage.Root, _nav.SettingsPage);
+    }
+
+    [Fact]
+    public async Task AnAddedChannelsThread_TakesThePlaceOfTheNewChannelPage()
+    {
+        await _back.StartAsync();
+        _nav.OpenChannelEditor(null);
+        _nav.OpenAddedChannel(ConversationKey.ForChannel("Hike"));
+        Assert.Equal((AppView.Conversations, ConversationKey.ForChannel("Hike")), (_nav.CurrentView, _nav.OpenThread!));
+        Assert.Equal(1, _back.Depth);
+        _back.OnPopState(0);
+        Assert.Equal((AppView.Conversations, SettingsPage.Root), (_nav.CurrentView, _nav.SettingsPage));
+        Assert.Null(_nav.OpenThread);
+    }
+
+    [Fact]
+    public void AddingAChannel_AfterAnInvite_IsAnEmptyPage()
+    {
+        _nav.OpenChannelInvite(new ChannelConfig("Hike", "AQ=="));
+        _nav.OpenChannelEditor(null);
+        Assert.Null(_nav.EditingInvite);
+    }
+
+    [Fact]
     public async Task Forward_ToAStepThatWasUndone_StaysPut()
     {
         await _back.StartAsync();

@@ -16,6 +16,11 @@ window.relayMessenger = window.relayMessenger || {};
     const FIT_PADDING = 48;
     const LOAD_TIMEOUT_MS = 30000;
     const ME_KEY = 'me';
+    // Crowded pins, as in the Meshtastic Android app (NodeStack.kt, NodeClusterMarkers.kt).
+    const STACK_M = 5;            // nodes closer than this share one pin with a count
+    const CLUSTER_PX = 50;        // pins within this many pixels...
+    const CLUSTER_MIN = 10;       // ...become one bubble when there are at least this many
+    const CLUSTER_MAX_ZOOM = 20;  // and not when zoomed in further than this
     const LIB_DIR = 'lib/maplibre-gl-6.21.0/';
 
     // ---- MapLibre loading ----------------------------------------------------------------------
@@ -179,7 +184,11 @@ window.relayMessenger = window.relayMessenger || {};
         age.innerHTML = isMe ? '<i class="bi bi-broadcast"></i><span></span>' : '<i class="bi bi-clock"></i><span></span>';
         if (isMe) age.title = 'Last position broadcast';
         el.appendChild(age);
-        return { el, chip, age };
+        const count = document.createElement('span'); // how many nodes share this spot, when more than one
+        count.className = 'map-node-count';
+        count.hidden = true;
+        el.appendChild(count);
+        return { el, chip, age, count };
     }
 
     function updateAge(e) {
@@ -197,6 +206,65 @@ window.relayMessenger = window.relayMessenger || {};
         e.chip.classList.toggle('map-node-chip-stale', !e.isMe && isStale(e.data));
         updateAge(e);
     }
+
+    // Groups nodes within STACK_M of each other: one pin per spot, showing us if we are there, else the lowest node number (it
+    // stays put as packets arrive). Anchors are kept in latitude bands, so a node is compared with those near it only.
+    function stackNodes(entries) {
+        const stacks = [], bands = new Map();
+        for (const e of entries) {
+            const at = { lat: e.data.latitude, lng: e.data.longitude };
+            const band = Math.floor(at.lat * 111320 / STACK_M);
+            let home = null;
+            for (let b = band - 1; b <= band + 1 && !home; b++) home = (bands.get(b) || []).find(s => distanceM(s.anchor, at) < STACK_M) || null;
+            if (home) { home.members.push(e); continue; }
+            const s = { anchor: at, members: [e] };
+            stacks.push(s);
+            if (bands.has(band)) bands.get(band).push(s); else bands.set(band, [s]);
+        }
+        for (const s of stacks) {
+            s.members.sort((a, b) => (b.isMe - a.isMe) || ((Number(a.data.id) >>> 0) - (Number(b.data.id) >>> 0)));
+            s.top = s.members[0];
+            s.lng = s.top.data.longitude; s.lat = s.top.data.latitude;
+        }
+        return stacks;
+    }
+
+    // Groups pins closer than CLUSTER_PX at this zoom into bubbles of CLUSTER_MIN or more; the rest stay pins. Our own pin always does.
+    function clusterStacks(stacks, zoom) {
+        if (zoom > CLUSTER_MAX_ZOOM) return { clusters: [], pins: stacks };
+        const world = 512 * 2 ** zoom, cells = new Map(), points = [];
+        const cellKey = (cx, cy) => cx + ':' + cy;
+        for (const s of stacks) {
+            if (s.top.isMe) continue;
+            const lat = Math.max(-85, Math.min(85, s.lat)) * Math.PI / 180;
+            const p = { s, x: (s.lng + 180) / 360 * world, y: (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * world, done: false };
+            p.cx = Math.floor(p.x / CLUSTER_PX); p.cy = Math.floor(p.y / CLUSTER_PX);
+            points.push(p);
+            const k = cellKey(p.cx, p.cy);
+            if (cells.has(k)) cells.get(k).push(p); else cells.set(k, [p]);
+        }
+        const clusters = [], taken = new Set();
+        for (const p of points) {
+            if (p.done) continue;
+            const near = [];
+            for (let cx = p.cx - 1; cx <= p.cx + 1; cx++) for (let cy = p.cy - 1; cy <= p.cy + 1; cy++)
+                for (const q of cells.get(cellKey(cx, cy)) || []) if (!q.done && Math.hypot(q.x - p.x, q.y - p.y) <= CLUSTER_PX) near.push(q);
+            if (near.length < CLUSTER_MIN) continue;
+            for (const q of near) { q.done = true; taken.add(q.s); }
+            clusters.push({
+                stacks: near.map(q => q.s),
+                count: near.reduce((n, q) => n + q.s.members.length, 0),
+                lng: near.reduce((n, q) => n + q.s.lng, 0) / near.length,
+                lat: near.reduce((n, q) => n + q.s.lat, 0) / near.length,
+            });
+        }
+        return { clusters, pins: stacks.filter(s => !taken.has(s)) };
+    }
+
+    // Google's marker clustering colours, which the Android app uses: blue for a few, through green and orange, to red from 300 nodes.
+    const clusterColor = (count) => `hsl(${Math.round(((300 - Math.min(count, 300)) / 300) ** 2 * 220)}, 100%, 30%)`;
+    const clusterSize = (count) => count >= 200 ? 64 : count >= 50 ? 52 : 40;
+    const clusterLabel = (count) => count >= 1000 ? (count / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(count);
 
     // Our own layers carry a draw rank in their id (rm-<rank>-...), so each kind goes in under the ones above it:
     // ground images, then KML, then precision circles, heat and links, all below the DOM markers.
@@ -403,18 +471,98 @@ window.relayMessenger = window.relayMessenger || {};
         function create(e) {
             const m = e.data;
             const pin = pinElement(e.isMe);
-            e.el = pin.el; e.chip = pin.chip; e.age = pin.age;
+            e.el = pin.el; e.chip = pin.chip; e.age = pin.age; e.count = pin.count;
             applyChip(e);
             e.el.title = titleOf(m, e.isMe);
             if (e.isMe) e.el.style.zIndex = '1000'; // my pin on top
-            e.el.addEventListener('click', (ev) => { ev.stopPropagation(); openInfo(e.isMe ? ME_KEY : m.id); });
-            e.marker = new maplibregl.Marker({ element: e.el, anchor: 'center' }).setLngLat(lngLatOf(e)).addTo(map);
+            e.el.addEventListener('click', (ev) => { ev.stopPropagation(); if (e.stack && e.stack.length > 1) openStack(e.stack); else openInfo(e.isMe ? ME_KEY : m.id); });
+            e.marker = new maplibregl.Marker({ element: e.el, anchor: 'center' }).setLngLat(lngLatOf(e)); // arrange() puts it on the map
+            e.shown = false;
+            arrangeSoon();
         }
 
         function update(e) {
             e.marker.setLngLat(lngLatOf(e));
-            e.el.title = titleOf(e.data, e.isMe);
             applyChip(e);
+            arrangeSoon();
+        }
+
+        // ---- Crowded pins --------------------------------------------------------------------------
+        // Which pins show, which carry a count and which make way for a bubble. Worked out again when the nodes change and at
+        // each whole zoom level, once per batch of changes.
+        let clusterMarkers = [], clusterSig = '', arrangedZoom = null, arranging = false;
+        function arrangeSoon() {
+            if (arranging) return;
+            arranging = true;
+            queueMicrotask(() => { arranging = false; if (!disposed) arrange(); });
+        }
+        function arrange() {
+            arrangedZoom = Math.floor(map.getZoom());
+            const { clusters, pins } = clusterStacks(stackNodes(nodes.values()), arrangedZoom);
+            const tops = new Map(pins.map(s => [s.top, s.members]));
+            nodes.forEach(e => {
+                const members = tops.get(e) || null, count = members ? members.length : 0;
+                e.stack = members;
+                if (!!members !== e.shown) { e.shown = !!members; if (members) e.marker.addTo(map); else e.marker.remove(); }
+                e.count.hidden = count < 2;
+                e.count.textContent = count > 999 ? '999+' : String(count);
+                e.el.title = count > 1 ? `${count} nodes at this location` : titleOf(e.data, e.isMe);
+            });
+            const sig = clusters.map(c => `${c.lng},${c.lat},${c.count}`).join(';');
+            if (sig === clusterSig) { clusters.forEach((c, i) => { clusterMarkers[i].cluster = c; }); return; }
+            clusterSig = sig;
+            clusterMarkers.forEach(m => m.marker.remove());
+            clusterMarkers = clusters.map(c => {
+                const el = document.createElement('div'), size = clusterSize(c.count), item = { cluster: c };
+                el.className = 'map-node-cluster';
+                el.style.width = el.style.height = size + 'px';
+                el.style.background = clusterColor(c.count);
+                el.style.zIndex = '15';
+                el.textContent = clusterLabel(c.count);
+                el.title = `${c.count} nodes here. Tap to zoom in`;
+                el.addEventListener('click', (ev) => { ev.stopPropagation(); zoomToCluster(item.cluster); });
+                item.marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([c.lng, c.lat]).addTo(map);
+                return item;
+            });
+        }
+        map.on('zoom', () => { if (Math.floor(map.getZoom()) !== arrangedZoom) arrangeSoon(); });
+
+        // Fits the bubble's nodes, and always at least one level closer, so a tap always gets somewhere.
+        function zoomToCluster(c) {
+            closeInfo();
+            reportMoved();
+            const bounds = new maplibregl.LngLatBounds();
+            c.stacks.forEach(s => bounds.extend([s.lng, s.lat]));
+            const fit = map.cameraForBounds(bounds, { padding: fitPadding(), maxZoom: CLUSTER_MAX_ZOOM + 1 });
+            map.easeTo({ center: fit ? fit.center : [c.lng, c.lat], zoom: Math.min(CLUSTER_MAX_ZOOM + 1, Math.max(fit ? fit.zoom : 0, Math.floor(map.getZoom()) + 1)) });
+        }
+
+        // The nodes sharing one spot: no zoom separates them, so they are listed. A tap on one opens its details.
+        function openStack(members) {
+            const div = document.createElement('div');
+            div.className = 'map-info map-stack';
+            div.innerHTML = `<strong>Nodes at this location (${members.length})</strong>`;
+            const list = document.createElement('div');
+            list.className = 'map-stack-list';
+            for (const e of members) {
+                const row = document.createElement('button');
+                row.type = 'button';
+                row.className = 'map-stack-row';
+                const { bg, fg } = nodeColors(e.data.id);
+                const chip = document.createElement('span');
+                chip.className = 'map-stack-chip';
+                chip.style.background = bg; chip.style.color = fg;
+                chip.textContent = shortLabel(e.data);
+                const name = document.createElement('span');
+                name.className = 'map-stack-name';
+                name.textContent = titleOf(e.data, e.isMe);
+                row.append(chip, name);
+                row.addEventListener('click', (ev) => { ev.stopPropagation(); openInfo(e.isMe ? ME_KEY : e.data.id); });
+                list.appendChild(row);
+            }
+            div.appendChild(list);
+            openKey = null;
+            showPopup(lngLatOf(members[0]), div, MARKER_OFFSET);
         }
 
         // Ages on the pins move on by themselves: refreshed each minute, no sync from .NET.
@@ -466,6 +614,7 @@ window.relayMessenger = window.relayMessenger || {};
             if (!e) return;
             e.marker.remove();
             nodes.delete(key);
+            arrangeSoon();
             if (openKey === key) closeInfo();
         }
 
@@ -759,6 +908,7 @@ window.relayMessenger = window.relayMessenger || {};
                 layers: st ? st.layers.map(l => l.id) : [], sources: st ? Object.keys(st.sources) : [],
                 background: st ? (st.layers.find(l => l.type === 'background')?.paint || {})['background-color'] ?? null : null,
                 popupOpen: popup.isOpen(), defaultViewActive: defaultActive,
+                clusters: clusterMarkers.map(m => m.cluster.count),
             };
         };
 
@@ -886,6 +1036,7 @@ window.relayMessenger = window.relayMessenger || {};
                 window.removeEventListener('online', onOnline);
                 closeInfo();
                 [...nodes.keys()].forEach(remove);
+                clusterMarkers.forEach(m => m.marker.remove()); clusterMarkers = [];
                 ov.waypointMarkers.forEach(m => m.remove()); ov.waypointMarkers = [];
                 layers.clear(); kmlBySource.clear();
                 map.remove(); // drops the sources, layers and every listener of the map itself

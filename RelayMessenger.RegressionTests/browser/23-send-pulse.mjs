@@ -2,7 +2,7 @@
 // does), in the bottom tabs, the tablet rail and the desktop sidebar. Relay requests (history) do not pulse (unit-tested).
 // SP.7-11: every position we send (a broadcast, Send now, a reply to a request) breathes a soft green glow out of the
 // location pin, in the app bar and the sidebar; other packets do not.
-import { open, ok, done, closeAll, sleep, openConversation, A_URL } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, openConversation, A_URL, shareLocation } from './lib.mjs';
 
 const metrics = (p, w, h, mobile) => p.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile });
 const send = async (p, text) => {
@@ -74,7 +74,8 @@ const GLOW = `const glows = e => document.getAnimations().filter(a => a.animatio
 const newGlow = where => `(() => { ${GLOW} const e = document.querySelector(${JSON.stringify(where + ' .loc-pulse:not([data-old])')});
   return !!e && getComputedStyle(e).display !== 'none' && glows(e).length === 1; })()`;
 const markOldGlow = p => p.ev(`document.querySelectorAll('.loc-pulse').forEach(e => e.dataset.old = '1'); true`);
-await L.ev(`document.querySelector('.app-bar .app-loc').click()`); // Off: turns sharing on; the first fix is broadcast
+await L.ev(`localStorage.removeItem('position_sent'); true`);
+const sharing = shareLocation(L); // the first location is broadcast
 ok('SP.7 a position broadcast: the location pin in the app bar glows', await L.waitFor(newGlow('.app-bar .app-loc'), 20000));
 const look = await L.ev(`(() => { const e = document.querySelector('.app-bar .loc-pulse'); const kf = [...document.styleSheets].flatMap(s => { try { return [...s.cssRules]; } catch { return []; } })
   .find(r => r.type === CSSRule.KEYFRAMES_RULE && r.name === 'loc-pulse'); const cs = getComputedStyle(e);

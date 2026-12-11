@@ -49,6 +49,8 @@
 .node-back, ::deep .node-back { border: 0; background: none; color: var(--text); font-size: 1.3rem; padding: 4px 8px; }
 .node-detail-bar-title, ::deep .node-detail-bar-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-detail-body, ::deep .node-detail-body { flex: 1 1 auto; }
+/* The page scrolls; nothing in it gives way. Without this the small map (overflow: hidden) was squashed to a line on a wide screen. */
+.node-detail-body > *, ::deep .node-detail-body > * { flex-shrink: 0; }
 .node-hero, ::deep .node-hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 12px 0 8px; }
 .node-hero-avatar, ::deep .node-hero-avatar { flex: 0 0 72px; width: 72px; height: 72px; font-size: 1.05rem; margin-bottom: 4px; }
 .node-hero-name, ::deep .node-hero-name { margin: 0; font-size: 1.3rem; font-weight: 600; overflow-wrap: anywhere; }

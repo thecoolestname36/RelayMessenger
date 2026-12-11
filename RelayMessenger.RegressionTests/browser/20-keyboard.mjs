@@ -69,10 +69,10 @@ const chat = await rect('.map-chat'), composer = await rect('.map-chat .conv-com
 ok('KB.11 map chat: it does not move or shrink, the keyboard covers the map',
   !(await navShown()) && Math.abs(chat.t - chatBefore.t) < 1 && Math.abs(chat.h - chatBefore.h) < 2 && composer.b <= 542,
   JSON.stringify({ chatBefore, chat, composer }));
-await screen(480);
+await screen(400); // less than the 462 px the chat's lower edge is at
 await sleep(800);
 const small = await rect('.map-chat .conv-composer');
-ok('KB.12 map chat: with less room than that it shrinks to end right above the keyboard', Math.abs(small.b - 480) < 2, JSON.stringify(small));
+ok('KB.12 map chat: with less room than that it shrinks to end right above the keyboard', chatBefore.b > 410 && Math.abs(small.b - 400) < 2, JSON.stringify({ chatBefore, small }));
 await screen(892);
 await sleep(800);
 ok('KB.13 map chat: closing the keyboard restores the tabs and the split', await navShown() && Math.abs((await rect('.map-chat')).h - chatBefore.h) < 2);

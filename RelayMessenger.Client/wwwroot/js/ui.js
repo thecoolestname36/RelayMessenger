@@ -33,6 +33,11 @@ window.relayMessenger.ui = {
         return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     },
 
+    // Which steps to show for a blocked permission.
+    device: function () {
+        return window.relayMessenger.ui.isIos() ? 'ios' : /Android/.test(navigator.userAgent) ? 'android' : 'desktop';
+    },
+
     // Calls ref.OnAppVisible() each time the page comes back to the foreground (an installed app resumed, a tab switched
     // back to, a window clicked back into focus, a page restored from the back/forward cache or thawed by the browser)
     // and when the network comes back while it is in front. Pages/Index.razor uses it to check the relay connection

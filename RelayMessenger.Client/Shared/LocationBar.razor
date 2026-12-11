@@ -1,0 +1,20 @@
+@* The thin bar under the header while location does not work (red), or while nothing about it was ever set up (green, it only
+   tells that location can be shared). The bar opens the location settings, where the switch asks the browser; its X hides
+   the red one until the app is opened again and the green one for good. On phones an arrow in the header points from it to the pin (app.css, .app-loc.pointed). *@
+@implements IDisposable
+@inject LocationSharingService Location
+@inject AppNavigationState Nav
+
+@if (Location.Bar is { } bar)
+{
+    <div class="loc-bar @(bar.Problem ? "" : "info")" data-testid="location-bar">
+        <button type="button" class="loc-bar-go" data-testid="location-bar-open" @onclick="() => Nav.OpenSettingsGroup(SettingsGroup.Position)">@bar.Text <u>Settings</u></button>
+        <button type="button" class="loc-bar-x" aria-label="Dismiss" data-testid="location-bar-dismiss" @onclick="Location.DismissBarAsync"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+    </div>
+}
+
+@code {
+    protected override void OnInitialized() => Location.OnChanged += Refresh;
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() => Location.OnChanged -= Refresh;
+}

@@ -43,7 +43,7 @@
         @foreach (var tab in Tabs.Skip(3)) { @SideItem(tab) }
 
         <div class="app-side-foot">
-            <button type="button" class="app-side-item app-side-loc @LocClass" data-tip="@LocShort" title="@LocText" @onclick="OnLocationClickAsync">
+            <button type="button" class="app-side-item app-side-loc @LocClass" data-tip="@LocShort" title="@LocText" @onclick="OnLocationClick">
                 <span class="app-side-icon"><i class="bi @LocIcon"></i>@LocPulse</span>
                 <span class="app-side-label">@LocShort</span>
             </button>
@@ -67,7 +67,7 @@
             <span class="app-bar-title">@Title(Nav.CurrentView)</span>
         </span>
         <span class="app-bar-status">
-            <button type="button" class="app-bar-btn app-loc @LocClass" aria-label="@LocText" title="@LocText" @onclick="OnLocationClickAsync">
+            <button type="button" class="app-bar-btn app-loc @LocClass @LocPointed" aria-label="@LocText" title="@LocText" @onclick="OnLocationClick">
                 <i class="bi @LocIcon"></i>@LocPulse
             </button>
             @if (Identity.Current is { } self)
@@ -81,6 +81,7 @@
     </header>
 
     <div class="app-banners">
+        <LocationBar />
         @if (TabState == TabState.Unsupported)
         {
             @* Plain http (not localhost) has no Web Locks, so the one-active-tab rule (Shared/ActiveTabGate.razor) cannot hold. *@
@@ -90,8 +91,6 @@
                     from running as the same node and overwriting your saved identity. Open the app over HTTPS to remove this limit.</span>
             </div>
         }
-        @* First-run "share your location" prompt (Shared/LocationPrompt.razor): shows itself only while sharing was never enabled and not dismissed. *@
-        <LocationPrompt />
         @if (Updates.UpdateAvailable)
         {
             <button type="button" class="app-update-banner" @onclick="() => NavManager.NavigateTo(NavManager.Uri, forceLoad: true)">
@@ -166,6 +165,7 @@
 
 @* Asks before joining the channels of an invite link (opened with #channel=..., or pasted in Conversations). *@
 <ChannelJoinDialog />
+<LocationAsk />
 
 @code {
     /// <summary>From <see cref="ActiveTabGate"/>: <see cref="TabState.Unsupported"/> shows the HTTP warning.</summary>
@@ -234,15 +234,7 @@
         await Storage.SetItemAsync(SidebarKey, _sidebar);
     }
 
-    private string LocShort => Location.Status switch
-    {
-        LocationStatus.Active => "Location on",
-        LocationStatus.Searching => "Finding location",
-        LocationStatus.Error => "Location problem",
-        LocationStatus.Unavailable => "Location unavailable",
-        LocationStatus.Blocked => "Location blocked",
-        _ => "Location off",
-    };
+    private string LocShort => LocationPin.Short(Location.Signal);
 
     private static string Title(AppView view) => view switch
     {
@@ -318,7 +310,7 @@
         }
     };
     private int _locPulse;
-    private void HandleSent(OutboundKind kind)
+    private void HandleSent(OutboundKind kind, uint packetId)
     {
         if (kind is OutboundKind.Position or OutboundKind.PositionReply)
             _ = InvokeAsync(() => { _locPulse++; StateHasChanged(); });
@@ -328,52 +320,15 @@
         ? "Loading history"
         : Mqtt.IsConnected ? "Connected" : Mqtt.IsConnecting ? "Connecting" : "Disconnected";
 
-    // The header location icon shows the location-sharing state.
-    private string LocClass => Location.Status switch
-    {
-        LocationStatus.Active => "ok",
-        LocationStatus.Searching => "wait",
-        LocationStatus.Error => "wait",
-        LocationStatus.Unavailable => "off unavailable",
-        LocationStatus.Blocked => "off blocked",
-        _ => "idle",
-    };
+    // The header's location pin: its colour says whether location works, its shape the most any channel shares.
+    // (Never set up: just the hollow crossed-out one, whatever a channel would share.)
+    private LocationReach Reach => Location.Signal == LocationSignal.Off && !Location.OptedOut ? LocationReach.None : LocationPin.Reach(Channels);
+    private string LocClass => LocationPin.CssClass(Location.Signal);
+    private string LocPointed => Location.Bar is not { } bar ? "" : bar.Problem ? "pointed" : "pointed info";
+    private string LocIcon => LocationPin.Icon(Location.Signal, Reach);
+    private string LocText => LocationPin.Title(Location.Signal, Reach);
 
-    private string LocIcon => Location.Status switch
-    {
-        LocationStatus.Searching => "bi-crosshair",
-        LocationStatus.Off or LocationStatus.Unavailable => "bi-geo-alt", // outline, apart from the filled pin of on and transient errors
-        _ => "bi-geo-alt-fill",
-    };
-
-    private string LocText => Location.Status switch
-    {
-        LocationStatus.Active => "Location sharing is on. Open position settings.",
-        LocationStatus.Searching => "Looking for your location. Open position settings.",
-        LocationStatus.Error => $"Location problem: {Location.LastError}. Open position settings.",
-        LocationStatus.Unavailable => "Device location is off or unavailable. Turn on location services. Open position settings.",
-        LocationStatus.Blocked => "Location is blocked. Tap to allow it again.",
-        _ when Location.TapStartsSharing => "Location sharing is off. Tap to share your location.",
-        _ when Location.Availability == LocationAvailability.Available && Location.PermissionState != "denied" => "Location is not shared yet. Open position settings to turn it on.",
-        _ => "Location sharing is off. Open position settings.",
-    };
-
-    private async Task OnLocationClickAsync()
-    {
-        if (Location.TapStartsSharing)
-        {
-            // Straight from the tap, like the first-run prompt's Enable and the Settings switch: StartSharingAsync asks
-            // the browser for the location before awaiting anything else, so its permission prompt can show.
-            await Location.StartSharingAsync();
-            return;
-        }
-        if (Location.Status == LocationStatus.Blocked)
-        {
-            // Re-ask the browser (shows its prompt if it still can); if it stays blocked, show the Position help.
-            if (await Location.RetryPermissionAsync()) return;
-        }
-        Nav.OpenSettingsGroup(SettingsGroup.Position);
-    }
+    private void OnLocationClick() => Nav.OpenSettingsGroup(SettingsGroup.Position);
 
     protected override void OnInitialized()
     {
@@ -398,9 +353,11 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
-        await TakeInviteAsync();
-        // The phone's Back button steps back through tabs, threads and screens instead of leaving the app.
+        var invite = TakeInvite(); // cleans the address first: Back's first entry must not hold the link
+        // The phone's Back button steps back through tabs, threads and screens instead of leaving the app. Started before the
+        // invite opens its page, so Back from there (and from the joined channel) shows the app's first screen.
         await Back.StartAsync();
+        if (invite is not null) await OfferInviteAsync(invite);
         // Back in the foreground (an installed app resumed, a tab switched back to) or back online: check the relay
         // connection and look for a new release.
         _self = DotNetObjectReference.Create(this);
@@ -411,17 +368,22 @@
     private DotNetObjectReference<Index>? _self;
 
     [JSInvokable]
-    public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckOnVisibleAsync());
+    public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckOnVisibleAsync(), Location.CheckNowAsync());
 
     /// <summary>
     /// Opened with a channel invite (<c>#channel=...</c> or <c>?channel=...</c>, Services/ChannelLink): takes it out of the
     /// address bar at once (it holds the channel key, and a reload must not ask again), then offers to join. Only the
     /// active tab gets here (Shared/ActiveTabGate); a tab opened with an invite is the newest and takes the node at once.
     /// </summary>
-    private async Task TakeInviteAsync()
+    private string? TakeInvite()
     {
-        if (!ChannelLink.TryTakeFromUri(NavManager.Uri, out var link, out var clean)) return;
+        if (!ChannelLink.TryTakeFromUri(NavManager.Uri, out var link, out var clean)) return null;
         NavManager.NavigateTo(clean, replace: true);
+        return link;
+    }
+
+    private async Task OfferInviteAsync(string link)
+    {
         await Channels.EnsureLoadedAsync();
         Invites.Offer(link);
     }

@@ -4,7 +4,7 @@
 // state is read through window.relayMessenger.meshMap.inspect() (a WebGL canvas cannot be read).
 import fs from 'node:fs';
 import path from 'node:path';
-import { open, ok, done, closeAll, sleep, radio, radioKey, A_URL, RUN, stubMapHost, watchResources } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, radio, radioKey, A_URL, RUN, stubMapHost, watchResources, shareLocation } from './lib.mjs';
 
 const origin = new URL(A_URL).origin;
 const LIGHT = '#e8e0d0', DARK = '#101820';
@@ -45,8 +45,7 @@ await A.tab('Settings'); await A.tab('Nodes'); await A.tab('Conversations');
 ok('MP.1 the map library is not downloaded before the Map tab is first opened', (await mapLibFiles()).length === 0 && !(await A.ev(`!!document.querySelector('link[href*="maplibre"]')`)), `${(await mapLibFiles()).length} requests`);
 
 // My own place: the browser's fix, shown as the "me" chip once sharing is on.
-await A.ev(`document.querySelector('.app-bar .app-loc')?.click()`);
-await A.waitFor(`/\\b(ok|wait)\\b/.test(document.querySelector('.app-bar .app-loc')?.className ?? '')`, 15000);
+await shareLocation(A);
 
 await A.tab('Map');
 const up = await A.waitFor(`document.querySelector('#map .maplibregl-canvas') !== null`, 60000);

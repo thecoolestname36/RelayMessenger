@@ -96,6 +96,30 @@ public sealed class MeshIdentityService
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the last announce time failed"); }
     }
 
+    private const string ChannelNamesKey = "mesh_channel_names";
+
+    /// <summary>
+    /// The names last announced on each channel (saved once the relay had them), by the channel's id. A NodeInfo reaches only
+    /// the channel it is sent on, so this tells where our current names are still unknown. Empty when never, or unreadable.
+    /// </summary>
+    public async Task<Dictionary<string, string>> GetChannelNamesAsync()
+    {
+        try
+        {
+            if (await _storage.GetItemAsync(ChannelNamesKey).ConfigureAwait(false) is { Length: > 0 } json
+                && JsonSerializer.Deserialize<Dictionary<string, string>>(json) is { } saved) return saved;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Reading the names announced per channel failed"); }
+        return [];
+    }
+
+    /// <summary>Saves what <see cref="GetChannelNamesAsync"/> reads. Never throws.</summary>
+    public async Task SetChannelNamesAsync(IReadOnlyDictionary<string, string> names)
+    {
+        try { await _storage.SetItemAsync(ChannelNamesKey, JsonSerializer.Serialize(names)).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the names announced per channel failed"); }
+    }
+
     /// <summary>Records that this browser now takes part in the mesh. True only for the first caller (it announces itself then), also when several send at once.</summary>
     public async Task<bool> MarkParticipatingAsync()
     {

@@ -256,6 +256,13 @@ export async function keepHistory(p, confirm) {
   await closeHistory(p);
   return clicked;
 }
+/** Switches "Share my location" on in the settings the header's pin opens, waits for a location and returns whether one came. */
+export async function shareLocation(p) {
+  await p.ev(`document.querySelector('.app-bar .app-loc').click(); true`);
+  await p.waitFor(`!!document.querySelector('[data-testid=location-switch]')`, 5000);
+  await p.ev(`(() => { const s = document.querySelector('[data-testid=location-switch]'); if (!s.checked) s.click(); return true; })()`);
+  return p.waitFor(`document.querySelector('.app-bar .app-loc').classList.contains('ok')`, 20000);
+}
 /** Opens the admin part of the Connection tab. */
 export async function openAdmin(p) { await p.tab('Conversations'); await p.tab('Connection'); await p.ev(`document.querySelector('.conn-admin-head')?.click()`); await sleep(2000); }
 

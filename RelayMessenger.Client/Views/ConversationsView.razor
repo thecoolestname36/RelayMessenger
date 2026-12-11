@@ -154,8 +154,8 @@
             {
                 var cfg = Channels.Configs[ci];
                 var label = $"{PositionChannelText.SettingsLabel(cfg)} · {cloudLabel}";
-                @* Cloud (history), then the pin: filled = broadcasts our position here, outline = answers position requests only, none = both off. *@
-                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)"><i class="@cloud" aria-hidden="true"></i>@if (PositionChannelText.PinClass(cfg) is { } pin) { <i class="bi @pin" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : "channel-requests-pin")" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
+                @* Cloud (history), then the pin: filled = broadcasts our position here (crosshair = precise), outline = answers position requests only, crossed out = both off. *@
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)"><i class="@cloud" aria-hidden="true"></i><i class="bi @PositionChannelText.HeaderPinClass(cfg)" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : cfg.PositionRequests ? "channel-requests-pin" : "channel-off-pin")" aria-hidden="true"></i><i class="bi bi-gear" aria-hidden="true"></i></button>
             }
         </div>
 
@@ -171,9 +171,6 @@
                 <div @key="(m.From, m.PacketId)" class="conv-bubble @(m.IsOutgoing ? "out" : "in") @(continues ? "grouped" : "") @(Router.IsQueued(m) ? "queued" : "") @(_selMsgs.Contains((m.From, m.PacketId)) ? "selected" : "") @(_selMsgs.Count > 0 ? "selecting" : "")"
                      data-g="@GestureId(m)" @onclick="() => BubbleClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
                     <div class="conv-text">@m.Text</div>
-                    <div class="conv-time">
-                        @m.TimestampUtc.ToLocalTime().ToString("t")
-                    </div>
                     @if (m.IsOutgoing)
                     {
                         @* As in the Meshtastic Android app: tapping the status opens the status dialog, with Resend when it failed. *@
@@ -184,14 +181,20 @@
                         </button>
                     }
                 </div>
-                @if (!m.IsOutgoing && !continues)
+                @* After its bubble in the markup = above it. As in the Meshtastic Android app, the time is here, once for messages in a row. *@
+                @if (!continues && m.IsOutgoing)
                 {
-                    @* After its bubble in the markup = above it. The name chip is the node's, as in the Nodes list and on the map. *@
+                    <div @key="(m.From, m.PacketId, true)" class="conv-sent-time" data-testid="conv-sent-time">@MessageTime(m)</div>
+                }
+                else if (!continues)
+                {
+                    @* The name chip is the node's, as in the Nodes list and on the map. *@
                     var name = SenderName(m);
                     <button type="button" @key="(m.From, m.PacketId, true)" class="conv-sender" style="@NodeColors.Style(m.From)" data-testid="conv-sender"
-                            data-g="@GestureId(m)" aria-label="@($"Node details: {name}")" title="Node details" @onclick="() => SenderClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
+                            data-g="@GestureId(m)" aria-label="@($"Node details: {name}, {MessageTime(m)}")" title="Node details" @onclick="() => SenderClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
                         <span class="conv-sender-chip">@SenderShort(m)</span>
                         <span class="conv-sender-name">@name</span>
+                        <span class="conv-sender-time">@MessageTime(m)</span>
                     </button>
                 }
             }
@@ -214,15 +217,22 @@
             {
                 <div class="conv-error">@sendError</div>
             }
-            <div class="conv-composer-row">
-                <textarea class="form-control" rows="1" placeholder="Message" @bind="text" @bind:event="oninput"
+            @* As in the Meshtastic Android app: one rounded field with Send inside it, one to three lines high, the count only near the limit.
+               conv-grow draws the text a second time, unseen, so the field is as high as its text. *@
+            <div class="conv-field @(ByteCount > MaxBytes ? "over" : "")">
+                <div class="conv-grow" data-text="@(text + " ")">
+                <textarea rows="1" placeholder="Type a message" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput"
                           @onkeydown="OnKeyDown" @onkeydown:preventDefault="@enterPressed" disabled="@(!canSend)"></textarea>
+                </div>
                 <button type="button" class="conv-send" aria-label="Send" @onclick="SendAsync"
                         disabled="@(!canSend || sending || string.IsNullOrWhiteSpace(text) || ByteCount > MaxBytes)">
-                    <i class="bi bi-send-fill"></i>
+                    <svg viewBox="0 0 960 960" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M176,777Q156,785 138,773.5Q120,762 120,740L120,560L440,480L120,400L120,220Q120,198 138,186.5Q156,175 176,183L792,443Q817,454 817,480Q817,506 792,517L176,777Z" /></svg>
                 </button>
             </div>
-            <div class="conv-counter @(ByteCount > MaxBytes ? "over" : "")">@ByteCount/@MaxBytes</div>
+            @if (ByteCount >= MaxBytes - CounterWithin)
+            {
+                <div class="conv-counter @(ByteCount > MaxBytes ? "over" : "")">@ByteCount/@MaxBytes</div>
+            }
         </div>
     </div>
     }
@@ -625,6 +635,7 @@
     private string? sendError;
     private bool sending;
     private bool enterPressed;
+    private const int CounterWithin = 20; // bytes before the limit at which the count appears (Android's COUNTER_VISIBLE_WITHIN_BYTES)
     private ConversationKey? lastOpen;
     private RefreshThrottle? _throttle;
 
@@ -802,6 +813,8 @@
         _self?.Dispose();
         _ = _topModule?.DisposeAsync().AsTask().ContinueWith(_ => { }, TaskScheduler.Default); // the observer dies with the element
     }
+
+    private static string MessageTime(ChatMessage m) => m.TimestampUtc.ToLocalTime().ToString("t");
 
     // The sender's current name (it may have changed since the message arrived); falls back to the name at the time.
     private string SenderName(ChatMessage m)

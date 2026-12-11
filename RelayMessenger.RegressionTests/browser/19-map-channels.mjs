@@ -5,7 +5,8 @@
 // Like 11-map there is no internet: the style requests are stubbed. Fake radios put CH1 on LongFast, CH2 on a private channel
 // (Hike19) and CH3 (no position) on LongFast. CH4 (LongFast) talks while the browser is closed (MX.0).
 import crypto from 'node:crypto';
-import { open, ok, done, closeAll, sleep, radio, radioKey, stubMapHost, accentRgb, waitSynced, syncState, A_URL } from './lib.mjs';
+import { writeFileSync } from 'node:fs';
+import { open, ok, done, closeAll, sleep, radio, radioKey, stubMapHost, accentRgb, waitSynced, syncState, A_URL, RUN, shareLocation } from './lib.mjs';
 
 const HIKE = 'Hike19';
 const KEY = crypto.randomBytes(16).toString('base64');
@@ -15,7 +16,7 @@ const chans = JSON.stringify([
   // Hike only answers requests at first, so our pin is up before any broadcast (MX.3); MX.3b makes it the broadcast channel.
   { Name: HIKE, Psk: KEY, PositionPrecision: 13, BroadcastPosition: false, PositionRequests: true },
 ]);
-const init = `try { if (!sessionStorage.getItem('staged19')) { sessionStorage.setItem('staged19', '1'); localStorage.setItem('mesh_channels', ${JSON.stringify(chans)}); localStorage.removeItem('location_sharing'); localStorage.removeItem('map_moved'); localStorage.setItem('mesh_participating', '1'); } } catch {}`; // once per tab: a reload must keep what the test changed
+const init = `try { if (!sessionStorage.getItem('staged19')) { sessionStorage.setItem('staged19', '1'); localStorage.setItem('mesh_channels', ${JSON.stringify(chans)}); localStorage.removeItem('location_sharing'); localStorage.removeItem('position_sent'); localStorage.removeItem('map_moved'); localStorage.setItem('mesh_participating', '1'); } } catch {}`; // once per tab: a reload must keep what the test changed
 
 const chipTexts = p => p.ev(`[...document.querySelectorAll('.map-node-chip')].map(e => e.textContent)`);
 const hasChip = async (p, t) => (await chipTexts(p)).includes(t);
@@ -44,11 +45,11 @@ await stubMapHost(A);
 // MX.0: the Map tab has not been opened in this tab; the pin must come from the connect stream alone.
 const synced = await waitSynced(A);
 const mapDrawn = await A.ev(`!!document.querySelector('.maplibregl-canvas, .map-node-chip')`); // MapLibre loads, and chips are made, only once the Map tab has been opened
-// The remaining radios talk live, after the page is connected (Hike19 is kept by no one, so it only arrives live).
+// 50 m away from 11-map's radios: nodes on one spot share a pin. These talk live, after the page is connected (Hike19 is kept by no one, so it only arrives live).
 radio('nodeinfo', 'canon', 'MC1', 'Chan One', '--short', 'CH1');
-radio('position', 'canon', 'MC1', '40.0150', '-105.2700');
+radio('position', 'canon', 'MC1', '40.0155', '-105.2700');
 radio('nodeinfo', 'canon', 'MC2', 'Chan Two', '--short', 'CH2', '--channel', `${HIKE}:${KEY}`);
-radio('position', 'canon', 'MC2', '40.0200', '-105.2800', '--channel', `${HIKE}:${KEY}`);
+radio('position', 'canon', 'MC2', '40.0205', '-105.2800', '--channel', `${HIKE}:${KEY}`);
 radio('nodeinfo', 'canon', 'MC3', 'Chan Three', '--short', 'CH3');
 
 await A.tab('Map');
@@ -70,8 +71,7 @@ ok('MX.1c history loads fine: the Connection tab\'s sync row is not failed (no R
 // Our own pin: the browser's current fix, only while location is on.
 ok('MX.2 location is off: no pin of our own', !(await A.ev(`!!document.querySelector('.map-node-chip-me')`)));
 await A.tab('Conversations');
-await A.ev(`document.querySelector('.app-bar .app-loc')?.click()`);
-await A.waitFor(`/\\b(ok|wait)\\b/.test(document.querySelector('.app-bar .app-loc')?.className ?? '')`, 15000);
+await shareLocation(A);
 await A.tab('Map');
 const meUp = await A.waitFor(`!!document.querySelector('.map-node-chip-me')`, 20000);
 await A.ev(`document.querySelector('.map-node-chip-me')?.click()`); await sleep(600);
@@ -105,8 +105,7 @@ await A.ev(`[...document.querySelectorAll('.pref-row')].find(r=>r.textContent.in
 await A.tab('Map');
 ok('MX.4 switching location off removes our pin', await A.waitFor(`!document.querySelector('.map-node-chip-me')`, 10000));
 await A.tab('Conversations');
-await A.ev(`document.querySelector('.app-bar .app-loc')?.click()`);
-await A.waitFor(`/\\b(ok|wait)\\b/.test(document.querySelector('.app-bar .app-loc')?.className ?? '')`, 15000);
+await shareLocation(A);
 await A.tab('Map');
 await A.waitFor(`!!document.querySelector('.map-node-chip-me')`, 20000);
 
@@ -180,6 +179,17 @@ ok('MX.12 a node with a position shows a small map in its details, with the node
   gone && mini && await A.ev(`!document.querySelector('[data-testid=node-minimap-error]') && !!document.querySelector('[data-testid=node-minimap-zoom-in]') && !!document.querySelector('[data-testid=node-minimap-zoom-out]') && !!document.querySelector('[data-testid=node-minimap-distance]')`)
   && await A.waitFor(`[...document.querySelectorAll('[data-testid=node-minimap] .map-node-chip')].some(e => e.textContent === 'CH1')`, 10000),
   `${gone} ${mini} ${await A.ev(`document.querySelector('[data-testid=node-minimap]')?.innerText.replace(/\\n/g, ' | ')`)}`);
+// Beside the list on a wide, low window the details are taller than the page: they scroll, and the small map keeps its height.
+const wideSize = () => A.ev(`(()=>{ const t = s => document.querySelector(s)?.getBoundingClientRect(); const d = document.querySelector('.node-detail'), m = t('[data-testid=node-minimap]'); return { map: Math.round(m.height), scrolls: d.scrollHeight > d.clientHeight }; })()`);
+await A.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 700, deviceScaleFactor: 1, mobile: false }); await sleep(1000);
+const wide = await wideSize();
+writeFileSync(`${RUN}/node-details-wide.png`, Buffer.from((await A.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+await A.ev(`(()=>{ const s = document.createElement('style'); s.id = 'squash'; s.textContent = '.node-detail .node-detail-body > * { flex-shrink: 1 !important; }'; document.head.append(s); return true; })()`);
+const squashed = await wideSize(); // proves the window is low enough to show the fault
+await A.ev(`document.querySelector('#squash').remove(); true`);
+await A.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 892, deviceScaleFactor: 1, mobile: true }); await sleep(800);
+ok('MX.12b on a wide, low window the small map keeps its height (the details scroll)',
+  wide.map === 180 && wide.scrolls && squashed.map < 180, JSON.stringify({ wide, squashed }));
 await A.ev(`document.querySelector('[data-testid=node-show-on-map]')?.click()`);
 const there = await A.waitFor(`(()=>{ const i = window.relayMessenger.meshMap.inspect(); return i.popupOpen && Math.abs(i.center[0] + 105.27) < 0.002 && Math.abs(i.center[1] - 40.015) < 0.002; })()`, 10000);
 await sleep(2000); // a redraw after the channel came back must not move the map away again
