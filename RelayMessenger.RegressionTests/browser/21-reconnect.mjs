@@ -1,16 +1,21 @@
 // RC: coming back to the app reconnects at once, whatever left it disconnected; the Connection icon and row say while the
 // missed time is loading; and a wake streams only the time that was missed, newest first (docs/history-sync-plan.md).
 // A phone's screen lock cannot be had headless, so the page's WebSocket to the relay is wrapped instead (window.__net):
-// a link can go silent (nothing in or out, never closing), be refused, or never finish opening, and the relay's messages
-// can be held back (from the first streamed packet on, so the stream stays running). "Coming back" is the
+// a link can go silent (nothing in or out, never closing), be refused, or never finish opening, and the
+// history pages of Relay Services can be held back, so the loading stays running. "Coming back" is the
 // visibilitychange / online events the app listens for, or a DevTools freeze.
 import { open, ok, done, closeAll, sleep, radio, openConversation, nodeCards, waitSynced, syncState, A_URL } from './lib.mjs';
 
 const NET = `(() => {
   const Real = window.WebSocket;
-  const net = window.__net = { sockets: [], made: 0, opened: 0, refuse: false, hangNext: 0, hold: false, holdAfter: null, passed: 0, held: [] };
-  // Whether a WebSocket message brings a mesh packet. It may hold several packets, the stream's start marker first: look at all of it.
-  const hasMesh = b => new TextDecoder('latin1').decode(b).includes('msh/');
+  const net = window.__net = { sockets: [], made: 0, opened: 0, refuse: false, hangNext: 0, holdPages: false, held: [] };
+  const realFetch = window.fetch;
+  // A held history page waits for release(): the loading stays cut off mid-way, the way a slow or dying link would.
+  window.fetch = async (input, init) => {
+    const url = String(typeof input === 'string' || input instanceof URL ? input : input.url);
+    if (net.holdPages && url.includes('/history/page')) await new Promise(r => net.held.push(r));
+    return realFetch(input, init);
+  };
   window.WebSocket = class extends Real {
     constructor(url, protocols) {
       const relay = String(url).includes(':5000/msh');
@@ -25,24 +30,14 @@ const NET = `(() => {
       this.addEventListener('open', e => { swallow(e); if (!this.silent) net.opened++; });
       this.addEventListener('close', swallow);
       this.addEventListener('error', swallow);
-      this.addEventListener('message', e => {
-        if (this.silent) return e.stopImmediatePropagation();
-        // Only PUBLISH packets are held (pings go through, so the connection stays up). "hold" holds them all; "holdAfter = n"
-        // lets n WebSocket messages (topic msh/...) through and then holds everything, the relay's markers too, so a history
-        // stream is cut off mid-way the way a slow or dying link would (the relay stops at its window of unacknowledged packets).
-        if (e.replayed) return;
-        const b = new Uint8Array(e.data);
-        if ((b[0] >> 4) !== 3) return;
-        if (!net.hold && net.holdAfter !== null && hasMesh(b)) { if (net.passed >= net.holdAfter) net.hold = true; else net.passed++; }
-        if (net.hold) { e.stopImmediatePropagation(); net.held.push([this, e.data]); }
-      });
+      this.addEventListener('message', swallow);
     }
     send(data) { if (!this.silent) super.send(data); }
     close(...args) { if (!this.silent) super.close(...args); }
   };
   net.silence = () => net.sockets.forEach(s => { if (s.readyState <= 1) s.silent = true; });
   net.drop = () => net.sockets.forEach(s => { if (s.readyState <= 1 && !s.silent) s.close(); });
-  net.release = () => { net.hold = false; net.holdAfter = null; for (const [s, data] of net.held.splice(0)) { const e = new MessageEvent('message', { data }); e.replayed = true; s.dispatchEvent(e); } };
+  net.release = () => { net.holdPages = false; for (const r of net.held.splice(0)) r(); };
 })();`;
 
 const state = p => p.ev(`document.querySelector('.conn-glyph')?.title ?? ''`);
@@ -140,7 +135,7 @@ await p.tab('Map');
 await sleep(1000);
 const stageTop = () => p.ev(`document.querySelector('.map-stage')?.getBoundingClientRect().top`);
 const top0 = await stageTop();
-await p.ev(`(window.__net.refuse = false, window.__net.holdAfter = 0, true)`);
+await p.ev(`(window.__net.refuse = false, window.__net.holdPages = true, true)`);
 await comeBack(p);
 const streaming = await p.waitFor(`${UP} && window.__net.held.length > 0`, 20000);
 const syncing = await p.waitFor(`!!document.querySelector('.conn-glyph .conn-sync') && document.querySelector('.conn-glyph')?.title === 'Loading history'`, 6000);

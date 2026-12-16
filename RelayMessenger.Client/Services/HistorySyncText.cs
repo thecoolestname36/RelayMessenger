@@ -39,14 +39,14 @@ public static class HistorySyncText
     /// <summary>A short reason for <c>HistorySync.LastError</c> (a relay error, a stream end, or a client-side code).</summary>
     public static string Reason(string? error) => error switch
     {
-        "timeout" => "The relay did not answer.",
-        "stalled" => "The relay stopped sending.",
+        "timeout" => "The server did not answer.",
+        "stalled" => "The server stopped sending.",
         "not-connected" => "Not connected.",
-        "no-relay-epoch" => "The relay does not offer history sync.",
-        "unknown-op" => "The relay does not offer history sync.",
+        "no-relay-epoch" => "The server does not offer history sync.",
+        "unknown-op" => "The server does not offer history sync.",
         "forbidden" => "Not allowed.",
-        "busy" => "The relay is busy.",
-        "bad-request" => "The relay refused the request.",
+        "busy" => "The server is busy.",
+        "bad-request" => "The server refused the request.",
         null or "" => "Unknown error.",
         _ => $"Error: {error}.",
     };

@@ -1,0 +1,40 @@
+@* Settings → Device → "Notifications on this device": one switch, auto-saved (it never reaches the mesh). Off turns every
+   notification off here and clears the browser subscription; turning single chats off keeps the registration, so new DMs still
+   arrive. Nothing without Relay Services and browser support. *@
+@implements IDisposable
+@inject IChatNotifications Notifications
+
+@if (Notifications.IsAvailable)
+{
+    <div class="pref-acc" data-testid="device-notifications">
+        <label class="pref-row">
+            <span class="pref-icon"><i class="bi @(Notifications.DeviceEnabled ? "bi-bell-fill" : "bi-bell-slash")"></i></span>
+            <span class="pref-text">
+                <span class="pref-title">@NotificationText.DeviceTitle</span>
+                <span class="pref-summary" id="device-notify-summary">@(Notifications.Permission == "denied" ? "Blocked in browser settings." : NotificationText.DeviceSummary)</span>
+            </span>
+            <span class="form-check form-switch pref-switch">
+                <input class="form-check-input" type="checkbox" role="switch" data-testid="device-notify-switch" aria-describedby="device-notify-summary"
+                       disabled="@(_busy || Notifications.Permission == "denied")" checked="@Notifications.DeviceEnabled" @onchange="e => SetAsync(e.Value is true)" />
+            </span>
+        </label>
+    </div>
+}
+
+@code {
+    private bool _busy;
+
+    protected override void OnInitialized() => Notifications.OnChanged += OnService;
+
+    private void OnService() => _ = InvokeAsync(StateHasChanged);
+
+    // Straight from the tap, so the browser can show its permission prompt when this turns it on.
+    private async Task SetAsync(bool on)
+    {
+        _busy = true;
+        try { await Notifications.SetDeviceEnabledAsync(on); }
+        finally { _busy = false; }
+    }
+
+    public void Dispose() => Notifications.OnChanged -= OnService;
+}

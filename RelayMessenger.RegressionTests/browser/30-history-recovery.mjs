@@ -1,51 +1,58 @@
 // HR: history sync when things do not go in order (from the code review of 2026-12-10): a channel added while offline, loading
 // turned off in the middle of a large stream, a DM whose sender's key comes only after a reload, and a page that reconnected
-// in the background. The page's WebSocket is wrapped (window.__net) to go offline, to slow a stream down and to count what the relay sends.
+// in the background. The page's WebSocket and fetch are wrapped (window.__net) to go offline (the relay's socket and Relay Services both), to slow history pages down and to count the packets they carry (history is paged over HTTPS now, not streamed over MQTT).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { open, sleep, ok, done, closeAll, identity, radio, radioTry, radioKey, openConversation, openHistory, waitSynced, syncState, A_URL, RUN } from './lib.mjs';
+import { channelConversation, open, sleep, ok, done, closeAll, identity, radio, radioTry, radioKey, openConversation, openHistory, waitSynced, syncState, A_URL, RUN } from './lib.mjs';
 
 const TAG = crypto.randomBytes(3).toString('hex').slice(0, 5);
 const KEYFILE = path.join(RUN, 'admin.key');
 const channel = name => ({ name: `${name}${TAG}`, key: crypto.randomBytes(32).toString('base64') });
 const OLD = channel('Ol'), BIG = channel('Bi'), BACK = channel('Bk');
 const on = c => ['--channel', `${c.name}:${c.key}`];
-const xor = b => b.reduce((a, x) => a ^ x, 0);
-const convId = c => `ch:${xor(Buffer.from(c.name, 'utf8')) ^ xor(Buffer.from(c.key, 'base64'))}:${c.name}`;
+const convId = c => channelConversation(c.name, c.key);
 
 const me = JSON.stringify(JSON.stringify({ LongName: 'Admin', ShortName: 'ADM', PrivateKey: fs.readFileSync(KEYFILE, 'utf8').trim() }));
 const quiet = { PositionPrecision: 13, BroadcastPosition: false, PositionRequests: false };
 const chans = JSON.stringify([{ Name: 'LongFast', Psk: 'AQ==', ...quiet }, { Name: BACK.name, Psk: BACK.key, ...quiet }]);
 const init = `try { if (localStorage.getItem('staged30') !== '${TAG}') { localStorage.setItem('staged30', '${TAG}'); localStorage.setItem('mesh_identity', ${me}); localStorage.setItem('mesh_channels', ${JSON.stringify(chans)}); localStorage.setItem('mesh_participating', '1'); localStorage.removeItem('history_sync'); localStorage.removeItem('mesh_held_dms'); } } catch {}
 (() => {
-  const Real = window.WebSocket;
-  const net = window.__net = { refuse: false, pace: 0, sockets: [], seen: [], queue: [], visible: true };
+  const Real = window.WebSocket, realFetch = window.fetch;
+  const net = window.__net = { refuse: false, pace: 0, sockets: [], seen: [], pages: 0, synced: 0, visible: true };
   Object.defineProperty(document, 'visibilityState', { get: () => net.visible ? 'visible' : 'hidden' });
   Object.defineProperty(document, 'hidden', { get: () => !net.visible });
   net.show = v => { net.visible = v; document.dispatchEvent(new Event('visibilitychange')); };
   net.offline = () => { net.refuse = true; net.sockets.forEach(s => { if (s.readyState <= 1) s.close(); }); };
-  // One WebSocket message every pace ms, in order: a slow link, so a stream lasts long enough to be interrupted.
-  setInterval(() => { const n = net.pace ? 1 : net.queue.length; for (const [s, data] of net.queue.splice(0, n)) { const e = new MessageEvent('message', { data }); e.paced = true; s.dispatchEvent(e); } }, 25);
+  // Every mesh packet: its topic, and whether it is streamed history (a page of Relay Services) or live (the relay's socket).
+  const note = (topic, streamed) => net.seen.push([topic.split('msh/US/2/e/')[1] ?? topic, streamed]);
+  // Offline = both the relay's socket and Relay Services refuse. A slow link (pace = ms per answer) delays every history page, so a
+  // stream lasts long enough to be interrupted; the packets of each page are counted as they arrive.
+  window.fetch = async (input, init) => {
+    const url = String(typeof input === 'string' || input instanceof URL ? input : input.url);
+    const services = url.includes(':5100/');
+    if (services && net.refuse) throw new TypeError('Failed to fetch');
+    const page = services && url.includes('/history/page');
+    if (page && net.pace) await new Promise(r => setTimeout(r, net.pace));
+    const response = await realFetch(input, init);
+    if (services && url.includes('/history/sync') && response.ok) net.synced = Date.now();
+    if (page && response.ok) { net.pages++; try { for (const p of (await response.clone().json()).packets ?? []) note(p.topic, true); } catch { } }
+    return response;
+  };
   window.WebSocket = class extends Real {
     constructor(url, protocols) {
-      const relay = String(url).includes(':5000/msh');
-      super(relay && net.refuse ? 'ws://127.0.0.1:1/msh' : url, protocols);
-      if (!relay) return;
+      const relay = String(url).includes(':5000/msh'), services = String(url).includes(':5100/');
+      super((relay || services) && net.refuse ? 'ws://127.0.0.1:1/msh' : url, protocols);
+      if (!relay && !services) return;
       net.sockets.push(this);
-      this.addEventListener('message', e => {
-        if (e.paced) return;
-        // Every mesh packet in the message: its topic, and whether it is streamed history.
-        for (const part of new TextDecoder('latin1').decode(e.data).split('msh/US/2/e/').slice(1)) net.seen.push([part.slice(0, 40), part.includes('relay-replay')]);
-        if (net.pace || net.queue.length) { e.stopImmediatePropagation(); net.queue.push([this, e.data]); }
-      });
+      if (relay) this.addEventListener('message', e => { for (const part of new TextDecoder('latin1').decode(e.data).split('msh/US/2/e/').slice(1)) net.seen.push([part.slice(0, 40), false]); });
     }
   };
 })();`;
 const opts = { seed: false, init };
 const UP = `['Connected','Loading history'].includes(document.querySelector('.conn-glyph')?.title)`;
 const net = (p, js) => p.ev(`(window.__net.${js}, true)`);
-/** How many packets on a channel the relay has sent this page (streamed ones only, or all). */
+/** How many packets on a channel this page got (history pages only, or live ones too). */
 const seen = (p, c, streamed = true) => p.ev(`window.__net.seen.filter(([t, r]) => t.startsWith(${JSON.stringify(c.name + '/')}) && (r || ${!streamed})).length`);
 const setValue = (p, sel, v) => p.ev(`(()=>{const i=document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
 async function addChannel(p, c) {
@@ -83,7 +90,7 @@ let t = await thread(A);
 ok('HR.1 a channel added while offline gets its older history once connected, already read', added && synced && [1, 2, 3].every(n => t.includes(`older ${n}`)) && badge === '', JSON.stringify({ added, synced, t, badge }));
 
 // ---- Loading turned off in the middle of a stream that is the only one ----
-await net(A, 'pace = 1');
+await net(A, 'pace = 1000'); // each history page takes a second (the thread's open waits up to 10 s for its stream)
 await addChannel(A, BIG);
 const running = await A.waitFor(`window.__net.seen.filter(([t, r]) => r && t.startsWith('${BIG.name}/')).length >= 200`, 30000);
 await openConversation(A, BIG.name);
@@ -91,12 +98,12 @@ await openHistory(A);
 await A.waitFor(`document.querySelector('[data-testid=history-load]')?.disabled === false`, 15000);
 const loading = (await seen(A, BIG)) < FILL;
 await A.ev(`document.querySelector('[data-testid=history-load]').click(); true`);
-await sleep(4000); // the set, then the stop, at the app's one request a second
+await sleep(4000); // the stop, and the page already asked for
 await net(A, 'pace = 0'); await sleep(2000); // and everything already on its way
 const atStop = await seen(A, BIG);
 await sleep(5000);
 const later = await seen(A, BIG);
-ok('HR.2 turning "Load history" off while only that channel loads stops the relay sending it', running && loading && later === atStop && atStop < FILL, JSON.stringify({ running, loading, atStop, later, of: FILL }));
+ok('HR.2 turning "Load history" off while only that channel loads stops the app asking Services for more of it', running && loading && later === atStop && atStop < FILL, JSON.stringify({ running, loading, atStop, later, of: FILL }));
 ok('HR.2b the sync is up to date then', await waitSynced(A, 30000), JSON.stringify(await syncState(A)));
 
 // ---- A DM held for its sender's key, across a reload ----
@@ -116,9 +123,11 @@ await waitSynced(A, 30000);
 await net(A, 'offline()'); await A.waitFor(`!(${UP})`, 15000);
 radio('text', 'canon', 'HR30', 'while away', ...on(BACK));
 await net(A, 'show(false)');
-await net(A, 'refuse = false'); await A.ev(`window.dispatchEvent(new Event('online')); true`);
+await net(A, 'synced = 0'); await net(A, 'refuse = false'); await A.ev(`window.dispatchEvent(new Event('online')); true`);
 const up = await A.waitFor(UP, 45000);
-await sleep(66000); // past the 60 s the loading reaches into the live time
+// The loading reaches 60 s into the live time, counted from the last history sync: Services may answer after the relay does, and
+// the hub coming back syncs once more.
+const quietFor66s = await A.waitFor(`window.__net.synced > 0 && Date.now() - window.__net.synced > 66000`, 180000);
 for (const n of [1, 2, 3]) radio('text', 'canon', 'HR30', `live hidden ${n}`, ...on(BACK));
 await sleep(1500);
 const live = await seen(A, BACK, false);
@@ -130,6 +139,6 @@ const streamed = await seen(A, BACK) - none;
 await openConversation(A, BACK.name);
 t = await thread(A);
 ok('HR.4 shown again, a page that reconnected while hidden loads only what it missed, not what arrived live meanwhile',
-  up && synced && live >= 3 && none === 0 && streamed === 1 && ['while away', 'live hidden 1', 'live hidden 2', 'live hidden 3'].every(x => t.filter(y => y === x).length === 1), JSON.stringify({ up, synced, live, none, streamed, t }));
+  up && quietFor66s && synced && live >= 3 && none === 0 && streamed === 1 && ['while away', 'live hidden 1', 'live hidden 2', 'live hidden 3'].every(x => t.filter(y => y === x).length === 1), JSON.stringify({ up, quietFor66s, synced, live, none, streamed, t }));
 await A.close();
 done();

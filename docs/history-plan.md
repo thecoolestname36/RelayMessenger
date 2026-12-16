@@ -1,5 +1,7 @@
 # Relay history: opt-in storage, lazy loading and trusted users
 
+> **Server side superseded by `docs/relay-services-plan.md` (2026-12-15):** storage, leases, approvals and admin moved from the relay to Relay Services (REST, `access.json`, `history.json`); `relay/req` is gone.
+
 Status: **Phases 1 and 2 (2a, 2b, 2c) built** (uncommitted). Parked: history password, passkeys for admins. Replaces the 24-hour "catch up on connect" described in `architecture.md`.
 
 > **Partly replaced by `docs/history-sync-plan.md` (built 2026-12-10):** the loading model (§2 "Loading" and "Missed activity", §5.6 map fetches) and the ops `history.summary`, `history.fetch` and `history.watch`, which no longer exist. The relay now answers `history.set` and `history.stream`. Storage, leases, admin, the identity check and radio safety below still stand; read mentions of fetch, summary, watch and "lazy loading" below as the old design.

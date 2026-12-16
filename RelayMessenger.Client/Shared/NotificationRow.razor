@@ -1,158 +1,147 @@
-@* The Notifications section of the channel editor (docs/push-notifications-poc-plan.md "Client UI"). Nothing without a
-   PushService:Url. The switch and the key are part of the page's draft, applied by Save or Join: the row saves nothing, and
-   the permission is asked by that button.
-   States, icon and texts are in Services/NotificationText. *@
+@* The Notifications section of a chat's settings page (a channel's editor, a DM's settings page), next to History, which is
+   its parent: on a DM the History switch is what enables notifications for both members; this row is my own switch once the
+   chat is enabled. Everything acts at once (nothing here is part of a Save), through IChatNotifications.
+   Without a conversation (an invite page or a new channel) it is a draft switch: part of the page's Join / Add, it only
+   presets the switch and grants nothing; Join then asks (NotificationAsk).
+   Nothing without Relay Services; "Relay Services offline" while they do not answer. Wording is in Services/NotificationText. *@
 @implements IDisposable
-@inject NotificationService Notifications
+@inject IChatNotifications Notifications
+@inject IRelayServicesClient Services
 
-@if (Notifications.IsAvailable)
+@if (Notifications.IsAvailable && Services.IsAvailable)
 {
     <PrefSection Title="Notifications">
         <ChildContent>
-            @{
-                var state = State;
-                var usable = Usable;
-                var on = usable && Channel.Notify;
+            @if (Disabled)
+            {
+                <p class="hc-disabled pref-summary notify-status" data-testid="notify-disabled">@(DisabledText ?? NotificationText.SaveFirst)</p>
             }
-            <div data-testid="notify-section">
-                <label class="pref-row">
-                    <i class="bi @NotificationText.Icon(state) notify-icon notify-color-@NotificationText.Color(state)" aria-hidden="true"
-                       data-testid="notify-icon" data-state="@NotificationText.StateName(state)"></i>
-                    <span class="pref-text">
-                        <span class="pref-title">Enable notifications</span>
-                    </span>
-                    <span class="form-check form-switch pref-switch">
-                        <input class="form-check-input" type="checkbox" role="switch" data-testid="notify-switch" aria-describedby="notify-status"
-                               disabled="@(!usable)" @bind:get="on" @bind:set="OnSwitchAsync" />
-                    </span>
-                </label>
-                @if (on)
-                {
-                    <div class="pref-field notify-field">
-                        <label class="pref-title" for="notify-key">Notifications key</label>
-                        @* Masked by its value (dots and the last 4), the whole key while focused. Never type="password": see .secret-field. *@
-                        <span class="pref-psk">
-                            <input id="notify-key" class="form-control settings-mono" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"
-                                   data-testid="notify-key" aria-invalid="@(KeyError is null ? "false" : "true")"
-                                   @bind:get="KeyShown" @bind:set="OnKeyInput" @bind:event="oninput" @onfocus="OnKeyFocus" @onblur="OnKeyBlur" />
-                            <CopyButton Text="@Key" Label="Copy notifications key" Disabled="@(Key.Length == 0)" />
+            else if (Conversation is null)
+            {
+                <div data-testid="notify-section">
+                    <label class="pref-row">
+                        <i class="bi @(Keyless ? "bi-bell-slash" : DraftOn ? "bi-bell-fill" : "bi-bell") notify-icon notify-color-@(DraftOn && !Keyless ? "green" : "grey")" aria-hidden="true"></i>
+                        <span class="pref-text"><span class="pref-title">Enable notifications</span></span>
+                        <span class="form-check form-switch pref-switch">
+                            <input class="form-check-input" type="checkbox" role="switch" data-testid="notify-switch" aria-describedby="notify-status"
+                                   disabled="@(Keyless || !Services.IsReachable)" checked="@(DraftOn && !Keyless)" @onchange="e => OnDraftChanged.InvokeAsync(e.Value is true)" />
                         </span>
-                        @if (KeyError is { } error)
+                    </label>
+                    <div class="pref-summary notify-status" id="notify-status" aria-live="polite" data-testid="notify-status">
+                        @if (Keyless) { <span data-testid="notify-reason">@NotificationText.KeylessReason</span> }
+                        else if (!Services.IsReachable) { <span>@NotificationText.Offline</span> }
+                        else { <span>@(SaveLabel is null ? "" : $"Asked about when you tap {SaveLabel}. ")@NotificationText.EnablesHistoryNote</span> }
+                    </div>
+                </div>
+            }
+            else
+            {
+                var view = NotificationText.Row(Notifications.GetState(Conversation), Direct);
+                <div data-testid="notify-section">
+                    <div class="pref-row">
+                        <i class="bi @view.Icon notify-icon notify-color-@view.Color" aria-hidden="true" data-testid="notify-icon" data-state="@view.StateName"></i>
+                        <span class="pref-text">
+                            <span class="pref-title">Notifications</span>
+                            <span class="pref-summary notify-status-line notify-color-@view.Color" id="notify-status" aria-live="polite" data-testid="notify-status">@view.Status</span>
+                        </span>
+                        @if (view.ShowSwitch)
                         {
-                            <span class="pref-summary pref-summary-red" role="alert" data-testid="notify-key-error">@error</span>
+                            <span class="form-check form-switch pref-switch">
+                                <input class="form-check-input" type="checkbox" role="switch" data-testid="notify-switch" aria-label="Notifications for me" aria-describedby="notify-status"
+                                       disabled="@(!view.SwitchEnabled || _busy)" checked="@view.SwitchOn" @onchange="e => OnSwitchAsync(e.Value is true)" />
+                            </span>
+                        }
+                        else if (view.Action != NotificationRowAction.None)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" data-testid="notify-action" @onclick="() => OnActionAsync(view.Action)">@view.ActionLabel</button>
                         }
                     </div>
-                }
-                <div class="pref-summary notify-status notify-color-@NotificationText.Color(state)" id="notify-status" aria-live="polite" data-testid="notify-status">
-                    @if (state == NotificationState.NeedsPermission && !Unsaved)
+                    @if (view.SwitchOn && Notifications.Permission == "default")
                     {
-                        <button type="button" class="btn btn-link notify-allow" data-testid="notify-allow" @onclick="AllowAsync">@NotificationText.Text(state)</button>
+                        <div class="pref-summary notify-status"><button type="button" class="btn btn-link notify-allow" data-testid="notify-allow" @onclick="Notifications.RequestPermissionAsync">Allow notifications in this browser.</button></div>
                     }
-                    else if (state == NotificationState.NeedsPermission)
+                    @if (view.Reason is not null) { <p class="pref-summary notify-status" data-testid="notify-reason">@view.Reason</p> }
+                    @if (view.Notice is not null) { <p class="pref-summary notify-status" data-testid="notify-key-notice">@view.Notice</p> }
+                    @if (view.CanStopForEveryone)
                     {
-                        <span>@NotificationText.AsksOnSave(SaveLabel)</span>
+                        <div class="pref-summary notify-status"><button type="button" class="btn btn-link notify-allow" disabled="@_busy" data-testid="notify-stop" @onclick="StopAsync">Stop notifications for everyone</button></div>
                     }
-                    else
-                    {
-                        <span>@NotificationText.Text(state)</span>
-                    }
+                    @if (_error is not null) { <p class="pref-summary pref-summary-red notify-status" role="alert" data-testid="notify-error">@_error</p> }
                 </div>
-            </div>
+            }
         </ChildContent>
-        <Footer>Saved when you tap @(SaveLabel).</Footer>
     </PrefSection>
 }
 
 @code {
-    /// <summary>The channel the row describes: the page's draft as Save or Join would write it.</summary>
-    [Parameter, EditorRequired] public ChannelConfig Channel { get; set; } = default!;
+    /// <summary>The chat's id (text form of <c>KeyedConversationId</c>); null = a draft switch (invite page, new channel).</summary>
+    [Parameter] public string? Conversation { get; set; }
 
-    /// <summary>The page's button that applies the change: "Save", or an invite's "Join".</summary>
-    [Parameter] public string SaveLabel { get; set; } = "Save";
+    /// <summary>A direct message (its History switch enables both members; no key notice).</summary>
+    [Parameter] public bool Direct { get; set; }
 
-    /// <summary>The page has changes not saved yet, so there is no registration to report.</summary>
-    [Parameter] public bool Unsaved { get; set; }
+    /// <summary>The channel's name, for the rename message on a refused enable.</summary>
+    [Parameter] public string Title { get; set; } = "";
 
-    /// <summary>The draft with its <see cref="ChannelConfig.Notify"/> / <see cref="ChannelConfig.PushKey"/> changed.</summary>
-    [Parameter] public EventCallback<ChannelConfig> OnDraftChanged { get; set; }
+    /// <summary>The chat cannot be identified yet (name or key edited, new channel): nothing can be changed.</summary>
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? DisabledText { get; set; }
 
-    // The draft follows the name and key fields letter by letter: the service is asked once the typing pauses.
-    private static readonly TimeSpan TypingPause = TimeSpan.FromMilliseconds(600);
+    // ---- Draft mode ----
+    [Parameter] public bool DraftOn { get; set; }
+    [Parameter] public bool Keyless { get; set; }
+    [Parameter] public string? SaveLabel { get; set; }
+    [Parameter] public EventCallback<bool> OnDraftChanged { get; set; }
 
-    private string? _beforeEdit;  // the last usable key the field had when it took focus
-    private bool _focused;
-    private (string Name, string Psk, string Key)? _asked;
-    private CancellationTokenSource? _later;
+    private bool _busy;
+    private string? _error;
+    private RefreshThrottle? _throttle;
 
-    private bool Usable => NotificationText.CanSwitch(Notifications.IsSupported, Notifications.Permission);
-
-    // An unsaved draft is registered by Save or Join, so an accepted key with the permission granted reads "On".
-    private NotificationState State => NotificationText.State(Notifications.IsSupported, Notifications.Permission, Channel.Notify,
-        PushProof.IsValidKey(Channel.PushKey), Notifications.CheckOf(Channel), Unsaved || Notifications.IsRegistered(Channel));
-
-    private string Key => Channel.PushKey ?? "";
-    // Said once the field is left, not while a key is being typed. A key that cannot be saved stays readable.
-    private string? KeyError => _focused ? null : NotificationText.KeyError(Key);
-    private string KeyShown => _focused || KeyError is not null ? Key : NotificationText.Mask(Key);
-
-    protected override void OnInitialized() => Notifications.OnChanged += OnService;
-
-    protected override void OnParametersSet() => CheckIfNeeded();
-
-    private void OnService() => _ = InvokeAsync(() =>
+    protected override void OnInitialized()
     {
-        CheckIfNeeded(); // support is known only after the service has started
-        StateHasChanged();
-    });
-
-    // Asks once per name, PSK and key, when there is no answer to show.
-    private void CheckIfNeeded()
-    {
-        if (!Notifications.IsAvailable || !Usable || !PushProof.IsValidKey(Channel.PushKey)) return;
-        var id = (Channel.Name, Channel.Psk, Channel.PushKey!);
-        if (_asked == id) return;
-        var typing = _asked is not null;
-        _asked = id;
-        _later?.Cancel();
-        _later = null;
-        if (Notifications.CheckOf(Channel) is not (KeyCheck.None or KeyCheck.Unreachable)) return;
-        _later = new CancellationTokenSource();
-        _ = CheckAsync(Channel, typing ? TypingPause : TimeSpan.Zero, _later.Token);
+        _throttle = new RefreshThrottle(() => InvokeAsync(StateHasChanged));
+        Notifications.OnChanged += _throttle.Request;
+        Services.OnChanged += _throttle.Request;
     }
 
-    private async Task CheckAsync(ChannelConfig channel, TimeSpan wait, CancellationToken ct)
+    private async Task OnActionAsync(NotificationRowAction action)
     {
-        if (wait > TimeSpan.Zero)
+        if (Conversation is null) return;
+        _busy = true;
+        _error = null;
+        try
         {
-            try { await Task.Delay(wait, ct); }
-            catch (OperationCanceledException) { return; }
+            var result = action == NotificationRowAction.AskAdmin
+                ? await Notifications.AskAdminAsync(Conversation)
+                : await Notifications.EnableAsync(Conversation);
+            _error = NotificationText.Error(result, Title);
         }
-        await Notifications.CheckAsync(channel);
+        finally { _busy = false; }
     }
 
-    private Task OnSwitchAsync(bool on)
+    private async Task OnSwitchAsync(bool on)
     {
-        // Switching off hides the field: a key that cannot be saved goes back to what it was.
-        var key = on || NotificationText.KeyError(Key) is null ? Channel.PushKey : _beforeEdit;
-        return OnDraftChanged.InvokeAsync(Channel with { Notify = on, PushKey = key });
+        if (Conversation is null) return;
+        _busy = true;
+        try { await Notifications.SetMineAsync(Conversation, on); }
+        finally { _busy = false; }
     }
 
-    // "Allow notifications.": the browser asks only inside a tap, so nothing is awaited before this.
-    private Task AllowAsync() => Notifications.RequestPermissionAsync();
-
-    private Task OnKeyInput(string? value) => OnDraftChanged.InvokeAsync(Channel with { PushKey = value?.Trim() });
-
-    private void OnKeyFocus()
+    private async Task StopAsync()
     {
-        _focused = true;
-        if (NotificationText.KeyError(Key) is null) _beforeEdit = Channel.PushKey;
+        if (Conversation is null) return;
+        _busy = true;
+        try { _error = NotificationText.Error(await Notifications.DisableForEveryoneAsync(Conversation), Title); }
+        finally { _busy = false; }
     }
-
-    private void OnKeyBlur() => _focused = false;
 
     public void Dispose()
     {
-        _later?.Cancel();
-        Notifications.OnChanged -= OnService;
+        if (_throttle is { } t)
+        {
+            Notifications.OnChanged -= t.Request;
+            Services.OnChanged -= t.Request;
+            t.Dispose();
+        }
     }
 }

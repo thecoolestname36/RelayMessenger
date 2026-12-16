@@ -8,19 +8,25 @@
 @inject RelayHistoryService History
 @inject RelayMessenger.Client.Services.History.HistorySync Sync
 @inject IMqttService Mqtt
+@inject IRelayServicesClient Services
 
-@{
+@if (Services.IsAvailable)
+{
     // While disabled nothing is read: the relay cannot identify the conversation yet, so its status would be a guess.
-    var status = Disabled ? null : Sync.GetStatus(Key);
-    var loads = !Disabled && History.LoadsHistory(Key);
+    var status = Off ? null : Sync.GetStatus(Key);
+    var loads = !Off && History.LoadsHistory(Key);
     var load = HistoryNotice.LoadSwitch(status, loads);
     var keeper = HistoryNotice.Keeper(status, History.Access, Mqtt.IsConnected);
-    var confirming = _confirm is { } && !Disabled;
-}
+    var confirming = _confirm is { } && !Off;
+    var offline = !Services.IsReachable;
 <div class="hc" data-testid="history-controls">
-    @if (Disabled)
+    @if (offline)
     {
-        <p class="hc-disabled" data-testid="history-disabled">@(DisabledText ?? HistoryNotice.SaveFirstText)</p>
+        <p class="hc-disabled" data-testid="history-offline">@NotificationText.Offline</p>
+    }
+    else if (Off)
+    {
+        <p class="hc-disabled" data-testid="history-disabled">@(Keyless ? NotificationText.KeylessReason : DisabledText ?? HistoryNotice.SaveFirstText)</p>
     }
     else
     {
@@ -35,7 +41,7 @@
         </span>
         <span class="form-check form-switch pref-switch @(load.Look == HistoryNotice.LoadLook.Off ? "pref-switch-muted" : "")">
             <input class="form-check-input" type="checkbox" role="switch" checked="@load.On" aria-label="@load.Text" title="@load.Text" data-testid="history-load"
-                   disabled="@(Disabled || !load.Enabled || _busy)" @onchange="e => OnLoadChangedAsync(e.Value is true)" />
+                   disabled="@(Off || offline || !load.Enabled || _busy)" @onchange="e => OnLoadChangedAsync(e.Value is true)" />
         </span>
     </label>
     <div class="pref-row hc-row">
@@ -44,7 +50,7 @@
             <span class="pref-summary" data-testid="history-keeper-note">@KeeperNote(keeper)</span>
         </span>
         <button type="button" class="hc-keeper hc-keeper-@keeper.Look.ToString().ToLowerInvariant()" aria-label="@keeper.Label" title="@keeper.Label" data-testid="history-keeper"
-                disabled="@(Disabled || !keeper.Enabled || _busy)" @onclick="() => OnKeeperTapAsync(keeper)">
+                disabled="@(Off || offline || !keeper.Enabled || _busy)" @onclick="() => OnKeeperTapAsync(keeper)">
             <i class="bi @keeper.Icon" aria-hidden="true"></i>
         </button>
     </div>
@@ -63,13 +69,14 @@
         <p class="hc-error" role="alert" data-testid="history-error">@_error</p>
     }
     @* Always (not while the keep confirm says it itself), so it is read before keeping. *@
-    @if (!Disabled && !(confirming && _confirm != HistoryNotice.KeeperAction.Release))
+    @if (!Off && !(confirming && _confirm != HistoryNotice.KeeperAction.Release))
     {
         <p class="hc-warning @(DefaultKey ? "public" : "")" data-testid="history-warning">
             <i class="bi @(DefaultKey ? "bi-exclamation-triangle-fill" : "bi-info-circle")" aria-hidden="true"></i><span>@HistoryNotice.KeepWarning(DefaultKey)</span>
         </p>
     }
 </div>
+}
 
 @code {
     /// <summary>The conversation: a channel by name, or a direct message with a node.</summary>
@@ -77,6 +84,14 @@
 
     /// <summary>The channel uses the public default key: the privacy warning says anyone can read its history.</summary>
     [Parameter] public bool DefaultKey { get; set; }
+
+    /// <summary>The channel has no encryption: nothing is kept (docs/relay-services-plan.md §0), and the section says why.</summary>
+    [Parameter] public bool Keyless { get; set; }
+
+    /// <summary>The channel's name, for the rename message when another key already keeps that name.</summary>
+    [Parameter] public string Name { get; set; } = "";
+
+    private bool Off => Disabled || Keyless;
 
     /// <summary>The relay cannot identify the conversation yet (a new channel, or a name or key not saved): nothing can be changed.</summary>
     [Parameter] public bool Disabled { get; set; }
@@ -92,6 +107,7 @@
     {
         History.OnChanged += Refresh;
         Sync.StatusesChanged += Refresh;
+        Services.OnChanged += Refresh;
         Mqtt.OnConnectionStatusChanged += OnConnection;
     }
 
@@ -100,14 +116,14 @@
 
     private static string KeeperNote(HistoryNotice.KeeperState keeper) => keeper.Note ?? keeper.Look switch
     {
-        HistoryNotice.KeeperLook.Keeper => "You keep this history on the relay",
+        HistoryNotice.KeeperLook.Keeper => "You keep this history on the server",
         HistoryNotice.KeeperLook.Waiting => "Waiting for approval",
         HistoryNotice.KeeperLook.Offline => "Offline",
-        _ => "Ask the relay to store this history",
+        _ => "Ask the server to store this history",
     };
 
     private static string ConfirmTitle(HistoryNotice.KeeperAction action)
-        => action == HistoryNotice.KeeperAction.Release ? "Stop keeping history on the relay?" : "Keep history on the relay?";
+        => action == HistoryNotice.KeeperAction.Release ? "Stop keeping history on the server?" : "Keep history on the server?";
 
     private static string ConfirmYes(HistoryNotice.KeeperAction action) => action switch
     {
@@ -147,7 +163,7 @@
                 HistoryNotice.KeeperAction.Request => await History.RequestAccessAsync(Key),
                 _ => await History.RemoveLeaseAsync(Key),
             };
-            if (!result.Ok) { _error = HistoryNotice.ErrorMessage(result.Error); return; }
+            if (!result.Ok) { _error = result.Error == RelayMessenger.Shared.Services.ServicesErrors.NameTaken ? NotificationText.NameTaken(Name) : HistoryNotice.ErrorMessage(result.Error); return; }
             if (action != HistoryNotice.KeeperAction.Release) await History.SetLoadHistoryAsync(Key, true);
         }
         finally { _busy = false; }
@@ -157,6 +173,7 @@
     {
         History.OnChanged -= Refresh;
         Sync.StatusesChanged -= Refresh;
+        Services.OnChanged -= Refresh;
         Mqtt.OnConnectionStatusChanged -= OnConnection;
     }
 }

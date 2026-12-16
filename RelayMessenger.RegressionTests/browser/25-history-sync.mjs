@@ -2,10 +2,10 @@
 // while the tab was closed reaches the Nodes tab without opening anything; a first DM from a stranger arrives through the stream;
 // DMs newer than their sender's NodeInfo (so they stream first and wait for the key) are all shown, more than the 64 the
 // router holds for a key while no stream runs; a live message is not held up by a large hole; and the relay's per-connection
-// guard leaves honest switching alone and cuts off a session that keeps re-streaming the whole set (MQTT 5 reason 0x97).
+// Services' REST paging never cuts off an honest or a greedy client (the relay's old per-connection stream guard, MQTT reason 0x97, no longer exists: history is paged over HTTPS, and request-rate limits are the firewall's job).
 // A is the admin (staged with the run's admin key, as 22 does). A is closed while the radios talk, so what it shows afterwards
 // came from the stream. The raw web sessions are the tool's `weblease` (a DM is only stored once somebody leases it) and
-// `webstream` (the guard). IDs are HS.S*: 22-history-switch already uses HS.0-HS.23.
+// `webstream` (the raw paging). IDs are HS.S*: 22-history-switch already uses HS.0-HS.23.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,7 +28,6 @@ const on = (key, name) => ['--channel', `${name}:${key}`];
 
 const hexNode = node => parseInt(node.replace('!', ''), 16);
 const dmId = (a, b) => { const [lo, hi] = [hexNode(a), hexNode(b)].sort((x, y) => x - y); return `dm:${lo.toString(16).padStart(8, '0')}:${hi.toString(16).padStart(8, '0')}`; };
-const relayLog = () => { try { return fs.readFileSync(path.join(RUN, 'relay.log'), 'utf8'); } catch { return ''; } };
 const convCards = async p => { await p.tab('Conversations'); return p.ev(`[...document.querySelectorAll('.conv-card')].map(c => c.innerText.replace(/\\n/g, ' | '))`); };
 const setValue = (p, sel, v) => p.ev(`(()=>{const i=document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
 const ringShows = p => p.ev(`!!document.querySelector('.conn-glyph .conn-sync')`);
@@ -102,8 +101,7 @@ const finished = await waitSynced(A, 300000, 3000);
 await throttleCpu(A, 1);
 ok('HS.S4b the large hole then completes (the sync says up to date)', finished, JSON.stringify(await syncState(A)));
 
-// ---- HS.S5: many stream switches in the app over a small store never trip the guard ----
-const before = relayLog().split('History guard').length - 1;
+// ---- HS.S5: many stream switches in the app over a small store keep it connected and synced ----
 const addChannel = async (name, key) => {
   await A.ev(`document.querySelector('[data-testid=channel-add]').click()`); await sleep(500);
   await setValue(A, '[data-testid=channel-name]', name); await setValue(A, '[data-testid=channel-key]', key); await sleep(300);
@@ -117,16 +115,17 @@ await A.tab('Conversations');
 for (let i = 1; i <= 3; i++) { await openConversation(A, NAME); await A.ev(`const m=document.querySelector('.conv-messages'); if (m) m.scrollTop = m.scrollHeight`); await A.tab('Conversations'); }
 const backUp = await waitSynced(A, 60000, 2000);
 const savedChans = await A.ev(`JSON.parse(localStorage.getItem('mesh_channels') || '[]').length`);
-ok(`HS.S5 ${JOINS} joins (each a new stream) and thread opens keep the app connected and synced; the relay logged no guard`,
-  backUp && savedChans === 3 + JOINS && (await access(A)) === 'Admin' && relayLog().split('History guard').length - 1 === before, `channels ${savedChans}, guard lines ${relayLog().split('History guard').length - 1 - before}`);
+ok(`HS.S5 ${JOINS} joins (each a new sync set) and thread opens keep the app connected and synced`,
+  backUp && savedChans === 3 + JOINS && (await access(A)) === 'Admin' && (await syncState(A)).state === 'uptodate', `channels ${savedChans}, ${JSON.stringify(await syncState(A))}`);
 
-// ---- HS.S6 / HS.S7: the guard on a raw web session ----
+// ---- HS.S6 / HS.S7: raw REST paging (the tool's webstream: POST /history/page, newest first, in pages) ----
+// The relay's old stream guard cut a session off after repeated whole-set streams (0x97). REST paging has no such guard
+// (rate limits are the firewall's job); what is left to prove is that paging is repeatable and complete however often it is asked.
 const small = radioTry('webstream', ...on(KEY, NAME), '--starts', '14');
-ok('HS.S6 a web session re-streaming a small channel (under the per-request allowance) 14 times is never disconnected', small.code === 3 && /^no disconnect: 14 starts/.test(small.out), small.out);
+ok('HS.S6 a web client paging a small channel 14 times is never refused, and every pass returns the same packets', small.code === 0 && /^paged: 14 starts, [1-9]\d* packets per start$/.test(small.out), small.out);
 const big = radioTry('webstream', ...on(BKEY, BIG), '--starts', '10');
-const m = big.out.match(/^quota: disconnected 0x97 at start (\d+) after (\d+) packets; resumed: (\d+) packets, done$/);
-ok('HS.S7 a session that keeps re-streaming the whole large set is disconnected with MQTT 5 reason 0x97, and the relay logs a warning naming it', big.code === 0 && !!m && /History guard: web-\w+ was sent/.test(relayLog()), big.out);
-ok('HS.S7b it reconnects and resumes: a fresh connection streams the set once (the count starts over)', !!m && Number(m[3]) >= FILL, big.out);
-ok('HS.S7c the app itself was not cut off by the other session\'s guard', (await access(A)) === 'Admin');
+const m = big.out.match(/^paged: 10 starts, (\d+) packets per start$/);
+ok('HS.S7 a client that pages the whole large set 10 times over is never cut off: each pass returns all of it', big.code === 0 && !!m && Number(m[1]) >= FILL, big.out);
+ok('HS.S7b the app itself was not cut off by the other session', (await access(A)) === 'Admin');
 
 done();

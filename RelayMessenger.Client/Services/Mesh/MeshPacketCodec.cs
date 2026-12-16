@@ -95,14 +95,11 @@ public static class MeshPacketCodec
         packet.Channel = channel.Hash;
 
         PrepareData(data);
-        if (channel.Key.Length == 0)
-        {
-            packet.Decoded = data;
-        }
-        else
-        {
-            packet.Encrypted = ByteString.CopyFrom(MeshCrypto.TransformChannel(data.ToByteArray(), channel.Key, me.NodeNum, id));
-        }
+        // A keyless channel is sent as a radio does: the "encrypted" field, holding the bytes as they are (firmware
+        // CryptoEngine::encryptPacket does nothing without a key). A radio with MQTT encryption_enabled ignores the decoded form.
+        packet.Encrypted = ByteString.CopyFrom(channel.Key.Length == 0
+            ? data.ToByteArray()
+            : MeshCrypto.TransformChannel(data.ToByteArray(), channel.Key, me.NodeNum, id));
 
         return Wrap(EnvelopeTopic(region, channel.Name, me.NodeNum), packet, channel.Name, me.NodeNum);
     }
@@ -158,7 +155,9 @@ public static class MeshPacketCodec
         {
             // Anyone who can publish to the topic can write plaintext. It counts only on a channel we hold without a key,
             // where nothing could be proven anyway, and never as a direct message.
-            var open = channels.FirstOrDefault(c => c.Key.Length == 0 && c.Hash == packet.Channel);
+            // The gateway puts its slot index in packet.Channel, not the hash (firmware MQTT.cpp: p->channel = ch.index), so the
+            // channel is found by the envelope's channel_id name, as a radio does (channels.getByName).
+            var open = channels.FirstOrDefault(c => c.Key.Length == 0 && c.Name == envelope.ChannelId);
             var directText = packet.Decoded.Portnum == PortNum.TextMessageApp && packet.To != BroadcastAddress;
             return new DecodedMeshPacket(envelope, packet, open is null || directText ? null : packet.Decoded,
                 open?.Name ?? envelope.ChannelId, false);
@@ -199,8 +198,22 @@ public static class MeshPacketCodec
         {
             if (channel.Key.Length == 0 || channel.Hash != packet.Channel) continue;
             var plain = MeshCrypto.TransformChannel(cipher, channel.Key, packet.From, packet.Id);
-            if (TryParseData(plain, out var data) && data.Portnum != PortNum.UnknownApp)
-                return new DecodedMeshPacket(envelope, packet, data, channel.Name, false);
+            if (!TryParseData(plain, out var data) || data.Portnum == PortNum.UnknownApp) continue;
+            // AES-CTR has no check of its own: with another group's key (the same channel name and hash) two bytes can parse
+            // as a text with nothing in it. Nobody sends an empty text, so it is the wrong key: try the next channel.
+            if (data.Portnum == PortNum.TextMessageApp && data.Payload.IsEmpty) continue;
+            return new DecodedMeshPacket(envelope, packet, data, channel.Name, false);
+        }
+
+        // A channel held without a key: a radio sends the Data bytes as they are in the encrypted field, with the hash xor(name).
+        // Tried after the keyed channels, so a keyed channel with the same hash wins; the bytes must parse as a Data with a port.
+        foreach (var channel in channels)
+        {
+            if (channel.Key.Length != 0 || channel.Hash != packet.Channel) continue;
+            if (!TryParseData(cipher, out var data) || data.Portnum == PortNum.UnknownApp) continue;
+            // Anyone can write these bytes: never as a direct message text, as with the decoded form.
+            if (data.Portnum == PortNum.TextMessageApp && packet.To != BroadcastAddress) continue;
+            return new DecodedMeshPacket(envelope, packet, data, channel.Name, false);
         }
 
         return new DecodedMeshPacket(envelope, packet, null, envelope.ChannelId, false);

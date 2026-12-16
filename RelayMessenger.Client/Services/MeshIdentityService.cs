@@ -5,7 +5,7 @@ using RelayMessenger.Shared;
 
 namespace RelayMessenger.Client.Services;
 
-/// <summary>Our names as the relay has them on a channel, and that relay's start (<see cref="IMqttService.RelayEpochMs"/>; null when unknown).</summary>
+/// <summary>Our names as the relay has them on a channel, and that relay's start (History's <c>epochMs</c> from Relay Services; null when unknown).</summary>
 public sealed record ChannelNames(string Names, long? Epoch);
 
 /// <summary>

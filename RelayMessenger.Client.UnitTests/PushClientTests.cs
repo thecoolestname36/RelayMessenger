@@ -1,134 +1,98 @@
-using System.Net;
-using System.Net.Http.Json;
-using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using RelayMessenger.Client.Interops;
-using RelayMessenger.Client.Options;
 using RelayMessenger.Client.Services;
 using RelayMessenger.Client.Services.Mesh;
-using RelayMessenger.Shared;
+using RelayMessenger.Shared.Services;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
-/// <summary>A stand-in for the push service that checks the identity and PSK proofs as the real one does.</summary>
-internal sealed class FakePushService : HttpMessageHandler
-{
-    public const string Url = "https://push.test";
-    public const string VapidKey = "BFakeVapidKey";
-
-    // Channel name → PSK and ApiKey the service is configured with.
-    public Dictionary<string, (string Psk, string ApiKey)> Channels { get; } = [];
-    public List<string> Calls { get; } = [];
-    public List<PushCheckRequest> Checks { get; } = [];
-    public List<PushSubscribeRequest> Subscribes { get; } = [];
-    public bool Down { get; set; }
-    /// <summary>While set, no request is answered until it completes.</summary>
-    public TaskCompletionSource? Hold { get; set; }
-    public List<string> Log { get; set; } = [];
-
-    private readonly Dictionary<string, (byte[] PrivateKey, byte[] Challenge)> _challenges = [];
-
-    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-    {
-        var path = request.RequestUri!.AbsolutePath;
-        lock (Calls) Calls.Add($"{request.Method} {path}");
-        if (Hold is { } hold) await hold.Task.WaitAsync(ct);
-        if (Down) throw new HttpRequestException("down");
-
-        switch (path)
-        {
-            case "/vapid":
-                return Json(new PushVapidResponse(VapidKey));
-            case "/challenge":
-                var (priv, challenge) = RelayIdentityProof.CreateChallenge();
-                var id = Guid.NewGuid().ToString("N");
-                lock (_challenges) _challenges[id] = (priv, challenge);
-                return Json(new PushChallengeResponse(id, Convert.ToBase64String(challenge)));
-            case "/check":
-                var check = (await request.Content!.ReadFromJsonAsync<PushCheckRequest>(ct))!;
-                if (!Identified(check.Key, check.Id, check.Answer)) return new HttpResponseMessage(HttpStatusCode.Unauthorized);
-                lock (Checks) Checks.Add(check);
-                return Json(new PushCheckResponse(check.Channels.ToDictionary(c => c.Name,
-                    c => Allowed(check.Id, c) ? PushResults.Allowed : PushResults.Unlisted)));
-            case "/subscribe":
-                var subscribe = (await request.Content!.ReadFromJsonAsync<PushSubscribeRequest>(ct))!;
-                if (!Identified(subscribe.Key, subscribe.Id, subscribe.Answer)) return new HttpResponseMessage(HttpStatusCode.Unauthorized);
-                lock (Subscribes) Subscribes.Add(subscribe);
-                Log.Add($"subscribe:{string.Join(',', subscribe.Channels.Select(c => c.Name))}");
-                var accepted = subscribe.Channels.Where(c => Allowed(subscribe.Id, c)).Select(c => c.Name).ToList();
-                return Json(new PushSubscribeResponse(accepted, subscribe.Channels.Select(c => c.Name).Except(accepted).ToList()));
-            default:
-                return new HttpResponseMessage(HttpStatusCode.NotFound);
-        }
-    }
-
-    private bool Identified(string key, string id, string answer)
-    {
-        lock (_challenges)
-            return _challenges.TryGetValue(id, out var c) && RelayIdentityProof.Verify(c.PrivateKey, Convert.FromBase64String(key),
-                c.Challenge, id, Convert.FromBase64String(answer));
-    }
-
-    private bool Allowed(string id, PushChannelProof proof)
-    {
-        byte[] challenge;
-        lock (_challenges) challenge = _challenges[id].Challenge;
-        return Channels.TryGetValue(proof.Name, out var channel) && channel.ApiKey == proof.ApiKey &&
-               PushProof.Verify(MeshCrypto.ExpandPsk(channel.Psk), challenge, proof.Name, Convert.FromBase64String(proof.Proof));
-    }
-
-    private static HttpResponseMessage Json<T>(T body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
-
-    public PushClient Client() => new(new HttpClient(this), Options());
-
-    public static IOptions<PushServiceOptions> Options(string url = Url)
-        => Microsoft.Extensions.Options.Options.Create(new PushServiceOptions { Url = url });
-}
-
+/// <summary>The push calls: channel proofs, sealed key uploads and the registration, against a fake Relay Services.</summary>
 public class PushClientTests
 {
-    private const string Key = "abcdefghijklmnop";
-    private readonly MeshIdentity _identity = MeshIdentity.FromPrivateKey(MeshCrypto.GenerateKeyPair().PrivateKey, "Long", "SH");
+    internal static readonly string PrivatePsk = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray());
 
-    [Fact]
-    public async Task Check_ProvesTheIdentityAndEachPsk_AndSendsNoPrivateKey()
+    private readonly FakeRelayServices _services = new();
+    private readonly MeshIdentity _me;
+
+    public PushClientTests()
     {
-        var service = new FakePushService { Channels = { ["Hiking"] = ("AQ==", Key), ["Other"] = ("AQ==", Key) } };
-        var channels = new[]
+        var identity = new MeshIdentityService(new Mock<IStorageInterop>().Object, NullLogger<MeshIdentityService>.Instance);
+        _me = identity.GetAsync().GetAwaiter().GetResult();
+        _services.Handle = (_, route, _) => route switch
         {
-            new ChannelConfig("Hiking", "AQ==", PushKey: Key),
-            new ChannelConfig("Other", "Ag==", PushKey: Key), // another PSK than the service's
-            new ChannelConfig("Open", "", PushKey: Key),      // unencrypted: nothing to prove
+            ServicesRoutes.PushCheck or ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
+            ServicesRoutes.PushLeases => (200, new PushLeaseStatus("x", true, true, false), null),
+            _ => (200, null, null),
         };
+    }
 
-        var results = await service.Client().CheckAsync(_identity, channels);
+    private static ChannelConfig Private(string name = "Private") => new(name, PrivatePsk);
 
-        Assert.Equal(PushResults.Allowed, results["Hiking"]);
-        Assert.Equal(PushResults.Unlisted, results["Other"]);
-        var sent = Assert.Single(service.Checks);
-        Assert.Equal(["Hiking", "Other"], sent.Channels.Select(c => c.Name));
-        Assert.Equal(Convert.ToBase64String(_identity.PublicKey), sent.Key);
-        Assert.DoesNotContain(Convert.ToBase64String(_identity.PrivateKey), System.Text.Json.JsonSerializer.Serialize(sent));
-        Assert.Equal(["GET /challenge", "POST /check"], service.Calls);
+    [Fact]
+    public async Task Check_ProvesEachChannelWithAFreshChallenge_BoundToTheIdentity()
+    {
+        var client = new PushClient(_services);
+        await client.CheckAsync(_me, [Private(), new ChannelConfig("Open", "")]);
+
+        var body = (PushCheckBody)_services.To(ServicesRoutes.PushCheck).Single().Body!;
+        var entry = Assert.Single(body.Channels); // the channel with no encryption proves nothing and is left out
+        Assert.Equal("Private", entry.Name);
+        var challenge = _services.Privates[body.ChallengeId].Challenge;
+        Assert.True(ChannelKeyProof.Verify(MeshCrypto.ExpandPsk(PrivatePsk), challenge, _me.PublicKey, "Private", Convert.FromBase64String(entry.Proof)));
     }
 
     [Fact]
-    public async Task Subscribe_SendsTheSubscriptionAndTheChannels()
+    public async Task Subscribe_SendsAllDirects_AndTheMutedOnes()
     {
-        var service = new FakePushService { Channels = { ["Hiking"] = ("AQ==", Key) } };
+        var client = new PushClient(_services);
+        await client.SubscribeAsync(_me, new PushSubscriptionInfo("https://push/e", "p", "a"), [Private()], allDirects: true, [7u, 9u, 7u]);
 
-        var response = await service.Client().SubscribeAsync(_identity,
-            new PushSubscriptionInfo("https://fcm.googleapis.com/x", "p", "a"), [new ChannelConfig("Hiking", "AQ==", PushKey: Key)]);
-
-        Assert.Equal(["Hiking"], response.Accepted);
-        var sent = Assert.Single(service.Subscribes);
-        Assert.Equal(("https://fcm.googleapis.com/x", "p", "a"), (sent.Endpoint, sent.P256dh, sent.Auth));
+        var body = (PushRegistration)_services.To(ServicesRoutes.PushSubscribe).Single().Body!;
+        Assert.True(body.AllDirects);
+        Assert.Equal([7u, 9u], body.MutedDirects!);
+        Assert.Equal("https://push/e", body.Endpoint);
     }
 
     [Fact]
-    public async Task AFailingServiceThrows()
+    public async Task ChannelKey_UploadNeverReusesAPair()
     {
-        var service = new FakePushService { Down = true };
-        await Assert.ThrowsAsync<HttpRequestException>(() => service.Client().GetVapidKeyAsync());
+        var client = new PushClient(_services);
+        var channel = Private();
+        await client.AddChannelLeaseAsync(_me, channel);
+        await client.AddChannelLeaseAsync(_me, channel);
+
+        var uploads = _services.To(ServicesRoutes.PushLeases).Select(c => (PushLeaseBody)c.Body!).ToList();
+        Assert.Equal(2, uploads.Count);
+        Assert.NotEqual(uploads[0].ChallengeId, uploads[1].ChallengeId);   // a fresh challenge per upload
+        Assert.NotEqual(uploads[0].ClientPublicKey, uploads[1].ClientPublicKey); // and a fresh one-time client pair
+        Assert.NotEqual(uploads[0].SealedPsk, uploads[1].SealedPsk);
+    }
+
+    [Fact]
+    public async Task ChannelKey_UploadIsSealed_AndOpensOnlyForItsChannelAndUploader()
+    {
+        var client = new PushClient(_services);
+        var channel = Private();
+        await client.AddChannelLeaseAsync(_me, channel);
+
+        var upload = (PushLeaseBody)_services.To(ServicesRoutes.PushLeases).Single().Body!;
+        Assert.DoesNotContain(PrivatePsk, upload.SealedPsk);
+        var (priv, challenge) = _services.Privates[upload.ChallengeId];
+        var opened = SealedPsk.Open(priv, challenge, upload.Conversation, _me.PublicKey, Convert.FromBase64String(upload.ClientPublicKey), Convert.FromBase64String(upload.SealedPsk));
+        Assert.Equal(Convert.FromBase64String(PrivatePsk), opened);
+        Assert.Equal(PushClient.ConversationOf(channel), upload.Conversation);
+        Assert.Null(SealedPsk.Open(priv, challenge, "ch:1:0123456789abcdef:Other", _me.PublicKey, Convert.FromBase64String(upload.ClientPublicKey), Convert.FromBase64String(upload.SealedPsk)));
+    }
+
+    [Fact]
+    public async Task AChannelWithNoKey_IsNeverUploaded()
+    {
+        var client = new PushClient(_services);
+        var r = await client.AddChannelLeaseAsync(_me, new ChannelConfig("Open", "AA=="));
+        Assert.Equal(ServicesErrors.Keyless, r.Code);
+        Assert.Empty(_services.To(ServicesRoutes.PushLeases));
+        Assert.Equal(0, _services.Challenges);
     }
 }

@@ -18,30 +18,19 @@ t = await openConversation(A, '5eed0015');
 ok('RL.5 the DM thread still decrypts', /dm before renumber/.test(t) && /dm after renumber/.test(t));
 
 // ---- A page closed in the middle of a large stream ----
-// Many radios announce themselves while the browser is closed: one big hole on the next connect. The page's socket is
-// wrapped so that, after 90 WebSocket messages from the relay (each may carry several packets), everything is held back: the stream stops mid-way (the relay waits
-// for acknowledgments that never come, as it would from a dying link) and the tab is closed there. The next load must
-// resume from what was handled and end with every node.
-const N = 200, LIMIT = 90, GAP = 'Gap04-';
+// Many radios announce themselves while the browser is closed: one big hole on the next connect. Relay Services page it over
+// HTTPS, 200 packets at a time; the page's fetch is wrapped so that every page after the first never gets an answer, as on a
+// dying link, and the tab is closed there. The next load must resume from what was handled and end with every node.
+const N = 300, GAP = 'Gap04-';
 const name = i => GAP + String(i).padStart(3, '0');
 const gapCards = async p => (await nodeCards(p)).split('\n').filter(l => l.includes(GAP)).length;
 const GATE = `(() => {
-  const Real = window.WebSocket;
-  const g = window.__gate = { limit: ${LIMIT}, passed: 0, held: 0 };
-  const hasMesh = b => new TextDecoder('latin1').decode(b).includes('msh/'); // it may hold several packets, the stream's start marker first
-  window.WebSocket = class extends Real {
-    constructor(url, protocols) {
-      super(url, protocols);
-      if (!String(url).includes(':5000/msh')) return;
-      // Registered before the app's own listeners, so stopping here hides the packet from the app.
-      this.addEventListener('message', e => {
-        const b = new Uint8Array(e.data);
-        if ((b[0] >> 4) !== 3) return;
-        if (g.held === 0 && hasMesh(b)) { if (g.passed < g.limit) { g.passed++; return; } }
-        else if (g.held === 0) return;
-        g.held++; e.stopImmediatePropagation();
-      });
-    }
+  const realFetch = window.fetch;
+  const g = window.__gate = { passed: 0, held: 0 };
+  window.fetch = (input, init) => {
+    const url = String(typeof input === 'string' || input instanceof URL ? input : input.url);
+    if (url.includes('/history/page') && g.passed++ > 0) { g.held++; return new Promise(() => {}); }
+    return realFetch(input, init);
   };
 })();`;
 

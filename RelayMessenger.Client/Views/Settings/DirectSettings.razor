@@ -1,21 +1,30 @@
-@* The settings page of one direct message thread (opened from its header's pill): for now only its history, the same
-   section as a channel's. No Save: everything acts at once. Back returns to the tab it came from (the thread is kept); if the
+@* The settings page of one direct message thread (opened from its header's pill): its history (the same section as a channel's) and, below it, its notifications: History is the parent, so keeping the history is
+   what enables notifications for both members. Nothing shows without Relay Services. No Save: everything acts at once. Back returns to the tab it came from (the thread is kept); if the
    thread is deleted meanwhile the page closes. The page watches the conversation so the relay's status stays current. *@
 @implements IDisposable
 @inject ConversationService Conversations
 @inject NodeService Nodes
 @inject AppNavigationState Nav
+@inject MeshIdentityService Identity
+@inject IRelayServicesClient Services
 
 @if (_peer is { } peer)
 {
     <div class="pref-body">
         <PrefPageHeader Title="@Conversations.TitleFor(peer)" />
-        <PrefSection Title="History">
-            <ChildContent>
-                <HistoryControls Key="ConversationKey.ForDirect(peer)" />
-            </ChildContent>
-            <Footer>Only you and @Conversations.TitleFor(peer) can keep this conversation on the relay.</Footer>
-        </PrefSection>
+        @if (Services.IsAvailable)
+        {
+            <PrefSection Title="History">
+                <ChildContent>
+                    <HistoryControls Key="ConversationKey.ForDirect(peer)" />
+                </ChildContent>
+                <Footer>Only you and @Conversations.TitleFor(peer) can keep this conversation on the server.</Footer>
+            </PrefSection>
+            @if (Identity.Current is { } me)
+            {
+                <NotificationRow Conversation="@NotificationText.DirectId(me.NodeNum, peer)" Direct="true" Title="@Conversations.TitleFor(peer)" />
+            }
+        }
     </div>
 }
 

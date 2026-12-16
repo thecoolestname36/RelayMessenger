@@ -18,6 +18,7 @@
 @inject ChannelInvites Invites
 @inject OutboundQueue Outbound
 @inject NotificationService Notifications
+@inject IRelayServicesClient RelayServices
 
 <PageTitle>RelayMessenger · @Title(Nav.CurrentView)</PageTitle>
 
@@ -167,6 +168,7 @@
 @* Asks before joining the channels of an invite link (opened with #channel=..., or pasted in Conversations). *@
 <ChannelJoinDialog />
 <LocationAsk />
+<NotificationAsk />
 <ConnLightDefs />
 
 @code {
@@ -252,12 +254,12 @@
     // While a history stream runs the sync arrows take its place (after HistorySyncText.LoadingDelay, so a short stream shows nothing). The
     // Connection tab has the matching row; there is no page banner (history-sync-plan.md §6).
     private DateTime? _syncSince;   // when the shell first saw the stream running
-    private bool Syncing => Mqtt.IsConnected && HistorySyncText.LoadingShown(_syncSince, DateTime.UtcNow);
+    private bool Syncing => RelayServices.IsAvailable && Mqtt.IsConnected && HistorySyncText.LoadingShown(_syncSince, DateTime.UtcNow);
 
     // Follows HistorySync.IsStreaming; a stream that has just started schedules one more render when the delay is up.
     private void UpdateSyncSince()
     {
-        if (!(Mqtt.IsConnected && HistorySync.IsStreaming)) { _syncSince = null; return; }
+        if (!(RelayServices.IsAvailable && Mqtt.IsConnected && HistorySync.IsStreaming)) { _syncSince = null; return; }
         if (_syncSince is not null) return;
         _syncSince = DateTime.UtcNow;
         _ = Task.Delay(HistorySyncText.LoadingDelay + TimeSpan.FromMilliseconds(50)).ContinueWith(_ => { if (!_disposed) Refresh(); }, TaskScheduler.Default);
@@ -391,7 +393,8 @@
     /// <summary>A tapped notification that opened the app (<c>#open=</c>, Services/OpenLink): taken out of the address like an invite.</summary>
     private string? TakeOpen()
     {
-        if (!Notifications.IsAvailable || !OpenLink.TryTake(NavManager.Uri, out var id, out var clean)) return null;
+        // Not Notifications.IsAvailable: whether this browser can notify is known only once Notifications has started.
+        if (!RelayServices.IsAvailable || !OpenLink.TryTake(NavManager.Uri, out var id, out var clean)) return null;
         NavManager.NavigateTo(clean, replace: true);
         return id;
     }

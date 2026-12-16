@@ -1,0 +1,56 @@
+@* Asked once per chat (after joining a channel with notifications on, or opening a push-enabled DM while the browser has not
+   been asked yet), after the location ask. Allow (or Ask the admin) and Skip; Skip turns that chat's notifications off.
+   The service queues and remembers; this only shows INotificationAskService.Current. *@
+@implements IDisposable
+@inject INotificationAskService Ask
+@inject LocationSharingService Location
+
+@if (Ask.Current is { } ask && Location.AskFor is null)
+{
+    var text = NotificationText.Ask(ask);
+    <div class="app-modal-backdrop" @onclick="SkipAsync">
+        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="notify-ask-title" @onclick:stopPropagation data-testid="notification-ask">
+            <h3 id="notify-ask-title">@text.Title</h3>
+            <p>@text.Body</p>
+            @if (ask.Reason is not null) { <p class="pref-summary" data-testid="notification-ask-reason">@ask.Reason</p> }
+            @if (ask.ShowsKeyNotice) { <p class="pref-summary" data-testid="notification-ask-key-notice">@NotificationText.KeyNotice</p> }
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_busy" data-testid="notification-ask-skip" @onclick="SkipAsync">Skip</button>
+                <button type="button" class="btn btn-sm btn-success" disabled="@_busy" data-testid="notification-ask-allow" @onclick="AllowAsync">@text.Allow</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _busy;
+
+    protected override void OnInitialized()
+    {
+        Ask.OnChanged += OnService;
+        Location.OnChanged += OnService;
+    }
+
+    private void OnService() => _ = InvokeAsync(StateHasChanged);
+
+    // Straight from the tap, so the browser can show its permission prompt.
+    private async Task AllowAsync()
+    {
+        _busy = true;
+        try { await Ask.AllowAsync(); }
+        finally { _busy = false; }
+    }
+
+    private async Task SkipAsync()
+    {
+        _busy = true;
+        try { await Ask.SkipAsync(); }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        Ask.OnChanged -= OnService;
+        Location.OnChanged -= OnService;
+    }
+}

@@ -42,27 +42,31 @@ self.addEventListener('fetch', event => {
     })());
 });
 
-// A push from the notification service: { v, kind, channel }, never any message text. One entry per channel and kind, which
-// alerts again (renotify). Nothing shows while a window of the app is visible (Chrome allows that): a message being read
+// A push from the notification service: { v, kind, channel } for a channel text, { v, kind: 'dm', from: '!xxxxxxxx' } for a
+// direct message, never any message text. One entry per channel (or per sender) and kind, which alerts again (renotify). Nothing shows while a window of the app is visible (Chrome allows that): a message being read
 // does not notify. A payload that can't be read still shows: a spare notification costs less than a hidden one.
 self.addEventListener('push', event => {
     let payload = null;
     try { payload = event.data.json(); } catch { }
     const channel = payload && typeof payload.channel === 'string' ? payload.channel : '';
     const kind = payload && typeof payload.kind === 'string' ? payload.kind : '';
+    const from = payload && typeof payload.from === 'string' ? payload.from : '';
+    const direct = kind === 'dm';
+    // A direct message opens the sender's thread: `d:<node number>` (Services/OpenLink.DirectId does the same).
+    const node = direct && /^![0-9a-fA-F]{1,8}$/.test(from) ? parseInt(from.slice(1), 16) : NaN;
 
     event.waitUntil((async () => {
         try {
             const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
             if (windows.some(client => client.visibilityState === 'visible')) return;
         } catch { }
-        await self.registration.showNotification(channel || 'RelayMessenger', {
+        await self.registration.showNotification(direct ? 'Direct message' : channel || 'RelayMessenger', {
             body: 'New message',
-            tag: kind + ':' + channel,
+            tag: direct ? 'dm:' + from : kind + ':' + channel,
             renotify: true,
             icon: 'icon-192.png',
             badge: 'badge-96.png',   // the status bar and header icon: Android draws only its transparency
-            data: { conversation: channel ? 'c:' + channel : '' }
+            data: { conversation: direct ? (Number.isNaN(node) ? '' : 'd:' + node) : channel ? 'c:' + channel : '' }
         });
     })());
 });

@@ -2,6 +2,7 @@ using MQTTnet;
 using MQTTnet.Packets;
 using MQTTnet.Protocol;
 using RelayMessenger.Shared;
+using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;
 
@@ -17,11 +18,6 @@ public interface IMqttService
     /// <summary>A mesh message on a subscribed topic (see <see cref="MeshDelivery"/>).</summary>
     event Action<MeshDelivery> RawMessageReceived;
 
-    /// <summary>
-    /// A replayed (history) delivery has been handled (<see cref="MeshDelivery.MarkHandledAsync"/>, once per delivery), just
-    /// before its PUBACK goes out. <c>HistorySync</c> moves the hole's saved top on it (docs/history-sync-plan.md §4).
-    /// </summary>
-    event Action<MeshDelivery>? ReplayHandled;
     Task SubscribeAsync(string topic);
     Task ConnectAsync(CancellationToken cancellationToken = default);
     /// <summary>
@@ -38,27 +34,12 @@ public interface IMqttService
     Task PublishAsync(string topic, byte[] payload, CancellationToken ct = default);
     /// <summary>
     /// A mesh packet crossed the relay link: one of ours (after <see cref="PublishAsync"/> was confirmed, never when it threw) or
-    /// a live one that came in (never history, nor relay requests and answers). For show (the light in the Connection icon): a
+    /// a live one that came in. For show (the light in the Connection icon): a
     /// failing handler costs nothing.
     /// </summary>
     event Action<LinkActivity>? OnActivity;
 
     bool IsConnected { get; }
-
-    /// <summary>
-    /// What the identity check proved at the last connect: one of <see cref="RelayAccess"/>'s values (anonymous until
-    /// the relay says otherwise, and again after a disconnect).
-    /// </summary>
-    string RelayAccess { get; }
-
-    /// <summary>
-    /// Publishes a relay request (JSON, <see cref="RelayProtocol.RequestTopic"/>, QoS 0, not retained). Throws when not
-    /// connected. Paced together with mesh publishes so the relay's web publish limit is never exceeded.
-    /// </summary>
-    Task SendRelayRequestAsync(RelayRequest request, CancellationToken ct = default);
-
-    /// <summary>An answer or push from the relay (<see cref="RelayProtocol.ResponseTopic"/>); malformed ones are dropped.</summary>
-    event Action<RelayResponse> RelayResponseReceived;
 
     /// <summary>The shortest average time between publishes the relay accepts from us (its CONNACK); zero if it did not say.</summary>
     TimeSpan MinPublishInterval { get; }
@@ -68,12 +49,6 @@ public interface IMqttService
     /// so they sort and count against received ones (relay or gateway time) even when this device's clock is off.
     /// </summary>
     TimeSpan RelayClockOffset { get; }
-
-    /// <summary>
-    /// When the relay process started (its CONNACK <c>relay-epoch-ms</c>, Unix ms; null until known or when it did not
-    /// say). The relay stores in memory only, so nothing older than this is stored.
-    /// </summary>
-    long? RelayEpochMs { get; }
 
     bool IsConnecting { get; }
     string BrokerUrl { get; }
@@ -156,15 +131,10 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
 
     public event Action<bool>? OnConnectionStatusChanged;
     public event Action<MeshDelivery>? RawMessageReceived;
-    public event Action<MeshDelivery>? ReplayHandled;
-    public event Action<RelayResponse>? RelayResponseReceived;
     public event Action<LinkActivity>? OnActivity;
-
-    public string RelayAccess { get; private set; } = RelayMessenger.Shared.RelayAccess.Anonymous;
 
     public TimeSpan MinPublishInterval { get; private set; }
     public TimeSpan RelayClockOffset { get; private set; }
-    public long? RelayEpochMs { get; private set; }
 
     private bool _rateLimited;
 
@@ -225,7 +195,6 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             _client = _createClient();
             Hook(_client);
         }
-        RelayAccess = RelayMessenger.Shared.RelayAccess.Anonymous;
         // Outside the lock: disposing cancels work that may continue right here.
         try { old.Dispose(); }
         catch (Exception ex) { _logger.LogDebug(ex, "Error while disposing an MQTT client"); }
@@ -268,12 +237,9 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         var burst = ReadLong(args.ConnectResult?.UserProperties, RelayProtocol.RateBurstProperty);
         _publishBurst = burst is > 0 ? (int)Math.Min(burst.Value, 100) : RelayProtocol.WebClientBurst;
         lock (_bucketGate) { _tokens = PublishBucketCapacity; _bucketTicks = Environment.TickCount64; }
-        var access = args.ConnectResult?.UserProperties?.FirstOrDefault(p => p.Name == RelayProtocol.AccessProperty)?.ReadValueAsString();
-        RelayAccess = access is RelayMessenger.Shared.RelayAccess.Admin or RelayMessenger.Shared.RelayAccess.Approved ? access : RelayMessenger.Shared.RelayAccess.Anonymous;
         _rateLimited = false;
-        if (ReadLong(args.ConnectResult?.UserProperties, RelayProtocol.ServerTimeProperty) is { } relayNowMs)
+        if (ReadLong(args.ConnectResult?.UserProperties, RelayProperties.ServerTime) is { } relayNowMs)
             RelayClockOffset = DateTimeOffset.FromUnixTimeMilliseconds(relayNowMs).UtcDateTime - DateTime.UtcNow;
-        RelayEpochMs = ReadLong(args.ConnectResult?.UserProperties, RelayProtocol.RelayEpochProperty);
 
         // "Connected" is announced only once subscribed. A connect started by ConnectAsync subscribes and announces itself;
         // this covers a connection nobody asked for through it (a reconnect).
@@ -315,7 +281,6 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     {
         _isConnecting = false;
         _subscribed = false;
-        RelayAccess = RelayMessenger.Shared.RelayAccess.Anonymous;
         LastDisconnectedAtUtc = DateTime.UtcNow;
         _rateLimited = args?.Reason == MqttClientDisconnectReason.MessageRateTooHigh;
         if (_rateLimited)
@@ -336,68 +301,14 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         MarkHeard();
         var message = args.ApplicationMessage;
         var topic = message.Topic;
-        if (topic == RelayProtocol.ResponseTopic)
-        {
-            var response = RelayJson.Deserialize<RelayResponse>(System.Buffers.BuffersExtensions.ToArray(message.Payload));
-            if (response is null)
-            {
-                _logger.LogDebug("Ignored a malformed relay response");
-                return Task.CompletedTask;
-            }
-            try { RelayResponseReceived?.Invoke(response); }
-            catch (Exception ex) { _logger.LogError(ex, "RelayResponseReceived handler failed"); }
-            return Task.CompletedTask;
-        }
-
-        var relayMs = ReadLong(message.UserProperties, RelayProtocol.RelayTimeProperty);
-        var replayed = ReadLong(message.UserProperties, RelayProtocol.ReplayFlagProperty) == 1;
-        if (!replayed) RaiseActivity(LinkActivity.Received);
-        var hole = message.UserProperties?.FirstOrDefault(p => p.Name == RelayProtocol.HoleProperty)?.ReadValueAsString();
+        var relayMs = ReadLong(message.UserProperties, RelayMessenger.Shared.Services.RelayProperties.Time);
+        RaiseActivity(LinkActivity.Received);
         var payload = System.Buffers.BuffersExtensions.ToArray(message.Payload);
         DateTime? relayTime = relayMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : null;
-
-        // History is acknowledged (PUBACK) only once the router has handled it, so the relay's window bounds the router's
-        // backlog too (docs/history-sync-plan.md §6). Live messages are QoS 0 and need nothing.
-        Func<ValueTask>? handled = null;
-        MeshDelivery? self = null;
-        if (replayed)
-        {
-            args.AutoAcknowledge = false;
-            handled = AcknowledgeOnce(args, () => self);
-        }
-        var delivery = self = new MeshDelivery(topic, payload, relayTime, replayed, string.IsNullOrEmpty(hole) ? null : hole, handled);
-        try
-        {
-            var handler = RawMessageReceived;
-            if (handler is null) _ = delivery.MarkHandledAsync(); // nobody will handle it: do not stall the relay's window
-            else handler.Invoke(delivery);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "RawMessageReceived handler failed for {Topic}", topic);
-            _ = delivery.MarkHandledAsync(); // a failed handler must not stall the relay's window either
-        }
+        var delivery = new MeshDelivery(topic, payload, relayTime, false);
+        try { RawMessageReceived?.Invoke(delivery); }
+        catch (Exception ex) { _logger.LogError(ex, "RawMessageReceived handler failed for {Topic}", topic); }
         return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// A callback that sends the PUBACK of a received message, at most once however often it is called. A client that has
-    /// gone away meanwhile (the connection dropped, was replaced) cannot acknowledge: that is logged, never thrown.
-    /// </summary>
-    private Func<ValueTask> AcknowledgeOnce(MqttApplicationMessageReceivedEventArgs args, Func<MeshDelivery?> delivery)
-    {
-        var done = 0;
-        return async () =>
-        {
-            if (Interlocked.Exchange(ref done, 1) != 0) return;
-            if (delivery() is { } d)
-            {
-                try { ReplayHandled?.Invoke(d); }
-                catch (Exception ex) { _logger.LogError(ex, "ReplayHandled handler failed"); }
-            }
-            try { await args.AcknowledgeAsync(CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception ex) { _logger.LogDebug(ex, "Could not acknowledge a history message (the connection is gone)"); }
-        };
     }
 
     public Task ConnectAsync(CancellationToken cancellationToken = default)
@@ -430,7 +341,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             // The identity check runs inside the connect (RelayAuthHandler): the relay knows who we are before CONNACK.
             // The client id is fixed per connect because the proof is bound to it.
             var identity = await _identity.GetAsync(limit.Token).ConfigureAwait(false);
-            var clientId = "web-" + Guid.NewGuid().ToString("N")[..16];
+            var clientId = RelayProtocol.WebClientIdPrefix + Guid.NewGuid().ToString("N")[..16];
             var builder = new MqttClientOptionsBuilder()
                 .WithWebSocketServer(o => o.WithUri(_brokerUrl))
                 .WithProtocolVersion(MQTTnet.Formatter.MqttProtocolVersion.V500) // user properties need MQTT 5
@@ -691,25 +602,6 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     {
         try { OnActivity?.Invoke(kind); }
         catch (Exception ex) { _logger.LogWarning(ex, "An OnActivity handler failed ({Kind}).", kind); }
-    }
-
-    public async Task SendRelayRequestAsync(RelayRequest request, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        if (!_client.IsConnected)
-            throw new InvalidOperationException("MQTT client is not connected.");
-        var payload = RelayJson.Serialize(request);
-        if (payload.Length > RelayProtocol.MaxRequestBytes)
-            throw new ArgumentException("Relay request is too large.", nameof(request));
-
-        var message = new MqttApplicationMessageBuilder()
-            .WithTopic(RelayProtocol.RequestTopic)
-            .WithPayload(payload)
-            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
-            .WithRetainFlag(false)
-            .Build();
-        await TakePublishTokenAsync(ct).ConfigureAwait(false);
-        await _client.PublishAsync(message, ct).ConfigureAwait(false);
     }
 
     // ---- Publish pacing ----

@@ -1,8 +1,18 @@
 # Regression checklist
 
-The end-to-end regression run: the real relay, the real web client in headless Chromium, and fake Meshtastic radios on
-the relay's radio port. It covers what unit tests cannot: two browsers with their own identities, the relay's identity
-check and state file, history replay after a reload, and radio traffic arriving in any order.
+The end-to-end regression run: the real relay, Relay Services, the real web client in headless Chromium, and fake Meshtastic
+radios on the relay's radio port. It covers what unit tests cannot: two browsers with their own identities, the relay's identity
+check, Services' access and history state, history sync after a reload, and radio traffic arriving in any order.
+
+## The stack
+
+Each group of scripts runs on its own stack (`scripts/start-stack.sh`): the MQTT relay (`RelayMessenger.Server.Relay`, Development:
+radio login, web identity proof, service accounts `history` and `push`, no state), Relay Services (`RelayMessenger.Server.Services`,
+Development: the run's admin key as `Access:AdminKeys`, state in `run/state/`: `access.json`, `history.json`, `push.json`,
+`subscriptions.json`), a fake push service (`fakepush`, records Web Push POSTs in `run/fakepush.jsonl`; push endpoints are allowed
+through `Push:ExtraEndpointOrigins`), the client host and Chromium. History, leases and access are REST on Services; the tool's
+web session only carries live mesh traffic. Push is checked with a stubbed subscription (`pushsub`): headless Chromium cannot
+subscribe. Ports per group n: relay 5000+10(n-1), radio 1883+10(n-1), Services 5100+10(n-1), fake push 5199+10(n-1), DevTools 9333+10(n-1).
 
 Run it before a commit that touches identity, the relay, history, the node database or saved preferences, and after
 any change to the browser-visible flows below. How to run it: [AGENTS.md](AGENTS.md).
@@ -23,7 +33,7 @@ Browser A (`http://localhost:5001/`).
 | ID.5b | Paste key field | Not `type=password` (no browser "save password" prompt), `autocomplete=off`, masked by CSS |
 | ID.6–ID.7 | Paste the run's admin private key | Public key = admin key, node = `crc32(admin key)` |
 | ID.8 | Saved form after the paste | Still the three fields; names kept |
-| ID.9 | Relay access | Reconnects as **Admin** |
+| ID.9 | Server access | Reconnects as **Admin** |
 
 ## 02-access: approval, the relay state file, Regenerate (`browser/02-access.mjs`)
 
@@ -32,14 +42,14 @@ Browser A (admin) and browser B (`http://127.0.0.1:5001/`, another origin, so it
 | ID | Check | Expected |
 |---|---|---|
 | AC.1 | B's node | `crc32(B's key)` |
-| AC.2 | Relay access | A Admin, B Anonymous |
+| AC.2 | Server access | A Admin, B Anonymous |
 | AC.2b | B's LongFast header | The settings pill carries a slashed grey cloud; no cloud button (`history-button`), no storage bar under the header |
-| AC.2c | The settings page (pill → channel editor, History section) | "Not stored on the relay" and the public default key warning, before anything is turned on; the load switch is grey, off and disabled; the keeper button is the yellow outline bookmark and enabled |
+| AC.2c | The settings page (pill → channel editor, History section) | "Not stored on the server" and the public default key warning, before anything is turned on; the load switch is grey, off and disabled; the keeper button is the yellow outline bookmark and enabled |
 | AC.3 | B taps the yellow bookmark on LongFast's settings page and confirms "Ask the admin" | The request is sent |
 | AC.3b | The page again | The keeper button is dimmed and disabled ("Waiting for approval"), the status says the admin has to approve |
 | AC.4 | A's request list | Shows B's derived node and key fingerprint |
 | AC.5 | A approves | Done |
-| AC.6–AC.7 | `run/leases.json` | Approval and lease hold the key only (`key` / `ownerKey`), no `node` / `owner` |
+| AC.6–AC.7 | `run/state/access.json`, `run/state/history.json` | Approval and lease hold the key only (`key` / `ownerKey`), no `node` / `owner` |
 | AC.8 | B | Reconnects as **Approved** |
 | AC.8b | B's Connection tab | The history sync row says "Up to date" again after the reconnect (new in wave 5) |
 | AC.9 | A's admin list | B under its derived node |
@@ -83,10 +93,10 @@ history sync then streams only what is missing, newest first, and the Connection
 | RL.3 | Nodes after the old NodeInfos are handled again | Old numbers stay hidden |
 | RL.4 | The number holding another key | Still shown |
 | RL.5 | The DM thread again | Still decrypts |
-| RL.6 | 200 radios announce themselves while the browser is closed; the next load's socket is wrapped to hold everything after 90 WebSocket messages from the relay (each can carry several packets; the stream stops mid-way, as on a dying link) | The row says loading, some but not all of the 200 nodes are shown; the tab is then closed |
+| RL.6 | 300 radios announce themselves while the browser is closed; the next load's `fetch` is wrapped so every history page after the first (200 packets) gets no answer, as on a dying link | The row says loading, some but not all of the 300 nodes are shown; the tab is then closed |
 | RL.7 | The next load, unwrapped | The stream resumes and the row ends on "Up to date" |
-| RL.8 | The Nodes list | All 200 nodes, none lost (the node database is saved with the hole tops, §6 Persistence) |
-| RL.9 | Saved state after the sync | `history_sync` has no hole left and `node_db` holds all 200 |
+| RL.8 | The Nodes list | All 300 nodes, none lost (the node database is saved with the hole tops, §6 Persistence) |
+| RL.9 | Saved state after the sync | `history_sync` has no hole left and `node_db` holds all 300 |
 
 ## 05-preferences: saved preferences (`browser/05-preferences.mjs`)
 
@@ -262,9 +272,9 @@ Each channel has "Broadcast Position" (`position-enabled`; one channel at most) 
 
 | ID | Check | Expected |
 |---|---|---|
-| PC.1 | Thread header, broadcast channel | One settings pill (history cloud + location pin + gear), pin filled in the accent green, "Channel and location settings · broadcasts your position here · History: …"; no other location button |
-| PC.2 | A channel with both switches off | The grey crossed-out pin, "Channel and location settings · does not share your position here · History: …" |
-| PC.3 | Pill size (on the broadcast channel: cloud, pin and gear) | About 90 px wide (86–94), as tall as Share, inside the header at 412 and 320 px without wrapping; the title keeps room |
+| PC.1 | Thread header, broadcast channel | One settings pill (history cloud + location pin + bell + gear), pin filled in the accent green, "Channel and location settings · broadcasts your position here · History: … · Notifications: …"; no other location button |
+| PC.2 | A channel with both switches off | The grey crossed-out pin, "Channel and location settings · does not share your position here · History: … · Notifications: …" |
+| PC.3 | Pill size (on the broadcast channel: cloud, pin, bell and gear) | About 114 px wide (110–118), as tall as Share, inside the header at 412 and 320 px without wrapping; the title keeps room |
 | PC.3b | Tap the pill | Opens the channel editor at the top; the Position section comes right after name and key |
 | PC.4a | Both switches off | The precise switch and slider are hidden |
 | PC.4b | Both switches off | "Enable Position Requests" is off and can be changed |
@@ -335,7 +345,7 @@ Two controls per conversation on its settings page (a channel's editor, a direct
 device only) and the keeper bookmark (asks the relay to store it). A is the admin, B a second user (anonymous at first, revoked
 again at the end so the script can run twice); fake radios talk on a private channel the admin keeps. Channel names are new on
 every run. B stays away (tab closed) while a radio talks, so what it shows then comes from the relay and not from its own
-saved copy. The relay's state file (`run/leases.json`) is read to see which keeps exist.
+saved copy. The state files of Services (`run/state/`) are read to see which keeps exist.
 
 History is synced, not fetched (`docs/history-sync-plan.md`): every connect streams the holes of the loaded conversations,
 so a thread is filled before it is opened, a switch decides whether a conversation is in the sync set, and turning it back on
@@ -353,11 +363,11 @@ the stream brought.
 | HS.3–HS.3b | B (not approved) opens the stored channel | Its history is already there (the stream brought it; opening fetches nothing, no "Loading earlier messages…" row) and nobody was asked (no lease or request made); pill cloud filled green; switch on; "Stored · by another user"; keeper yellow and enabled |
 | HS.4a–HS.4b | B taps the yellow bookmark | A confirm that says it asks the admin (with the privacy warning); then the button is dimmed "Waiting for approval" |
 | HS.4 | The admin's list | The request names B's node and the channel |
-| HS.5–HS.5a | The admin denies | B's **open** settings page shows "Not approved by the relay admin. Tap to ask again" at once: yellow, enabled, no reload |
+| HS.5–HS.5a | The admin denies | B's **open** settings page shows "Not approved by the admin. Tap to ask again" at once: yellow, enabled, no reload |
 | HS.6–HS.6a | B asks again, the admin approves | The keeper turns green on the page that is open (B reconnects as Approved); a lease holds B's key |
 | HS.7–HS.7b | B taps the green bookmark | A confirm "If no one else keeps it, the history is deleted."; Cancel keeps the lease |
 | HS.8 | Stop keeping | Yellow again, lease gone, the load switch left alone (still on) |
-| HS.9–HS.9b | A, the last keeper, stops | B's open settings page turns the load switch grey (disabled, off) and says "Not stored on the relay" with no reload; B's saved choice is not changed to off |
+| HS.9–HS.9b | A, the last keeper, stops | B's open settings page turns the load switch grey (disabled, off) and says "Not stored on the server" with no reload; B's saved choice is not changed to off |
 | HS.9c–HS.9e | A keeps again, then stops again | B's switch comes back on live; B's open **thread** pill cloud follows both ways without a reload |
 | HS.10–HS.10b | B turns loading off | Switch off in the muted green (not grey, not bright), still enabled; the pill cloud is the hollow green `bi-cloud-check` ("stored, not loading"); saved `LoadHistory: false` |
 | HS.11–HS.11d | B's tab was closed while a radio sent a text and a position; B reopens | **Switch off = no history:** the sync is up to date with no hole for the conversation (no loading row, no unread badge), the thread and the map have no old text or position; a live text still arrives in the open thread; the Layers panel shows the hollow green cloud ("stored, not loading") |
@@ -382,9 +392,10 @@ the stream brought.
 
 History is synced, not fetched (`docs/history-sync-plan.md`). A is the admin (the run's admin key) and keeps two private
 channels (new names every run): a small one for NodeInfos and a large one for thousands of texts. A is closed while the fake
-radios talk, so everything it shows afterwards came from the stream. The tool's `weblease` makes the relay store a DM (a DM is
-kept only once someone leases it); `webstream` is a raw web session (relay identity proof over the WebSocket) that keeps
-re-streaming a channel, to exercise the per-connection guard. IDs are `HS.S*` because 22 already uses `HS.0`-`HS.23`.
+radios talk, so everything it shows afterwards came from the sync. The tool's `weblease` makes History store a DM (a DM is
+kept only once someone leases it, `POST /history/leases` as the admin identity); `webstream` pages a channel's whole stored history
+from `POST /history/page` again and again as a proven identity (REST; there is no per-connection stream guard any more, so
+HS.S5-HS.S7 check that nothing cuts a client off, not a guard). IDs are `HS.S*` because 22 already uses `HS.0`-`HS.23`.
 
 | ID | Check | Expected |
 |---|---|---|
@@ -394,11 +405,10 @@ re-streaming a channel, to exercise the per-connection guard. IDs are `HS.S*` be
 | HS.S3 | 66 DMs from 66 new senders, each newer than its sender's NodeInfo (so the stream brings every DM first and holds it for the key) | All 66 shown: none dropped by the router's 64 hold cap |
 | HS.S4 | 8,000 texts stored (`HS_FILL`) while the tab is closed; the tab reloads at 6x CPU throttle (`HS_THROTTLE`), and while the stream runs (the Connection icon's sync arrows show) a live text is sent | The live text shows on the large channel's card within 8 s (including about 1 s for the radio tool to start) and the stream was still running when it did |
 | HS.S4b | Afterwards | The sync says "Up to date" again (the hole completes) |
-| HS.S5 | Eight channel joins in a row (each a new `history.stream`) and thread opens | The app stays connected and synced (Admin), and the relay log has no `History guard` line |
-| HS.S6 | `webstream` on the small channel (under the per-request allowance), 14 starts | Never disconnected |
-| HS.S7 | `webstream` on the large channel: the whole set again and again | Disconnected with MQTT 5 reason 0x97 after a few starts; the relay logs `History guard: web-... was sent ...` |
-| HS.S7b | The same tool session reconnects (a fresh count) and streams the set once | The whole set arrives and the hole is done |
-| HS.S7c | The app, meanwhile | Still connected as Admin |
+| HS.S5 | Eight channel joins in a row (each a new sync set) and thread opens | The app stays connected and synced (Admin), the sync row says "Up to date". (Before wave 4 this also asserted the relay logged no `History guard` line: the guard no longer exists.) |
+| HS.S6 | `webstream` on the small channel, 14 starts | Never refused; every pass returns the same packets |
+| HS.S7 | `webstream` on the large channel: the whole set (8,000+ packets) 10 times over | Never refused or cut off: each pass returns the whole set. (Replaces "disconnected with MQTT reason 0x97 after a few starts": the relay's per-connection stream guard is gone, request rates are the firewall's job.) |
+| HS.S7b | The app, meanwhile | Still connected as Admin. (Replaces HS.S7b "reconnects and resumes" and HS.S7c: there is no disconnect to resume from.) |
 
 ## 26-responsiveness: using the app while history streams in (`browser/26-responsiveness.mjs`)
 
@@ -453,29 +463,32 @@ Browser A, phone-sized (the last check at 1280 px), in LongFast. Writes `run/mes
 | MS.15 | Right-click a message, tap a link | The message with the link is selected too; nothing opens |
 | MS.16 | Tap the invite link, then Cancel | The channel's invite page in the same tab; the thread again |
 
-## 29-relay-restart: the relay is replaced while the app is open (`browser/29-relay-restart.mjs`)
+## 29-relay-restart: the relay and Services are replaced while the app is open (`browser/29-relay-restart.mjs`)
 
-What every relay deployment does. `scripts/start-relay.sh --stop` / `--start` ends and starts the stack's own relay: a new process
-with the same state file, so kept channels survive and the stored history (memory only) does not.
+What every deployment does. `scripts/start-relay.sh --stop --with-services` / `--start --with-services` end and start the stack's own relay and
+Relay Services (Services stopped first, started after the relay): new processes with the same state folder (`run/state/`), so the keeps and
+leases survive and the stored packets (memory only) do not. The old relay had no Services, so nothing here restarted a second process.
 
 | Check | Action | Expected |
 |---|---|---|
-| RR.1–RR.2 | The relay stops; a message is written | Not connected, the thread stays; the message waits ("Sending...") |
-| RR.3–RR.5 | The relay starts again; the app is left alone | It reconnects by itself, the sync ends "Up to date", access is Admin again |
+| RR.1–RR.2 | Both stop; a message is written | Not connected, the thread stays; the message waits ("Sending...") |
+| RR.3–RR.5 | Both start again; the app is left alone | It reconnects by itself, the sync (against the restarted Services) ends "Up to date", access is Admin again |
 | RR.6–RR.8 | The thread | The waiting message went out, live texts arrive, every text is there exactly once |
-| RR.9 | A text sent while the app was closed | Arrives on the next load, next to the saved ones |
+| RR.9 | A text sent while the app was closed | Arrives on the next load (the restarted Services still keep the channel), next to the saved ones |
+| RR.10 | A browser (the second origin) that was not open before the restart | Loads what was sent after it (the waiting text, the live text, the text sent while A was closed) from the restarted Services, and nothing from before it (the packets were in memory) |
 
 ## 30-history-recovery: history sync out of order (`browser/30-history-recovery.mjs`)
 
-The cases of the 2026-12-10 code review that need a real relay. The page's WebSocket is wrapped to go offline, to slow a stream
-down and to count what the relay sends.
+The cases of the 2026-12-10 code review that need a real relay. The tool's `weblease` has Services keep the three channels (`POST /history/leases`). The page's WebSocket and
+`fetch` are wrapped to go offline (the relay's socket and Relay Services both refuse), to slow `/history/page` answers down (one per second) and to count the packets the pages
+carry (history is paged over HTTPS now; the old script counted `relay-replay` packets on the MQTT socket).
 
 | Check | Action | Expected |
 |---|---|---|
 | HR.1 | Add a channel while offline, then connect | Its older history arrives, already read |
-| HR.2 | Turn "Load history" off while only that channel streams (5,000 texts) | The relay stops sending it; the sync is up to date |
-| HR.3 | A DM from a node whose key is unknown, reload, then its NodeInfo | The DM shows (nobody leases it, so it cannot come from the relay) |
-| HR.4 | Reconnect while hidden, live texts a minute later, then show the page | Only the text missed while away is streamed; every text is there once |
+| HR.2 | Turn "Load history" off while only that channel pages in (5,000 texts, 200 a page, a page a second) | The app asks for no more pages; the sync is up to date |
+| HR.3 | A DM from a node whose key is unknown, reload, then its NodeInfo | The DM shows (nobody leases it, so it cannot come from Services) |
+| HR.4 | Reconnect while hidden, live texts a minute later, then show the page | Only the text missed while away is paged in; every text is there once. The minute counts from the last history sync, not from the relay's reconnect: until 60 s after it the app pages live texts again on purpose and drops the copies |
 
 ## 31-release: the Release build (`browser/31-release.mjs`)
 
@@ -501,6 +514,9 @@ static files on `http://localhost:5080` and goes through the basics. The page re
 - Two tabs over plain http (no Web Locks): a known limitation, not guarded; the app only warns (TB.10).
 - The system share sheet (Share… on a phone) and the clipboard (Copy link): headless Chromium has neither for real.
 - An invite link opened while the app runs in another tab: the waiting tab keeps the link until "Use here".
+- A real Web Push subscription and a real notification (the service worker showing it, a tap opening the thread): headless Chromium cannot hold a subscription. 38-40 stub the browser's push (`lib.mjs` `pushInit`: a made-up subscription whose endpoint is the fake push service) and check the app's rows, popup and bell plus what reached the fake push service; the tap is simulated with the service worker's `rm-open` message (33).
+- The popup's second trigger (opening a push-enabled DM while the browser has not been asked yet) and the "Notifications on this device" switch: unit tests only.
+- Which of the two gateways' copies of one message the app reads (an encrypted copy and a plaintext copy): unit tests only (`KeylessChannel_*`); 39 sends one form at a time.
 
 ## Adding a check
 
@@ -701,13 +717,16 @@ again is tested in `ReplayEndToEndTests.RadioSafety_*`.
 ## 33-dm-ack: direct messages are acknowledged (`browser/33-dm-ack.mjs`)
 
 The fake radio sends direct messages that ask for an acknowledgment (`dm ... --await <seconds>`), as radios do, and lists every one
-it gets. Not covered: a real radio stopping its retries (check by hand).
+it gets. `weblease` (REST, as the admin identity) makes History keep the DM so the later one can come from history. Not covered: a real radio stopping its retries (check by hand).
 
 | ID | Check | Expected |
 |---|---|---|
 | DA.1 | A radio sends A a direct message | Exactly one acknowledgment: no error, the message's id, hop limit 2 |
 | DA.2 | A's thread | Shows the message |
 | DA.3 | The relay keeps the conversation; A is closed, the radio sends another, A opens | A shows it; no acknowledgment (it came from history) |
+| DA.4 | A radio the app heard on LongFast (a position) but never a NodeInfo from, so with no key, sends a DM; the thread is opened as a notification tap opens it (the service worker's `rm-open` message, `d:<node number>`) | The thread shows the one line "Waiting for their node info" (`waiting-for-node-info`), not the text. (The old client had nothing to show: the DM was dropped or held without a word) |
+| DA.5 | A second DM from it; a radio that listens on the channel counts NodeInfo requests addressed to the sender | Exactly one request, however many DMs |
+| DA.6 | The radio's NodeInfo arrives | The line goes and both texts show |
 
 ## 23-send-pulse: the light in the Connection icon (`browser/23-send-pulse.mjs`)
 
@@ -793,3 +812,97 @@ A shares its location (interval 5 min, smart position 100 m / 5 s) on When36; B 
 | PW.5 | Save "Precise location" in the channel's editor | B has the precise position within seconds |
 | PW.6 | Broadcast on the other channel instead, Save | Sent there at once, at its precision |
 | PW.7 | A precision saved but not sent before closing; open again | Sent, although the interval is not over |
+
+## 37-services-down: Relay Services stop mid-session (`browser/37-services-down.mjs`)
+
+`scripts/start-services.sh --stop` / `--wait` stop and start Services alone; the relay stays up. Chat, the map and DMs must keep working, the app shows one "Relay Services offline" state wherever Services would act, no history or notification control acts, and the app recovers by itself. The old relay served history and access itself and had no such state, so none of this could pass on it. A is the admin; a fake radio sends traffic during the outage.
+
+| ID | Check | Expected |
+|---|---|---|
+| SD.0 | Setup | Services up: Admin, the sync row says "Up to date", no offline row |
+| SD.1 | LongFast's settings page | A history status and a notification row (not offline) |
+| SD.2 | Services stop | The Connection tab shows "Relay Services offline" in place of the sync row (and the relay connection is still "Connected", SD.2b) |
+| SD.3 | The channel page | History says "Relay Services offline", the load switch and the keeper are disabled; the notification row says the same (state `offline`) with no switch or button to act |
+| SD.3b | The thread header's bell | The `offline` bell |
+| SD.4 | A radio's text | Still arrives live |
+| SD.5 | The app's own text | Still goes out (delivered to the mesh) |
+| SD.6 | A DM from a radio | Decrypted and shown |
+| SD.7 | A radio reports its position | The map shows it |
+| SD.8–SD.9 | Services start again; the app is left alone | The offline row goes by itself, the sync row returns and says "Up to date" |
+| SD.10, SD.10b | The channel page and the bell | The history status and the notification row are back and act; the bell is no longer `offline` |
+| SD.11 | A live text | Arrives; still Admin |
+
+## 38-notifications: use cases 1 and 2 (`browser/38-notifications.mjs`)
+
+Stubbed Web Push (`lib.mjs` `pushInit`): permission and a subscription whose endpoint is the fake push service (`/push/a<tag>` for A, `/push/b<tag>` for B); the tool's `pushlog --path` counts what Services pushed to each. A is the admin on localhost (permission already granted, as use case 1 requires), B a new anonymous identity on 127.0.0.1 (permission not asked yet). The old relay had no Services, popup, bell or push.
+
+| ID | Check | Expected |
+|---|---|---|
+| NT.0 | Setup | A Admin, B Anonymous, no pushes recorded for either endpoint |
+| NT.1 | A on the private channel's thread | The header bell is the crossed-out `off` one |
+| NT.2 | Its settings page | "Enable for this channel", the calm encryption notice ("no longer end-to-end encrypted"), no trusted-only reason |
+| NT.3–NT.4 | A taps Enable | The row is `on`, A's switch on, history stored; the notice stays while enabled |
+| NT.5–NT.6 | The thread | The bell is filled (`on`); A's device registered with the fake push service by itself (no popup, permission was granted) |
+| NT.7 | A's share dialog | The link says `&notify=1` |
+| NT.8 | B opens the link | The notification switch is preset on; nothing is granted: no popup, no browser request, B still Anonymous |
+| NT.9 | B taps Join | **One ask: "Allow"** (not Ask the admin), no key notice. |
+| NT.10 | B taps Allow | The browser permission is requested and the device registered |
+| NT.11 | The admin's side | **No request from B.** |
+| NT.12 | B's channel page | Notifications `on`, own switch on, the notice |
+| NT.13 | A radio's text on the channel | A push for A's and for B's endpoint |
+| NT.14 | A sends a text | B is pushed, A (the sender) is not |
+| NT.15 | A opens a DM with B (after B's first text announced its NodeInfo) | History off; the one-step "Keep history and notify" |
+| NT.16 | A taps it | The row is `on` and the history stored |
+| NT.17 | A sends a DM | B is pushed, A is not |
+| NT.18 | B's DM page and bell | History stored, notifications `on` with the switch on, the bell on: B enabled nothing |
+
+## 39-keyless: a channel with no encryption (`browser/39-keyless.mjs`)
+
+A holds a channel whose PSK is `AA==`. `browser/keyless-radio.mjs` is the radio (MQTT 3.1.1 and the little protobuf it needs, by hand: the tool's radio refuses a keyless channel). The old client dropped the `encrypted` form and sent only `decoded`, and the old relay had no History or Notifications rows or reason, so KL.1-KL.5 and KL.7 failed there.
+
+| ID | Check | Expected |
+|---|---|---|
+| KL.0 | Setup | A Admin, holds the channel |
+| KL.1 | History section | `history-disabled` says "This channel has no encryption, so the server does not keep its history or send its notifications."; the load switch and the keeper are disabled; no status line |
+| KL.2 | Notification row | State `keyless`: the switch is off and disabled, the same reason, no Enable or Ask button |
+| KL.3 | Header | The `keyless` bell; the cloud is the slashed not-stored one |
+| KL.3b | `weblease` of the keyless channel's id (REST `POST /history/leases`) | Refused (409); the same call for a channel with a key is accepted |
+| KL.4 | Gateway with encryption on: a radio sends the `encrypted` form (plain Data bytes, channel hash = xor(name)) | Shown in the thread |
+| KL.5 | Gateway with encryption off: `decoded`, channel = slot index 1, `channel_id` = the name | Shown in the same thread |
+| KL.6 | The same `decoded` form named after an encrypted channel (LongFast) | Shown in no thread |
+| KL.7 | The app sends | A radio subscribed to `msh/US/2/e/#` hears one packet in the `encrypted` form holding the plain text Data, channel hash = xor(name), on `msh/US/2/e/<name>/<node>` |
+
+## 40-notification-trust: who may enable, skipped chats, the rename message (`browser/40-notification-trust.mjs`)
+
+Same stubbed Web Push as 38. A admin, B a new anonymous identity. B becomes Approved at the end (NR.13), so this script ends with the approval. The old relay had none of these rows, popups or messages.
+
+| ID | Check | Expected |
+|---|---|---|
+| NR.0 | Setup | A Admin, B Anonymous, permission not asked yet |
+| NR.1 | B joins an invite that says `notify=1` for a chat nobody enabled | The ask shows once, as "Ask the admin"; the browser has not been asked |
+| NR.2 | B taps Skip | The popup closes; the saved channel has `Notify: false`; `notify_asked` holds the chat; no browser request, no access request (NR.2b: the admin has none from B) |
+| NR.3 | Reload, reopen the thread | No popup again |
+| NR.4–NR.5 | A enables the chat meanwhile | On B the row is `muted` ("Off for me", own switch off), still no popup: a skipped chat stays off |
+| NR.6 | B turns it on in the chat's settings | `on`, saved on, no popup |
+| NR.7–NR.9 | Another key keeps a channel of the same name and 1-byte hash (an admin lease through Services); A, holding the other key, taps Keep history, then Enable notifications | Both are refused with "A channel named X is already keeping history on this server. Rename your channel (everyone in it, radios included, needs the new name) to keep its history." |
+| NR.10 | B (not trusted) on LongFast (public default key, kept by the admin) | "Ask the admin" and the reason "This channel uses a public key that anyone knows, so only approved users can get its notifications."; no encryption notice |
+| NR.11 | B taps Ask the admin | The browser permission is requested at once |
+| NR.11b | The row | **"Waiting for approval." (`pending`).** |
+| NR.12 | The admin's request | "wants notifications for LongFast" with B's node and key |
+| NR.13 | The admin approves | B is Approved and its row turns `on` without another tap |
+| NR.14 | A radio's text on LongFast | A push reaches B's endpoint |
+
+## 41-services-edges: revoke, a load cut off, no Services address (`browser/41-services-edges.mjs`)
+
+| ID | Step | Expect |
+|---|---|---|
+| SE.1 | B (approved by A) turns a private channel's notifications on, so B alone keeps it; A holds the channel with its switch already on and does not reload; a radio writes | Both are pushed. (A registered before the channel's key was on the server, so the app must register again once it is enabled) |
+| SE.2–SE.3 | A revokes B | B is Anonymous, its row offers "Ask the admin"; `history.json` and `push.json` no longer name the channel or hold its key |
+| SE.4–SE.6 | The radio writes again | Nobody is pushed; the text still arrives live; nothing of the channel is stored |
+| SE.7 | 2,000 stored texts load, 1.5 s a page; Services are killed after two pages | "Relay Services offline" |
+| SE.8 | Chat meanwhile | A radio's text arrives, the app's goes out |
+| SE.9 | **Radio safety:** a radio connected since before the load | One packet from the fake radio on that channel (the live text) and the app's own; none of the stored ones |
+| SE.10 | Services start again | Recovers by itself, "Up to date" |
+| SE.14 | A saved channel's name is being edited | The Notifications section says "Save the channel …" and has no switch or button; undoing the edit brings them back |
+| SE.15 | The app is started by a tapped notification (`#open=c:<channel>`) | That chat is open; the link is gone from the address |
+| SE.11–SE.13 | The app starts with an empty `RelayServices:Url` | No sync, access, admin or offline row; no cloud or bell; no history or notification section; chat works |

@@ -18,6 +18,7 @@ if (fs.readdirSync(www).some(f => /^appsettings\.(Production|Local)/.test(f))) t
 fs.rmSync(path.join(www, 'appsettings.Development.json'), { force: true });
 const settings = JSON.parse(fs.readFileSync(path.join(www, 'appsettings.json'), 'utf8'));
 settings.MqttSettings = { ...settings.MqttSettings, BrokerUrl: 'ws://127.0.0.1:5000/msh' };
+settings.RelayServices = { ...settings.RelayServices, Url: 'http://localhost:5100' };
 fs.writeFileSync(path.join(www, 'appsettings.json'), JSON.stringify(settings));
 let t0 = Date.now(), built = '';
 try { execFileSync('dotnet', ['publish', path.join(client, 'RelayMessenger.Client.csproj'), '-c', 'Release', '-o', path.join(DIR, 'out'), '--nologo', '-v', 'q'], { encoding: 'utf8', stdio: 'pipe' }); }

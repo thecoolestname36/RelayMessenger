@@ -41,7 +41,7 @@ public class HistorySyncTextTests
         var row = HistorySyncText.Row(true, false, "stalled")!;
         Assert.Equal(HistorySyncState.Failed, row.State);
         Assert.Equal("Couldn't load history.", row.Text);
-        Assert.Equal("The relay stopped sending.", row.Detail);
+        Assert.Equal("The server stopped sending.", row.Detail);
         Assert.True(row.CanRetry);
     }
 
@@ -50,9 +50,9 @@ public class HistorySyncTextTests
         => Assert.Equal(HistorySyncState.Loading, HistorySyncText.Row(true, true, "timeout")!.State);
 
     [Theory]
-    [InlineData("timeout", "The relay did not answer.")]
-    [InlineData("busy", "The relay is busy.")]
-    [InlineData("no-relay-epoch", "The relay does not offer history sync.")]
+    [InlineData("timeout", "The server did not answer.")]
+    [InlineData("busy", "The server is busy.")]
+    [InlineData("no-relay-epoch", "The server does not offer history sync.")]
     [InlineData("something-new", "Error: something-new.")]
     [InlineData(null, "Unknown error.")]
     public void Reason_SaysWhatHappened(string? error, string expected) => Assert.Equal(expected, HistorySyncText.Reason(error));

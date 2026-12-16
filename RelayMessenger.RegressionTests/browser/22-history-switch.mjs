@@ -28,7 +28,7 @@ const initA = stage(chans, `localStorage.setItem('mesh_identity', ${adminIdentit
 const opts = init => ({ seed: false, init });
 const onChannel = (key = KEY, name = NAME) => ['--channel', `${name}:${key}`];
 
-const leases = () => JSON.parse(fs.readFileSync(path.join(RUN, 'leases.json'), 'utf8')).leases ?? [];
+const leases = () => JSON.parse(fs.readFileSync(path.join(RUN, 'state', 'history.json'), 'utf8')).leases ?? [];
 const hasLease = (ownerKey, channel) => leases().some(l => l.ownerKey === ownerKey && l.channel === channel);
 const saved = (p, name) => p.ev(`JSON.parse(localStorage.getItem('mesh_channels') || '[]').find(c => c.Name === ${JSON.stringify(name)}) ?? null`);
 const threadText = p => p.ev(`document.querySelector('.conv-messages')?.textContent ?? ''`);
@@ -75,7 +75,7 @@ await openHistory(A);
 let h = await historyState(A);
 const greyBg = h.loadBg;
 ok('HS.1 nothing stored: the load switch is grey, off and disabled (never muted green), the keeper is the yellow outline bookmark, the privacy warning is the own-key one',
-  /Not stored on the relay/.test(h.status) && h.loadChecked === false && h.loadDisabled === true && !h.loadMuted && h.keeperIcon.includes('bi-bookmark') && !h.keeperIcon.includes('fill')
+  /Not stored on the server/.test(h.status) && h.loadChecked === false && h.loadDisabled === true && !h.loadMuted && h.keeperIcon.includes('bi-bookmark') && !h.keeperIcon.includes('fill')
     && h.keeperClass.includes('hc-keeper-notkeeper') && h.keeperColor === 'rgb(255, 193, 7)' && h.keeperDisabled === false && /Anyone who knows this conversation/.test(h.warning) && !/default key/.test(h.warning), JSON.stringify(h));
 await closeHistory(A);
 ok('HS.1b A keeps it (settings page → bookmark → Keep history)', await keepHistory(A, 'Keep history'));
@@ -104,7 +104,7 @@ ok('HS.3b their pill cloud is filled green, the switch is on and enabled, the st
     && !/waiting/i.test(h.keeperLabel) && leases().length === asked, JSON.stringify([pill, h]));
 await B.ev(`window.__hs22 = 1`);
 const confirm = await tapKeeper(B);
-ok('HS.4a tapping the yellow bookmark first confirms, saying it asks the admin, with the privacy warning', /sends a request to the relay admin/.test(confirm) && /Anyone who knows this conversation/.test(confirm), confirm);
+ok('HS.4a tapping the yellow bookmark first confirms, saying it asks the admin, with the privacy warning', /sends a request to the admin/.test(confirm) && /Anyone who knows this conversation/.test(confirm), confirm);
 await answer(B, true);
 h = await historyState(B);
 ok('HS.4b then the button is dimmed: waiting for approval', h.keeperClass.includes('hc-keeper-waiting') && h.keeperDisabled === true && /Waiting for approval/.test(h.note));
@@ -114,10 +114,10 @@ ok('HS.4 the request reaches the admin: B\'s node and the channel', req.includes
 
 // ---- A denial shows on the settings page that is open, without a reload ----
 ok('HS.5a the admin denies', await A.clickText('.conn-request button', 'Deny'));
-const denied = await B.waitFor(`/Not approved by the relay admin\\. Tap to ask again/.test(document.querySelector('[data-testid=history-keeper-note]')?.textContent ?? '')`, 20000);
+const denied = await B.waitFor(`/Not approved by the admin\\. Tap to ask again/.test(document.querySelector('[data-testid=history-keeper-note]')?.textContent ?? '')`, 20000);
 h = await historyState(B);
 ok('HS.5 B\'s open settings page shows the denial at once (the page watches the conversation): yellow and enabled again, "Tap to ask again", no reload',
-  denied && h.keeperClass.includes('hc-keeper-notkeeper') && h.keeperDisabled === false && /Not approved by the relay admin/.test(h.status) && await B.ev(`window.__hs22 === 1`), JSON.stringify(h));
+  denied && h.keeperClass.includes('hc-keeper-notkeeper') && h.keeperDisabled === false && /Not approved by the admin/.test(h.status) && await B.ev(`window.__hs22 === 1`), JSON.stringify(h));
 
 // ---- Asked again and approved: the bookmark turns green ----
 await tapKeeper(B); await answer(B, true);
@@ -139,7 +139,7 @@ ok('HS.8 Stop keeping: the bookmark is yellow again, the lease is gone, and the 
 const aReleased = await release(A, NAME);
 const greyed = await B.waitFor(`document.querySelector('[data-testid=history-load]')?.disabled === true`, 20000);
 h = await historyState(B);
-ok('HS.9 A (the last keeper) stops keeping: B\'s open settings page turns the load switch grey and the status "Not stored", no reload', aReleased && greyed && h.loadChecked === false && /Not stored on the relay/.test(h.status) && h.statusIcon.includes('bi-cloud-slash') && await B.ev(`window.__hs22 === 1`), JSON.stringify(h));
+ok('HS.9 A (the last keeper) stops keeping: B\'s open settings page turns the load switch grey and the status "Not stored", no reload', aReleased && greyed && h.loadChecked === false && /Not stored on the server/.test(h.status) && h.statusIcon.includes('bi-cloud-slash') && await B.ev(`window.__hs22 === 1`), JSON.stringify(h));
 ok('HS.9b the greyed switch kept B\'s saved choice (nothing wrote "off")', (await saved(B, NAME)).LoadHistory !== false, JSON.stringify(await saved(B, NAME)));
 ok('HS.9c A keeps it again: B\'s switch comes back on and enabled, live', await keep(A, NAME) && await B.waitFor(`document.querySelector('[data-testid=history-load]')?.disabled === false && document.querySelector('[data-testid=history-load]').checked`, 20000));
 await closeHistory(B);
@@ -285,7 +285,7 @@ await A.ev(`document.querySelector('[data-testid=channel-settings-button]').clic
 await setValue(A, '[data-testid=channel-key]', JKEY2); await sleep(500);
 const note = await A.ev(`document.querySelector('[data-testid=channel-release-note]')?.innerText ?? ''`);
 ok('HS.16 typing a new key in the editor warns first that your keep is released and the history may be deleted, and disables the History section until saved',
-  /Your keep on the relay is released/.test(note) && /Save the channel to change history settings/.test(await A.ev(`document.querySelector('[data-testid=history-disabled]')?.textContent ?? ''`)), note);
+  /Your keep on the server is released/.test(note) && /Save the channel to change history settings/.test(await A.ev(`document.querySelector('[data-testid=history-disabled]')?.textContent ?? ''`)), note);
 ok('HS.16b A\'s lease for Join22 exists before the save', hasLease(me.pub, JOIN));
 await A.ev(`document.querySelector('[data-testid=channel-save]').click()`); await sleep(5000);
 ok('HS.16c saving the new key released A\'s keep on the old conversation (the lease is gone); B\'s stays', !hasLease(me.pub, JOIN) && hasLease(b.pub, JOIN), JSON.stringify(leases().filter(l => l.channel === JOIN).map(l => l.ownerKey.slice(0, 6))));
@@ -299,7 +299,7 @@ await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
 await B.waitFor(`!!document.querySelector('[data-testid=invite-release]')`, 15000); // shown once the relay has said what B may do
 const dlg = await B.ev(`(document.querySelector('[data-testid=invite-existing]')?.innerText ?? '') + ' | ' + document.querySelector('[data-testid=invite-join]')?.innerText`);
 ok('HS.17 an invite with another key for Join22 asks "Replace the key" and warns that the keep is released and the history may be deleted',
-  dlg.includes(`"${JOIN}" with a different key`) && /Replace key/.test(dlg) && /Your keep on the relay is released/.test(await B.ev(`document.querySelector('[data-testid=invite-release]')?.innerText ?? ''`)), dlg.replace(/\n/g, ' | '));
+  dlg.includes(`"${JOIN}" with a different key`) && /Replace key/.test(dlg) && /Your keep on the server is released/.test(await B.ev(`document.querySelector('[data-testid=invite-release]')?.innerText ?? ''`)), dlg.replace(/\n/g, ' | '));
 await B.ev(`document.querySelector('[data-testid=invite-join]').click(); true`); await sleep(5000);
 ok('HS.17b replacing the key released B\'s keep on the old conversation (its lease is gone)', !hasLease(b.pub, JOIN), JSON.stringify(leases().filter(l => l.channel === JOIN)));
 
@@ -309,7 +309,7 @@ await A.ev(`document.querySelector('[data-testid=channel-settings-button]').clic
 await A.ev(`document.querySelector('[data-testid=channel-remove]').click()`); await sleep(500);
 const remNote = await A.ev(`document.querySelector('[data-testid=channel-remove-release]')?.innerText ?? ''`);
 await A.ev(`document.querySelector('[data-testid=channel-remove-confirm]').click()`); await sleep(5000);
-ok('HS.18 removing a channel warns in its confirm, and releases the keep (the lease is gone)', /Your keep on the relay is released/.test(remNote) && !hasLease(me.pub, REM), remNote);
+ok('HS.18 removing a channel warns in its confirm, and releases the keep (the lease is gone)', /Your keep on the server is released/.test(remNote) && !hasLease(me.pub, REM), remNote);
 
 // ---- A rename: warns, releases, and the new name has no starting point (the load switch keeps its position) ----
 await openConversation(A, NAME);
@@ -321,7 +321,7 @@ const was = await saved(A, NAME);
 ok('HS.19a before the rename: loading is off and a starting point is saved', was.LoadHistory === false && Number.isFinite(was.HistoryFromMs), JSON.stringify(was));
 await setValue(A, '[data-testid=channel-name]', RENAMED); await sleep(500);
 ok('HS.19 typing a new name shows the release warning and the History section is disabled until saved',
-  /Your keep on the relay is released/.test(await A.ev(`document.querySelector('[data-testid=channel-release-note]')?.innerText ?? ''`)) && /Save the channel to change history settings/.test(await A.ev(`document.querySelector('[data-testid=history-disabled]')?.textContent ?? ''`)));
+  /Your keep on the server is released/.test(await A.ev(`document.querySelector('[data-testid=channel-release-note]')?.innerText ?? ''`)) && /Save the channel to change history settings/.test(await A.ev(`document.querySelector('[data-testid=history-disabled]')?.textContent ?? ''`)));
 await A.ev(`document.querySelector('[data-testid=channel-save]').click()`); await sleep(5000);
 const renamed = await saved(A, RENAMED);
 ok('HS.19b saving the rename released the keep on the old name (no lease for Hist22 is left)', !leases().some(l => l.channel === NAME), JSON.stringify(leases().filter(l => l.channel === NAME)));
@@ -329,7 +329,7 @@ ok('HS.19c the renamed channel has no starting point and keeps the load switch w
 await openConversation(A, RENAMED);
 await openHistory(A);
 h = await historyState(A);
-ok('HS.19d its settings page: not stored, the switch grey and disabled', /Not stored on the relay/.test(h.status) && h.loadDisabled === true && h.loadChecked === false, JSON.stringify(h));
+ok('HS.19d its settings page: not stored, the switch grey and disabled', /Not stored on the server/.test(h.status) && h.loadDisabled === true && h.loadChecked === false, JSON.stringify(h));
 await closeHistory(A);
 
 // ---- Direct messages: the settings page ----
@@ -342,7 +342,7 @@ await openHistory(A);
 const page = await A.ev(`({ title: document.querySelector('.pref-page-title')?.textContent.trim(), actions: !!document.querySelector('.pref-page-actions'), controls: !!document.querySelector('[data-testid=history-controls]'), footer: document.querySelector('.pref-page-head')?.parentElement.textContent.includes('Only you and Hs Direct can keep this conversation') })`);
 h = await historyState(A);
 ok('HS.21 the DM settings page has the other person\'s name as title, Back, no Save or other actions, and the same History section (grey switch, yellow keeper)',
-  page.title === 'Hs Direct' && !page.actions && page.controls && page.footer && /Not stored on the relay/.test(h.status) && h.loadDisabled === true && h.keeperClass.includes('hc-keeper-notkeeper') && h.keeperDisabled === false, JSON.stringify([page, h]));
+  page.title === 'Hs Direct' && !page.actions && page.controls && page.footer && /Not stored on the server/.test(h.status) && h.loadDisabled === true && h.keeperClass.includes('hc-keeper-notkeeper') && h.keeperDisabled === false, JSON.stringify([page, h]));
 await closeHistory(A);
 ok('HS.22 Back returns to the DM thread (same title, in Conversations)', await A.ev(`document.querySelector('.conv-thread .conv-header-title')?.textContent.includes('Hs Direct') && document.querySelector('.app-bar-title')?.textContent.trim() === 'Conversations'`));
 ok('HS.22b keeping the DM works from its page', await keepHistory(A, 'Keep history'));

@@ -5,6 +5,7 @@ using Google.Protobuf;
 using Meshtastic.Protobufs;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services.Mesh;
+using RelayMessenger.Client.Services.RelayServices;
 using RelayMessenger.Shared;
 
 namespace RelayMessenger.Client.Services;
@@ -41,7 +42,7 @@ public sealed record WaypointDraft(uint Id, double Latitude, double Longitude, s
 /// <see cref="OutboundQueue"/>, which paces them to the relay's rate limit.
 /// </para>
 /// </summary>
-public sealed class MessageRouterService
+public sealed class MessageRouterService : Notifications.IHeldDirects
 {
     /// <summary>
     /// Texts kept in memory per conversation: the relay's default store size (<c>History:MaxPackets</c>), so a stream
@@ -89,6 +90,7 @@ public sealed class MessageRouterService
     }
 
     private readonly IMqttService _mqtt;
+    private readonly IRelayServicesClient? _services;
     private readonly NodeService _nodes;
     private readonly MeshIdentityService _identity;
     private readonly ChannelService _channels;
@@ -160,8 +162,10 @@ public sealed class MessageRouterService
         OutboundQueue? outbound = null,
         MessageArchive? archive = null,
         OwnLocation? ownLocation = null,
-        IStorageInterop? storage = null)
+        IStorageInterop? storage = null,
+        IRelayServicesClient? services = null)
     {
+        _services = services;
         _archive = archive;
         _storage = storage;
         _ownLocation = ownLocation;
@@ -175,6 +179,7 @@ public sealed class MessageRouterService
         _nodes.RelayNow = () => RelayNowUtc;
 
         _mqtt.RawMessageReceived += OnRawMessage;
+        _mqtt.OnConnectionStatusChanged += OnMqttConnection;
         _outbound.OnChanged += OnOutboundChanged;
         _outbound.OnSent += OnOutboundSent;
         // Recorded channels, per-channel positions and waypoints are keyed by channel name: they follow a rename.
@@ -414,6 +419,17 @@ public sealed class MessageRouterService
     private Task ProcessAsync(Inbound item)
         => HandleRawAsync(item.Delivery.Topic, item.Delivery.Payload, item.Delivery.RelayTime, item.Delivery.Replayed);
 
+    /// <summary>
+    /// A stored packet from Relay Services (a history page): handled exactly like a live one through the same queue, but as
+    /// replayed: the same dedupe, never acknowledged, never answered, never put on the air. Completes once handled.
+    /// </summary>
+    public Task HandleReplayedAsync(string topic, byte[] payload, DateTime? relayTimeUtc)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(new Inbound(new MeshDelivery(topic, payload, relayTimeUtc, true, null, () => { done.TrySetResult(); return ValueTask.CompletedTask; })));
+        return done.Task;
+    }
+
     private async Task AcknowledgeAsync(MeshDelivery delivery)
     {
         if (delivery.Handled is null) return;
@@ -589,8 +605,41 @@ public sealed class MessageRouterService
         _heldDirty = true;
     }
 
+    /// <inheritdoc />
+    public bool IsWaitingForNodeInfo(uint peerNode)
+    {
+        lock (_gate) { return _heldForKey.ContainsKey(peerNode); }
+    }
+
+    /// <inheritdoc />
+    public event Action? Changed;
+
+    // A sender's node info has been asked for (guarded by _gate): once per sender.
+    private readonly HashSet<uint> _askedNodeInfo = new();
+
+    /// <summary>Asks <paramref name="from"/> for its node info (a new live packet), once per sender; a request that could not go out (no channel known, not connected) is tried again later.</summary>
+    private async Task AskNodeInfoOnceAsync(uint from)
+    {
+        lock (_gate) { if (!_askedNodeInfo.Add(from)) return; }
+        try { await RequestUserInfoAsync(from).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            lock (_gate) { _askedNodeInfo.Remove(from); }
+            _logger.LogDebug(ex, "Could not ask {Node} for its node info yet", from);
+        }
+    }
+
+    private void OnMqttConnection(bool connected)
+    {
+        if (!connected) return;
+        uint[] waiting;
+        lock (_gate) { waiting = _heldForKey.Keys.ToArray(); }
+        foreach (var from in waiting) _ = AskNodeInfoOnceAsync(from);
+    }
+
     private void HoldForKey(uint from, uint id, string topic, byte[] payload, DateTime? relayTimeUtc, bool replayed)
     {
+        var added = false;
         lock (_gate)
         {
             _seen.Remove((from, id)); // not handled yet: its retry must not count as a duplicate
@@ -599,8 +648,12 @@ public sealed class MessageRouterService
             list.Add(new HeldDm(_heldSeq++, id, topic, payload, relayTimeUtc, replayed));
             _heldCount++;
             _heldDirty = true;
+            added = true;
             if (!_streaming) while (_heldCount > MaxHeldForKey) DropOldestHeldLocked();
         }
+        if (!added) return;
+        Changed?.Invoke();
+        _ = AskNodeInfoOnceAsync(from); // the thread says "Waiting for their node info"; the answer arrives live
     }
 
     /// <summary>Decodes the DMs held for <paramref name="from"/> now that its key is known.</summary>
@@ -614,6 +667,7 @@ public sealed class MessageRouterService
             _heldCount -= ready.Count;
             _heldDirty = true;
         }
+        Changed?.Invoke();
         foreach (var h in ready) await HandleRawAsync(h.Topic, h.Payload, h.RelayTime, h.Replayed).ConfigureAwait(false);
     }
 
@@ -1392,7 +1446,7 @@ public sealed class MessageRouterService
         var confirmed = await read.ConfigureAwait(false);
         var id = ChannelId(channel);
         var names = $"{MeshPacketCodec.FormatNodeId(me.NodeNum)}|{me.ShortName}|{me.LongName}";
-        var epoch = _mqtt.RelayEpochMs; // null (not connected yet, or an old relay): only the names count
+        var epoch = _services?.EpochMs; // History's start from Relay Services; null (Services off or unreachable): only the names count
         lock (_gate)
         {
             if (!always)
@@ -1416,7 +1470,7 @@ public sealed class MessageRouterService
             if (channel is null || _namesRead is not { IsCompletedSuccessfully: true } read) return;
             _namesSending.Remove(channel, out var sent);
             // The relay that just acknowledged the packet is the one that holds it.
-            read.Result[channel] = new ChannelNames(sent.Names, _mqtt.RelayEpochMs);
+            read.Result[channel] = new ChannelNames(sent.Names, _services?.EpochMs);
             foreach (var gone in read.Result.Keys.Where(k => !current.Contains(k)).ToList()) read.Result.Remove(gone);
             save = new(read.Result);
         }

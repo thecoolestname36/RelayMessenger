@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The full regression run: every browser script, in groups side by side. Each group has its own relay, radio port, Chromium and
+# The full regression run: every browser script, in groups side by side. Each group has its own relay, Services, fake push service, radio port, Chromium and
 # run folder (run/g1, run/g2, ...), all share one build and one client host. A group starts with 01-03 (they make the admin and
 # send the radio traffic later scripts build on), then runs its scripts in order. 26 and 27 measure time, so they run
 # alone, after the rest. Prints a summary; run/results.log has every check.
@@ -14,11 +14,11 @@ for a in "$@"; do case "$a" in --keep) KEEP=1;; --no-start) START=0; SERIAL=1;; 
 SETUP="01 02 03"
 # Balanced by time; a script stays after those it builds on (04 after 03). New scripts not named here join the first group.
 GROUPS_OF=(
-  "04 05 06 07 08 09 10 20 23 28 29"
-  "12 16 17"
-  "21 31"
-  "22 30 32 33 34 36"
-  "11 13 14 15 18 19 24 25 35"
+  "04 05 06 07 08 09 10 20 23 28 29 41"
+  "12 16 38 40"
+  "21 31 32 36 37 39"
+  "22 30 33 34"
+  "11 13 14 15 17 18 19 24 25 35"
 )
 ALONE="26 27"
 
@@ -29,10 +29,11 @@ for f in "$PROJECT"/browser/[0-9][0-9]-*.mjs; do n="$(basename "$f" | cut -c1-2)
 T0=$SECONDS
 mkdir -p "$RUN"; rm -f "$RUN/results.log"
 
-# stack <group number>: the environment of its relay, radio and browser (group 1 has the usual ports).
+# stack <group number>: the environment of its relay, Services, fake push service, radio and browser (group 1 has the usual ports).
 stack() {
   local i=$(($1 - 1))
   export RELAY_PORT=$((5000 + 10 * i)) RADIO_PORT=$((1883 + 10 * i)) CDP_PORT=$((9333 + 10 * i))
+  export SERVICES_PORT=$((5100 + 10 * i)) FAKEPUSH_PORT=$((5199 + 10 * i))
   export RADIO_HOST="127.0.0.1:$RADIO_PORT" RELAY_WS="ws://127.0.0.1:$RELAY_PORT/msh" REG_RUN="$RUN/g$1"
   if [ "$1" -gt 1 ]; then export NO_BUILD=1 NO_CLIENT=1; fi
 }

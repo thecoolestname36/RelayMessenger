@@ -24,7 +24,7 @@ public class AppSettingsSchemaTests
         CheckSection("Map", typeof(MapOptions));
         CheckSection("DefaultChannel", typeof(DefaultChannelOptions));
         CheckSection("LocationSharing", typeof(LocationSharingOptions));
-        CheckSection("PushService", typeof(PushServiceOptions));
+        CheckSection("RelayServices", typeof(RelayServicesOptions));
     }
 
     [Fact]

@@ -5,8 +5,9 @@
    (AppNavigationState.HasUnsavedEdits). What a save will do (a rename, a new key, taking broadcasting over) is said beforehand.
    The History section acts at once (it is not part of the draft) and is off while the name or key differs from the saved one:
    the relay identifies a channel by name and key. Removing, renaming or re-keying releases the keep on the old conversation first.
-   The Notifications section (Shared/NotificationRow) is between the fields and History: its switch and key are part of the
-   draft, and without a key the switch is saved off.
+   The Notifications section (Shared/NotificationRow) is after History, its parent. On a saved channel it acts at once (like
+   History); on an invite or a new channel it is a draft switch (a link's notify=1 presets it, grants nothing) and, once
+   saved with it on, the NotificationAsk popup asks. Nothing of Relay Services shows without RelayServices:Url.
    An invite link with one channel opens this page too (Nav.EditingInvite): its channel filled in, Cancel instead of the arrow, what
    joining does above the fields, and Join, which opens the thread. The typed name decides what Join does: a name we already
    have replaces that channel's key or updates it, any other name adds a channel. *@
@@ -16,9 +17,9 @@
 @inject ConversationService Conversations
 @inject RelayHistoryService History
 @inject AppNavigationState Nav
-@inject IMqttService Mqtt
 @inject LocationSharingService Location
-@inject NotificationService Notifications
+@inject IRelayServicesClient Services
+@inject INotificationAskService NotificationAsk
 
 <div class="pref-body">
     <PrefPageHeader Title="@Title" OnCancel="@(_invite is null ? default : EventCallback.Factory.Create(this, () => LeaveInvite(null)))">
@@ -66,7 +67,7 @@
                         : $"You already have \"{have.Name}\" with this key. Joining updates its settings.")
                         <small>To keep both, give this one another name.</small></span>
                 </div>
-                @if (ChangesConversation && History.CanLease) { <div data-testid="invite-release"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><span>@HistoryNotice.ChangeReleaseWarning</span></div> }
+                @if (ChangesConversation && ReleaseWarningShown) { <div data-testid="invite-release"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><span>@HistoryNotice.ChangeReleaseWarning</span></div> }
             }
             @if (ChannelInviteText.Warning(Draft, Current) is { } warning)
             {
@@ -124,7 +125,7 @@
                     Messages are kept per channel name. After renaming, this thread starts empty; "@old" messages stay saved on this device, out of sight, and come back if you rename it back.
                 </div>
             }
-            @if (_invite is null && ChangesConversation && History.CanLease)
+            @if (_invite is null && ChangesConversation && ReleaseWarningShown)
             {
                 <div class="pref-field pref-warning" role="note" data-testid="channel-release-note">
                     <i class="bi bi-exclamation-triangle"></i>
@@ -134,13 +135,21 @@
         </ChildContent>
         <Footer>The primary channel is used for NodeInfo. Changes are kept when you tap @(_invite is not null ? JoinText : Current is null ? "Add" : "Save").</Footer>
     </PrefSection>
-    @if (_invite is not null || Current is not null)
+    @if (Services.IsAvailable)
     {
-        <NotificationRow Channel="NotifyRecord" SaveLabel="@(_invite is not null ? JoinText : "Save")" Unsaved="@(_invite is not null || Dirty)" OnDraftChanged="OnNotifyDraftChanged" />
+        <PrefSection Title="History">
+            <HistoryControls Key="HistoryKey" DefaultKey="@HistoryNotice.IsDefaultKey(Current?.Psk)" Disabled="@HistoryDisabled" DisabledText="@(_invite is null ? null : "Join the channel to change history settings")"
+                             Keyless="@DraftKeyless" Name="@(Current?.Name ?? _nameText.Trim())" />
+        </PrefSection>
+        @if (_invite is null && Current is { } saved)
+        {
+            <NotificationRow Conversation="@(HistoryDisabled ? null : NotificationText.ChannelId(saved))" Disabled="@HistoryDisabled" Keyless="@DraftKeyless" Title="@saved.Name" />
+        }
+        else
+        {
+            <NotificationRow DraftOn="@DraftNotify" Keyless="@DraftKeyless" SaveLabel="@(_invite is not null ? JoinText : "Add")" OnDraftChanged="OnNotifyChanged" />
+        }
     }
-    <PrefSection Title="History">
-        <HistoryControls Key="HistoryKey" DefaultKey="@HistoryNotice.IsDefaultKey(Current?.Psk)" Disabled="@HistoryDisabled" DisabledText="@(_invite is null ? null : "Join the channel to change history settings")" />
-    </PrefSection>
 
     @if (_status is not null)
     {
@@ -157,7 +166,7 @@
                 Its key is deleted from this device@(MessageCount > 0 ? $" and its {MessageCount} stored message{(MessageCount == 1 ? "" : "s")} are deleted" : "").
                 This can't be undone.
             </p>
-            @if (History.CanLease)
+            @if (ReleaseWarningShown)
             {
                 <p data-testid="channel-remove-release">@HistoryNotice.ChangeReleaseWarning</p>
             }
@@ -185,11 +194,10 @@
     // The Notifications row is part of the draft too.
     private NotifyDraft _notify = new();
     private bool _notifyStartsOn;
-    private ChannelConfig NotifyRecord => Draft with
-    {
-        Notify = _notify.NotifyFor(_notifyStartsOn, Current),
-        PushKey = _notify.KeyFor(_invite?.PushKey, Current),
-    };
+    private bool DraftNotify => _notify.NotifyFor(_notifyStartsOn, Current) && !DraftKeyless;
+    // No encryption (§0): no history, no notifications, whatever the link says.
+    private bool DraftKeyless => KeyProblem(_keyText.Trim()) is null && NotificationText.IsKeyless(Draft);
+    private bool ReleaseWarningShown => Services.IsAvailable && History.CanLease;
     private bool ReplacesKey => Current is { } c && Channels.Match(c with { Psk = _keyText.Trim() }) == ChannelMatch.KeyDiffers;
     private string JoinText => Current is null ? "Join" : ReplacesKey ? "Replace key" : "Update";
     private string Title => _invite is null ? Current?.Name ?? "New channel" : Current is null ? "Join channel" : Current.Name;
@@ -246,7 +254,7 @@
             _invite = offered;
             (_nameText, _keyText, _shares, _requests, _bits) = (name, c.Psk, c.BroadcastPosition, c.PositionRequests, c.PositionPrecision);
             _showOnMap = _openedShowOnMap = c.ShowOnMap;
-            _notifyStartsOn = Notifications.StartsOn(offered.PushKey);
+            _notifyStartsOn = offered.Notify; // notify=1 only presets the switch
             _opened = DraftState;
         }
         else if (Nav.EditingChannel is { } i && i < Channels.Configs.Count)
@@ -263,10 +271,9 @@
         _guard = () => Dirty;
         Nav.HasUnsavedEdits = _guard;
         Channels.OnChannelsChanged += OnChannels;
-        Mqtt.OnConnectionStatusChanged += OnConnection; // an invite opened with the app shows before the relay has said what we may do
+        Services.OnChanged += OnChannels; // an invite opened with the app shows before Relay Services have said what we may do
     }
 
-    private void OnConnection(bool connected) => OnChannels();
 
     private void OnChannels() => _ = InvokeAsync(StateHasChanged);
 
@@ -306,8 +313,7 @@
         _bits = changed.PositionPrecision;
     }
 
-    private void OnNotifyDraftChanged(ChannelConfig changed)
-        => _notify = NotifyDraft.From(changed, _notifyStartsOn, _invite?.PushKey, Current);
+    private void OnNotifyChanged(bool on) => _notify = NotifyDraft.From(on, _notifyStartsOn, Current);
 
     private async Task SaveAsync()
     {
@@ -316,9 +322,6 @@
         _nameError = NameProblem(name);
         _keyError = KeyProblem(key);
         if (_nameError is not null || _keyError is not null) return;
-        var notify = NotifyRecord;
-        if (notify.PushKey is { } typed && !PushProof.IsValidKey(typed)) return; // the row says why
-        Notifications.RequestPermissionFor(notify); // before any await: the browser only prompts inside the tap
         var list = Channels.Configs.ToList();
         int index;
         if (Current is { } c)
@@ -334,8 +337,9 @@
             list.Add(new ChannelConfig(name, key, _bits, _shares, _requests || _shares, _showOnMap));
             index = list.Count - 1;
         }
-        // What the Notifications row did not change is as stored now. Without a key there is nothing to switch on.
-        list[index] = list[index] with { Notify = notify.Notify && notify.PushKey is not null, PushKey = notify.PushKey };
+        // A saved channel's switch acts at once and is as stored now; an invite or a new channel takes the draft switch.
+        var draftNotify = Services.IsAvailable && DraftNotify;
+        if (_invite is not null || Current is null) list[index] = list[index] with { Notify = draftNotify };
         if (_shares) list = ChannelService.WithBroadcast(list, index); // one channel at a time
         if (_primary && index > 0)
         {
@@ -362,12 +366,14 @@
         {
             LeaveInvite(ConversationKey.ForChannel(name));
             Location.AskIfNeeded(saved); // over the thread
+            AskAboutNotifications(saved);
             return;
         }
         _savedName = name;
         if (added)
         {
             Location.AskIfNeeded(saved);
+            AskAboutNotifications(saved);
             if (Location.AskFor is not null)
             {
                 if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null;
@@ -376,6 +382,13 @@
             }
         }
         Leave();
+    }
+
+    // After saving a channel whose switch is on: the popup (asked once per chat, queued after the location ask).
+    private void AskAboutNotifications(ChannelConfig? saved)
+    {
+        if (saved is { Notify: true } c && Services.IsAvailable && !NotificationText.IsKeyless(c))
+            NotificationAsk.AskAfterJoin(NotificationText.ChannelId(c), c.Name);
     }
 
     private async Task RemoveAsync()
@@ -416,7 +429,7 @@
 
     public void Dispose()
     {
-        Mqtt.OnConnectionStatusChanged -= OnConnection;
+        Services.OnChanged -= OnChannels;
         Channels.OnChannelsChanged -= OnChannels;
         if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null;
     }

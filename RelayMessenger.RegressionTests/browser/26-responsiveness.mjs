@@ -101,7 +101,7 @@ const seeded = seed => () => { seed = (seed * 1664525 + 1013904223) >>> 0; retur
 /** The relay's radio login: RADIO_USER / RADIO_PASS, else RelayAuth:Device in appsettings.Development.json (comments allowed). Never printed. */
 function radioLogin() {
   if (process.env.RADIO_USER && process.env.RADIO_PASS) return [process.env.RADIO_USER, process.env.RADIO_PASS];
-  let text = fs.readFileSync(path.join(PROJECT, '..', 'RelayMessenger.Server', 'appsettings.Development.json'), 'utf8');
+  let text = fs.readFileSync(path.join(PROJECT, '..', 'RelayMessenger.Server.Relay', 'appsettings.Development.json'), 'utf8');
   text = text.replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, s) => s ?? '').replace(/,(\s*[}\]])/g, '$1');
   const d = JSON.parse(text).RelayAuth.Device;
   return [d.Username, d.Password];

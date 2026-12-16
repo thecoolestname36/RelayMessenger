@@ -17,22 +17,22 @@ ok('AC.2b the thread header pill has a slashed grey cloud; no cloud button, no s
 await openHistory(B);
 let h = await historyState(B);
 ok('AC.2c the settings page History section says not stored and warns about the public default key, before anything is turned on: the load switch is grey and off, the keeper button yellow',
-  /Not stored on the relay/.test(h.status) && /uses the public default key/.test(h.warning) && h.loadChecked === false && h.loadDisabled === true && !h.loadMuted
+  /Not stored on the server/.test(h.status) && /uses the public default key/.test(h.warning) && h.loadChecked === false && h.loadDisabled === true && !h.loadMuted
     && h.keeperIcon.includes('bi-bookmark') && !h.keeperIcon.includes('fill') && h.keeperDisabled === false && h.keeperClass.includes('hc-keeper-notkeeper'), JSON.stringify(h));
 await closeHistory(B);
 ok('AC.3 B asks the admin to keep LongFast (settings page → yellow bookmark → Ask the admin)', await keepHistory(B, 'Ask the admin'));
 await openHistory(B);
 h = await historyState(B);
-ok('AC.3b the keeper button now says it is waiting for approval: dimmed, disabled, outline bookmark', h.keeperClass.includes('hc-keeper-waiting') && h.keeperDisabled === true && /waiting for approval/i.test(h.keeperLabel) && /Waiting for approval/.test(h.note) && /Waiting for relay admin approval/.test(h.status), JSON.stringify(h));
+ok('AC.3b the keeper button now says it is waiting for approval: dimmed, disabled, outline bookmark', h.keeperClass.includes('hc-keeper-waiting') && h.keeperDisabled === true && /waiting for approval/i.test(h.keeperLabel) && /Waiting for approval/.test(h.note) && /Waiting for the admin's approval/.test(h.status), JSON.stringify(h));
 await closeHistory(B);
 await openAdmin(A);
 const req = (await A.ev(`document.querySelector('.conn-request')?.innerText`)) || '';
 ok('AC.4 the request shows B\'s derived node and key fingerprint', req.includes(b.node) && req.includes(b.pub.replace(/=+$/, '').slice(-6)), req);
 ok('AC.5 admin approves', await A.clickText('.conn-request button', 'Approve user')); await sleep(6000);
-const state = JSON.parse(fs.readFileSync(path.join(RUN, 'leases.json'), 'utf8'));
-const approved = state.approved?.find(x => x.key === b.pub) ?? {}, lease = state.leases?.find(x => x.ownerKey === b.pub) ?? {};
-ok('AC.6 state file: the approval holds the key, no node', approved.key === b.pub && !('node' in approved), JSON.stringify(approved));
-ok('AC.7 state file: the lease holds ownerKey, no owner node', lease.ownerKey === b.pub && !('owner' in lease), JSON.stringify(lease));
+const approved = JSON.parse(fs.readFileSync(path.join(RUN, 'state', 'access.json'), 'utf8')).approved?.find(x => x.key === b.pub) ?? {};
+const lease = JSON.parse(fs.readFileSync(path.join(RUN, 'state', 'history.json'), 'utf8')).leases?.find(x => x.ownerKey === b.pub) ?? {};
+ok('AC.6 Services state: access.json, the approval holds the key, no node', approved.key === b.pub && !('node' in approved), JSON.stringify(approved));
+ok('AC.7 Services state: history.json, the lease holds ownerKey, no owner node', lease.ownerKey === b.pub && !('owner' in lease), JSON.stringify(lease));
 ok('AC.8 B reconnected as Approved', (await access(B)) === 'Approved');
 ok('AC.8b the approved reconnect syncs its history again: the Connection tab says "Up to date"', await waitSynced(B) && (await syncState(B)).state === 'uptodate', JSON.stringify(await syncState(B)));
 await openAdmin(A);

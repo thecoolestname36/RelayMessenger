@@ -1,0 +1,41 @@
+namespace RelayMessenger.Server.Services.History.Storage.Remote;
+
+// History's part of the store's HTTP contract (docs/store-plan.md): JSON between Relay Services and the store on the LAN,
+// one call per IHistoryRepository method. Buckets travel in ConversationId's text form. This is not mesh traffic, so the
+// protobuf-only rule of msh/ does not apply; payloads stay the encrypted envelopes the relay published.
+
+/// <summary>History's routes in the store. Another kind of data gets its own prefix.</summary>
+public static class StoreHistoryRoutes
+{
+    public const string Packets = "/history/packets";
+    public const string Page = "/history/page";
+    public const string Purge = "/history/purge";
+    public const string Usage = "/history/usage";
+    public const string Newest = "/history/newest";
+    public const string Epoch = "/history/epoch";
+}
+
+public sealed record StorePacket(string Topic, byte[] Payload, long RelayTimeMs, uint From, uint Id, string Bucket, bool Trusted);
+
+public sealed record StoreAddResponse(bool Added);
+
+public sealed record StorePageSource(string Bucket, long AfterMs);
+
+public sealed record StorePageRequest(StorePageSource[] Sources, long? BeforeMs, int Limit);
+
+public sealed record StorePageResponse(StorePacket[] Packets, bool More);
+
+/// <param name="Everything">True deletes every bucket; false only <paramref name="Bucket"/>, which must then be given.</param>
+public sealed record StorePurgeRequest(string? Bucket, bool Everything);
+
+public sealed record StoreCountResponse(int Count);
+
+public sealed record StoreBucketUsage(string Bucket, int Packets, int Untrusted, long? OldestMs, long? NewestMs);
+
+public sealed record StoreUsageResponse(int Total, int MaxPackets, StoreBucketUsage[] Buckets);
+
+public sealed record StoreNewestResponse(long? NewestMs);
+
+public sealed record StoreEpochRequest(long CandidateMs);
+
+public sealed record StoreEpochResponse(long EpochMs);

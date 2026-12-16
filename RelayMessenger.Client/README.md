@@ -3,7 +3,7 @@
 Blazor WebAssembly PWA client of RelayMessenger.
 
 ## Purpose
-- Connect to Server MQTT broker over WebSocket (hosted on `RelayMessenger.Server`, path `/msh`).
+- Connect to Server MQTT broker over WebSocket (hosted on `RelayMessenger.Server.Relay`, path `/msh`) and to Relay Services (`RelayMessenger.Server.Services`) for history, access and notifications.
 - Receive real-time "pushed" node updates from the mesh gateway via MQTT topic subscriptions.
 - Send outbound commands/messages back to the server for delivery into the Meshtastic mesh.
 

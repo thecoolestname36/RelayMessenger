@@ -12,7 +12,10 @@
 @inject ChannelInvites Invites
 @inject NavigationManager NavManager
 @inject IJSRuntime JS
-@inject NotificationService Notifications
+@inject RelayMessenger.Client.Services.Notifications.IChatNotifications ChatNotes
+@inject RelayMessenger.Client.Services.Notifications.INotificationAskService NotifyAsk
+@inject RelayMessenger.Client.Services.RelayServices.IRelayServicesClient RelayServices
+@inject MeshIdentityService Identity
 
 @* Both panes are always rendered. Phones show one at a time (the list, or the open thread); from 1024 px they sit
    side by side, with a placeholder when no thread is open (ConversationsView.razor.css). *@
@@ -145,19 +148,24 @@
                 var loads = Choices.Loads(key);
                 var cloudLabel = HistoryNotice.CloudLabel(cloudStatus, loads);
                 var cloud = $"bi {HistoryNotice.CloudIcon(cloudStatus, loads)} channel-history-cloud {(HistoryNotice.CloudStored(cloudStatus) ? "stored" : "")}";
+                // Without RelayServices:Url there is no history or notification UI at all (docs/relay-services-plan.md §3).
+                var services = RelayServices.IsAvailable;
+                var bell = NotificationText.Row(ChatNotes.GetState(ServicesId(key) ?? ""), key.IsDirect);
+                var bellShown = services && bell.Visible && ServicesId(key) is not null;
+                var extra = (services ? $" · {cloudLabel}" : "") + (bellShown ? $" · Notifications: {bell.Status}" : "");
             }
             @if (key.DirectNode is { } peer)
             {
                 @* The settings pill: history cloud + gear. The whole pill opens the page of this conversation's history settings. *@
-                var label = $"Direct message settings · {cloudLabel}";
-                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="direct-settings-button" @onclick="() => Nav.OpenDirectSettings(peer)"><i class="@cloud" aria-hidden="true"></i><i class="bi bi-gear" aria-hidden="true"></i></button>
+                var label = $"Direct message settings{extra}";
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="direct-settings-button" @onclick="() => Nav.OpenDirectSettings(peer)">@if (services) { <i class="@cloud" aria-hidden="true"></i> }@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
             }
             else if (channelIdx is { } ci)
             {
                 var cfg = Channels.Configs[ci];
-                var label = $"{PositionChannelText.SettingsLabel(cfg)} · {cloudLabel}";
+                var label = $"{PositionChannelText.SettingsLabel(cfg)}{extra}";
                 @* Cloud (history), then the pin: filled = broadcasts our position here (crosshair = precise), outline = answers position requests only, crossed out = both off. *@
-                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)"><i class="@cloud" aria-hidden="true"></i><i class="bi @PositionChannelText.HeaderPinClass(cfg)" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : cfg.PositionRequests ? "channel-requests-pin" : "channel-off-pin")" aria-hidden="true"></i><i class="bi bi-gear" aria-hidden="true"></i></button>
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)">@if (services) { <i class="@cloud" aria-hidden="true"></i> }<i class="bi @PositionChannelText.HeaderPinClass(cfg)" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : cfg.PositionRequests ? "channel-requests-pin" : "channel-off-pin")" aria-hidden="true"></i>@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
             }
         </div>
 
@@ -165,6 +173,11 @@
             @* column-reverse keeps the newest message in view without JS. It also anchors the reading position: the scroll
                offset is measured from the bottom, so messages added above (older ones, from a history stream) leave what
                you are reading where it is. @key keeps each bubble's element when a message lands between two others. *@
+            @* First in the markup = the bottom (column-reverse): a DM the app holds until the sender's key is known. *@
+            @if (key.DirectNode is { } waitingPeer)
+            {
+                <WaitingForNodeInfo PeerNode="@waitingPeer" />
+            }
             @{ var drawn = HistoryNotice.NewestFirst(Conversations.GetMessages(key), _shown).ToList(); }
             @for (var i = 0; i < drawn.Count; i++)
             {
@@ -202,7 +215,7 @@
             }
             @* Last in the markup = the top of the list (column-reverse). Opening a thread fetches nothing: the history stream
                (HistorySync) fills it from above while a hole is open. *@
-            @if (HistoryNotice.ShowLoadingEarlier(Choices.Loads(key), Sync.HasHole(key)))
+            @if (RelayServices.IsAvailable && HistoryNotice.ShowLoadingEarlier(Choices.Loads(key), Sync.HasHole(key)))
             {
                 <div class="conv-loading-earlier" role="status" data-testid="conv-loading-earlier">@HistoryNotice.LoadingEarlierText</div>
             }
@@ -293,10 +306,6 @@
                 <p>@OpenChannelNote(sharing.Psk)</p>
             }
             <p class="share-position" data-testid="share-position">@ChannelInviteText.Includes(sharing)</p>
-            @if (Notifications.IsAvailable && !string.IsNullOrEmpty(sharing.PushKey))
-            {
-                <p class="share-position" data-testid="share-push">The link also carries the channel's notifications key</p>
-            }
             @* Scanning it with a phone camera opens the link, which asks to join. *@
             <div class="share-qr" data-testid="share-qr">@_shareQr</div>
             @* The link is not a text box (nothing to edit): one tap anywhere on it copies it. *@
@@ -527,7 +536,7 @@
         if (keys.Count == 0) return;
         _confirmDelete = new DeleteAsk(
             keys.Count == 1 ? "Delete conversation?" : $"Delete {keys.Count} conversations?",
-            "Its messages are deleted from this device. A direct message thread leaves the list; a channel stays, empty. Messages the relay keeps are not brought back.",
+            "Its messages are deleted from this device. A direct message thread leaves the list; a channel stays, empty. Messages the server keeps are not brought back.",
             () =>
             {
                 Conversations.DeleteConversations(keys);
@@ -545,7 +554,7 @@
         if (picked.Count == 0) { _selMsgs.Clear(); return; }
         _confirmDelete = new DeleteAsk(
             picked.Count == 1 ? "Delete message?" : $"Delete {picked.Count} messages?",
-            "They are deleted from this device only. Messages the relay keeps are not brought back.",
+            "They are deleted from this device only. Messages the server keeps are not brought back.",
             () =>
             {
                 Conversations.DeleteMessages(picked);
@@ -727,6 +736,13 @@
         return null;
     }
 
+    /// <summary>The conversation id Relay Services know (channel: name and key; DM: the two nodes); null while our node is unknown.</summary>
+    private string? ServicesId(ConversationKey key)
+    {
+        if (key.DirectNode is { } peer) return Identity.Current is { } me && me.NodeNum != peer ? NotificationText.DirectId(me.NodeNum, peer) : null;
+        return ChannelIndex(key) is { } i ? NotificationText.ChannelId(Channels.Configs[i]) : null;
+    }
+
     private bool CanSend(ConversationKey key) => !key.IsDirect || Nodes.GetPublicKey(key.DirectNode!.Value) is not null;
 
     protected override void OnInitialized()
@@ -740,6 +756,8 @@
         Nodes.OnNodesUpdated += _throttle.Request; // names and the key-mismatch warning
         Channels.OnChannelsChanged += OnPositionChannelChanged; // the header's location button
         Nav.OnChanged += Refresh;
+        ChatNotes.OnChanged += _throttle.Request;      // the header's bell
+        RelayServices.OnChanged += _throttle.Request;  // services configured, reachable or not
         _ = Router.StartAsync();
     }
 
@@ -756,6 +774,9 @@
             _selMsgs.Clear();
             text = "";
             sendError = null;
+            // A push-enabled DM opened while the browser has not been asked yet: the popup (the service decides whether it shows).
+            if (lastOpen is { DirectNode: not null } opened && ChatNotes.Permission == "default" && ServicesId(opened) is { } dm)
+                NotifyAsk.AskOnOpenDirect(dm, Conversations.TitleFor(opened));
         }
         if (lastOpen is { } k)
         {
@@ -816,6 +837,8 @@
             Sync.StatusesChanged -= t.Request;
             Choices.OnChanged -= t.Request;
             Nodes.OnNodesUpdated -= t.Request;
+            ChatNotes.OnChanged -= t.Request;
+            RelayServices.OnChanged -= t.Request;
             t.Dispose();
         }
         Nav.OnChanged -= Refresh;

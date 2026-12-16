@@ -60,8 +60,8 @@ public class MqttService_HistoryTests : IAsyncDisposable
     private static MqttApplicationMessageReceivedEventArgs Incoming(Func<Task> acknowledge, bool replayed, string? hole = null)
     {
         var b = new MqttApplicationMessageBuilder().WithTopic("msh/US/2/e/LongFast/!1").WithPayload(new byte[] { 1 });
-        if (replayed) b = b.WithUserProperty(RelayProtocol.ReplayFlagProperty, Utf8("1"));
-        if (hole is not null) b = b.WithUserProperty(RelayProtocol.HoleProperty, Utf8(hole));
+        if (replayed) b = b.WithUserProperty("relay-replay", Utf8("1"));
+        if (hole is not null) b = b.WithUserProperty("relay-hole", Utf8(hole));
         return new MqttApplicationMessageReceivedEventArgs("c", b.Build(), new MqttPublishPacket(), (_, _) => acknowledge());
     }
 
@@ -156,73 +156,6 @@ public class MqttService_HistoryTests : IAsyncDisposable
     // ---- Acknowledge after handling ----
 
     [Fact]
-    public async Task ReplayedMessage_IsAcknowledgedOnlyAfterHandled_AndOnlyOnce()
-    {
-        var acks = 0;
-        MeshDelivery? got = null;
-        _service.RawMessageReceived += d => got = d;
-        var args = Incoming(() => { acks++; return Task.CompletedTask; }, replayed: true);
-
-        await _service.HandleIncomingAsync(args);
-
-        Assert.False(args.AutoAcknowledge);
-        Assert.NotNull(got);
-        Assert.True(got!.Replayed);
-        Assert.NotNull(got.Handled);
-        Assert.Equal(0, acks);
-
-        await got.MarkHandledAsync();
-        await got.MarkHandledAsync();
-        await got.Handled!();
-
-        Assert.Equal(1, acks);
-    }
-
-    [Fact]
-    public async Task ReplayedMessage_RaisesReplayHandledOnce_BeforeItsAcknowledgment()
-    {
-        var order = new List<string>();
-        MeshDelivery? got = null, reported = null;
-        _service.RawMessageReceived += d => got = d;
-        _service.ReplayHandled += d => { reported = d; order.Add("handled"); };
-        var args = Incoming(() => { order.Add("ack"); return Task.CompletedTask; }, replayed: true);
-
-        await _service.HandleIncomingAsync(args);
-        Assert.Empty(order); // nothing until the router says so
-
-        await got!.MarkHandledAsync();
-        await got.MarkHandledAsync();
-
-        Assert.Equal(["handled", "ack"], order);
-        Assert.Same(got, reported);
-    }
-
-    [Fact]
-    public async Task LiveMessage_NeverRaisesReplayHandled()
-    {
-        var raised = 0;
-        MeshDelivery? got = null;
-        _service.RawMessageReceived += d => got = d;
-        _service.ReplayHandled += _ => raised++;
-        await _service.HandleIncomingAsync(Incoming(() => Task.CompletedTask, replayed: false));
-        await got!.MarkHandledAsync();
-        Assert.Equal(0, raised);
-    }
-
-    [Fact]
-    public async Task ReplayedMessage_ConcurrentHandledCalls_AcknowledgeOnce()
-    {
-        var acks = 0;
-        MeshDelivery? got = null;
-        _service.RawMessageReceived += d => got = d;
-        await _service.HandleIncomingAsync(Incoming(() => { Interlocked.Increment(ref acks); return Task.CompletedTask; }, replayed: true));
-
-        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => got!.MarkHandledAsync().AsTask())));
-
-        Assert.Equal(1, acks);
-    }
-
-    [Fact]
     public async Task LiveMessage_IsUnchanged_AutoAcknowledged_NothingToCall()
     {
         var acks = 0;
@@ -239,55 +172,6 @@ public class MqttService_HistoryTests : IAsyncDisposable
         Assert.Equal(0, acks); // MQTTnet's own auto-acknowledge is not ours to count
     }
 
-    [Fact]
-    public async Task Acknowledging_AfterTheClientIsGone_IsSwallowed()
-    {
-        MeshDelivery? got = null;
-        _service.RawMessageReceived += d => got = d;
-        await _service.HandleIncomingAsync(Incoming(() => throw new InvalidOperationException("not connected"), replayed: true));
-
-        await got!.MarkHandledAsync(); // must not throw
-    }
-
-    [Fact]
-    public async Task ReplayedMessage_IsAcknowledged_WhenNobodyListens_OrTheListenerThrows()
-    {
-        var acks = 0;
-        await _service.HandleIncomingAsync(Incoming(() => { acks++; return Task.CompletedTask; }, replayed: true)); // no subscriber
-        Assert.Equal(1, acks); // the relay's window must not stall
-
-        _service.RawMessageReceived += _ => throw new InvalidOperationException("broken subscriber");
-        await _service.HandleIncomingAsync(Incoming(() => { acks++; return Task.CompletedTask; }, replayed: true));
-        Assert.Equal(2, acks);
-    }
-
     // ---- The relay's tags ----
 
-    [Theory]
-    [InlineData("s1:h2", "s1:h2")]
-    [InlineData(null, null)]
-    public async Task HoleTag_IsPassedThrough(string? sent, string? expected)
-    {
-        MeshDelivery? got = null;
-        _service.RawMessageReceived += d => got = d;
-
-        await _service.HandleIncomingAsync(Incoming(() => Task.CompletedTask, replayed: true, hole: sent));
-
-        Assert.Equal(expected, got!.Hole);
-    }
-
-    [Fact]
-    public async Task RelayEpoch_IsReadFromTheConnack_NullWhenAbsent()
-    {
-        Assert.Null(_service.RelayEpochMs);
-
-        await _service.HandleConnectedAsync(new MqttClientConnectedEventArgs(new MqttClientConnectResult
-        {
-            UserProperties = [new(RelayProtocol.RelayEpochProperty, Utf8("1700000000123"))],
-        }));
-        Assert.Equal(1_700_000_000_123, _service.RelayEpochMs);
-
-        await _service.HandleConnectedAsync(new MqttClientConnectedEventArgs(new MqttClientConnectResult()));
-        Assert.Null(_service.RelayEpochMs);
-    }
 }

@@ -9,6 +9,7 @@ using Meshtastic.Protobufs;
 using MQTTnet;
 using RelayMessenger.RegressionTests;
 using RelayMessenger.Shared;
+using RelayMessenger.Shared.Services;
 
 // The regression run's tool: a fake Meshtastic radio on a LOCAL test relay's radio port, and key generation.
 // See REGRESSION.md for the checklist and AGENTS.md for how to run it.
@@ -29,13 +30,20 @@ using RelayMessenger.Shared;
 //                                                       on the channel, or (dm) a PKI direct message "<prefix> dm N" to <toHex>; prints "... senders: !a !b ..."
 //   fill <from> <seed> <count> <text>                   <count> channel texts "<text> N" from one radio, on one connection (a large store)
 //   webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>]
-//                                                       a web session (relay identity proof over the relay's WebSocket, RELAY_WS, default
-//                                                       ws://127.0.0.1:5000/msh) that streams the channel's whole stored history again and
-//                                                       again; prints how the relay's per-connection guard ended it (0x97) and the resume
-//   weblease [--keyfile <file>] <conversation>...       lease conversations (ch:hash:name or dm:lo:hi) as the identity in the key file (the run's
-//                                                       admin key, run/admin.key): a DM is stored only once leased
+//                                                       pages the channel's whole stored history from Relay Services (POST /history/page,
+//                                                       SERVICES_URL or SERVICES_PORT, default http://127.0.0.1:5100) N times over as the
+//                                                       identity of the key file; prints "paged: N starts, P packets per start" (exit 4 on a refusal)
+//   weblease [--keyfile <file>] <conversation>...       lease conversations (dm:lo:hi, or ch:hash:keyId:name) on Relay Services as the identity in
+//                                                       the key file (the run's admin key, run/admin.key): a DM is stored only once leased
+//   pushsub --keyfile <file> [--endpoint <name>] [--directs] [--channel <name>:<pskBase64>]
+//                                                       registers a stubbed Web Push subscription (endpoint on the fake push service,
+//                                                       FAKEPUSH_PORT, default 5199; a made-up P-256 key and 16-byte auth) over POST /push/subscribe
+//   fakepush [--out <file>]                             the fake push service: records Web Push POSTs (Topic, TTL, size; the body is encrypted)
+//                                                       in <file> (default $REG_RUN/fakepush.jsonl) until killed; GET /received lists them
+//   pushlog [--out <file>] [--topic <t>] [--path <p>]   prints what the fake push service recorded, then "N pushes"
+//   weblisten --keyfile <file> [--seconds N]            a web session on the relay's WebSocket (RELAY_WS): counts the live mesh packets it hears
 //
-// --keyfile <file> is the base64 private key of a web session's identity (default for webstream: a fresh, anonymous one).
+// --keyfile <file> is the base64 private key of an identity (default for webstream and weblisten: a fresh, anonymous one).
 //
 // Options (anywhere after the command): --precision <bits> sets the position's precision bits (the map's privacy
 // circle); --channel <name>:<pskBase64> sends nodeinfo / text / position on that channel
@@ -56,7 +64,8 @@ var options = new Dictionary<string, string>();
     var rest = new List<string>();
     for (var i = 0; i < args.Length; i++)
     {
-        if (args[i] is "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
+        if (args[i] == "--directs") options["directs"] = "1";
+        else if (args[i] is "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
         else rest.Add(args[i]);
     }
     args = rest.ToArray();
@@ -77,10 +86,16 @@ try
         case "webstream":
             {
                 var (name, key) = Channel(options);
-                var conversation = ConversationId.Channel(name, ChannelHash(name, key)).ToString();
-                return await WebCommands.StreamAbuseAsync(conversation, WebKey(options, fresh: true), int.Parse(options.GetValueOrDefault("starts", "12"), System.Globalization.CultureInfo.InvariantCulture));
+                var conversation = KeyedConversationId.ForChannel(name, key).ToString();
+                return await WebCommands.PageAllAsync(conversation, WebKey(options, fresh: true), int.Parse(options.GetValueOrDefault("starts", "12"), System.Globalization.CultureInfo.InvariantCulture));
             }
         case "weblease": return await WebCommands.LeaseAsync(WebKey(options, fresh: false), args.Skip(1).ToArray());
+        case "pushsub":
+            return await WebCommands.PushSubscribeAsync(WebKey(options, fresh: false), options.GetValueOrDefault("endpoint", "sub"), options.ContainsKey("directs"),
+                options.ContainsKey("channel") ? [Channel(options)] : []);
+        case "fakepush": return await WebCommands.FakePushAsync(options.GetValueOrDefault("out", FakePushFile()));
+        case "pushlog": return WebCommands.PushLog(options.GetValueOrDefault("out", FakePushFile()), options.GetValueOrDefault("topic"), options.GetValueOrDefault("path"));
+        case "weblisten": return await WebCommands.ListenAsync(WebKey(options, fresh: true), int.Parse(options.GetValueOrDefault("seconds", "5"), System.Globalization.CultureInfo.InvariantCulture));
         default: return Usage();
     }
 }
@@ -92,9 +107,11 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] | weblease [--keyfile <file>] <conversation>...  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
+    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] | weblease [--keyfile <file>] <conversation>... | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--keyfile <file>] [--seconds N]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
     return 2;
 }
+
+static string FakePushFile() => Path.Combine(Environment.GetEnvironmentVariable("REG_RUN") ?? "run", "fakepush.jsonl");
 
 static string Arg(string[] args, int i) => args.Length > i ? args[i] : throw new ArgumentException($"Missing argument {i}.");
 
@@ -425,7 +442,7 @@ static (string User, string Pass) RadioLogin()
     var dir = new DirectoryInfo(AppContext.BaseDirectory);
     while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "RelayMessenger.sln"))) dir = dir.Parent;
     if (dir is null) throw new InvalidOperationException("Set RADIO_USER and RADIO_PASS (repository root not found).");
-    var path = Path.Combine(dir.FullName, "RelayMessenger.Server", "appsettings.Development.json");
+    var path = Path.Combine(dir.FullName, "RelayMessenger.Server.Relay", "appsettings.Development.json");
     using var doc = JsonDocument.Parse(File.ReadAllText(path), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
     var device = doc.RootElement.GetProperty("RelayAuth").GetProperty("Device");
     return (device.GetProperty("Username").GetString()!, device.GetProperty("Password").GetString()!);

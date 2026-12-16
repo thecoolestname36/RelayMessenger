@@ -1,12 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using RelayMessenger.Shared;
+using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services.History;
 
 /// <summary>
 /// One hole: relay time <see cref="FromMs"/> (exclusive) to <see cref="ToMs"/> (inclusive; null = open top, fixed to the
-/// start marker's <c>asOfMs</c> when the relay starts the hole). <see cref="Conversations"/> is fixed when the hole is
+/// first page's <c>asOfMs</c>). <see cref="Conversations"/> is fixed when the hole is
 /// created (it shrinks when a conversation leaves; <see cref="HoleBook.Connect"/> may merge old holes when there are too many).
 /// <see cref="OpenedMs"/>: the relay time it was opened, for an open top: we are connected by then, so later packets arrive live.
 /// </summary>
@@ -35,7 +35,7 @@ public sealed record JoinResult(string? HoleId, long ReadMarkerMs);
 /// <summary>Scrolling past the saved archive: stream <see cref="Conversation"/> below relay time <see cref="BelowMs"/> (exclusive), first.</summary>
 public sealed record ArchiveScroll(string Conversation, long BelowMs);
 
-/// <summary>A <c>history.stream</c> request: a new stream id and the holes in priority order (none = stop).</summary>
+/// <summary>What to read: a new stream id and the holes in priority order (none = stop).</summary>
 public sealed record StreamRequest(string StreamId, HoleSpec[] Holes);
 
 public enum MarkerOutcome
@@ -46,8 +46,6 @@ public enum MarkerOutcome
     HoleStarted,
     /// <summary>A hole is finished and closed.</summary>
     HoleClosed,
-    /// <summary>The current stream ended another way (replaced, stalled, stopped, bad-request); holes are intact.</summary>
-    StreamEnded,
 }
 
 public enum PacketOutcome
@@ -80,8 +78,11 @@ public sealed class HoleBook
     /// </summary>
     internal const int MaxHoles = 16;
 
-    /// <summary>Kept free in a <c>history.stream</c> request for everything but its holes.</summary>
-    private const int RequestReserve = 512;
+    /// <summary>The most conversations in one hole: a page request may name no more. A longer list makes several holes.</summary>
+    internal const int MaxConversations = ServicesLimits.MaxConversations;
+
+    /// <summary>The connect hole starts this long before the newest relay time heard.</summary>
+    internal const long OverlapMs = 60_000;
 
     private readonly List<HoleState> _holes = new();
     private readonly string _streamPrefix;
@@ -117,7 +118,7 @@ public sealed class HoleBook
     /// <summary>Whether a conversation still has a hole.</summary>
     public bool HasHole(string conversation) => _holes.Any(h => Array.IndexOf(h.Conversations, conversation) >= 0);
 
-    /// <summary>Every hole of the current stream is closed (holes left out of it, for size, may still be pending).</summary>
+    /// <summary>Every hole of the current stream is closed.</summary>
     public bool StreamFinished => _currentStream is not null && !_holes.Any(h => _streamHoles.Contains(h.Id));
 
     /// <summary>The id of the stream last built by <see cref="BuildStream"/> / <see cref="Stop"/> (null after a connect).</summary>
@@ -126,7 +127,7 @@ public sealed class HoleBook
     // ---- connect ----
 
     /// <summary>
-    /// Every connect (first load, reload, reconnect, wake), after the SUBACK and <c>history.set</c>. Clips the saved holes
+    /// Every connect (first load, reload, reconnect, wake), after the SUBACK and <c>POST /history/sync</c>. Clips the saved holes
     /// to the relay's epoch, drops conversations that are no longer loaded, opens the connect hole and removes what it
     /// already covers from older holes. A conversation that was not here at the last connect joins: one more hole asks for
     /// what it had before the connect hole. The previous stream is forgotten: call <see cref="BuildStream"/> next.
@@ -166,7 +167,7 @@ public sealed class HoleBook
         // that was earlier, and a hole lying wholly above
         // cf is dropped. A hole with a fixed top that reaches above cf (at most the 60 s overlap, since tops never
         // pass lastHeard) stays as saved, so an interrupted stream resumes exactly at its saved top.
-        var cf = LastHeardMs is { } lh ? Math.Max(lh - RelayProtocol.HoleOverlapMs, floor) : floor;
+        var cf = LastHeardMs is { } lh ? Math.Max(lh - OverlapMs, floor) : floor;
         for (var i = _holes.Count - 1; i >= 0; i--)
         {
             var h = _holes[i];
@@ -182,7 +183,7 @@ public sealed class HoleBook
         {
             var older = fresh.Where(c => (fromMs?.Invoke(c) ?? 0) < cf).ToArray();
             var start = older.Length == 0 ? cf : Math.Max(floor, older.Min(c => fromMs?.Invoke(c) ?? 0));
-            if (start < cf) _holes.Add(new HoleState(NewId(), start, cf, older));
+            if (start < cf) foreach (var part in older.Chunk(MaxConversations)) _holes.Add(new HoleState(NewId(), start, cf, part));
         }
         _joined.Clear(); // one no longer loaded joins again when it comes back
         _joined.UnionWith(loaded);
@@ -191,10 +192,11 @@ public sealed class HoleBook
         _currentStream = null;
         _streamHoles.Clear();
         _connectHole = null;
-        if (loaded.Count > 0)
+        foreach (var part in loaded.Chunk(MaxConversations))
         {
-            _connectHole = NewId();
-            _holes.Add(new HoleState(_connectHole, cf, null, loaded.ToArray(), nowMs));
+            var id = NewId();
+            _connectHole ??= id;
+            _holes.Add(new HoleState(id, cf, null, part, nowMs));
         }
 
         return new ConnectResult(firstRun, epochChanged, clockBack, _connectHole,
@@ -205,7 +207,7 @@ public sealed class HoleBook
     /// Where live packets took over from a hole with an open top: when it was opened plus the overlap (our estimate of the
     /// relay's clock may be a little off). Null when its top is fixed or the time unknown.
     /// </summary>
-    private static long? LiveFrom(HoleState h) => h is { ToMs: null, OpenedMs: { } at } ? at + RelayProtocol.HoleOverlapMs : null;
+    private static long? LiveFrom(HoleState h) => h is { ToMs: null, OpenedMs: { } at } ? at + OverlapMs : null;
 
     /// <summary>
     /// Ends every open top where live packets took over, once <paramref name="nowMs"/> (relay time) is past it. A hole that
@@ -222,18 +224,27 @@ public sealed class HoleBook
         }
     }
 
-    /// <summary>Over <see cref="MaxHoles"/>: merges the two holes with the least between them. Call while every top is fixed.</summary>
+    /// <summary>
+    /// Over <see cref="MaxHoles"/>: merges the two holes with the least between them, of those whose conversations fit in one.
+    /// Call while every top is fixed.
+    /// </summary>
     private void MergeHoles()
     {
         while (_holes.Count > MaxHoles)
         {
             _holes.Sort((a, b) => a.FromMs.CompareTo(b.FromMs));
-            var at = 0;
-            for (var i = 1; i < _holes.Count - 1; i++)
-                if (_holes[i + 1].FromMs - _holes[i].ToMs < _holes[at + 1].FromMs - _holes[at].ToMs) at = i;
-            var (low, high) = (_holes[at], _holes[at + 1]);
-            _holes[at] = low with { ToMs = Math.Max(low.ToMs!.Value, high.ToMs!.Value), Conversations = low.Conversations.Union(high.Conversations, StringComparer.Ordinal).ToArray() };
-            _holes.RemoveAt(at + 1);
+            (int Low, int High, long Gap, string[] Conversations)? best = null;
+            for (var i = 0; i < _holes.Count; i++)
+                for (var j = i + 1; j < _holes.Count; j++)
+                {
+                    var gap = _holes[j].FromMs - _holes[i].ToMs!.Value;
+                    if (best is { } b && gap >= b.Gap) continue;
+                    var both = _holes[i].Conversations.Union(_holes[j].Conversations, StringComparer.Ordinal).ToArray();
+                    if (both.Length <= MaxConversations) best = (i, j, gap, both);
+                }
+            if (best is not { } m) return;
+            _holes[m.Low] = _holes[m.Low] with { ToMs = Math.Max(_holes[m.Low].ToMs!.Value, _holes[m.High].ToMs!.Value), Conversations = m.Conversations };
+            _holes.RemoveAt(m.High);
         }
     }
 
@@ -288,14 +299,12 @@ public sealed class HoleBook
     // ---- streams ----
 
     /// <summary>
-    /// A new <c>history.stream</c> request (new id each time, which makes every older stream stale). Priority: the archive
-    /// scroll first (when given), then every hole newest top first (open tops count as now; among those the most
-    /// recently created first, so a fresh join leads). Only as many as one request may hold (the relay refuses a larger
-    /// one): once those are closed (<see cref="StreamFinished"/>), the next stream asks for the rest.
+    /// A new stream (new id each time, which makes every older one stale). Priority: the archive scroll first (when given),
+    /// then every hole newest top first (open tops count as now; among those the most recently created first, so a fresh
+    /// join leads).
     /// </summary>
     public StreamRequest BuildStream(ArchiveScroll? scroll = null)
     {
-        var room = RelayProtocol.MaxRequestBytes - RequestReserve;
         var id = NextStreamId();
         var specs = new List<HoleSpec>();
         if (scroll is not null && scroll.BelowMs - 1 > 0)
@@ -305,19 +314,13 @@ public sealed class HoleBook
                      .OrderByDescending(x => x.h.ToMs ?? long.MaxValue)
                      .ThenByDescending(x => x.i))
         {
-            var spec = new HoleSpec(h.Id, h.FromMs, h.ToMs, h.Conversations);
-            room -= SizeOf(spec);
-            if (room < 0 && _streamHoles.Count > 0) break;
-            specs.Add(spec);
+            specs.Add(new HoleSpec(h.Id, h.FromMs, h.ToMs, h.Conversations));
             _streamHoles.Add(h.Id);
         }
         return new StreamRequest(id, specs.ToArray());
     }
 
-    /// <summary>What a hole takes in the request, rounded up by the request around it.</summary>
-    private static int SizeOf(HoleSpec spec) => RelayJson.Serialize(new RelayRequest { Op = RelayOps.Stream, Holes = [spec] }).Length;
-
-    /// <summary>A <c>history.stream</c> with no holes (page hidden): everything of the old stream becomes stale.</summary>
+    /// <summary>A stream with no holes (page hidden): everything of the old stream becomes stale.</summary>
     public StreamRequest Stop() => new(NextStreamId(), Array.Empty<HoleSpec>());
 
     private string NextStreamId()
@@ -328,11 +331,10 @@ public sealed class HoleBook
         return _currentStream;
     }
 
-    /// <summary>A <c>relay/resp</c> stream marker. Markers of any other stream are ignored.</summary>
+    /// <summary>Progress of the stream. Markers of any other stream are ignored.</summary>
     public MarkerOutcome OnMarker(StreamMarker m)
     {
         if (_currentStream is null || !string.Equals(m.Stream, _currentStream, StringComparison.Ordinal)) return MarkerOutcome.Ignored;
-        if (m.Ended is not null) return MarkerOutcome.StreamEnded;
         if (m.Hole is null || !_streamHoles.Contains(m.Hole)) return MarkerOutcome.Ignored;
         var i = _holes.FindIndex(h => h.Id == m.Hole);
         if (i < 0) return MarkerOutcome.Ignored;
@@ -357,8 +359,8 @@ public sealed class HoleBook
     }
 
     /// <summary>
-    /// A history packet was handled by the router (the moment its PUBACK goes out). <paramref name="holeTag"/> is its
-    /// <c>relay-hole</c> value, <paramref name="relayTimeMs"/> its relay time. Only a packet of a hole of the current stream
+    /// A history packet was handled by the router . <paramref name="holeTag"/> names its
+    /// stream and hole (<see cref="HoleTag"/>), <paramref name="relayTimeMs"/> its relay time. Only a packet of a hole of the current stream
     /// moves that hole, and only downwards: the hole becomes <c>(From, relayTime - 1]</c>.
     /// </summary>
     public PacketOutcome OnPacketHandled(string? holeTag, long? relayTimeMs)
@@ -393,8 +395,8 @@ public sealed class HoleBook
     public HoleBookSnapshot SnapshotWithAllMissing()
     {
         var floor = EpochMs is { } e ? Floor(e) : 0;
-        var all = LastHeardMs is { } lh && lh > floor && _joined.Count > 0 ? new[] { new HoleState("h" + _nextHole, floor, lh, _joined.ToArray()) } : [];
-        return new(Relay, Node, EpochMs, LastHeardMs, _nextHole + 1, all, _joined.ToArray());
+        var all = LastHeardMs is { } lh && lh > floor ? _joined.Chunk(MaxConversations).Select((part, i) => new HoleState("h" + (_nextHole + i), floor, lh, part)).ToArray() : [];
+        return new(Relay, Node, EpochMs, LastHeardMs, _nextHole + all.Length, all, _joined.ToArray());
     }
 
     /// <summary>

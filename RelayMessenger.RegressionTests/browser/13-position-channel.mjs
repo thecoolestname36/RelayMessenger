@@ -44,8 +44,8 @@ const pin = p => p.ev(`document.querySelector('[data-testid=channel-settings-but
 const requestsPin = p => p.ev(`document.querySelector('[data-testid=channel-settings-button] [data-testid=channel-requests-pin]')?.className ?? ''`);
 const offPin = p => p.ev(`document.querySelector('[data-testid=channel-settings-button] [data-testid=channel-off-pin]')?.className ?? ''`);
 const pillTitle = p => q(p, '[data-testid=channel-settings-button]', 'title');
-// The pill's label: the position wording, then the history cloud's (whatever the relay stores for that channel).
-const HISTORY = ' · History: (stored, loading|stored, not loading|not stored)';
+// The pill's label: the position wording, then the history cloud's and the bell's (whatever Relay Services say about that channel).
+const HISTORY = ' · History: (stored, loading|stored, not loading|not stored) · Notifications: .+';
 const titled = (title, position) => new RegExp('^' + position.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + HISTORY + '$').test(title ?? '');
 await openThread(A, 'LongFast');
 ok('PC.1 the header has one settings pill with a gear and a green filled pin on the position channel, and no other location button',
@@ -63,8 +63,8 @@ const fit = async w => {
 };
 await openThread(A, 'LongFast'); // the pill with its pin (a channel with no pin has the gear only)
 const f412 = await fit(412), f320 = await fit(320);
-ok('PC.3 the pill (cloud, pin, gear) is about 90 px wide, as tall as Share, and fits the header at 412 and 320 px with the title kept',
-  [f412, f320].every(f => f.w >= 86 && f.w <= 94 && f.sameHeight && f.inside && f.noWrap && f.oneLine && f.titleOk), JSON.stringify([f412, f320]));
+ok('PC.3 the pill (cloud, pin, bell, gear) is about 114 px wide, as tall as Share, and fits the header at 412 and 320 px with the title kept',
+  [f412, f320].every(f => f.w >= 110 && f.w <= 118 && f.sameHeight && f.inside && f.noWrap && f.oneLine && f.titleOk), JSON.stringify([f412, f320]));
 await A.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 892, deviceScaleFactor: 1, mobile: true });
 await openThread(A, HIKE);
 await click(A, '[data-testid=channel-settings-button]'); await sleep(800);

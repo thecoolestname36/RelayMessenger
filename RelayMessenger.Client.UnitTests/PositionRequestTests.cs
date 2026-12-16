@@ -21,6 +21,7 @@ public class PositionRequestTests
     private sealed class Rig
     {
         public readonly Mock<IMqttService> Mqtt = new();
+        public readonly Mock<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient> Services = new();
         public readonly Mock<IStorageInterop> Storage = new();
         public readonly NodeService Nodes = new(NullLogger<NodeService>.Instance);
         public readonly MeshIdentityService Identity;
@@ -31,21 +32,21 @@ public class PositionRequestTests
         public readonly MeshChannel Public = MeshChannel.FromBase64("LongFast", "AQ==");
         public readonly MeshChannel Private = MeshChannel.FromBase64("Private", PrivatePsk);
         public DateTime Now = DateTime.UtcNow;
-        /// <summary>The relay start the CONNACK told; null = unknown.</summary>
+        /// <summary>History's start Relay Services told; null = unknown.</summary>
         public long? Epoch;
         public MeshIdentity Me => Identity.Current!;
 
         public Rig(bool participating = true)
         {
             Mqtt.SetupGet(m => m.Region).Returns("US");
-            Mqtt.SetupGet(m => m.RelayEpochMs).Returns(() => Epoch);
+            Services.SetupGet(m => m.EpochMs).Returns(() => Epoch); // History's start, from Relay Services
             Connected();
             if (participating) TestChannels.AlreadyParticipating(Storage);
             else Storage.Setup(s => s.GetItemAsync("mesh_participating")).ReturnsAsync((string?)null);
             Identity = new MeshIdentityService(Storage.Object, NullLogger<MeshIdentityService>.Instance);
             Channels = TestChannels.WithLongFast(Storage.Object);
             Router = new MessageRouterService(Mqtt.Object, Nodes, Identity, Channels, NullLogger<MessageRouterService>.Instance,
-                new OutboundQueue(Mqtt.Object, interval: TimeSpan.Zero), ownLocation: Location)
+                new OutboundQueue(Mqtt.Object, interval: TimeSpan.Zero), ownLocation: Location, services: Services.Object)
             {
                 InboundSlice = TimeSpan.MaxValue,
                 NoReplyDelay = TimeSpan.FromHours(1),

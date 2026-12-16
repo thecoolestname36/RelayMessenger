@@ -1,0 +1,14 @@
+# Documentation
+
+The [main README](../README.MD) says what RelayMessenger is, how to run it and how to configure it. This folder holds the rest.
+
+**How it works**
+- [architecture.md](architecture.md): the parts and what each one does.
+- [login-flow.md](login-flow.md): how the web app, radios and Relay Services sign in, and who may do what.
+
+**Design records**: why it was built this way. They describe the plan at the time; where they differ, the code and the pages above are right.
+- [relay-services-plan.md](relay-services-plan.md): the split into the relay and Relay Services (v3.0).
+- [store-plan.md](store-plan.md): the store, which keeps history across restarts of Relay Services (v3.0).
+- [history-sync-plan.md](history-sync-plan.md), [history-switch-plan.md](history-switch-plan.md), [history-plan.md](history-plan.md): history before v3.0.
+- [push-notifications-poc-plan.md](push-notifications-poc-plan.md): the first push service (v2.2).
+- [archive/](archive/): older phase plans.

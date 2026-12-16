@@ -1,4 +1,6 @@
+using RelayMessenger.Client.Services.History;
 using RelayMessenger.Shared;
+using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;
 
@@ -34,7 +36,7 @@ public static class HistoryNotice
     {
         "timeout" => "timeout",
         "not-connected" => "not connected",
-        "busy" => "relay busy",
+        "busy" => "server busy",
         "forbidden" => "not allowed",
         "no-conversation" => "unknown conversation",
         null or "" => "unknown error",
@@ -74,8 +76,8 @@ public static class HistoryNotice
     /// <summary>"Relay access" line.</summary>
     public static string AccessText(string access) => access switch
     {
-        RelayAccess.Admin => "Admin",
-        RelayAccess.Approved => "Approved",
+        ServicesAccess.Admin => "Admin",
+        ServicesAccess.Approved => "Approved",
         _ => "Anonymous",
     };
 
@@ -85,7 +87,7 @@ public static class HistoryNotice
     public const string ReleasePrompt = "If no one else keeps it, the history is deleted.";
 
     /// <summary>Said before a remove, rename or key change releases your keep (editor, Remove confirm, invite dialog).</summary>
-    public const string ChangeReleaseWarning = "Your keep on the relay is released; if no one else keeps it, its history is deleted.";
+    public const string ChangeReleaseWarning = "Your keep on the server is released; if no one else keeps it, its history is deleted.";
 
     /// <summary>The History section's disabled caption while the relay cannot yet identify the channel (new, or name or key edited).</summary>
     public const string SaveFirstText = "Save the channel to change history settings";
@@ -103,7 +105,7 @@ public static class HistoryNotice
     public static LoadSwitchState LoadSwitch(ConversationStatus? status, bool loading)
     {
         if (!IsStored(status))
-            return new(LoadLook.Disabled, false, false, status is null ? "Load history: unknown (offline)" : "Load history: not stored on the relay");
+            return new(LoadLook.Disabled, false, false, status is null ? "Load history: unknown (offline)" : "Load history: not stored on the server");
         return loading
             ? new(LoadLook.On, true, true, "Load history: on")
             : new(LoadLook.Off, false, true, "Load history: off");
@@ -138,25 +140,25 @@ public static class HistoryNotice
             return new(KeeperLook.Offline, false, KeeperAction.None, false, "bi-bookmark", "Keeper: offline", null);
         if (status.Mine)
             return new(KeeperLook.Keeper, true, KeeperAction.Release, !status.Kept, "bi-bookmark-fill", "Keeper: you keep this history. Tap to stop keeping", null);
-        if (status.Request == RelayRequestStates.Pending)
+        if (status.Request == AccessRequestStates.Pending)
             return new(KeeperLook.Waiting, false, KeeperAction.None, false, "bi-bookmark", "Keeper: waiting for approval", null);
-        var denied = status.Request == RelayRequestStates.Denied;
-        var tap = access is RelayAccess.Approved or RelayAccess.Admin ? KeeperAction.Lease : KeeperAction.Request;
+        var denied = status.Request == AccessRequestStates.Denied;
+        var tap = access is ServicesAccess.Approved or ServicesAccess.Admin ? KeeperAction.Lease : KeeperAction.Request;
         return new(KeeperLook.NotKeeper, true, tap, true, "bi-bookmark",
-            tap == KeeperAction.Lease ? "Keeper: not keeping. Tap to keep this history" : "Keeper: not keeping. Tap to ask the relay admin to keep this history",
-            denied ? "Not approved by the relay admin. Tap to ask again" : null);
+            tap == KeeperAction.Lease ? "Keeper: not keeping. Tap to keep this history" : "Keeper: not keeping. Tap to ask the admin to keep this history",
+            denied ? "Not approved by the admin. Tap to ask again" : null);
     }
 
     /// <summary>The status line: who keeps it, in today's wording. Null status means we do not know (offline).</summary>
     public static string StatusText(ConversationStatus? status) => status switch
     {
         null => "Unknown (offline)",
-        { Kept: true } => "Stored · kept by the relay admin",
+        { Kept: true } => "Stored · kept by the admin",
         { Mine: true } => "Stored",
-        { Request: RelayRequestStates.Pending } => "Waiting for relay admin approval",
-        { Request: RelayRequestStates.Denied } => "Not approved by the relay admin",
+        { Request: AccessRequestStates.Pending } => "Waiting for the admin's approval",
+        { Request: AccessRequestStates.Denied } => "Not approved by the admin",
         { Stored: true } => "Stored · by another user",
-        _ => "Not stored on the relay",
+        _ => "Not stored on the server",
     };
 
     /// <summary>The cloud icon (thread header pills and the map). It follows the load switch, not the keeper button.</summary>
@@ -174,27 +176,26 @@ public static class HistoryNotice
 
     /// <summary>Text for the confirm step of tapping the yellow bookmark.</summary>
     public static string KeepPrompt(KeeperAction action, bool defaultKey)
-        => (action == KeeperAction.Request ? "This sends a request to the relay admin, who decides whether to keep it. " : "")
+        => (action == KeeperAction.Request ? "This sends a request to the admin, who decides whether to keep it. " : "")
             + KeepWarning(defaultKey);
 
     /// <summary>The privacy warning shown before keeping history. A default-key channel is readable by anyone, so it says so.</summary>
     public static string KeepWarning(bool defaultKey) => defaultKey
         ? "Anyone can read this channel's history: it uses the public default key."
-        : "Anyone who knows this conversation can download its history from the relay. Messages stay encrypted, but who sent them and when is visible.";
+        : "Anyone who knows this conversation can download its history from the server. Messages stay encrypted, but who sent them and when is visible.";
 
     /// <summary>A specific reason for a failed lease, request or admin call.</summary>
     public static string ErrorMessage(string? error) => error switch
     {
-        RelayErrors.Forbidden => "The relay refused: you are not approved for this. Ask the relay admin.",
-        RelayErrors.Busy => "The relay is busy or its list is full. Try again later.",
-        RelayErrors.BadRequest => "The relay didn't understand that request.",
-        RelayErrors.Unknown => "This relay doesn't support that yet.",
-        "timeout" => "The relay didn't answer in time.",
-        "not-connected" => "Not connected to the relay.",
-        "no-conversation" => "This conversation has no relay id yet.",
+        ServicesErrors.Forbidden => "The server refused: you are not approved for this. Ask the admin.",
+        ServicesErrors.Busy => "The server is busy or its list is full. Try again later.",
+        ServicesErrors.BadRequest => "The server didn't understand that request.",
+                "timeout" => "The server didn't answer in time.",
+        "not-connected" => "Not connected to the server.",
+        "no-conversation" => "This conversation has no id yet.",
         "cancelled" => "Cancelled.",
         null or "" => "Unknown error.",
-        _ => $"The relay said: {error}.",
+        _ => $"The server said: {error}.",
     };
 
     // ---- Key check for access requests (§9) ----

@@ -1,5 +1,7 @@
 # Push notifications: new channel messages while the app is closed or in the background
 
+> **Superseded by `docs/relay-services-plan.md` (2026-12-15):** the POC service `RelayMessenger.Push`, its per-channel API key, `PushProof` and `scripts/release-push.sh` are gone. Push is a module of Relay Services. Kept for its research (Web Push, VAPID, browser behaviour).
+
 Status: **Built (POC)**, 2026-12-12, on branch `push-notifications` (planned the same day, off v2.1). Uncommitted and not
 deployed. Build 0 warnings; unit tests 1600 passed (Client 1222, Server 218, Push 109, Shared 51); full regression 597
 passed, 0 failed after the last code change (an earlier run failed two 300 ms timing checks in `26-responsiveness.mjs`,

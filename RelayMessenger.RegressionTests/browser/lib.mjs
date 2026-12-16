@@ -1,8 +1,9 @@
 // Shared helpers for the regression scripts: drive headless Chromium over the DevTools protocol, run the fake radio,
 // and record PASS/FAIL lines. Configuration (all optional): CDP_PORT (9333), A_URL (http://localhost:5001/, the admin
 // browser), B_URL (http://127.0.0.1:5001/, a second user: another origin, so its own identity), REG_RUN (../run),
-// RELAY_PORT (5000); RADIO_HOST and RELAY_WS (Program.cs) must then name the same relay.
+// RELAY_PORT (5000), SERVICES_PORT (5100); RADIO_HOST and RELAY_WS (Program.cs) must then name the same relay.
 import { execFile, execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,10 +14,17 @@ export const RUN = process.env.REG_RUN ?? path.join(PROJECT, 'run');
 export const CDP = `http://127.0.0.1:${process.env.CDP_PORT ?? 9333}`;
 export const A_URL = process.env.A_URL ?? 'http://localhost:5001/';
 export const B_URL = process.env.B_URL ?? 'http://127.0.0.1:5001/';
-// The client always asks for the relay on port 5000 (its development setting). A stack whose relay is on another port (run-all.sh
-// runs several side by side) has its pages sent there at the socket itself, so the app and the scripts' own wrappers see 5000.
+// The client always asks for the relay on port 5000 and for Relay Services on port 5100 (its development settings). A stack whose
+// relay or Services are on other ports (run-all.sh runs several side by side) has its pages sent there at the socket and the HTTP
+// request itself (WebSocket, fetch, XMLHttpRequest), so the app and the scripts' own wrappers see 5000 and 5100.
 const RELAY_PORT = process.env.RELAY_PORT ?? '5000';
-const TO_RELAY = `(() => { const Real = window.WebSocket; window.WebSocket = class extends Real { constructor(url, protocols) { super(String(url).replace(':5000/', ':${RELAY_PORT}/'), protocols); } }; })();`;
+const SERVICES_PORT = process.env.SERVICES_PORT ?? '5100';
+const TO_STACK = `(() => {
+  const re = u => String(u).replace(':5000/', ':${RELAY_PORT}/').replace(':5100/', ':${SERVICES_PORT}/');
+  const Real = window.WebSocket; window.WebSocket = class extends Real { constructor(url, protocols) { super(re(url), protocols); } };
+  const f = window.fetch; window.fetch = (input, init) => f(typeof input === 'string' || input instanceof URL ? re(input) : new Request(re(input.url), input), init);
+  const o = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function (m, url, ...rest) { return o.call(this, m, re(url), ...rest); };
+})();`;
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 let failures = 0;
@@ -50,8 +58,9 @@ export async function open(url, { app = true, seed = true, init = '', geo = null
   ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pending[m.id]) pending[m.id](m.result ?? m.error); else if (m.method) for (const f of listeners[m.method] ?? []) f(m.params); };
   await new Promise(r => ws.onopen = r);
   await send('Emulation.setDeviceMetricsOverride', { width: 412, height: 892, deviceScaleFactor: 1, mobile: true });
-  if (seed || init || RELAY_PORT !== '5000') await send('Page.enable');
-  if (RELAY_PORT !== '5000') await send('Page.addScriptToEvaluateOnNewDocument', { source: TO_RELAY }); // first: the scripts' wrappers go around it
+  const moved = RELAY_PORT !== '5000' || SERVICES_PORT !== '5100';
+  if (seed || init || moved) await send('Page.enable');
+  if (moved) await send('Page.addScriptToEvaluateOnNewDocument', { source: TO_STACK }); // first: the scripts' wrappers go around it
   if (seed) await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!localStorage.getItem('mesh_channels')) localStorage.setItem('mesh_channels', JSON.stringify([{ Name: 'LongFast', Psk: 'AQ==', PositionPrecision: 13, BroadcastPosition: true, PositionRequests: true }])); } catch {}` });
   if (init) await send('Page.addScriptToEvaluateOnNewDocument', { source: init });
   if (geo) {
@@ -140,6 +149,26 @@ export function crc32(buf) {
 /** The node a public key (base64) belongs to, as firmware 2.8 and our client derive it. */
 export const nodeOfKey = b64 => '!' + crc32(Buffer.from(b64, 'base64')).toString(16).padStart(8, '0');
 
+const xorOf = b => [...b].reduce((a, x) => a ^ x, 0);
+/**
+ * The id Relay Services know a channel by (`ch:{hash}:{keyId}:{name}`): hash = xor(name) ^ xor(key), keyId = the first 16 hex of
+ * SHA-256(name length u32 BE | name | key). A key of 16 or 32 bytes, a one-byte shorthand ('AQ==' is the default key) or none ('AA==' or empty: no encryption).
+ */
+export function channelConversation(name, pskBase64) {
+  let key = Buffer.from(pskBase64, 'base64'); const nameBytes = Buffer.from(name, 'utf8');
+  if (key.length === 1 && key[0] !== 0) { const k = Buffer.from('d4f1bb3a20290759f0bcffabcf4e6901', 'hex'); k[15] = (k[15] + key[0] - 1) & 255; key = k; } // the one-byte shorthand ('AQ==' = the default key)
+  if (key.length === 1) key = Buffer.alloc(0); // 0x00: no encryption
+  if (key.length !== 16 && key.length !== 32 && key.length !== 0) throw new Error('channelConversation needs a 16 or 32 byte key (or an empty one: no encryption)');
+  const len = Buffer.alloc(4); len.writeInt32BE(nameBytes.length);
+  const keyId = crypto.createHash('sha256').update(Buffer.concat([len, nameBytes, key])).digest('hex').slice(0, 16);
+  return `ch:${xorOf(nameBytes) ^ xorOf(key)}:${keyId}:${name}`;
+}
+/** The id of the direct messages between two nodes (`dm:lo:hi`, 8 hex digits each, the lower first); nodes as `!xxxxxxxx`. */
+export function dmConversation(a, b) {
+  const [lo, hi] = [parseInt(a.replace('!', ''), 16), parseInt(b.replace('!', ''), 16)].sort((x, y) => x - y);
+  return `dm:${lo.toString(16).padStart(8, '0')}:${hi.toString(16).padStart(8, '0')}`;
+}
+
 // The built program itself: `dotnet run` takes 0.7 s longer for every packet.
 const RADIO = path.join(PROJECT, 'bin', 'Debug', 'net10.0', 'RelayMessenger.RegressionTests.dll');
 /** Runs the fake radio (Program.cs); returns its output line. */
@@ -172,7 +201,7 @@ export async function identity(p) {
   };
 }
 /** "Admin", "Approved" or "Anonymous", from the Connection tab. */
-export async function access(p) { await p.tab('Connection'); await sleep(500); return ((await p.text()).match(/Relay access\s*\n?\s*(\w+)/) || [])[1]; }
+export async function access(p) { await p.tab('Connection'); await sleep(500); return ((await p.text()).match(/Server access\s*\n?\s*(\w+)/) || [])[1]; }
 /** Draws the whole Nodes list (the open tab shows 50 cards at first, more as its end comes into view). */
 export async function drawAllNodes(p) {
   for (let i = 0; i < 60 && await p.ev(`(()=>{const m=document.querySelector('[data-testid=nodes-more]'); m?.scrollIntoView({ block: 'end' }); return !!m})()`); i++) await sleep(150);
@@ -340,3 +369,46 @@ export async function longTasks(p, { reset = false } = {}) {
 
 /** Slows the tab's CPU by `rate` (4 = four times slower, 1 = off) over DevTools (Emulation.setCPUThrottlingRate). */
 export const throttleCpu = (p, rate) => p.send('Emulation.setCPUThrottlingRate', { rate });
+
+// ---- Notifications (Web Push) and Relay Services ----
+
+/**
+ * The init script that gives a tab a stubbed Web Push: headless Chromium cannot hold a real subscription. `Notification.permission`
+ * starts as `permission` ('default', 'granted' or 'denied'; kept in localStorage `__perm`, so a reload keeps the answer), and
+ * `Notification.requestPermission()` answers 'granted' at once. The service worker's `pushManager` makes a made-up subscription
+ * whose endpoint is the fake push service (`http://127.0.0.1:$FAKEPUSH_PORT/push/<name>`), with a made-up P-256 key and 16-byte auth,
+ * so Relay Services' pushes to it are recorded (the tool's `pushlog`) instead of reaching a real browser vendor. `window.__push`
+ * counts the browser's own calls (permission requests, subscribes).
+ */
+export function pushInit(name, { permission = 'default' } = {}) {
+  const ecdh = crypto.createECDH('prime256v1'); ecdh.generateKeys();
+  const p256dh = [...ecdh.getPublicKey()], auth = [...crypto.randomBytes(16)];
+  const endpoint = `http://127.0.0.1:${process.env.FAKEPUSH_PORT ?? '5199'}/push/${name}`;
+  return `(() => {
+    const perm = () => localStorage.getItem('__perm') ?? ${JSON.stringify(permission)};
+    window.__push = { requests: 0, subscribes: 0, endpoint: ${JSON.stringify(endpoint)} };
+    Object.defineProperty(Notification, 'permission', { get: perm, configurable: true });
+    Notification.requestPermission = cb => { window.__push.requests++; if (perm() === 'default') localStorage.setItem('__perm', 'granted'); cb?.(perm()); return Promise.resolve(perm()); };
+    const bytes = a => Uint8Array.from(a).buffer;
+    const make = () => ({
+      endpoint: window.__push.endpoint, options: { applicationServerKey: bytes(JSON.parse(localStorage.getItem('__sub') || '[]')) },
+      getKey: n => bytes(n === 'p256dh' ? ${JSON.stringify(p256dh)} : ${JSON.stringify(auth)}), unsubscribe: async () => { localStorage.removeItem('__sub'); return true; },
+    });
+    PushManager.prototype.getSubscription = async () => localStorage.getItem('__sub') ? make() : null;
+    PushManager.prototype.subscribe = async o => { window.__push.subscribes++; localStorage.setItem('__sub', JSON.stringify([...new Uint8Array(o.applicationServerKey)])); return make(); };
+  })();`;
+}
+/** How many pushes the fake push service recorded for the endpoint `name` (the tool's `pushlog --path`; the call is made here, not through the radio helper, because the tool prints "N pushes"). */
+export function pushesFor(name) {
+  const out = radio('pushlog', '--path', `/push/${name}`);
+  return Number((out.match(/(\d+) pushes?/) || [])[1] ?? NaN);
+}
+
+/**
+ * Leaves a tab's origin as the next script expects to find it. A script that staged channels, an identity or the push stub must not
+ * hand them on: later scripts in the same group open the same two origins. `{ all: true }` empties the origin (a throw-away identity such
+ * as a new anonymous user that may have been approved); otherwise only what the notification scripts staged is removed.
+ */
+export const resetOrigin = (p, { all = false } = {}) => p.ev(all
+  ? `localStorage.clear(); true`
+  : `['mesh_channels', 'history_sync', 'notify_asked', 'notify_asked_admin', '__perm', '__sub'].forEach(k => localStorage.removeItem(k)); true`);

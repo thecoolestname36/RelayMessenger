@@ -1,76 +1,147 @@
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Notifications;
+using RelayMessenger.Client.Services.RelayServices;
+using RelayMessenger.Shared.Services;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
-/// <summary>The Notifications row's status table (docs/push-notifications-poc-plan.md "Client UI") and the key mask.</summary>
+/// <summary>The notification row's states, the texts of docs/relay-services-plan.md §0 and §3, and the popup.</summary>
 public class NotificationTextTests
 {
-    private const string Key = "abcdefghijklmnop-_12WXYZ";
+    private static ChatNotificationState S(ChatNotificationAvailability a, bool mine = false, bool trustedOnly = false, string? request = null, bool notice = false, bool canStop = false)
+        => new(a, mine, trustedOnly, request, HistoryKept: a == ChatNotificationAvailability.Enabled, ShowsKeyNotice: notice, CanStopForEveryone: canStop);
 
-    [Theory]
-    // supported, permission, switch on, has key, check, registered -> state, badge, text
-    [InlineData(true, "default", false, false, KeyCheck.None, false, NotificationState.Off, "grey", "Off")]
-    [InlineData(true, "granted", false, true, KeyCheck.Accepted, false, NotificationState.Off, "grey", "Off")]
-    [InlineData(true, "granted", false, true, KeyCheck.Unreachable, false, NotificationState.Off, "grey", "Off")]
-    [InlineData(true, "default", false, true, KeyCheck.Rejected, false, NotificationState.OffKeyRejected, "red", "Key not accepted. Ask for a new invite.")]
-    [InlineData(true, "granted", true, false, KeyCheck.None, false, NotificationState.NoKey, "yellow", "Paste a key from an invite.")]
-    [InlineData(true, "granted", true, true, KeyCheck.None, false, NotificationState.Checking, "yellow", "Checking…")]
-    [InlineData(true, "default", true, true, KeyCheck.Checking, false, NotificationState.Checking, "yellow", "Checking…")]
-    [InlineData(true, "granted", true, true, KeyCheck.Unreachable, true, NotificationState.Unreachable, "yellow", "Can't reach the notification service.")]
-    [InlineData(true, "default", true, true, KeyCheck.Accepted, false, NotificationState.NeedsPermission, "yellow", "Allow notifications.")]
-    [InlineData(true, "granted", true, true, KeyCheck.Accepted, false, NotificationState.Checking, "yellow", "Checking…")]
-    [InlineData(true, "granted", true, true, KeyCheck.Accepted, true, NotificationState.On, "green", "On")]
-    [InlineData(true, "granted", true, true, KeyCheck.Rejected, true, NotificationState.KeyRejected, "red", "Key not accepted. Ask for a new invite.")]
-    [InlineData(true, "denied", true, true, KeyCheck.Accepted, true, NotificationState.Blocked, "grey", "Blocked in browser settings.")]
-    [InlineData(true, "denied", false, true, KeyCheck.Rejected, false, NotificationState.Blocked, "grey", "Blocked in browser settings.")]
-    [InlineData(false, "granted", true, true, KeyCheck.Accepted, true, NotificationState.NotSupported, "grey", "Not supported on this device.")]
-    [InlineData(false, "denied", false, false, KeyCheck.None, false, NotificationState.NotSupported, "grey", "Not supported on this device.")]
-    public void StatusTable(bool supported, string permission, bool on, bool hasKey, KeyCheck check, bool registered,
-        NotificationState expected, string badge, string text)
+    [Fact]
+    public void Texts_AreTheDecidedOnes()
     {
-        var state = NotificationText.State(supported, permission, on, hasKey, check, registered);
-
-        Assert.Equal(expected, state);
-        Assert.Equal(badge, NotificationText.Color(state));
-        Assert.Equal(text, NotificationText.Text(state));
+        Assert.Equal("Notifications store this channel's key on the server, so the channel is no longer end-to-end encrypted.", NotificationText.KeyNotice);
+        Assert.Equal("This channel uses a public key that anyone knows, so only approved users can get its notifications.", NotificationText.TrustedOnlyReason);
+        Assert.Equal("This channel has no encryption, so the server does not keep its history or send its notifications.", NotificationText.KeylessReason);
+        Assert.Equal("Relay Services offline", NotificationText.Offline);
+        Assert.Equal("Waiting for their node info", NotificationText.WaitingForNodeInfo);
     }
 
     [Fact]
-    public void EveryState_HasAText_AndItsOwnName()
-    {
-        var states = Enum.GetValues<NotificationState>();
+    public void Hidden_IsNotShown() => Assert.False(NotificationText.Row(S(ChatNotificationAvailability.Hidden), false).Visible);
 
-        Assert.All(states, s => Assert.NotEmpty(NotificationText.Text(s)));
-        Assert.Equal(states.Length, states.Select(NotificationText.StateName).Distinct().Count());
+    [Fact]
+    public void Offline_SaysRelayServicesOffline_WithNoActions()
+    {
+        var row = NotificationText.Row(S(ChatNotificationAvailability.Offline), false);
+        Assert.Equal(NotificationText.Offline, row.Status);
+        Assert.Equal(NotificationRowAction.None, row.Action);
+        Assert.False(row.ShowSwitch);
+    }
+
+    [Fact]
+    public void Unencrypted_DisablesTheSwitch_AndGivesTheReason()
+    {
+        var row = NotificationText.Row(S(ChatNotificationAvailability.Unencrypted), false);
+        Assert.True(row.ShowSwitch);
+        Assert.False(row.SwitchEnabled);
+        Assert.False(row.SwitchOn);
+        Assert.Equal(NotificationText.KeylessReason, row.Reason);
+        Assert.Null(row.Notice);
+    }
+
+    [Fact]
+    public void Blocked_SaysHowToAllow()
+        => Assert.Equal("Blocked in browser settings.", NotificationText.Row(S(ChatNotificationAvailability.Blocked), false).Status);
+
+    [Theory]
+    [InlineData(null, "Ask the admin", "ask")]
+    [InlineData(AccessRequestStates.Pending, null, "pending")]
+    [InlineData(AccessRequestStates.Denied, "Ask again", "denied")]
+    public void NeedsTrust_AsksTheAdmin_OrShowsPendingAndDenied(string? request, string? label, string name)
+    {
+        var row = NotificationText.Row(S(ChatNotificationAvailability.NeedsTrust, request: request), false);
+        Assert.Equal(name, row.StateName);
+        Assert.Equal(label, row.ActionLabel);
+        Assert.Equal(label is null ? NotificationRowAction.None : NotificationRowAction.AskAdmin, row.Action);
+    }
+
+    [Fact]
+    public void TrustedOnly_SaysWhy_ToEveryone()
+    {
+        foreach (var a in new[] { ChatNotificationAvailability.NeedsTrust, ChatNotificationAvailability.CanEnable, ChatNotificationAvailability.Enabled })
+            Assert.Equal(NotificationText.TrustedOnlyReason, NotificationText.Row(S(a, trustedOnly: true), false).Reason);
+        Assert.Null(NotificationText.Row(S(ChatNotificationAvailability.CanEnable), false).Reason);
+    }
+
+    [Fact]
+    public void KeyNotice_ShowsOnAChannel_NeverOnADirectMessage()
+    {
+        Assert.Equal(NotificationText.KeyNotice, NotificationText.Row(S(ChatNotificationAvailability.CanEnable, notice: true), false).Notice);
+        Assert.Equal(NotificationText.KeyNotice, NotificationText.Row(S(ChatNotificationAvailability.Enabled, mine: true, notice: true), false).Notice);
+        Assert.Null(NotificationText.Row(S(ChatNotificationAvailability.CanEnable, notice: true), true).Notice);
+        Assert.Null(NotificationText.Row(S(ChatNotificationAvailability.CanEnable), false).Notice);
+    }
+
+    [Fact]
+    public void CanEnable_OffersEnable_AndADmSaysItKeepsHistory()
+    {
+        Assert.Equal(NotificationRowAction.Enable, NotificationText.Row(S(ChatNotificationAvailability.CanEnable), false).Action);
+        Assert.Contains("history", NotificationText.Row(S(ChatNotificationAvailability.CanEnable), true).ActionLabel);
     }
 
     [Theory]
-    [InlineData(true, "default", true)]
-    [InlineData(true, "granted", true)]
-    [InlineData(true, "denied", false)]
-    [InlineData(false, "granted", false)]
-    public void TheSwitch_IsDisabled_OnlyWhenBlockedOrUnsupported(bool supported, string permission, bool expected)
-        => Assert.Equal(expected, NotificationText.CanSwitch(supported, permission));
-
-    [Theory]
-    [InlineData(null, "")]
-    [InlineData("", "")]
-    [InlineData("abcd", "••••••••")]
-    [InlineData(Key, "••••••••WXYZ")]
-    public void Mask_ShowsTheLastFourOnly(string? key, string expected)
-        => Assert.Equal(expected, NotificationText.Mask(key));
-
-    [Theory]
-    [InlineData("", true)] // clears the key
-    [InlineData(Key, true)]
-    [InlineData("tooshort", false)]
-    [InlineData("abcdefghijklmnop with space", false)]
-    [InlineData("••••••••WXYZ", false)] // the mask itself is never saved as a key
-    public void KeyError_RefusesWhatIsNotAKey(string key, bool fine)
-        => Assert.Equal(fine ? null : NotificationText.InvalidKeyText, NotificationText.KeyError(key));
+    [InlineData(true, "on", true)]
+    [InlineData(false, "muted", false)]
+    public void Enabled_ShowsMySwitch(bool mine, string name, bool on)
+    {
+        var row = NotificationText.Row(S(ChatNotificationAvailability.Enabled, mine: mine, canStop: true), false);
+        Assert.True(row.ShowSwitch);
+        Assert.True(row.SwitchEnabled);
+        Assert.Equal(on, row.SwitchOn);
+        Assert.Equal(name, row.StateName);
+        Assert.True(row.CanStopForEveryone); // a channel: stopped for everyone, by a user who may
+        Assert.False(NotificationText.Row(S(ChatNotificationAvailability.Enabled, mine: mine), false).CanStopForEveryone); // not offered to a member who is not approved: the server would refuse
+        Assert.False(NotificationText.Row(S(ChatNotificationAvailability.Enabled, mine: mine, canStop: true), true).CanStopForEveryone); // a DM: its History switch does it
+    }
 
     [Fact]
-    public void AsksOnSave_NamesTheButton()
-        => Assert.Equal("Allow notifications when you tap Join.", NotificationText.AsksOnSave("Join"));
+    public void ANameTaken409_SaysToRename()
+    {
+        var text = NotificationText.Error(new ServicesResult(409, ServicesErrors.NameTaken), "Ops");
+        Assert.Equal("A channel named Ops is already keeping history on this server. Rename your channel (everyone in it, radios included, needs the new name) to keep its history.", text);
+    }
+
+    [Fact]
+    public void Errors_AreWordedByCode()
+    {
+        Assert.Null(NotificationText.Error(new ServicesResult(204)));
+        Assert.Equal(NotificationText.Offline, NotificationText.Error(new ServicesResult(0)));
+        Assert.Equal(NotificationText.KeylessReason, NotificationText.Error(new ServicesResult(409, ServicesErrors.Keyless)));
+        Assert.Equal("Not allowed.", NotificationText.Error(new ServicesResult(403, ServicesErrors.Forbidden)));
+        Assert.Contains("already approved, with another key", NotificationText.Error(new ServicesResult(409, ServicesErrors.NodeBound)));
+        Assert.NotNull(NotificationText.Error(new ServicesResult(500)));
+    }
+
+    [Fact]
+    public void Popup_AllowOrAskTheAdmin()
+    {
+        var allow = NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.Allow, true));
+        var ask = NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.AskAdmin, false, NotificationText.TrustedOnlyReason));
+        Assert.Equal("Allow", allow.Allow);
+        Assert.Equal("Ask the admin", ask.Allow);
+        Assert.Contains("Ops", allow.Title);
+    }
+
+    [Fact]
+    public void Ids_AreKeyedConversationIds()
+    {
+        var channel = new ChannelConfig("Ops", "AQ==");
+        Assert.True(KeyedConversationId.TryParse(NotificationText.ChannelId(channel), out var id));
+        Assert.Equal("Ops", id.ChannelName);
+        Assert.Equal("dm:00000001:00000002", NotificationText.DirectId(2, 1));
+    }
+
+    [Theory]
+    [InlineData("AA==", true)]
+    [InlineData("", true)]
+    [InlineData("AQ==", false)]
+    [InlineData("AAECAwQFBgcICQoLDA0ODw==", false)]
+    public void IsKeyless_IsNoEncryption(string psk, bool keyless)
+        => Assert.Equal(keyless, NotificationText.IsKeyless(new ChannelConfig("Ops", psk)));
 }

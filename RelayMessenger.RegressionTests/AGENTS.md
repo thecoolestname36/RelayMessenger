@@ -1,6 +1,6 @@
 # RelayMessenger.RegressionTests
 
-End-to-end regression run: the real relay and web client in headless Chromium, plus fake Meshtastic radios. The checklist
+End-to-end regression run: the real relay, Relay Services and web client in headless Chromium, plus fake Meshtastic radios and a fake push service. The checklist
 (what each check proves) is [REGRESSION.md](REGRESSION.md). Unit tests stay in the `*.UnitTests` projects; this
 project has no xUnit tests and `dotnet test` does not run it.
 
@@ -15,10 +15,12 @@ node RelayMessenger.RegressionTests/browser/01-identity.mjs
 RelayMessenger.RegressionTests/scripts/stop-stack.sh
 ```
 
-`run-all.sh` runs its groups side by side, each on its own stack: relay 5000, 5010, ..., radio port 1883, 1893, ..., DevTools 9333,
-9343, ... and run folder `run/g1`, `run/g2`, ...; they share one build and the client host on 5001. The variables `RELAY_PORT`,
-`RADIO_PORT`, `CDP_PORT`, `REG_RUN`, `RADIO_HOST` and `RELAY_WS` tell the stacks apart (`stack()` in `run-all.sh`; `NO_BUILD=1 NO_CLIENT=1`
-for all but the first). The app always asks for port 5000: `lib.mjs` sends a page's WebSocket to its own relay, so scripts keep
+`run-all.sh` runs its groups side by side, each on its own stack: relay 5000, 5010, ..., radio port 1883, 1893, ..., Relay Services
+5100, 5110, ..., fake push service 5199, 5209, ..., DevTools 9333, 9343, ... and run folder `run/g1`, `run/g2`, ...; they share one build
+and the client host on 5001. The variables `RELAY_PORT`, `RADIO_PORT`, `SERVICES_PORT`, `FAKEPUSH_PORT`, `CDP_PORT`, `REG_RUN`,
+`RADIO_HOST` and `RELAY_WS` tell the stacks apart (`stack()` in `run-all.sh`; `NO_BUILD=1 NO_CLIENT=1` for all but the first). The tool
+also reads `SERVICES_URL` (default `http://127.0.0.1:$SERVICES_PORT`, loopback only). Browser helpers read `SERVICES_PORT` to redirect the app's
+Services requests (the app asks for `RelayServices:Url`, port 5100 in the dev client, as it asks for relay port 5000). The app always asks for port 5000: `lib.mjs` sends a page's WebSocket to its own relay, so scripts keep
 writing `:5000`. Each group starts with 01-03 (counted once). 26 and 27 measure time and run alone at the end. Put a new script in a
 group in `run-all.sh` (one that is not named runs in the first), after the scripts it builds on.
 
@@ -34,7 +36,7 @@ UseSharedCompilation=false MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERV
 
 Needs: .NET 10 SDK, Node 22+ (built-in `fetch` and `WebSocket`), Chromium (`chromium`, `chromium-browser` or
 `google-chrome`, or set `CHROME`), `ss` and `setsid`. The ports above must be free, and 5080 (31 serves the Release
-build there). A full run takes about 16 minutes, about 50 with `--serial` (12 and 25 send and stream thousands of texts, 18 waits out the app's 30 s "No reply yet" twice, 16 its 30 s update gap, 21 the reconnect backoffs and a 31 s silence).
+build there). A full run takes about 18 minutes, about 50 with `--serial` (12 and 25 send and stream thousands of texts, 18 waits out the app's 30 s "No reply yet" twice, 16 its 30 s update gap, 21 the reconnect backoffs and a 31 s silence).
 
 ## What is here
 
@@ -44,6 +46,15 @@ build there). A full run takes about 16 minutes, about 50 with `--serial` (12 an
   sets a NodeInfo short name. `posreq` / `inforeq` send a position / NodeInfo request addressed to one node; with
   `--await <seconds>` the radio also subscribes to the channel (as a radio does) and prints the first reply addressed to it,
   decoded (`reply POSITION_APP ... request_id N sent N ...`), or `no reply` and exit code 3.
+  Web-client commands (REST on Relay Services; the identity is the key file's, `run/admin.key` for the admin; `/auth/challenge` + `/auth/token`):
+  `weblease [--keyfile f] <conversation>...` (`POST /history/leases`; `dm:lo:hi` must include the identity's node, prints `leased N`, exit 3 if refused),
+  `webstream --channel name:psk [--starts N] [--keyfile f]` (pages the channel's stored history from `/history/page`, prints `paged: N starts, P packets per start`),
+  `weblisten [--keyfile f] [--seconds N]` (an MQTT web session on `RELAY_WS` counting live mesh packets; no `relay/req` exists any more).
+  Push: `fakepush [--out f]` is the fake push service (the stack starts it on `FAKEPUSH_PORT`; it answers 201, or 410 under `/gone`, and records
+  `{at, path, topic, ttl, urgency, encoding, bytes}` per POST in `run/fakepush.jsonl`; the body is encrypted so only its size is kept;
+  `GET http://127.0.0.1:$FAKEPUSH_PORT/received` lists them, `DELETE` clears; use `127.0.0.1`, not `localhost`), `pushlog [--topic t] [--path p]` prints them and
+  `N pushes`, and `pushsub --keyfile f [--endpoint name] [--directs] [--channel name:psk]` stubs a browser subscription over `POST /push/subscribe`
+  (endpoint `http://127.0.0.1:$FAKEPUSH_PORT/push/<name>`, a made-up P-256 `p256dh` and 16-byte `auth`).
 - `browser/lib.mjs`: DevTools helpers (`open`, `identity`, `access`, `nodeCards` (draws the whole list first: the app shows 50 cards at a time; `drawAllNodes` does only that), `openConversation`, `openAdmin`, `radio`, `radios` (many at once), `radioTry`, `ok`, and the history and responsiveness helpers below).
   `open(url, { seed, init, geo })`: `init` is JavaScript run before the app starts
   (it runs again on every reload of that tab: guard a one-time staging with `sessionStorage`), `geo` allows location for the
@@ -65,24 +76,25 @@ build there). A full run takes about 16 minutes, about 50 with `--serial` (12 an
     (concatenate it with another init script if needed); `longTasks(p, { reset })` returns `{ count, max, total, tasks: [{ start, duration }] }`
     in ms (`null` when the recorder is not installed; `reset` clears it after reading, e.g. to drop start-up). `throttleCpu(p, rate)`
     slows the tab's CPU (`Emulation.setCPUThrottlingRate`; 4 = four times slower, 1 = off); it belongs to the tab and is not undone by a reload of other tabs.
-  - There is no helper for talking to the relay directly as a web session: a session needs MQTT 5 enhanced auth
-    (X25519 proof), which only the app and the server unit tests implement; the browser scripts read what the UI shows.
-- `scripts/`: `start-stack.sh`, `stop-stack.sh`, `start-relay.sh` (the relay alone; `--stop`, `--start`, `--wait`, `--restart`), `run-all.sh`. `CHROME_GPU` replaces the Chromium GPU flags (default: SwiftShader software WebGL, which the map needs; the
+  - There is no browser-script helper for talking to the relay or Services directly: use the tool's commands above (`radioTry`);
+    the browser scripts read what the UI shows.
+- `scripts/`: `start-stack.sh`, `stop-stack.sh`, `start-relay.sh` (the relay alone; `--stop`, `--start`, `--wait`, `--restart`; add `--with-services` to do
+  Services too, stopped first and started after the relay), `start-services.sh` (Relay Services alone, same options; `--stop` for the services-down check; its state in `run/state/` and VAPID key in `run/vapid.key` survive restarts), `run-all.sh`. `CHROME_GPU` replaces the Chromium GPU flags (default: SwiftShader software WebGL, which the map needs; the
   showcase passes the same flags).
 - `showcase/`: the README picture (`docs/images/showcase.png`). `make-showcase.sh` starts a fresh stack, `showcase.mjs`
   stages a made-up mesh (four channels, five fake radios around a public park in Boulder, CO, channel chatter and DMs,
-  replies typed as "Bob", DMs with "Alice"), takes phone screenshots, and `compose.html` lays them out. The map tiles come from OpenFreeMap over the
+  replies typed as "Bob" (who has the admin key, and turns on notifications for one channel and the DM), DMs with "Alice"), takes phone screenshots, and `compose.html` lays them out. The map tiles come from OpenFreeMap over the
   internet (no key; the regression run itself stubs them). Any node that is not part of the demo (a real browser left open on
   `localhost:5001` joins the local relay) is removed before the map is shot. Use made-up names and places only.
-- `run/` (git-ignored): the admin key, the relay state file (`leases.json`), logs, the browser profile, `results.log`.
+- `run/` (git-ignored): the admin key, Services' state (`state/`), logs, the browser profile, `results.log`.
 
 ## Rules
 
 - **Never against a real relay or mesh.** The fake radio refuses any non-loopback `RADIO_HOST`: a real relay's gateway
   radios would put its packets on the air. The stack is always local and thrown away.
-- **Radio safety** still holds for the relay under test: the run only uses `history.set` / `history.stream` from web sessions; keep the
-  server's `ReplayEndToEndTests.RadioSafety_*` unit tests passing too.
-- **Secrets:** the radio login is read at run time from the relay's `appsettings.Development.json` (or `RADIO_USER` /
+- **Radio safety** still holds for the stack under test: stored history leaves Services only as an HTTPS response to a proven client and is
+  never published to the broker; keep the unit tests of that (the relay's and Services' `RadioSafety_*`) passing too.
+- **Secrets:** the radio login is read at run time from `RelayMessenger.Server.Relay/appsettings.Development.json` (or `RADIO_USER` /
   `RADIO_PASS`); never copy it into scripts or output. The admin key is made fresh for each run in `run/`.
 - Our own map pin and position replies come from the browser's current fix: a script that needs location grants the
   permission and sets the fix *before* the app loads (`open(..., { geo })`), then taps the header location icon (or stages

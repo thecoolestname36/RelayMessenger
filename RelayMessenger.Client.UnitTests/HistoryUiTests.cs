@@ -1,6 +1,8 @@
+using RelayMessenger.Client.Services.History;
 using Microsoft.Extensions.Logging.Abstractions;
 using RelayMessenger.Client.Services;
 using RelayMessenger.Shared;
+using RelayMessenger.Shared.Services;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
@@ -205,7 +207,7 @@ public class HistoryUiTests
 
     [Fact]
     public void AccessText() => Assert.Equal(["Admin", "Anonymous", "Approved"],
-        new[] { RelayAccess.Admin, RelayAccess.Anonymous, RelayAccess.Approved }.Select(HistoryNotice.AccessText));
+        new[] { ServicesAccess.Admin, ServicesAccess.Anonymous, ServicesAccess.Approved }.Select(HistoryNotice.AccessText));
 
     // ---- Status helper ----
 
@@ -234,7 +236,7 @@ public class HistoryUiTests
     [InlineData(false)]
     public void LoadSwitch_NotStoredOrUnknown_IsGreyOffAndDisabled_WhateverTheSavedChoice(bool loading)
     {
-        foreach (var status in new[] { null, St(), St(request: RelayRequestStates.Pending) })
+        foreach (var status in new[] { null, St(), St(request: AccessRequestStates.Pending) })
         {
             var s = HistoryNotice.LoadSwitch(status, loading);
             Assert.Equal((HistoryNotice.LoadLook.Disabled, false, false), (s.Look, s.On, s.Enabled));
@@ -248,9 +250,9 @@ public class HistoryUiTests
     {
         foreach (var k in new[]
         {
-            HistoryNotice.Keeper(St(stored: true, mine: true), RelayAccess.Approved, connected: false),
-            HistoryNotice.Keeper(null, RelayAccess.Approved, connected: true),
-            HistoryNotice.Keeper(St(request: RelayRequestStates.Pending), RelayAccess.Anonymous, connected: false),
+            HistoryNotice.Keeper(St(stored: true, mine: true), ServicesAccess.Approved, connected: false),
+            HistoryNotice.Keeper(null, ServicesAccess.Approved, connected: true),
+            HistoryNotice.Keeper(St(request: AccessRequestStates.Pending), ServicesAccess.Anonymous, connected: false),
         })
         {
             Assert.Equal((HistoryNotice.KeeperLook.Offline, false, HistoryNotice.KeeperAction.None, false, "bi-bookmark"),
@@ -262,7 +264,7 @@ public class HistoryUiTests
     [Fact]
     public void Keeper_PendingRequest_IsWaitingNotOffline()
     {
-        var k = HistoryNotice.Keeper(St(request: RelayRequestStates.Pending), RelayAccess.Anonymous, connected: true);
+        var k = HistoryNotice.Keeper(St(request: AccessRequestStates.Pending), ServicesAccess.Anonymous, connected: true);
         Assert.Equal((HistoryNotice.KeeperLook.Waiting, false, HistoryNotice.KeeperAction.None, "bi-bookmark"), (k.Look, k.Enabled, k.Tap, k.Icon));
         Assert.Contains("waiting for approval", k.Label);
         Assert.DoesNotContain("offline", k.Label);
@@ -272,25 +274,25 @@ public class HistoryUiTests
     [Fact]
     public void Keeper_Mine_IsGreenFilled_ReleaseConfirmsOnlyWhenTheAdminDoesNotKeepIt()
     {
-        var mine = HistoryNotice.Keeper(St(stored: true, mine: true), RelayAccess.Approved, connected: true);
+        var mine = HistoryNotice.Keeper(St(stored: true, mine: true), ServicesAccess.Approved, connected: true);
         Assert.Equal((HistoryNotice.KeeperLook.Keeper, true, HistoryNotice.KeeperAction.Release, true, "bi-bookmark-fill"),
             (mine.Look, mine.Enabled, mine.Tap, mine.Confirm, mine.Icon));
         Assert.Contains("keep", mine.Label);
 
-        var alsoAdmin = HistoryNotice.Keeper(St(kept: true, mine: true), RelayAccess.Admin, connected: true);
+        var alsoAdmin = HistoryNotice.Keeper(St(kept: true, mine: true), ServicesAccess.Admin, connected: true);
         Assert.Equal((HistoryNotice.KeeperLook.Keeper, HistoryNotice.KeeperAction.Release, false), (alsoAdmin.Look, alsoAdmin.Tap, alsoAdmin.Confirm));
     }
 
     [Fact]
     public void Keeper_NotAKeeper_ApprovedAndAdminLease_AnonymousRequests_AlwaysConfirm()
     {
-        foreach (var access in new[] { RelayAccess.Approved, RelayAccess.Admin })
+        foreach (var access in new[] { ServicesAccess.Approved, ServicesAccess.Admin })
         {
             var k = HistoryNotice.Keeper(St(stored: true), access, connected: true);
             Assert.Equal((HistoryNotice.KeeperLook.NotKeeper, true, HistoryNotice.KeeperAction.Lease, true, "bi-bookmark"),
                 (k.Look, k.Enabled, k.Tap, k.Confirm, k.Icon));
         }
-        var anon = HistoryNotice.Keeper(St(), RelayAccess.Anonymous, connected: true);
+        var anon = HistoryNotice.Keeper(St(), ServicesAccess.Anonymous, connected: true);
         Assert.Equal((HistoryNotice.KeeperLook.NotKeeper, true, HistoryNotice.KeeperAction.Request, true), (anon.Look, anon.Enabled, anon.Tap, anon.Confirm));
         Assert.Null(anon.Note);
     }
@@ -298,29 +300,29 @@ public class HistoryUiTests
     [Fact]
     public void Keeper_AdminKeptChannel_StillOffersKeeping()
     {
-        var k = HistoryNotice.Keeper(St(kept: true), RelayAccess.Approved, connected: true);
+        var k = HistoryNotice.Keeper(St(kept: true), ServicesAccess.Approved, connected: true);
         Assert.Equal((HistoryNotice.KeeperLook.NotKeeper, true, HistoryNotice.KeeperAction.Lease, true), (k.Look, k.Enabled, k.Tap, k.Confirm));
     }
 
     [Fact]
     public void Keeper_Denied_IsYellowAgainWithANoteToAskAgain()
     {
-        var k = HistoryNotice.Keeper(St(request: RelayRequestStates.Denied), RelayAccess.Anonymous, connected: true);
+        var k = HistoryNotice.Keeper(St(request: AccessRequestStates.Denied), ServicesAccess.Anonymous, connected: true);
         Assert.Equal((HistoryNotice.KeeperLook.NotKeeper, true, HistoryNotice.KeeperAction.Request), (k.Look, k.Enabled, k.Tap));
-        Assert.Equal("Not approved by the relay admin. Tap to ask again", k.Note);
+        Assert.Equal("Not approved by the admin. Tap to ask again", k.Note);
     }
 
     [Fact]
     public void StatusText_ByStatus()
     {
         Assert.Equal("Unknown (offline)", HistoryNotice.StatusText(null));
-        Assert.Equal("Stored · kept by the relay admin", HistoryNotice.StatusText(St(kept: true)));
-        Assert.Equal("Stored · kept by the relay admin", HistoryNotice.StatusText(St(kept: true, mine: true)));
+        Assert.Equal("Stored · kept by the admin", HistoryNotice.StatusText(St(kept: true)));
+        Assert.Equal("Stored · kept by the admin", HistoryNotice.StatusText(St(kept: true, mine: true)));
         Assert.Equal("Stored", HistoryNotice.StatusText(St(stored: true, mine: true)));
         Assert.Equal("Stored · by another user", HistoryNotice.StatusText(St(stored: true)));
-        Assert.Equal("Not stored on the relay", HistoryNotice.StatusText(St()));
-        Assert.Equal("Waiting for relay admin approval", HistoryNotice.StatusText(St(request: RelayRequestStates.Pending)));
-        Assert.Equal("Not approved by the relay admin", HistoryNotice.StatusText(St(request: RelayRequestStates.Denied)));
+        Assert.Equal("Not stored on the server", HistoryNotice.StatusText(St()));
+        Assert.Equal("Waiting for the admin's approval", HistoryNotice.StatusText(St(request: AccessRequestStates.Pending)));
+        Assert.Equal("Not approved by the admin", HistoryNotice.StatusText(St(request: AccessRequestStates.Denied)));
     }
 
     [Fact]
@@ -331,7 +333,7 @@ public class HistoryUiTests
         Assert.Equal("bi-cloud-check", HistoryNotice.CloudIcon(St(stored: true, mine: true), loading: false));
         Assert.Equal("bi-cloud-check", HistoryNotice.CloudIcon(St(kept: true), loading: false));
         Assert.Equal("bi-cloud-slash", HistoryNotice.CloudIcon(St(), loading: true));
-        Assert.Equal("bi-cloud-slash", HistoryNotice.CloudIcon(St(request: RelayRequestStates.Pending), loading: false));
+        Assert.Equal("bi-cloud-slash", HistoryNotice.CloudIcon(St(request: AccessRequestStates.Pending), loading: false));
         Assert.Equal("bi-cloud-slash", HistoryNotice.CloudIcon(null, loading: true));
     }
 
@@ -356,7 +358,7 @@ public class HistoryUiTests
     [Fact]
     public void KeepPrompt_RequestAddsTheAdminSentence_LeaseIsPlain_DefaultKeyWarns()
     {
-        Assert.StartsWith("This sends a request to the relay admin", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Request, false));
+        Assert.StartsWith("This sends a request to the admin", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Request, false));
         Assert.StartsWith("Anyone who knows this conversation", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Lease, false));
         Assert.Contains("public default key", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Lease, true));
         Assert.Contains("public default key", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Request, true));
@@ -366,13 +368,13 @@ public class HistoryUiTests
     public void ReleaseTexts_AreFixed()
     {
         Assert.Equal("If no one else keeps it, the history is deleted.", HistoryNotice.ReleasePrompt);
-        Assert.Equal("Your keep on the relay is released; if no one else keeps it, its history is deleted.", HistoryNotice.ChangeReleaseWarning);
+        Assert.Equal("Your keep on the server is released; if no one else keeps it, its history is deleted.", HistoryNotice.ChangeReleaseWarning);
         Assert.Equal("Save the channel to change history settings", HistoryNotice.SaveFirstText);
     }
 
     [Theory]
-    [InlineData(RelayErrors.Forbidden, "not approved")]
-    [InlineData(RelayErrors.Busy, "busy")]
+    [InlineData(ServicesErrors.Forbidden, "not approved")]
+    [InlineData(ServicesErrors.Busy, "busy")]
     [InlineData("timeout", "in time")]
     [InlineData("not-connected", "Not connected")]
     [InlineData("weird", "weird")]

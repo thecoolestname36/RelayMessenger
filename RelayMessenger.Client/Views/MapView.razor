@@ -15,6 +15,7 @@
 @inject MessageRouterService Router
 @inject ChannelService Channels
 @inject HistorySync Sync
+@inject IRelayServicesClient Services
 @inject HistoryChoiceService Choices
 @inject MapChatDock MapChat
 @inject ILogger<MapView> Logger
@@ -80,13 +81,16 @@
                         var warning = HistoryNotice.Warning(status, HistoryNotice.IsDefaultKey(channel.Psk));
                         var loads = Choices.Loads(ConversationKey.ForChannel(channel.Name));
                         var cloudLabel = HistoryNotice.CloudLabel(status, loads);
-                        <label class="map-overlay-option map-channel-option" title="@(warning ?? "")">
+                        <label class="map-overlay-option map-channel-option" title="@(Services.IsAvailable ? warning ?? "" : "")">
                             <input type="checkbox" data-testid="@($"map-channel-{index}")" checked="@Selection.IsChecked(channel.Name)"
                                    @onchange="e => Selection.SetCheckedAsync(channel.Name, e.Value is true)" />
                             <span class="map-channel-name">@channel.Name</span>
                             @* Two icon columns at the right: position (the app's pins; blank when off), then history on the relay. *@
                             <span class="map-channel-pin">@if (PositionChannelText.PinClass(channel) is { } pin) { <i class="bi @pin" role="img" aria-label="@PositionChannelText.PinTitle(channel)" title="@PositionChannelText.PinTitle(channel)" data-testid="@($"map-channel-{(channel.BroadcastPosition ? "broadcast" : "requests")}-{index}")"></i> }</span>
+                            @if (Services.IsAvailable)
+                            {
                             <i class="bi @HistoryNotice.CloudIcon(status, loads) map-channel-status @(HistoryNotice.CloudStored(status) ? "stored" : "")" role="img" aria-label="@cloudLabel" title="@(warning is null ? cloudLabel : $"{cloudLabel}. {warning}")" data-testid="@($"map-channel-status-{index}")"></i>
+                            }
                         </label>
                     }
                 </div>

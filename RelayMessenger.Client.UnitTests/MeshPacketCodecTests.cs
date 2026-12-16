@@ -88,6 +88,17 @@ public class MeshPacketCodecTests
     }
 
     [Fact]
+    public void ATextWithNothingInIt_IsTakenForTheWrongKey_AndNotShown()
+    {
+        // AES-CTR has no check: another group's packet (the same channel name and hash, another key) can decrypt to this.
+        var me = NewIdentity();
+        var empty = MeshPacketCodec.BuildChannelPacket("US", me, LongFast, MeshPacketCodec.TextData(""));
+        Assert.False(MeshPacketCodec.TryDecode(empty.Payload, [LongFast])!.IsDecoded);
+        var text = MeshPacketCodec.BuildChannelPacket("US", me, LongFast, MeshPacketCodec.TextData("hi"));
+        Assert.True(MeshPacketCodec.TryDecode(text.Payload, [LongFast])!.IsDecoded);
+    }
+
+    [Fact]
     public void WrongKey_IsNotDecoded()
     {
         var me = NewIdentity();
@@ -98,15 +109,68 @@ public class MeshPacketCodecTests
         Assert.False(d!.IsDecoded);
     }
 
+    // Firmware: CryptoEngine::encryptPacket does nothing when key.length == 0, so a keyless channel's "encrypted" field holds
+    // the Data bytes as they are; the hash is xorHash(name) (Channels::generateHash, empty key). A radio with MQTT
+    // encryption_enabled ignores a decoded packet (MQTT.cpp onReceive "Ignore decoded msg on MQTT, encryption enabled").
     [Fact]
-    public void KeylessChannel_UsesDecodedVariant()
+    public void KeylessChannel_SendsTheEncryptedFormWithTheNameHash()
     {
         var me = NewIdentity();
         var open = MeshChannel.FromBase64("Open", "");
         var pub = MeshPacketCodec.BuildChannelPacket("US", me, open, MeshPacketCodec.TextData("plain"));
-        Assert.Equal(MeshPacket.PayloadVariantOneofCase.Decoded, pub.Packet.PayloadVariantCase);
-        var d = MeshPacketCodec.TryDecode(pub.Payload, [open])!;
+
+        Assert.Equal(MeshPacket.PayloadVariantOneofCase.Encrypted, pub.Packet.PayloadVariantCase);
+        Assert.Equal((byte)"Open".Aggregate(0, (h, c) => h ^ c), pub.Packet.Channel);
+        Assert.Equal(open.Hash, pub.Packet.Channel);
+        var data = Data.Parser.ParseFrom(pub.Packet.Encrypted.ToByteArray()); // the bytes are not transformed
+        Assert.Equal("plain", data.Payload.ToStringUtf8());
+        Assert.True(MeshPacketCodec.TryDecode(pub.Payload, [open])!.IsDecoded);
+        // AA== is keyless too
+        Assert.Empty(MeshChannel.FromBase64("Open", "AA==").Key);
+    }
+
+    // Firmware Router.cpp perhapsDecode: a channel whose key length is 0 "decrypts" by parsing the bytes as they are, found by
+    // the hash in MeshPacket.channel (the same hash generateHash gives).
+    [Fact]
+    public void KeylessChannel_ReadsARadiosEncryptedForm()
+    {
+        var open = MeshChannel.FromBase64("Open", "");
+        var data = MeshPacketCodec.TextData("from a radio");
+        var packet = new MeshPacket { From = 5, To = MeshPacketCodec.BroadcastAddress, Id = 42, HopLimit = 3, HopStart = 3, Channel = open.Hash,
+            Encrypted = data.ToByteString() };
+        var env = Envelope(MeshPacketCodec.EnvelopeTopic("US", "Open", 5), packet, "Open", 5);
+
+        var d = MeshPacketCodec.TryDecode(env.Payload, [LongFast, open])!;
         Assert.True(d.IsDecoded);
+        Assert.Equal("Open", d.ChannelName);
+        Assert.Equal("from a radio", d.Data!.Payload.ToStringUtf8());
+        // a channel held with a key does not read it, and a packet addressed to someone is never a text
+        Assert.False(MeshPacketCodec.TryDecode(env.Payload, [LongFast])!.IsDecoded);
+        var dm = new MeshPacket(packet) { To = 9 };
+        Assert.False(MeshPacketCodec.TryDecode(Envelope(env.Topic, dm, "Open", 5).Payload, [open])!.IsDecoded);
+    }
+
+    // Firmware MQTT.cpp onReceive: a decoded packet is accepted by channel name (channels.getByName(e.channel_id)) and gets
+    // p->channel = ch.index, the slot, not the hash. So match the envelope's channel_id, only on a channel held without a key.
+    [Fact]
+    public void KeylessChannel_ReadsDecodedByChannelName_NeverIntoAnEncryptedChannel()
+    {
+        var open = MeshChannel.FromBase64("Open", "");
+        // a gateway uploads the slot index (1), which is not the hash
+        byte Slot(MeshChannel c) => (byte)(c.Hash == 1 ? 2 : 1);
+        MeshPublish Decoded(string channelId, byte slot) => Envelope(MeshPacketCodec.EnvelopeTopic("US", channelId, 5),
+            new MeshPacket { From = 5, To = MeshPacketCodec.BroadcastAddress, Id = 7, HopLimit = 3, HopStart = 3, Channel = slot,
+                Decoded = MeshPacketCodec.TextData("decoded") }, channelId, 5);
+
+        var read = MeshPacketCodec.TryDecode(Decoded("Open", Slot(open)).Payload, [LongFast, open])!;
+        Assert.True(read.IsDecoded);
+        Assert.Equal("Open", read.ChannelName);
+
+        // the gateway's decoded copy of an encrypted channel (slot 0..7) is never read into it, whatever the slot
+        for (byte slot = 0; slot < 8; slot++)
+            Assert.False(MeshPacketCodec.TryDecode(Decoded("LongFast", slot).Payload, [LongFast, open])!.IsDecoded);
+        // nor into a keyless channel whose hash happens to equal the slot, when the name differs
+        Assert.False(MeshPacketCodec.TryDecode(Decoded("Elsewhere", open.Hash).Payload, [LongFast, open])!.IsDecoded);
     }
 
     /// <summary>A plaintext packet, which anyone who can publish to the topic can write.</summary>

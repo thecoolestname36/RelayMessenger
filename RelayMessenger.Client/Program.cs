@@ -23,7 +23,7 @@ builder.Services.AddOptions<MqttOptions>().Bind(builder.Configuration.GetSection
 builder.Services.AddOptions<LocationSharingOptions>().Bind(builder.Configuration.GetSection(LocationSharingOptions.SectionName));
 builder.Services.AddOptions<DefaultChannelOptions>().Bind(builder.Configuration.GetSection(DefaultChannelOptions.SectionName));
 builder.Services.AddOptions<MapOptions>().Bind(builder.Configuration.GetSection(MapOptions.SectionName));
-builder.Services.AddOptions<PushServiceOptions>().Bind(builder.Configuration.GetSection(PushServiceOptions.SectionName));
+builder.Services.AddOptions<RelayServicesOptions>().Bind(builder.Configuration.GetSection(RelayServicesOptions.SectionName));
 
 // Web clients connect over MQTT-over-WebSocket. Radios use the same WebSocket through the Meshtastic phone app, or the
 // broker's TCP listener on the home network (MqttSettings:DeviceServer; empty = not offered).
@@ -37,6 +37,17 @@ builder.Services.AddScoped<IMqttService>(sp =>
         sp.GetRequiredService<ILogger<MqttService>>(),
         sp.GetRequiredService<MeshIdentityService>());
 });
+// Relay Services (docs/relay-services-plan.md §3): access, history and push over REST and the hub; inert without RelayServices:Url.
+builder.Services.AddScoped<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient, RelayMessenger.Client.Services.RelayServices.RelayServicesClient>();
+builder.Services.AddScoped<RelayMessenger.Client.Services.Notifications.INotificationAskService>(sp =>
+{
+    var location = sp.GetRequiredService<LocationSharingService>(); // its ask goes first
+    return new NotificationAskService(sp.GetRequiredService<RelayMessenger.Client.Services.Notifications.IChatNotifications>(),
+        () => location.AskFor is not null, h => location.OnChanged += h, sp.GetRequiredService<IStorageInterop>());
+});
+builder.Services.AddScoped<RelayMessenger.Client.Services.Notifications.IChatNotifications>(sp => sp.GetRequiredService<NotificationService>());
+// The router holds the DMs that wait for their sender's key.
+builder.Services.AddScoped<RelayMessenger.Client.Services.Notifications.IHeldDirects>(sp => sp.GetRequiredService<MessageRouterService>());
 builder.Services.AddScoped<AppNavigationState>();
 builder.Services.AddScoped<IBrowserHistory, BrowserHistoryInterop>();
 // One active tab per browser: only that tab runs as the node (Shared/ActiveTabGate.razor).
@@ -64,6 +75,7 @@ builder.Services.AddScoped<ConversationService>();
 builder.Services.AddScoped<HistoryChoiceService>();
 // The relay's per-user side of history: access, keeper leases and access requests, admin, the per-device load switch.
 builder.Services.AddScoped<RelayHistoryService>(sp => new RelayHistoryService(
+    sp.GetRequiredService<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient>(),
     sp.GetRequiredService<IMqttService>(),
     sp.GetRequiredService<ChannelService>(),
     sp.GetRequiredService<MeshIdentityService>(),
@@ -78,6 +90,8 @@ builder.Services.AddScoped<HistorySync>(sp =>
     var router = sp.GetRequiredService<MessageRouterService>();
     var sync = new HistorySync(
         sp.GetRequiredService<IMqttService>(),
+        sp.GetRequiredService<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient>(),
+        router.HandleReplayedAsync,
         sp.GetRequiredService<ChannelService>(),
         sp.GetRequiredService<ConversationService>(),
         sp.GetRequiredService<HistoryChoiceService>(),
@@ -87,7 +101,8 @@ builder.Services.AddScoped<HistorySync>(sp =>
         archive.AddPageHideFlush,
         sp.GetRequiredService<IPageVisibility>(),
         sp.GetRequiredService<ILogger<HistorySync>>(),
-        router.SaveHeldAsync);
+        router.SaveHeldAsync,
+        sp.GetRequiredService<RelayHistoryService>());
     archive.DataLost += sync.OnSavedMessagesLost; // the next page load gets them from the relay again
     return sync;
 });
@@ -102,7 +117,7 @@ builder.Services.AddScoped<MapChannelSelection>();
 builder.Services.AddScoped<MapStartView>();
 builder.Services.AddScoped<MapChatDock>();
 builder.Services.AddScoped<UpdateCheckService>();
-// Push notifications (docs/push-notifications-poc-plan.md): inert without PushService:Url.
+// Push notifications (docs/relay-services-plan.md §3): inert without RelayServices:Url.
 builder.Services.AddScoped<PushClient>();
 builder.Services.AddScoped<INotificationInterop, NotificationInterop>();
 builder.Services.AddScoped<NotificationService>();

@@ -10,7 +10,7 @@ public class HoleBookTests
     private const string B = "ch:7:Beta";
     private const string C = "dm:!1:!2";
     private const long Epoch = 1_000;
-    private const long Overlap = RelayProtocol.HoleOverlapMs;
+    private const long Overlap = HoleBook.OverlapMs;
 
     private static HoleBook NewBook() => new("relay.example", "!node", "t");
 
@@ -486,21 +486,6 @@ public class HoleBookTests
     }
 
     [Fact]
-    public void StreamEndedMarkers_LeaveHolesIntact()
-    {
-        foreach (var why in new[] { StreamEnds.Replaced, StreamEnds.Stalled, StreamEnds.Stopped, StreamEnds.BadRequest })
-        {
-            var (b, s, hole) = Started(500_000);
-            b.OnPacketHandled(Tag(s, hole), 450_000);
-
-            Assert.Equal(MarkerOutcome.StreamEnded, b.OnMarker(new StreamMarker(s.StreamId, Ended: why)));
-
-            Assert.Equal(449_999, Hole(b, hole).ToMs);
-            Assert.True(b.HasHole(A));
-        }
-    }
-
-    [Fact]
     public void ReplacedStream_StaleMarkersAndPacketsAreIgnored_ForBookkeeping()
     {
         var b = NewBook();
@@ -516,7 +501,6 @@ public class HoleBookTests
         // What s1 still had queued, and its end marker, arrive now.
         Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(Tag(s1, r.ConnectHoleId!), 300_000));
         Assert.Equal(MarkerOutcome.Ignored, b.OnMarker(new StreamMarker(s1.StreamId, r.ConnectHoleId, Done: true)));
-        Assert.Equal(MarkerOutcome.Ignored, b.OnMarker(new StreamMarker(s1.StreamId, Ended: StreamEnds.Replaced)));
         Assert.Equal(449_999, Hole(b, r.ConnectHoleId).ToMs);   // not moved, not closed
 
         // The new stream books normally, including for the same hole.
@@ -875,5 +859,50 @@ public class HoleBookTests
         var again = b.Connect(Epoch, new[] { A }, 20_000);
         Assert.True(again.FirstRun);
         Assert.Single(b.Holes);   // the older connect hole was cut away entirely
+    }
+
+    // ---- more conversations than one page request may name ----
+
+    private static string[] Many(int n) => Enumerable.Range(0, n).Select(i => $"ch:1:C{i}").ToArray();
+
+    [Fact]
+    public void MoreConversationsThanAPageMayName_AreSplitOverHoles_WithNoneMissing()
+    {
+        var all = Many(HoleBook.MaxConversations + 5);
+        var b = NewBook();
+        b.Connect(Epoch, all, 10_000);
+        var s = b.BuildStream();
+        Assert.Equal(2, s.Holes.Length);
+        Assert.All(s.Holes, h => Assert.InRange(h.Conversations.Length, 1, HoleBook.MaxConversations));
+        Assert.Equal(all.Order(), s.Holes.SelectMany(h => h.Conversations).Order());
+        Assert.All(s.Holes, h => Assert.Equal(Epoch - 1, h.After));
+    }
+
+    [Fact]
+    public void ReconnectingManyTimes_NeverMergesHolesPastWhatAPageMayName()
+    {
+        var all = Many(HoleBook.MaxConversations + 5);
+        var b = NewBook();
+        for (var i = 1; i <= 3 * HoleBook.MaxHoles; i++)
+        {
+            b.Connect(Epoch, all, i * 1_000_000L);
+            b.Heard(i * 1_000_000L + 500_000);
+        }
+        Assert.All(b.Holes, h => Assert.InRange(h.Conversations.Length, 1, HoleBook.MaxConversations));
+        Assert.InRange(b.Holes.Count, 1, HoleBook.MaxHoles + 2); // the two connect holes on top of what is kept
+        Assert.All(all, c => Assert.Contains(b.Holes, h => h.FromMs == Epoch - 1 && h.Conversations.Contains(c)));
+    }
+
+    [Fact]
+    public void EverythingMissing_IsAlsoSplit()
+    {
+        var all = Many(HoleBook.MaxConversations + 5);
+        var b = NewBook();
+        b.Connect(Epoch, all, 10_000);
+        b.Heard(500_000);
+        var holes = b.SnapshotWithAllMissing().Holes;
+        Assert.Equal(2, holes.Length);
+        Assert.Equal(2, holes.Select(h => h.Id).Distinct().Count());
+        Assert.Equal(all.Order(), holes.SelectMany(h => h.Conversations).Order());
     }
 }

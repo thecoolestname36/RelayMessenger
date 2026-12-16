@@ -1,5 +1,7 @@
 # History sync: holes streamed newest first
 
+> **Transport superseded by `docs/relay-services-plan.md` (2026-12-15):** `relay/req`, `relay/resp`, `history.set`, `history.stream`, the stream markers, the `relay-hole` / `relay-replay` / `relay-epoch-ms` properties, the 100-packet window and the streamed-packet guard no longer exist. The client sends its set with `POST /history/sync` and pages each hole with `POST /history/page`. The hole rules (what a hole is, joins, read markers, persistence, priority) still stand.
+
 Status: Built (waves 0–4, 2026-12-10); full regression passed 2026-12-10 (536 checks, after the code review fixes); UI responsiveness (G6) done 2026-12-10; open: deployment. The build was split into packages for parallel workers (§11).
 
 It replaces two parts of `docs/history-plan.md`: lazy loading (§2 "Loading") and activity dots (§2 "Missed

@@ -4,32 +4,38 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpose gateway between a Meshtastic mesh network and web clients:
-- **Server (`RelayMessenger.Server`)**: A thin relay. It hosts an embedded **MQTT Broker** (`MQTTnet.Server`) with:
+- **Relay (`RelayMessenger.Server.Relay`)**: the embedded **MQTT Broker** (`MQTTnet.Server`) and nothing else:
   - a raw TCP listener on port `1883` (Meshtastic nodes);
   - an MQTT-over-WebSocket endpoint at `/msh` (web clients, via `wss://`).
 
-  It does **not** publish, decode Meshtastic packets or keep node state. It only enforces the `msh/` topic ACL (`TopicAcl`) and forwards raw binary Protobuf.
+  It does **not** publish, decode Meshtastic packets or keep state. It enforces the `msh/` topic ACL (`TopicAcl`), stamps every mesh publish with its time and source (`RelayStamp`) and forwards raw binary Protobuf.
+- **Relay Services (`RelayMessenger.Server.Services`)**: a second process, REST (`/api/v1`) and SignalR. The host composes the modules **Access** (trusted users, requests), **History** (encrypted packets of kept conversations) and **Push** (Web Push), each its own project on top of `...Services.Common`. A module reads the mesh as a read-only MQTT service account and never publishes. With Services down, chat, map and DMs still work.
+- **Store (`RelayMessenger.Server.Store`)**: optional third process, a minimal API on the LAN that only Relay Services calls (`Store:Url`). Keeps History's packets in memory so they outlive a restart of Relay Services (`docs/store-plan.md`). No MQTT.
 - **Client (`RelayMessenger.Client`)**: Blazor WASM PWA acting as a virtual Meshtastic node.
   - `MqttService` handles the transport.
   - `MessageRouterService` handles send and receive, dedupe and dispatch.
-  - `Services/History/HistorySync` (with the pure `HoleBook`) keeps the device's history holes and streams them from the relay, newest first (`docs/history-sync-plan.md`).
+  - `Services/History/HistorySync` (with the pure `HoleBook`) keeps the device's history holes and pages them from Relay Services, newest first (`docs/history-sync-plan.md`).
+  - `Services/RelayServices/RelayServicesClient` is the REST and hub client; `NotificationService` handles Web Push per chat. An empty `RelayServices:Url` hides every services feature.
   - `Services/Mesh/MeshCrypto` + `MeshPacketCodec` handle managed Meshtastic crypto and `ServiceEnvelope`s.
   - `MeshIdentityService` and `ChannelService` persist to localStorage.
   - `NodeService` holds LWW positions and the user directory.
   - UI: a single page (`/`) with bottom tabs: Conversations, Nodes, Map, Settings, Connection (`Views/`).
-- **Shared (`RelayMessenger.Shared`)**: `NodeStateModel` and the relay contract (`RelayProtocol`, `RelayMessages`: the JSON on `relay/req` / `relay/resp`, never mesh data). Mesh wire data is Meshtastic protobufs only, so there are no custom wire DTOs.
+- **Shared (`RelayMessenger.Shared`)**: `NodeStateModel`, the relay rules both sides need (`RelayProtocol`, the identity proof, `MeshEnvelope`) and the Relay Services contract (`Services/`: REST records, routes, hub names, ids, key sealing). `/history/page` carries stored mesh envelopes as opaque bytes; mesh data itself is Meshtastic protobufs only, so there are no custom wire DTOs.
 - **Tests**: xUnit projects.
   - `RelayMessenger.Client.UnitTests`: crypto, codec, router, node/MQTT services.
-  - `RelayMessenger.Server.UnitTests`: ACL, DI smoke.
+  - `RelayMessenger.Server.Relay.UnitTests`: ACL, stamps, service accounts, `RadioSafety_*`.
+  - `RelayMessenger.Server.Services.UnitTests`: the composed host, end to end with a real relay. Each module and `Common` has its own `.UnitTests`.
+  - `RelayMessenger.Server.Store.UnitTests`: the store, and the repository contract both storages keep.
   - `RelayMessenger.Shared.UnitTests`.
 - **Regression run** (`RelayMessenger.RegressionTests`): end to end in headless Chromium against a local relay with fake radios. Checklist in its `REGRESSION.md`, how to run in its `AGENTS.md` (`scripts/run-all.sh`). Run it before committing changes to identity, the relay, history, the node database or saved preferences.
 
 ## Project Plan & Key Files
 - **Implementation Plan**: Read `docs/architecture.md` for the current architecture; `docs/archive/` holds historical phase plans (`plan.md`, `client-plan.md`, ...) that may describe removed server-side processing.
 - **Critical Files**:
-  - `RelayMessenger.Server/Program.cs`, `RelayMessenger.Server/Broker/TopicAcl.cs` (server folders: `Settings/`, `Hosting/`, `Broker/`, `Access/`, `History/`; see its AGENTS.md)
+  - `RelayMessenger.Server.Relay/Program.cs`, `Broker/TopicAcl.cs`, `Broker/RelayGuards.cs`, `Broker/RelayStamp.cs` (see its AGENTS.md)
+  - `RelayMessenger.Server.Services/Program.cs`; `...Services.History/Services/HistoryService.cs`, `...Services.Push/Services/Alerts.cs`, `...Services.Access/Services/AccessService.cs`
   - `RelayMessenger.Client/Services/Mesh/MeshCrypto.cs`, `RelayMessenger.Client/Services/Mesh/MeshPacketCodec.cs`
-  - `RelayMessenger.Client/Services/History/HistorySync.cs`, `RelayMessenger.Server/History/HistoryStreamer.cs` (history sync; read `docs/history-sync-plan.md`)
+  - `RelayMessenger.Client/Services/History/HistorySync.cs`, `RelayMessenger.Client/Services/RelayServices/RelayServicesClient.cs` (history sync; read `docs/relay-services-plan.md`)
   - `RelayMessenger.Client/Services/MessageRouterService.cs`, `MqttService.cs`, `NodeService.cs`, `MeshIdentityService.cs`, `ChannelService.cs`
   - `RelayMessenger.Client/Pages/Messages.razor`, `RelayMessenger.Client/Pages/Index.razor`
 
@@ -38,18 +44,22 @@ Always pass `--nologo -v normal` to `dotnet` commands to keep output concise:
 ```bash
 dotnet restore
 dotnet build --nologo -v normal
-dotnet test RelayMessenger.Server.UnitTests/RelayMessenger.Server.UnitTests.csproj --nologo -v normal
-dotnet test RelayMessenger.Server.UnitTests/RelayMessenger.Server.UnitTests.csproj --filter "FullyQualifiedName~<TestName>" --nologo -v normal
+dotnet test RelayMessenger.Server.Relay.UnitTests/RelayMessenger.Server.Relay.UnitTests.csproj --nologo -v normal
+dotnet test RelayMessenger.Server.Relay.UnitTests/RelayMessenger.Server.Relay.UnitTests.csproj --filter "FullyQualifiedName~<TestName>" --nologo -v normal
 ```
 
 ## Technical Specifications & Guardrails
-- **NEVER put old packets on the radio (fundamental)**: Meshtastic gateway nodes relay MQTT downlink onto RF, so delivering stored history to a gateway would transmit stale traffic over the air. History is stored only for channels an admin keeps (or conversations an approved user leased) and leaves the relay only in answer to a web session's `history.stream` on `relay/req`, straight into that one session (QoS 1, paced by its acknowledgments); it is never republished through the broker, never sent on connect, and radios cannot send relay requests or subscribe to `relay/`. Any change near `ConversationStore` / `RelayRequestHandler` / `HistoryWiring` / `HistoryStreamer` / `MqttSessionSink` must keep `ReplayEndToEndTests.RadioSafety_*` passing (`DeviceCannotSendRelayRequests`, `DeviceNeverReceivesStreamedHistory`, `RelayRequestsAreNeverForwarded`, `NothingIsSentOnConnect`, `StreamNeverReachesDevices`, `DeviceSetAndStreamAreDropped`, `APacketSentAgainAfterALostAcknowledgment_IsAcknowledgedButNotPassedOnAgain`, `AConfirmedWebPacket_ReachesTheRadioAsQoS0_SoNothingWaitsForTheRadio`).
+- **NEVER put old packets on the radio (fundamental)**: Meshtastic gateway nodes relay MQTT downlink onto RF, so delivering stored history to a gateway would transmit stale traffic over the air. The split makes this structural: the relay stores nothing, and Relay Services, which stores history only for channels an admin keeps or conversations an approved user leased, has no code that publishes to MQTT (its relay accounts are refused every publish). Stored packets leave only as the HTTPS response to a proven client's `POST /history/page`; the web client never republishes or answers them. Keep these passing:
+  - `RelayMessenger.Server.Relay.UnitTests`: `RadioSafetyTests` (`UsernameWithAuthMethodIsADevice`, `APacketSentAgainAfterALostAcknowledgment_IsAcknowledgedButNotPassedOnAgain`, `AConfirmedWebPacket_ReachesTheRadioAsQoS0_SoNothingWaitsForTheRadio`, `NothingIsSentOnConnect`, `ARetainedPublish_IsNeverHandedToALaterSubscriber`, `SubscribingOutsideMsh_IsRefused`, `AWebClientCannotNameARadiosClientId_*`, `AWebClientIdIsNeverALogins_*`, `AClientIdHeldByAnotherLoginOrKey_*`, `AConnectionHoldingARadiosSession_*`), `ServiceAccount_CannotPublish*`, `RelayTopicsArePublishRefused`.
+  - Services: `ServicesNeverPublish_NotInCode_AndNotWhileServingHistory`, `TheAssembly_NeverRefersToAPublish`, `Hub_NeverCarriesPackets`, `WithAStore_ServicesRestarts_*`.
+  - Store: `RadioSafety_TheStoreCannotConnectToTheRelay`.
+  - Client: `PagedPacket_NeverTriggersAckPositionOrNodeInfoReply`.
 - **Strict Protocol Compliance**: All communication over MQTT within the `/msh/#` namespace must be strictly protocol-compliant with Meshtastic. JSON is forbidden for mesh data; only binary Protobuf payloads are permitted to ensure full interoperability between clients, servers, and physical nodes.
 - **Coordinate Normalization & Validation**: Divide raw Meshtastic `LatitudeI` and `LongitudeI` by `10,000,000` (`1e7`) for decimal degrees. **Always filter out `(0,0)` coordinates or missing telemetry** before updating node state in the client `NodeService`.
 - **`PortNum`**: Meshtastic 2.0.8 generates `PortNum` as an enum. Switch on `Data.Portnum` directly in `MessageRouterService`; the old reflection approach was removed.
-- **State Consistency**: The client updates `NodeService` state (LWW) before notifying the UI. The server holds no node state.
+- **State Consistency**: The client updates `NodeService` state (LWW) before notifying the UI. The relay and Relay Services hold no node state.
 - **Concurrency & Ordering**: Use a Last-Write-Wins (LWW) mechanism in `NodeService`. Updates are only applied if the incoming record's timestamp is newer than the existing one to handle out-of-order messages or concurrent updates securely using `ConcurrentDictionary.AddOrUpdate`.
-- **Client-Side Crypto**: managed code only (BouncyCastle via the Meshtastic NuGet). WebCrypto/SubtleCrypto was removed because it has no AES-CCM. The server never sees keys or plaintext.
+- **Client-Side Crypto**: managed code only (BouncyCastle via the Meshtastic NuGet). WebCrypto/SubtleCrypto was removed because it has no AES-CCM. The relay never sees keys or plaintext. Relay Services holds the PSKs of channels whose notifications someone enabled (uploaded sealed, stored in `push.json`), so it can read those channels; it never sees private keys or DM plaintext.
   - Channel packets: AES-CTR with the expanded PSK. Nonce = `packetId u64 LE | from u32 LE | 0`. Channel hash = `XOR(name) ^ XOR(key)`.
   - DMs: PKI X25519 + AES-CCM via `Meshtastic.Crypto.PKIEncryption`.
   - Outbound packets set `Data.Bitfield |= 1` (OK_TO_MQTT) and are wrapped in a `ServiceEnvelope` on `msh/{region}/2/e/{channel|PKI}/{!nodeId}`.
@@ -77,7 +87,9 @@ Read these before guessing protocol or app behaviour; the README lists them, wit
 
 ## Area Agent Context Files
 
-- `RelayMessenger.Server/AGENTS.md` - server gateway area context.
+- `RelayMessenger.Server.Relay/AGENTS.md` - the MQTT relay.
+- `RelayMessenger.Server.Services/AGENTS.md` - the Services host, `Common` and Access; `RelayMessenger.Server.Services.History/AGENTS.md` and `RelayMessenger.Server.Services.Push/AGENTS.md` for those modules.
+- `RelayMessenger.Server.Store/AGENTS.md` - the optional store process.
 - `RelayMessenger.Client/AGENTS.md` - client Blazor WASM area context.
 - `RelayMessenger.Shared/AGENTS.md` - shared DTO/state area context.
 - `RelayMessenger.RegressionTests/AGENTS.md` - end-to-end regression run (browser + fake radios); checklist in `REGRESSION.md`.

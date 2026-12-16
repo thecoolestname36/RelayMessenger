@@ -3,11 +3,20 @@ namespace RelayMessenger.Client.Services;
 /// <summary>
 /// The address a tapped notification opens when no app window exists (<c>service-worker.js</c> calls
 /// <c>openWindow('./#open=' + encodeURIComponent(id))</c>): the fragment <c>#open=&lt;conversation id&gt;</c>, with the id
-/// as <c>MessageTombstones.ConversationId</c> writes it (<c>c:Name</c> or <c>d:node</c>). Taken out of the address on first
+/// as <c>MessageTombstones.ConversationId</c> writes it (<c>c:Name</c> or <c>d:node</c>, which a <c>dm</c> push opens: the sender's thread). Taken out of the address on first
 /// render like a channel invite, so a reload does not open it again.
 /// </summary>
 public static class OpenLink
 {
+    /// <summary>
+    /// The conversation id of the thread with the sender of a <c>dm</c> push (<c>from</c> = <c>!xxxxxxxx</c>): <c>d:&lt;node number&gt;</c>,
+    /// as the service worker builds it; null when <paramref name="from"/> is not a node id.
+    /// </summary>
+    public static string? DirectId(string? from)
+        => from is { Length: > 1 and <= 9 } && from[0] == '!' && uint.TryParse(from.AsSpan(1), System.Globalization.NumberStyles.AllowHexSpecifier, null, out var node)
+            ? $"d:{node}"
+            : null;
+
     /// <summary>The fragment parameter that carries the conversation id.</summary>
     public const string Param = "open";
 

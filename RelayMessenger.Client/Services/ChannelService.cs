@@ -34,12 +34,11 @@ public enum ChannelMatch
 /// <paramref name="HistoryFromMs"/> the relay time it was last turned back on (null = no starting point: nothing older is
 /// loaded once set). Both are local choices too: invite links never carry them, and a rename or key change (a new conversation
 /// on the relay) clears the starting point and keeps the switch.
-/// <paramref name="Notify"/> is this device's notifications switch (default off) and <paramref name="PushKey"/> the channel's
-/// notifications key from an invite (docs/push-notifications-poc-plan.md). Neither is part of <see cref="ChannelMatch"/> or of
-/// the relay conversation id.
+/// <paramref name="Notify"/> is this device's notifications switch (default off; an invite's <c>notify=1</c> only presets it).
+/// It is not part of <see cref="ChannelMatch"/> or of the conversation id.
 /// </summary>
 public sealed record ChannelConfig(string Name, string Psk, int PositionPrecision = Services.PositionPrecision.DefaultBits,
-    bool BroadcastPosition = false, bool PositionRequests = false, bool ShowOnMap = true, bool LoadHistory = true, long? HistoryFromMs = null, bool Notify = false, string? PushKey = null)
+    bool BroadcastPosition = false, bool PositionRequests = false, bool ShowOnMap = true, bool LoadHistory = true, long? HistoryFromMs = null, bool Notify = false)
 {
     /// <summary>Either switch is on: this channel may carry our position (broadcast, request replies, our requests).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -203,14 +202,13 @@ public sealed class ChannelService
     public static ChannelConfig MergeHistory(ChannelConfig draft, ChannelConfig? stored)
         => stored is null ? draft : draft with { LoadHistory = stored.LoadHistory, HistoryFromMs = stored.HistoryFromMs };
 
-    /// <summary>Saves a channel's notifications key at once (null or empty clears it). An unknown name or no change does nothing.</summary>
-    public Task SetPushKeyAsync(string name, string? pushKey, CancellationToken ct = default)
+    /// <summary>Saves a channel's notifications switch at once (it never reaches the mesh). An unknown name or no change does nothing.</summary>
+    public Task SetNotifyAsync(string name, bool notify, CancellationToken ct = default)
     {
-        var key = string.IsNullOrWhiteSpace(pushKey) ? null : pushKey.Trim();
         var i = _configs.ToList().FindIndex(c => c.Name == name);
-        if (i < 0 || _configs[i].PushKey == key) return Task.CompletedTask;
+        if (i < 0 || _configs[i].Notify == notify) return Task.CompletedTask;
         var list = _configs.ToList();
-        list[i] = list[i] with { PushKey = key };
+        list[i] = list[i] with { Notify = notify };
         return SaveLocalChoiceAsync(list, ct);
     }
 
@@ -218,7 +216,7 @@ public sealed class ChannelService
     /// The notification choice a draft (editor, reorder) should save: always the stored one, as for <see cref="MergeHistory"/>.
     /// </summary>
     public static ChannelConfig MergeNotify(ChannelConfig draft, ChannelConfig? stored)
-        => stored is null ? draft : draft with { Notify = stored.Notify, PushKey = stored.PushKey };
+        => stored is null ? draft : draft with { Notify = stored.Notify };
 
     /// <summary>
     /// The record the editor's Save writes over <paramref name="stored"/>: the draft, with what is never part of it (the
@@ -226,20 +224,6 @@ public sealed class ChannelService
     /// </summary>
     public static ChannelConfig MergeStored(ChannelConfig draft, ChannelConfig? stored)
         => MergeNotify(MergeHistory(draft, stored), stored);
-
-    /// <summary>
-    /// An invite for a channel already joined as offered, where there is nothing to review (notifications can't work here):
-    /// saves its notifications key when the link has a new or another one, and returns true. Never removes a key and never
-    /// touches the switch; any other difference is left to the join.
-    /// </summary>
-    public async Task<bool> AddPushKeyFromLinkAsync(ChannelConfig offered, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(offered);
-        var name = offered.Name.Trim();
-        if (string.IsNullOrEmpty(offered.PushKey) || Match(offered) != ChannelMatch.Joined || Find(name)!.PushKey == offered.PushKey) return false;
-        await SetPushKeyAsync(name, offered.PushKey, ct).ConfigureAwait(false);
-        return true;
-    }
 
     /// <summary>A map flag, history switch or notification choice is only a local choice: when storage is full or blocked it still applies, for this visit.</summary>
     private async Task SaveLocalChoiceAsync(List<ChannelConfig> list, CancellationToken ct)
@@ -274,7 +258,7 @@ public sealed class ChannelService
             var json = await _storage.GetItemAsync(StorageKey).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(json))
             {
-                var list = JsonSerializer.Deserialize<List<ChannelConfig>>(json)?.Select(WithUsableNotify).ToList();
+                var list = JsonSerializer.Deserialize<List<ChannelConfig>>(json)?.ToList();
                 if (list is { Count: > 0 } && list.All(c => TryValidate(c, out _)))
                 {
                     Apply(Normalize(list), raise: false);
@@ -331,11 +315,6 @@ public sealed class ChannelService
         }
     }
 
-    // A bad notifications key is dropped by itself: it must not cost the saved channels. Without a key there is nothing to be
-    // notified about, so a saved channel never comes up switched on (the editor does not save one that way either).
-    private static ChannelConfig WithUsableNotify(ChannelConfig c)
-        => c is null || PushProof.IsValidKey(c.PushKey) ? c! : c with { Notify = false, PushKey = null };
-
     /// <summary>
     /// Caps each precision for its key, keeps only the first broadcasting channel (a safety net: callers use
     /// <see cref="WithBroadcast"/>) and turns requests on for the broadcasting one (it always answers them).
@@ -387,7 +366,6 @@ public sealed class ChannelService
             BroadcastPosition = shares && saved.BroadcastPosition,
             // Off keeps what the channel remembered.
             PositionPrecision = shares ? offered.PositionPrecision : saved.PositionPrecision,
-            PushKey = string.IsNullOrEmpty(offered.PushKey) ? saved.PushKey : offered.PushKey,
         };
     }
 
@@ -433,12 +411,6 @@ public sealed class ChannelService
         if (string.IsNullOrEmpty(name)) { error = "Name is required."; return false; }
         if (name.Length > MaxNameLength) { error = $"Name must be at most {MaxNameLength} characters."; return false; }
         if (name.IndexOfAny(['/', '#', '+']) >= 0) { error = "Name must not contain '/', '#' or '+'."; return false; }
-        if (!string.IsNullOrEmpty(c!.PushKey) && !PushProof.IsValidKey(c.PushKey))
-        {
-            error = $"The notifications key must be {PushProof.MinKeyLength} to {PushProof.MaxKeyLength} letters, digits, '-' or '_'.";
-            return false;
-        }
-
         var psk = c!.Psk?.Trim() ?? string.Empty;
         if (psk.Length == 0) return true;
         try

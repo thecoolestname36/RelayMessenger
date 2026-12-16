@@ -1,26 +1,17 @@
 namespace RelayMessenger.Client.Services;
 
 /// <summary>
-/// The notification switch and key in the channel page's draft (<c>Views/Settings/ChannelEditor</c>): only what the user
-/// changed is kept, so the rest follows the stored channel, <c>existing</c> (null for a new one; on an invite, the one the
-/// typed name picks).
-/// <c>startsOn</c> is <see cref="NotificationService.StartsOn"/> for the link's key, as the invite page opened (else false).
+/// The notification switch in the invite page's draft (<c>Views/Settings/ChannelEditor</c>): only what the user changed is
+/// kept, so the rest follows the stored channel, <c>existing</c> (null for a new one; on an invite, the one the typed name
+/// picks). The link's <c>notify=1</c> only presets the switch (<c>offered</c>): it grants nothing and never turns a switch off.
 /// </summary>
-public sealed record NotifyDraft(bool? Notify = null, bool KeyChanged = false, string? Key = null)
+public sealed record NotifyDraft(bool? Notify = null)
 {
-    public bool NotifyFor(bool startsOn, ChannelConfig? existing) => Notify ?? (startsOn || existing?.Notify == true);
+    public bool NotifyFor(bool offered, ChannelConfig? existing) => Notify ?? (offered || existing?.Notify == true);
 
-    /// <summary>The link's key, else the saved one (an invite never removes a key), unless the user changed it.</summary>
-    public string? KeyFor(string? offered, ChannelConfig? existing) => KeyChanged ? Key : offered ?? existing?.PushKey;
-
-    /// <summary>The draft after the Notifications row changed it to <paramref name="changed"/>; back at the start it counts as untouched.</summary>
-    public static NotifyDraft From(ChannelConfig changed, bool startsOn, string? offered, ChannelConfig? existing)
-    {
-        var start = new NotifyDraft();
-        var key = string.IsNullOrWhiteSpace(changed.PushKey) ? null : changed.PushKey.Trim();
-        var keyChanged = key != start.KeyFor(offered, existing);
-        return new(changed.Notify == start.NotifyFor(startsOn, existing) ? null : changed.Notify, keyChanged, keyChanged ? key : null);
-    }
+    /// <summary>The draft after the switch changed to <paramref name="on"/>; back at the start it counts as untouched.</summary>
+    public static NotifyDraft From(bool on, bool offered, ChannelConfig? existing)
+        => on == new NotifyDraft().NotifyFor(offered, existing) ? new() : new(on);
 }
 
 /// <summary>

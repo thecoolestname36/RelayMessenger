@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { open, closeAll, sleep, radio, identity, shareLocation, A_URL, RUN } from '../browser/lib.mjs';
+import { open, closeAll, sleep, radio, identity, shareLocation, openHistory, closeHistory, keepHistory, pillCloud, pushInit, A_URL, RUN } from '../browser/lib.mjs';
 
 const OUT = path.join(RUN, 'showcase');
 fs.mkdirSync(OUT, { recursive: true });
@@ -35,14 +35,18 @@ const fake = (cmd, who, ...rest) => radio(cmd, 'canon', 'showcase-' + who, ...re
 const text = (who, channel, t) => fake('text', who, t, '--channel', ch(channel));
 
 await closeAll();
-let p = await open(A_URL);
+// Headless Chromium has no real Web Push: the stub lets a chat's notifications be turned on, so the header's bell is in the pictures.
+const init = pushInit('showcase', { permission: 'granted' });
+// Bob has the stack's admin key: only an approved user or admin can keep a chat and turn on its notifications.
+const adminKey = fs.readFileSync(path.join(RUN, 'admin.key'), 'utf8').trim();
+let p = await open(A_URL, { init });
 // The demo identity and channels; no first-run location banner in the pictures.
-await p.ev(`(()=>{const id=JSON.parse(localStorage.getItem('mesh_identity')); id.LongName='Bob'; id.ShortName='BOB';
+await p.ev(`(()=>{const id=JSON.parse(localStorage.getItem('mesh_identity')); id.LongName='Bob'; id.ShortName='BOB'; id.PrivateKey=${JSON.stringify(adminKey)};
   localStorage.setItem('mesh_identity', JSON.stringify(id));
   localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(channels))});
   return true;})()`);
 await p.close();
-p = await open(A_URL);
+p = await open(A_URL, { init });
 const origin = new URL(A_URL).origin;
 const offset = ((7 - new Date().getUTCHours()) % 24 + 36) % 24 - 12; // the zone where it is about 7 AM now
 await p.send('Emulation.setTimezoneOverride', { timezoneId: offset === 0 ? 'Etc/GMT' : `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}` });
@@ -85,6 +89,16 @@ text('alice', 'Trailhead', 'Meeting at the Chautauqua lot at 7:30. Bring layers!
 text('ridge', 'Trailhead', 'Trail is dry past the first bridge.');
 await sleep(1500);
 await openThread(p, 'Trailhead');
+// Notifications on (which keeps the channel's history too): the header shows the green cloud and bell.
+const notifies = async title => {
+  const bell = await p.waitFor(`!!document.querySelector('.conv-thread [data-testid=conv-bell].bell-on')`, 15000);
+  if (!bell || !(await pillCloud(p))?.stored) { console.error(`${title}: the header does not show stored history and notifications on.`); process.exit(1); }
+};
+await openHistory(p);
+await p.ev(`document.querySelector('[data-testid=notify-action]')?.click()`);
+await p.waitFor(`document.querySelector('[data-testid=notify-icon]')?.getAttribute('data-state') === 'on'`, 20000);
+await closeHistory(p);
+await notifies('Trailhead');
 await say('On my way, 10 minutes out.');
 text('alice', 'Trailhead', 'Saving you a spot by the ranger cottage.');
 await sleep(1500);
@@ -105,6 +119,8 @@ await p.tab('Conversations');
 dm('alice', 'Morning! Still in for the Royal Arch hike?');
 await sleep(1500);
 await openThread(p, 'Alice');
+await keepHistory(p, 'Keep history'); // a direct message notifies once its history is kept
+await notifies('Alice');
 await say('Definitely. Leaving in 20.');
 dm('alice', 'Did you grab the spare battery pack?');
 await sleep(6000);

@@ -132,6 +132,10 @@
 /* The settings pill: one button with two or three icons (cloud, location pin, gear), so it is as wide as its icons. */
 .conv-pill, ::deep .conv-pill { width: auto; min-width: 56px; padding: 0 12px; border-radius: 18px; gap: 8px; border: 1px solid var(--line); background: var(--surface); }
 .conv-pill .bi, ::deep .conv-pill .bi { font-size: 1rem; }
+/* The notification bell: filled green = on, outline amber = something needed, crossed out grey = off or blocked. */
+.conv-bell.bell-on { color: var(--accent); }
+.conv-bell.bell-pending, .conv-bell.bell-ask { color: #e0b341; }
+.conv-bell.bell-denied { color: #ff6b6b; }
 /* The pill's history cloud follows HistoryNotice.CloudStored: green when the relay stores the conversation, grey otherwise. */
 .channel-history-cloud, ::deep .channel-history-cloud { color: var(--text-2); }
 .channel-history-cloud.stored, ::deep .channel-history-cloud.stored { color: var(--accent); }

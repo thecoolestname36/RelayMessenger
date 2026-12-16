@@ -27,7 +27,7 @@ ok('RS.4 "Own Wi-Fi or Ethernet": the direct address, plain TCP, proxy off',
 ok('RS.5 the other rows stay the same', (await titles(A)) === order && (await row(A, 'Root topic')) === 'msh/US');
 
 // The radio login is a secret of the relay and the radios: the page never shows it (checked, never printed).
-const dev = JSON.parse(fs.readFileSync(path.join(PROJECT, '..', 'RelayMessenger.Server', 'appsettings.Development.json'), 'utf8'));
+const dev = JSON.parse(fs.readFileSync(path.join(PROJECT, '..', 'RelayMessenger.Server.Relay', 'appsettings.Development.json'), 'utf8'));
 const secret = dev?.RelayAuth?.Device?.Password ?? '';
 ok('RS.6 the radio password is not on the page', secret.length > 0 && !(await A.all()).includes(secret));
 // The choice says what it chooses: a question labels it (also for screen readers).

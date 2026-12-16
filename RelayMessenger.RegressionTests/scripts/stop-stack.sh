@@ -4,7 +4,7 @@
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
 RUN="${REG_RUN:-$PROJECT/run}"
 groups=()
-for name in chrome client relay; do
+for name in chrome client fakepush services relay; do
   f="$RUN/$name.pid"
   if [ -f "$f" ]; then
     pg="$(cat "$f")"; groups+=("$pg")

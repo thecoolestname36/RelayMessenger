@@ -165,6 +165,27 @@ public class ChannelLinkTests
     [InlineData("https://host/#channel=")]
     public void TryTakeFromUri_IgnoresAddressesWithoutAnInvite(string uri)
         => Assert.False(ChannelLink.TryTakeFromUri(uri, out _, out _));
+
+    // Firmware Channels::getKey: a SECONDARY with psk.size == 0 takes getKey(primaryIndex); a single 0x00 byte (AA==) is
+    // "encryption off" on any channel; an empty primary stays unencrypted.
+    [Fact]
+    public void ChannelLink_EmptySecondaryPsk_UsesThePrimaryKey()
+    {
+        var set = new ChannelSet();
+        set.Settings.Add(new ChannelSettings { Name = "Primary", Psk = ByteString.CopyFrom(Convert.FromBase64String(Aes256)) });
+        set.Settings.Add(new ChannelSettings { Name = "Second", Psk = ByteString.Empty });
+        set.Settings.Add(new ChannelSettings { Name = "Off", Psk = ByteString.CopyFrom(0) });
+        Assert.True(ChannelLink.TryParse(Payload(set), out var channels, out var error), error);
+        Assert.Equal(Aes256, channels[0].Psk);
+        Assert.Equal(Aes256, channels[1].Psk);
+        Assert.Equal("AA==", channels[2].Psk);
+
+        var open = new ChannelSet();
+        open.Settings.Add(new ChannelSettings { Name = "Open", Psk = ByteString.Empty });
+        open.Settings.Add(new ChannelSettings { Name = "Open2", Psk = ByteString.Empty });
+        Assert.True(ChannelLink.TryParse(Payload(open), out var both, out _));
+        Assert.All(both, c => Assert.Equal(string.Empty, c.Psk));
+    }
 }
 
 public class ChannelJoinTests

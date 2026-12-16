@@ -3,10 +3,9 @@
 @inject ChannelInvites Invites
 @inject ChannelService Channels
 @inject RelayHistoryService History
-@inject IMqttService Mqtt
 @inject AppNavigationState Nav
 @inject LocationSharingService Location
-@inject NotificationService Notifications
+@inject IRelayServicesClient Services
 
 @if (Invites.Error is { } error)
 {
@@ -42,7 +41,7 @@ else if (Invites.Pending is { Count: > 1 } offered)
             @if (replaces > 0)
             {
                 <p>You already have @(replaces == 1 ? "a channel" : $"{replaces} channels") by these names with a different key; joining uses the key in the link.</p>
-                @if (History.CanLease) { <p data-testid="invite-release">@HistoryNotice.ChangeReleaseWarning</p> }
+                @if (Services.IsAvailable && History.CanLease) { <p data-testid="invite-release">@HistoryNotice.ChangeReleaseWarning</p> }
             }
             @if (_error is not null) { <p class="text-danger" role="alert">@_error</p> }
             <div class="app-modal-actions">
@@ -62,15 +61,15 @@ else if (Invites.Pending is { Count: > 1 } offered)
     protected override void OnInitialized()
     {
         Invites.OnChanged += OnInvite;
-        // Opened from a link, the dialog shows before the relay has said what this user may do (the CONNACK's access):
-        // the release warning (CanLease) must appear once it has.
-        Mqtt.OnConnectionStatusChanged += OnConnection;
+        // Opened from a link, the dialog shows before Relay Services have said what this user may do: the release warning
+        // (CanLease) must appear once they have.
+        Services.OnChanged += OnServices;
         OnInvite();
     }
 
-    private void OnConnection(bool connected) => _ = InvokeAsync(StateHasChanged);
+    private void OnServices() => _ = InvokeAsync(StateHasChanged);
 
-    private void OnInvite() => _ = InvokeAsync(async () =>
+    private void OnInvite() => _ = InvokeAsync(() =>
     {
         _error = null;
         // Nothing to ask when every channel is already joined: just open it.
@@ -79,11 +78,11 @@ else if (Invites.Pending is { Count: > 1 } offered)
             var first = offered[0];
             var single = offered.Count == 1;
             Invites.Dismiss();
-            // A single-channel link may bring a notifications key. A change to notifications is applied by Save, on its page.
-            if (single && Notifications.Offers(first, Channels.Find(first.Name.Trim())!)) Nav.OpenChannelInvite(first);
+            // A single-channel link with notify=1 presets the switch on the invite page (it grants nothing): a channel already
+            // joined with its switch off opens that page, so the sharer's choice is offered. Anything else just opens the thread.
+            if (single && Services.IsAvailable && first.Notify && Channels.Find(first.Name.Trim())?.Notify == false) Nav.OpenChannelInvite(first);
             else
             {
-                if (single) await Channels.AddPushKeyFromLinkAsync(first);
                 Nav.OpenConversation(ConversationKey.ForChannel(first.Name));
             }
         }
@@ -119,6 +118,6 @@ else if (Invites.Pending is { Count: > 1 } offered)
     public void Dispose()
     {
         Invites.OnChanged -= OnInvite;
-        Mqtt.OnConnectionStatusChanged -= OnConnection;
+        Services.OnChanged -= OnServices;
     }
 }
