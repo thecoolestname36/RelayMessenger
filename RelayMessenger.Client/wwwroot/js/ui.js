@@ -33,9 +33,12 @@ window.relayMessenger.ui = {
         return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     },
 
-    // Which steps to show for a blocked permission.
+    // Which steps to show for a blocked permission, and whether notifications work here. An Android browser asking for
+    // desktop sites (usual on a tablet) says it is Linux, so as with an iPad it is told by its touch screen.
     device: function () {
-        return window.relayMessenger.ui.isIos() ? 'ios' : /Android/.test(navigator.userAgent) ? 'android' : 'desktop';
+        if (window.relayMessenger.ui.isIos()) return 'ios';
+        const ua = navigator.userAgent;
+        return /Android/.test(ua) || (/Linux/.test(ua) && navigator.maxTouchPoints > 1) ? 'android' : 'desktop';
     },
 
     // Calls ref.OnAppVisible() each time the page comes back to the foreground (an installed app resumed, a tab switched
@@ -149,11 +152,12 @@ window.relayMessenger.ui = {
 };
 
 // Runs light through the Connection icon (Shared/ConnLight.razor; .conn-light in css/app.css) for a mesh packet: 'sent' goes up
-// through the arcs, lifts off the top and fades; 'received' comes down them and rests in the dot. About 2.3 s in all, slow on
-// purpose (faster is distracting). Packets that come while the light is running start nothing; the next one after that runs
+// through the arcs, lifts off the top and fades; 'received' comes down them and rests in the dot. The light moves for about 1.55 s and is gone by 2.3 s, unhurried on
+// purpose (fast is distracting). Packets that come while the light is running start nothing; the next one after that runs
 // it again, and what still rests in the dot stays, so steady traffic keeps it lit without flicker.
 (function () {
     const RUN = 1500, HOLD = 1500, END = 2300; // ms: the light's way through, when it starts to fade, when it is gone
+    const SPEED = 1.25; // playback rate of what moves (RUN and the glow's times are divided by it); the hold and fade are real time
     const EASE = 'cubic-bezier(.35,.05,.45,1)'; // one clock for every part, or they drift apart
     const REACHES = { received: [.035, .177, .319, .453], sent: [.466, .324, .181, .048] }; // when the light gets to each arc, top first
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -182,6 +186,7 @@ window.relayMessenger.ui = {
             const part = function (selector) { return el.querySelector(selector); };
             const play = function (target, frames, timing) {
                 const a = target.animate(frames, timing || { duration: RUN, easing: EASE, fill: 'backwards' });
+                a.playbackRate = SPEED;
                 now.all.push(a);
                 return a;
             };

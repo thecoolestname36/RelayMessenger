@@ -201,6 +201,7 @@ Browser A shares a channel with its own AES-256 key; browser B (its own origin) 
 | IN.15-IN.15b | Join a channel that shares a position while location is off; Skip | Joined, "Turn on location?" over its thread; the pin stays grey (hollow, crossed out) and the bar green, with the question open and after Skip |
 | IN.15c-IN.15d | Enable, refused; Enable, allowed | One attempt, then the thread: pin red and the bar says the browser blocks it; pin green, no bar |
 | IN.15e-IN.15f | Add a channel by hand with requests on, location working; then switched off | Nothing asked; asked, over the new channel's thread |
+| IN.16-IN.16b | A link reaches the app while it is open (only the fragment changes); Cancel | Offered without a reload, the link and its key out of the address; back in the app |
 
 ## 10-radio-setup: Connection → "Set up a radio" (`browser/10-radio-setup.mjs`)
 
@@ -448,6 +449,9 @@ Browser A, phone-sized (the last check at 1280 px), in LongFast. Writes `run/mes
 | MS.11 | Two messages of my own in a row; the sender lines | The time stands above the messages, once per group: beside the sender's name, on the right above mine; none in a bubble |
 | MS.12 | The message field: empty, one line, three, ten | Send is inside it, off while empty; one to three lines high, then it scrolls |
 | MS.13 | 180 and 201 bytes typed | The count shows only from 180/200; over the limit the field is red and Send is off |
+| MS.14 | A radio's text with two web addresses and an invite link | Three links, the text as sent; the web ones open in a new tab (`noopener`) |
+| MS.15 | Right-click a message, tap a link | The message with the link is selected too; nothing opens |
+| MS.16 | Tap the invite link, then Cancel | The channel's invite page in the same tab; the thread again |
 
 ## 29-relay-restart: the relay is replaced while the app is open (`browser/29-relay-restart.mjs`)
 
@@ -754,6 +758,7 @@ slim rail (tighter, and scrolling if needed, on a short screen); phones below 60
 | TL.6c | 568x320 landscape | Below 600 px: top bar and bottom tabs, no sidebar |
 | TL.6b | 852x393 landscape | The sidebar (a rail, as from 600 px) |
 | TL.7 | 768x1024 portrait | The sidebar with the 72 px rail |
+| TL.8 | A tablet browsing with "desktop site" (a Linux user agent), with and without a touch screen | Android with touch, so notifications work; desktop without |
 
 ## 34-name-change: a new name reaches the people you talk to (`browser/34-name-change.mjs`)
 

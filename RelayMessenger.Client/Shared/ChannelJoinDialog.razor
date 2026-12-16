@@ -1,4 +1,4 @@
-@* An invite link's channels (Services/ChannelInvites). Already joined as offered: opens the thread, no question. One channel: the channel page opens with it filled in (Nav.OpenChannelInvite), where it can be changed before joining. Several: this dialog asks. A replaced key is a new conversation on the relay: the keep on the old one is released, and the dialog says so. *@
+@* An invite link's channels (Services/ChannelInvites). Already joined as offered: opens the thread, no question. Unless the link would change its notifications: then the channel page opens for review. One channel: the channel page opens with it filled in (Nav.OpenChannelInvite), where it can be changed before joining. Several: this dialog asks. A replaced key is a new conversation on the relay: the keep on the old one is released, and the dialog says so. *@
 @implements IDisposable
 @inject ChannelInvites Invites
 @inject ChannelService Channels
@@ -6,6 +6,7 @@
 @inject IMqttService Mqtt
 @inject AppNavigationState Nav
 @inject LocationSharingService Location
+@inject NotificationService Notifications
 
 @if (Invites.Error is { } error)
 {
@@ -69,15 +70,22 @@ else if (Invites.Pending is { Count: > 1 } offered)
 
     private void OnConnection(bool connected) => _ = InvokeAsync(StateHasChanged);
 
-    private void OnInvite() => _ = InvokeAsync(() =>
+    private void OnInvite() => _ = InvokeAsync(async () =>
     {
         _error = null;
         // Nothing to ask when every channel is already joined: just open it.
         if (Invites.Pending is { Count: > 0 } offered && offered.All(c => Channels.Match(c) == ChannelMatch.Joined))
         {
-            var first = offered[0].Name;
+            var first = offered[0];
+            var single = offered.Count == 1;
             Invites.Dismiss();
-            Nav.OpenConversation(ConversationKey.ForChannel(first));
+            // A single-channel link may bring a notifications key. A change to notifications is applied by Save, on its page.
+            if (single && Notifications.Offers(first, Channels.Find(first.Name.Trim())!)) Nav.OpenChannelInvite(first);
+            else
+            {
+                if (single) await Channels.AddPushKeyFromLinkAsync(first);
+                Nav.OpenConversation(ConversationKey.ForChannel(first.Name));
+            }
         }
         else if (Invites.Pending is [var one])
         {

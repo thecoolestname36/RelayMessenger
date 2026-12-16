@@ -1287,6 +1287,7 @@ public sealed class MessageRouterService
         var me = await _identity.GetAsync(ct).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         await EnsureParticipatingAsync(ct).ConfigureAwait(false);
+        await AnnounceNamesOnAsync(channel, me).ConfigureAwait(false);
 
         var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel,
             MeshPacketCodec.PositionData(latitude, longitude, altitudeMeters, now, bits));
@@ -1364,16 +1365,17 @@ public sealed class MessageRouterService
     private static string PositionKey(ChannelConfig config, MeshIdentity me)
         => $"{MeshPacketCodec.FormatNodeId(me.NodeNum)}:{ChannelId(MeshChannel.FromBase64(config.Name, config.Psk))}";
 
-    // The names announced on each channel, by channel id: confirmed by the relay (saved), and queued in this page load. A
-    // reload loses the queue, so only the confirmed ones count then.
-    private Task<Dictionary<string, string>>? _namesRead;
-    private readonly Dictionary<string, string> _namesQueued = new();
-    private readonly Dictionary<uint, (string Channel, string Names)> _namesSending = new();
+    // The names announced on each channel, by channel id: confirmed by the relay (saved), and the latest packet on its way in
+    // this page load. Only the latest counts: the queue replaces a waiting one, and an older one already in flight lands
+    // before it. A reload loses the queue, so only the confirmed ones count then.
+    private Task<Dictionary<string, ChannelNames>>? _namesRead;
+    private readonly Dictionary<string, (uint PacketId, string Names)> _namesSending = new();
 
     /// <summary>
     /// Our announce goes out on the primary channel only (as a radio's), so whoever talks with us on another one, or was away and
-    /// reads it from stored history, would keep our old names. So the first text on a channel since they changed is preceded by
-    /// a NodeInfo there. A channel we only read never gets one.
+    /// reads it from stored history, would keep our old names. So the first text, position or waypoint on a channel since they
+    /// changed, or since the relay restarted (its history is in memory only), is preceded by a NodeInfo there. A channel we only
+    /// read never gets one.
     /// </summary>
     private async Task AnnounceNamesOnAsync(MeshChannel channel, MeshIdentity me)
     {
@@ -1382,31 +1384,39 @@ public sealed class MessageRouterService
             _outbound.Enqueue(publish, OutboundKind.ChannelNodeInfo, unchecked((uint)ChannelId(channel).GetHashCode()));
     }
 
-    /// <summary>Notes that <paramref name="packetId"/> carries our names to a channel. False (nothing noted, unless <paramref name="always"/>) when it already has them, or they are on their way.</summary>
+    /// <summary>Notes that <paramref name="packetId"/> carries our names to a channel. False (nothing noted, unless <paramref name="always"/>) when this relay already has them there, or they are on their way.</summary>
     private async Task<bool> ClaimNamesAsync(MeshChannel channel, MeshIdentity me, uint packetId, bool always = false)
     {
-        Task<Dictionary<string, string>> read;
+        Task<Dictionary<string, ChannelNames>> read;
         lock (_gate) { read = _namesRead ??= _identity.GetChannelNamesAsync(); }
         var confirmed = await read.ConfigureAwait(false);
         var id = ChannelId(channel);
         var names = $"{MeshPacketCodec.FormatNodeId(me.NodeNum)}|{me.ShortName}|{me.LongName}";
+        var epoch = _mqtt.RelayEpochMs; // null (not connected yet, or an old relay): only the names count
         lock (_gate)
         {
-            if ((_namesQueued.TryGetValue(id, out var known) || confirmed.TryGetValue(id, out known)) && known == names && !always) return false;
-            _namesQueued[id] = names;
-            _namesSending[packetId] = (id, names);
+            if (!always)
+            {
+                if (_namesSending.TryGetValue(id, out var latest)) { if (latest.Names == names) return false; }
+                else if (confirmed.TryGetValue(id, out var known) && known?.Names == names && (epoch is null || known.Epoch == epoch)) return false;
+            }
+            _namesSending[id] = (packetId, names);
             return true;
         }
     }
 
     private void ConfirmNames(uint packetId)
     {
-        Dictionary<string, string> save;
+        Dictionary<string, ChannelNames> save;
         var current = _channels.Channels.Select(ChannelId).ToHashSet();
         lock (_gate)
         {
-            if (!_namesSending.Remove(packetId, out var sent) || _namesRead is not { IsCompletedSuccessfully: true } read) return;
-            read.Result[sent.Channel] = sent.Names;
+            // An older packet of the channel (already in flight when a newer one was claimed) changes nothing: the newer one lands after it.
+            var channel = _namesSending.FirstOrDefault(e => e.Value.PacketId == packetId).Key;
+            if (channel is null || _namesRead is not { IsCompletedSuccessfully: true } read) return;
+            _namesSending.Remove(channel, out var sent);
+            // The relay that just acknowledged the packet is the one that holds it.
+            read.Result[channel] = new ChannelNames(sent.Names, _mqtt.RelayEpochMs);
             foreach (var gone in read.Result.Keys.Where(k => !current.Contains(k)).ToList()) read.Result.Remove(gone);
             save = new(read.Result);
         }
@@ -1579,6 +1589,7 @@ public sealed class MessageRouterService
             Expire = expire,
         };
         await EnsureParticipatingAsync(ct).ConfigureAwait(false);
+        await AnnounceNamesOnAsync(channel, me).ConfigureAwait(false);
         QueueWaypoint(me, wp, channel);
         _nodes.UpdateWaypoint(new MeshWaypoint(id, me.NodeNum, wp.LatitudeI / 1e7, wp.LongitudeI / 1e7, name, description, icon,
             ExpiryFromWire(wp.Expire), _nodes.LocalWaypointStamp(id), lockedTo, channel.Name));

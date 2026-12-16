@@ -34,8 +34,10 @@ public class LocationSharingServiceTests
         _service = new LocationSharingService(new GeolocationInterop(_js), _router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time, ownLocation: _own);
     }
 
-    private void VerifyPublished(int times)
-        => _mqtt.Verify(m => m.PublishAsync(It.Is<string>(t => t.StartsWith("msh/US/2/e/LongFast/")), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()), Times.Exactly(times));
+    /// <summary>The positions sent on LongFast, the first of them preceded by our NodeInfo there.</summary>
+    private void VerifyPublished(int positions)
+        => _mqtt.Verify(m => m.PublishAsync(It.Is<string>(t => t.StartsWith("msh/US/2/e/LongFast/")), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(positions == 0 ? 0 : positions + 1));
 
     [Fact]
     public async Task SendOnceAsync_PublishesPosition()
@@ -125,7 +127,7 @@ public class LocationSharingServiceTests
 
         Assert.Equal(PositionSendReason.Initial, await _service.EvaluateAndSendAsync(CancellationToken.None));
         Assert.Null(_service.LastError);
-        Assert.Equal(1, _router.QueuedCount);
+        Assert.Equal(2, _router.QueuedCount); // our NodeInfo, then the position
     }
 
     [Fact]
@@ -790,7 +792,7 @@ public class LocationSharingServiceTests
 
         Assert.Equal(PositionSendReason.Changed, await Due());
         Assert.Equal(PositionSendReason.None, await Due());
-        Assert.Equal(2, Sends());
+        Assert.Equal(3, Sends()); // our NodeInfo on Hike, then two positions
     }
 
     [Fact]
@@ -807,7 +809,7 @@ public class LocationSharingServiceTests
         Assert.Equal(PositionSendReason.None, await Due());
         _time.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(PositionSendReason.Changed, await Due());
-        Assert.Equal(2, Sends());
+        Assert.Equal(3, Sends()); // our NodeInfo on Hike, then two positions
     }
 
     [Fact]
@@ -896,7 +898,7 @@ public class LocationSharingServiceTests
     {
         await _service.StartSharingAsync();
         await _service.OnFixAsync(North111m);
-        await WaitUntilAsync(() => Sends() == 1);
+        await WaitUntilAsync(() => Sends() == 2); // our NodeInfo, then the position
         await Task.Delay(100); // the loop, on its own thread here, is asleep again
         await _service.OnFixAsync(North111m);
         await _service.CheckNowAsync(); // the fix is new: nothing is asked
@@ -905,12 +907,12 @@ public class LocationSharingServiceTests
 
         _time.Advance(TimeSpan.FromMinutes(2)); // slept, and now at Home, 111 m away
         await _service.CheckNowAsync();
-        await WaitUntilAsync(() => Sends() == 2);
+        await WaitUntilAsync(() => Sends() == 3);
         Assert.Equal(Home, _service.LastSent);
         await _service.StopSharingAsync();
         _time.Advance(TimeSpan.FromMinutes(10));
         await _service.CheckNowAsync();
-        Assert.Equal(2, Sends());
+        Assert.Equal(3, Sends());
     }
 
     // ---- The header pin, the bar and the pull start ----

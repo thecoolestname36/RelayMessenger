@@ -109,6 +109,37 @@ public class MeshPacketCodecTests
         Assert.True(d.IsDecoded);
     }
 
+    /// <summary>A plaintext packet, which anyone who can publish to the topic can write.</summary>
+    internal static MeshPublish Plaintext(uint from, MeshChannel claimed, Data data, uint to = MeshPacketCodec.BroadcastAddress, uint id = 77)
+    {
+        var packet = new MeshPacket { From = from, To = to, Id = id, HopLimit = 3, HopStart = 3, Channel = claimed.Hash, Decoded = data };
+        return Envelope(MeshPacketCodec.EnvelopeTopic("US", claimed.Name, from), packet, claimed.Name, from);
+    }
+
+    [Fact]
+    public void Plaintext_OnAChannelWithAKey_IsNotRead()
+    {
+        var d = MeshPacketCodec.TryDecode(Plaintext(5, LongFast, MeshPacketCodec.TextData("forged")).Payload, [LongFast])!;
+        Assert.False(d.IsDecoded);
+    }
+
+    [Fact]
+    public void Plaintext_OnAChannelWeDoNotHave_IsNotRead()
+    {
+        var open = MeshChannel.FromBase64("Open", "");
+        Assert.False(MeshPacketCodec.TryDecode(Plaintext(5, open, MeshPacketCodec.TextData("x")).Payload, [LongFast])!.IsDecoded);
+    }
+
+    [Fact]
+    public void Plaintext_AddressedText_IsNeverRead_ButOtherAddressedKindsOfAnOpenChannelAre()
+    {
+        var open = MeshChannel.FromBase64("Open", "");
+        var dm = Plaintext(5, open, MeshPacketCodec.TextData("forged"), to: 9);
+        Assert.False(MeshPacketCodec.TryDecode(dm.Payload, [open])!.IsDecoded);
+        var routing = Plaintext(5, open, new Data { Portnum = PortNum.RoutingApp }, to: 9);
+        Assert.True(MeshPacketCodec.TryDecode(routing.Payload, [open])!.IsDecoded);
+    }
+
     [Fact]
     public void Pki_RoundTrips_BetweenIdentities_AndIgnoresOthers()
     {

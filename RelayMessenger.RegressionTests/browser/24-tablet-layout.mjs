@@ -62,6 +62,16 @@ ok('TL.6b 852x393 landscape (a big phone turned sideways): the sidebar, as any s
 await size(A, 768, 1024);
 ok('TL.7 768x1024 portrait: the usual 72 px rail', await layout(A) === 'side' && (await rect(A, '.app-side'))?.w === 72, JSON.stringify(await rect(A, '.app-side')));
 
+// A Samsung tablet browsing with "desktop site" on calls itself Linux; its touch screen says it is an Android device.
+const linux = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+const device = async touch => {
+  await A.send('Emulation.setTouchEmulationEnabled', touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+  return A.ev(`window.relayMessenger.ui.device()`);
+};
+await A.send('Emulation.setUserAgentOverride', { userAgent: linux });
+const touched = await device(true), untouched = await device(false);
+ok('TL.8 a desktop-site browser on a touch screen counts as Android (notifications work there); without touch it is a desktop', touched === 'android' && untouched === 'desktop', JSON.stringify([touched, untouched]));
+
 await size(A, 412, 892);
 await closeAll();
 done();

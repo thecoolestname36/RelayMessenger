@@ -120,6 +120,10 @@
 .conv-thread, ::deep .conv-thread { position: relative; }
 .conv-selbar-count, ::deep .conv-selbar-count { flex: 1 1 auto; font-weight: 600; }
 .conv-selbar-delete, ::deep .conv-selbar-delete { color: #ff6b6b; }
+/* Copy (Shared/CopyButton) looks like the other icon buttons of the bar; "Copied" and "Couldn't copy" keep its colours. */
+.conv-selbar ::deep .copy-btn { justify-content: center; min-width: 36px; height: 36px; border: 0; border-radius: 18px; font-size: 1.05rem; }
+.conv-selbar ::deep .copy-btn.btn-outline-secondary { background: transparent; color: var(--text-2); }
+.conv-selbar ::deep .copy-btn.btn-outline-secondary:hover { background: var(--hover); color: var(--accent); }
 .conv-check, ::deep .conv-check { flex: 0 0 auto; font-size: 1.25rem; color: var(--text-2); }
 .conv-card.selected, ::deep .conv-card.selected { border-color: var(--accent); background: #262c26; }
 .conv-card.selected .conv-check, ::deep .conv-card.selected .conv-check { color: var(--accent); }

@@ -46,13 +46,15 @@ public static class PacketFormatter
             p.Id, d.IsPki ? "PKI" : d.ChannelName ?? "?",
             p.HopLimit, p.HopStart, p.RxSnr, p.RxRssi,
             d.Envelope.GatewayId, d.IsDecoded,
-            d.Data is { } data ? data.Portnum.ToString() : "encrypted",
+            d.Data is { } data ? data.Portnum.ToString() : IsPlaintext(d.Packet) ? "plaintext" : "encrypted",
             Summarize(d),
-            d.Data?.ToString() ?? TruncatedPacketText(p),
+            d.Data?.ToString() ?? (IsPlaintext(p) ? p.ToString() : TruncatedPacketText(p)),
             // Raw envelope hex only for decoded packets; for undecryptable ones it would be mostly ciphertext.
             d.IsDecoded ? Convert.ToHexString(d.Envelope.ToByteArray()) : "",
             replayed);
     }
+
+    private static bool IsPlaintext(MeshPacket packet) => packet.PayloadVariantCase == MeshPacket.PayloadVariantOneofCase.Decoded;
 
     /// <summary>How many ciphertext bytes to show for packets we cannot decrypt.</summary>
     public const int EncryptedPreviewBytes = 8;
@@ -77,7 +79,7 @@ public static class PacketFormatter
     public static string Summarize(DecodedMeshPacket d)
     {
         if (d.Data is not { } data)
-            return $"encrypted, no matching key: {TruncateCiphertext(d.Packet.Encrypted)}";
+            return IsPlaintext(d.Packet) ? "plaintext, ignored" : $"encrypted, no matching key: {TruncateCiphertext(d.Packet.Encrypted)}";
         try
         {
             switch (data.Portnum)

@@ -521,6 +521,24 @@ public class MessageRouterServiceTests
         Assert.Equal("Other", m.FromName);
     }
 
+    [Fact]
+    public async Task ForgedPlaintext_ShowsNothing_AndDoesNotHideTheEncryptedCopy()
+    {
+        var me = await StartAsync();
+        var other = Other();
+        var data = MeshPacketCodec.TextData("forged");
+        foreach (var to in new[] { MeshPacketCodec.BroadcastAddress, me.NodeNum })
+        {
+            var forged = MeshPacketCodecTests.Plaintext(other.NodeNum, _chan, data, to);
+            Raise(forged.Topic, forged.Payload);
+        }
+        Assert.Empty(_router.Messages);
+
+        var real = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.TextData("real"), packetId: 77);
+        Raise(real.Topic, real.Payload);
+        Assert.Equal("real", Assert.Single(_router.Messages).Text);
+    }
+
     // ---- Acknowledging direct messages, as a radio does ----
 
     private List<MeshPacket> AcksTo(MeshIdentity sender, MeshIdentity me)

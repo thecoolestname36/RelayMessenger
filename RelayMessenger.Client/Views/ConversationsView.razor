@@ -12,6 +12,7 @@
 @inject ChannelInvites Invites
 @inject NavigationManager NavManager
 @inject IJSRuntime JS
+@inject NotificationService Notifications
 
 @* Both panes are always rendered. Phones show one at a time (the list, or the open thread); from 1024 px they sit
    side by side, with a placeholder when no thread is open (ConversationsView.razor.css). *@
@@ -114,6 +115,7 @@
             <div class="conv-selbar conv-selbar-thread" role="toolbar" aria-label="Selected messages" data-testid="msg-selbar">
                 <button type="button" class="conv-icon-btn" aria-label="Cancel" title="Cancel" @onclick="ClearMessageSelection"><i class="bi bi-x-lg"></i></button>
                 <span class="conv-selbar-count">@_selMsgs.Count selected</span>
+                <CopyButton Text="@SelectedText(key)" Label="Copy text" Disabled="@(_selMsgs.Count != 1)" />
                 <button type="button" class="conv-icon-btn conv-selbar-delete" aria-label="Delete" title="Delete" data-testid="msg-delete" @onclick="AskDeleteMessages"><i class="bi bi-trash3"></i></button>
             </div>
         }
@@ -170,7 +172,7 @@
                 var continues = ThreadGroups.Continues(i + 1 < drawn.Count ? drawn[i + 1] : null, m);
                 <div @key="(m.From, m.PacketId)" class="conv-bubble @(m.IsOutgoing ? "out" : "in") @(continues ? "grouped" : "") @(Router.IsQueued(m) ? "queued" : "") @(_selMsgs.Contains((m.From, m.PacketId)) ? "selected" : "") @(_selMsgs.Count > 0 ? "selecting" : "")"
                      data-g="@GestureId(m)" @onclick="() => BubbleClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
-                    <div class="conv-text">@m.Text</div>
+                    <div class="conv-text">@* A component per bubble is felt in a long thread: only a text with a link gets one. *@@if (MessageLinks.MayContain(m.Text)) { <MessageText Text="@m.Text" Selecting="@(_selMsgs.Count > 0)" /> } else { @m.Text }</div>
                     @if (m.IsOutgoing)
                     {
                         @* As in the Meshtastic Android app: tapping the status opens the status dialog, with Resend when it failed. *@
@@ -291,6 +293,10 @@
                 <p>@OpenChannelNote(sharing.Psk)</p>
             }
             <p class="share-position" data-testid="share-position">@ChannelInviteText.Includes(sharing)</p>
+            @if (Notifications.IsAvailable && !string.IsNullOrEmpty(sharing.PushKey))
+            {
+                <p class="share-position" data-testid="share-push">The link also carries the channel's notifications key</p>
+            }
             @* Scanning it with a phone camera opens the link, which asks to join. *@
             <div class="share-qr" data-testid="share-qr">@_shareQr</div>
             @* The link is not a text box (nothing to edit): one tap anywhere on it copies it. *@
@@ -483,6 +489,10 @@
     }
 
     private void ClearMessageSelection() => _selMsgs.Clear();
+
+    /// <summary>What Copy takes: the selected message's text (enabled for one message only).</summary>
+    private string SelectedText(ConversationKey key) =>
+        Conversations.GetMessages(key).FirstOrDefault(m => _selMsgs.Contains((m.From, m.PacketId)))?.Text ?? "";
 
     /// <summary>Touch long press (gestures.js): selects the card or the message.</summary>
     [JSInvokable]

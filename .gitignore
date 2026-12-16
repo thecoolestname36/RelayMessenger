@@ -78,3 +78,7 @@ publish/
 
 # Cloudflare wrangler local cache (account id, project name)
 .wrangler/
+
+RelayMessenger.Push/appsettings.Local.json
+RelayMessenger.Push/subscriptions.json*
+RelayMessenger.Push/appsettings.Local.json.tmp

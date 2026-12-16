@@ -1,0 +1,42 @@
+@* A message's text with its web addresses as links (Services/MessageLinks). A channel invite link asks to join here: opened in
+   a new tab it would take the node from this one (ActiveTabGate). While messages are selected a tap selects, so links lead
+   nowhere. No white space may be added around the parts: the bubble keeps it (pre-wrap). *@
+@inject ChannelInvites Invites
+
+@foreach (var (segment, invite) in _parts)
+{
+    if (segment.Href is null)
+    {
+        @segment.Text
+    }
+    else if (invite)
+    {
+        <a class="msg-link" href="@segment.Href" @onclick="() => Offer(segment.Href)" @onclick:preventDefault @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
+    }
+    else
+    {
+        <a class="msg-link" href="@segment.Href" target="_blank" rel="noopener noreferrer" @onclick:preventDefault="@Selecting" @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public string Text { get; set; } = string.Empty;
+
+    /// <summary>True while messages are selected: a tap on a link goes to the bubble.</summary>
+    [Parameter] public bool Selecting { get; set; }
+
+    private List<(TextSegment Segment, bool Invite)> _parts = [];
+    private string? _split;
+
+    protected override void OnParametersSet()
+    {
+        if (Text == _split) return;
+        _split = Text;
+        _parts = MessageLinks.Split(Text).Select(s => (s, s.Href is not null && ChannelLink.TryParse(s.Href, out _, out _))).ToList();
+    }
+
+    private void Offer(string link)
+    {
+        if (!Selecting) Invites.Offer(link);
+    }
+}

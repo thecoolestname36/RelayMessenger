@@ -5,6 +5,8 @@
    (AppNavigationState.HasUnsavedEdits). What a save will do (a rename, a new key, taking broadcasting over) is said beforehand.
    The History section acts at once (it is not part of the draft) and is off while the name or key differs from the saved one:
    the relay identifies a channel by name and key. Removing, renaming or re-keying releases the keep on the old conversation first.
+   The Notifications section (Shared/NotificationRow) is between the fields and History: its switch and key are part of the
+   draft, and without a key the switch is saved off.
    An invite link with one channel opens this page too (Nav.EditingInvite): its channel filled in, Cancel instead of the arrow, what
    joining does above the fields, and Join, which opens the thread. The typed name decides what Join does: a name we already
    have replaces that channel's key or updates it, any other name adds a channel. *@
@@ -16,6 +18,7 @@
 @inject AppNavigationState Nav
 @inject IMqttService Mqtt
 @inject LocationSharingService Location
+@inject NotificationService Notifications
 
 <div class="pref-body">
     <PrefPageHeader Title="@Title" OnCancel="@(_invite is null ? default : EventCallback.Factory.Create(this, () => LeaveInvite(null)))">
@@ -131,6 +134,10 @@
         </ChildContent>
         <Footer>The primary channel is used for NodeInfo. Changes are kept when you tap @(_invite is not null ? JoinText : Current is null ? "Add" : "Save").</Footer>
     </PrefSection>
+    @if (_invite is not null || Current is not null)
+    {
+        <NotificationRow Channel="NotifyRecord" SaveLabel="@(_invite is not null ? JoinText : "Save")" Unsaved="@(_invite is not null || Dirty)" OnDraftChanged="OnNotifyDraftChanged" />
+    }
     <PrefSection Title="History">
         <HistoryControls Key="HistoryKey" DefaultKey="@HistoryNotice.IsDefaultKey(Current?.Psk)" Disabled="@HistoryDisabled" DisabledText="@(_invite is null ? null : "Join the channel to change history settings")" />
     </PrefSection>
@@ -173,8 +180,16 @@
         set => _editedName = value;
     }
     private ChannelConfig? _invite; // the channel an invite link offers, when this page answers one
-    private (string, string, bool, bool, int, bool) _opened; // the invite's draft as it opened: leaving it untouched asks nothing
-    private (string, string, bool, bool, int, bool) DraftState => (_nameText, _keyText, _shares, _requests, _bits, _showOnMap);
+    private (string, string, bool, bool, int, bool, NotifyDraft) _opened; // the invite's draft as it opened: leaving it untouched asks nothing
+    private (string, string, bool, bool, int, bool, NotifyDraft) DraftState => (_nameText, _keyText, _shares, _requests, _bits, _showOnMap, _notify);
+    // The Notifications row is part of the draft too.
+    private NotifyDraft _notify = new();
+    private bool _notifyStartsOn;
+    private ChannelConfig NotifyRecord => Draft with
+    {
+        Notify = _notify.NotifyFor(_notifyStartsOn, Current),
+        PushKey = _notify.KeyFor(_invite?.PushKey, Current),
+    };
     private bool ReplacesKey => Current is { } c && Channels.Match(c with { Psk = _keyText.Trim() }) == ChannelMatch.KeyDiffers;
     private string JoinText => Current is null ? "Join" : ReplacesKey ? "Replace key" : "Update";
     private string Title => _invite is null ? Current?.Name ?? "New channel" : Current is null ? "Join channel" : Current.Name;
@@ -204,7 +219,7 @@
     private ChannelConfig Draft => new(_nameText.Trim().Length > 0 ? _nameText.Trim() : "New channel", DraftKey, _bits, _shares, _requests || _shares);
 
     private bool Dirty => _invite is not null ? DraftState != _opened : Current is { } c
-        ? _nameText.Trim() != c.Name || _keyText.Trim() != c.Psk || _shares != c.BroadcastPosition || (_requests || _shares) != c.PositionRequests || _bits != c.PositionPrecision || _showOnMap != _openedShowOnMap || (_primary && Index > 0)
+        ? _nameText.Trim() != c.Name || _keyText.Trim() != c.Psk || _shares != c.BroadcastPosition || (_requests || _shares) != c.PositionRequests || _bits != c.PositionPrecision || _showOnMap != _openedShowOnMap || (_primary && Index > 0) || _notify != new NotifyDraft()
         : _nameText.Trim().Length > 0 || _keyText.Trim() != ChannelService.DefaultPsk || _shares || _requests || !_showOnMap || _bits != PositionPrecision.DefaultBits;
 
     // The relay identifies a channel by name and key: a different name or key is a new conversation there.
@@ -231,6 +246,7 @@
             _invite = offered;
             (_nameText, _keyText, _shares, _requests, _bits) = (name, c.Psk, c.BroadcastPosition, c.PositionRequests, c.PositionPrecision);
             _showOnMap = _openedShowOnMap = c.ShowOnMap;
+            _notifyStartsOn = Notifications.StartsOn(offered.PushKey);
             _opened = DraftState;
         }
         else if (Nav.EditingChannel is { } i && i < Channels.Configs.Count)
@@ -290,6 +306,9 @@
         _bits = changed.PositionPrecision;
     }
 
+    private void OnNotifyDraftChanged(ChannelConfig changed)
+        => _notify = NotifyDraft.From(changed, _notifyStartsOn, _invite?.PushKey, Current);
+
     private async Task SaveAsync()
     {
         var name = _nameText.Trim();
@@ -297,13 +316,17 @@
         _nameError = NameProblem(name);
         _keyError = KeyProblem(key);
         if (_nameError is not null || _keyError is not null) return;
+        var notify = NotifyRecord;
+        if (notify.PushKey is { } typed && !PushProof.IsValidKey(typed)) return; // the row says why
+        Notifications.RequestPermissionFor(notify); // before any await: the browser only prompts inside the tap
         var list = Channels.Configs.ToList();
         int index;
         if (Current is { } c)
         {
             index = Index;
-            // The history choice is never part of the draft: it comes from the stored record, as it is now (a switch flipped while open stays).
-            list[index] = ChannelService.MergeHistory(
+            // The history choices are never part of the draft: they come from the stored record, as it is now (a switch
+            // flipped while open stays).
+            list[index] = ChannelService.MergeStored(
                 new ChannelConfig(name, key, _bits, _shares, _requests || _shares, ChannelService.MergeShowOnMap(_showOnMap, _openedShowOnMap, c.ShowOnMap)), c);
         }
         else
@@ -311,6 +334,8 @@
             list.Add(new ChannelConfig(name, key, _bits, _shares, _requests || _shares, _showOnMap));
             index = list.Count - 1;
         }
+        // What the Notifications row did not change is as stored now. Without a key there is nothing to switch on.
+        list[index] = list[index] with { Notify = notify.Notify && notify.PushKey is not null, PushKey = notify.PushKey };
         if (_shares) list = ChannelService.WithBroadcast(list, index); // one channel at a time
         if (_primary && index > 0)
         {

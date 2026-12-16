@@ -129,6 +129,7 @@ public static class MeshPacketCodec
 
     /// <summary>
     /// Parses a <c>ServiceEnvelope</c> and decrypts it if possible.
+    /// A plaintext packet is read only for a channel held without a key (and never as a direct message).
     /// Channel packets are tried against every channel whose hash matches; PKI packets addressed to
     /// <paramref name="me"/> are decrypted with the sender key from <paramref name="publicKeyLookup"/>
     /// (or the key carried in the packet).
@@ -155,8 +156,12 @@ public static class MeshPacketCodec
 
         if (packet.PayloadVariantCase == MeshPacket.PayloadVariantOneofCase.Decoded)
         {
-            var name = channels.FirstOrDefault(c => c.Key.Length == 0 && c.Hash == packet.Channel)?.Name ?? envelope.ChannelId;
-            return new DecodedMeshPacket(envelope, packet, packet.Decoded, name, false);
+            // Anyone who can publish to the topic can write plaintext. It counts only on a channel we hold without a key,
+            // where nothing could be proven anyway, and never as a direct message.
+            var open = channels.FirstOrDefault(c => c.Key.Length == 0 && c.Hash == packet.Channel);
+            var directText = packet.Decoded.Portnum == PortNum.TextMessageApp && packet.To != BroadcastAddress;
+            return new DecodedMeshPacket(envelope, packet, open is null || directText ? null : packet.Decoded,
+                open?.Name ?? envelope.ChannelId, false);
         }
 
         if (packet.PayloadVariantCase != MeshPacket.PayloadVariantOneofCase.Encrypted)

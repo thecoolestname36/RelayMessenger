@@ -31,14 +31,15 @@ public class PositionRequestTests
         public readonly MeshChannel Public = MeshChannel.FromBase64("LongFast", "AQ==");
         public readonly MeshChannel Private = MeshChannel.FromBase64("Private", PrivatePsk);
         public DateTime Now = DateTime.UtcNow;
+        /// <summary>The relay start the CONNACK told; null = unknown.</summary>
+        public long? Epoch;
         public MeshIdentity Me => Identity.Current!;
 
         public Rig(bool participating = true)
         {
             Mqtt.SetupGet(m => m.Region).Returns("US");
-            Mqtt.SetupGet(m => m.IsConnected).Returns(true);
-            Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-                .Callback<string, byte[], CancellationToken>((t, p, _) => Sent.Add((t, p))).Returns(Task.CompletedTask);
+            Mqtt.SetupGet(m => m.RelayEpochMs).Returns(() => Epoch);
+            Connected();
             if (participating) TestChannels.AlreadyParticipating(Storage);
             else Storage.Setup(s => s.GetItemAsync("mesh_participating")).ReturnsAsync((string?)null);
             Identity = new MeshIdentityService(Storage.Object, NullLogger<MeshIdentityService>.Instance);
@@ -50,6 +51,29 @@ public class PositionRequestTests
                 NoReplyDelay = TimeSpan.FromHours(1),
                 Clock = () => Now,
             };
+        }
+
+        public void Connected()
+        {
+            Mqtt.SetupGet(m => m.IsConnected).Returns(true);
+            Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+                .Callback<string, byte[], CancellationToken>((t, p, _) => Sent.Add((t, p))).Returns(Task.CompletedTask);
+        }
+
+        public void Offline()
+        {
+            Mqtt.SetupGet(m => m.IsConnected).Returns(false);
+            Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("offline"));
+        }
+
+        /// <summary>The relay is back: returns once everything queued has gone out and been handled.</summary>
+        public async Task ReconnectAsync()
+        {
+            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Router.OnSendQueueChanged += () => { if (Router.QueuedCount == 0) drained.TrySetResult(); };
+            Connected();
+            Mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
+            await drained.Task.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
         /// <summary>Two channels: LongFast (default key, precision 13) and Private (own key, precision 11), requests as given, nobody broadcasting.</summary>
@@ -320,12 +344,27 @@ public class PositionRequestTests
 
     // ---- Our names on the channels we write on ----
 
-    /// <summary>What went out, as "channel:names" for a NodeInfo and "channel:text" for a text.</summary>
+    /// <summary>What went out, as "channel:<names>" for a NodeInfo, "channel:text" for a text, "channel:pos" and "channel:wp".</summary>
     private static List<string> Log(Rig rig) => rig.Sent.Select(s =>
     {
         var d = MeshPacketCodec.TryDecode(s.Payload, [rig.Public, rig.Private])!;
-        return d.ChannelName + ":" + (d.Data!.Portnum == PortNum.NodeinfoApp ? "<" + User.Parser.ParseFrom(d.Data.Payload).LongName + ">" : d.Data.Payload.ToStringUtf8());
+        return d.ChannelName + ":" + d.Data!.Portnum switch
+        {
+            PortNum.NodeinfoApp => "<" + User.Parser.ParseFrom(d.Data.Payload).LongName + ">",
+            PortNum.PositionApp => "pos",
+            PortNum.WaypointApp => "wp",
+            _ => d.Data.Payload.ToStringUtf8(),
+        };
     }).ToList();
+
+    /// <summary>A page load over the browser storage in <paramref name="saved"/>, connected to a relay started at <paramref name="epoch"/>.</summary>
+    private static Rig Open(Dictionary<string, string?> saved, long epoch)
+    {
+        var rig = new Rig { Epoch = epoch };
+        rig.Storage.Setup(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>())).Callback<string, string>((k, v) => saved[k] = v).Returns(Task.CompletedTask);
+        rig.Storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string k) => saved.GetValueOrDefault(k) ?? (k == "mesh_participating" ? "1" : null));
+        return rig;
+    }
 
     [Fact]
     public async Task AfterANameChange_TheFirstTextOnEachChannel_IsPrecededByOurNamesThere_Once()
@@ -393,6 +432,176 @@ public class PositionRequestTests
         await rig.Identity.UpdateNamesAsync("New", "NEW");
         await rig.Router.SendDirectTextAsync(peer.NodeNum, "hi");
         Assert.Single(rig.Sent);
+    }
+
+    [Fact]
+    public async Task AfterARelayRestart_TheNextTextOnAChannel_IsPrecededByOurNamesAgain()
+    {
+        var rig = new Rig { Epoch = 1 };
+        await rig.StartAsync();
+        await rig.Identity.UpdateNamesAsync("Me", "ME");
+        await rig.Router.SendTextAsync("a", "Private");
+        await rig.Router.SendTextAsync("b", "Private");
+        rig.Epoch = 2;
+        await rig.Router.SendTextAsync("c", "Private");
+
+        Assert.Equal(["Private:<Me>", "Private:a", "Private:b", "Private:<Me>", "Private:c"], Log(rig));
+    }
+
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(1, false)]
+    public async Task AfterARelayRestart_ASavedConfirmation_FromTheOldRelay_IsResent(long epochAfterReload, bool resent)
+    {
+        var saved = new Dictionary<string, string?>();
+        var first = Open(saved, 1);
+        await first.StartAsync();
+        await first.Router.SendTextAsync("a", "Private");
+        Assert.Equal(2, first.Sent.Count);
+
+        var second = Open(saved, epochAfterReload);
+        await second.StartAsync();
+        await second.Router.SendTextAsync("b", "Private");
+
+        string[] expected = resent ? [$"Private:<{second.Me.LongName}>", "Private:b"] : ["Private:b"];
+        Assert.Equal(expected, Log(second));
+    }
+
+    [Fact]
+    public async Task WithTheSameRelayStart_NamesAreNotSentAgain()
+    {
+        var rig = new Rig { Epoch = 1 };
+        await rig.StartAsync();
+        await rig.Identity.UpdateNamesAsync("Me", "ME");
+        await rig.Router.SendTextAsync("a", "Private");
+        await rig.Router.SendTextAsync("b", "Private");
+        await rig.Router.SendTextAsync("c", "Private");
+
+        Assert.Equal(["Private:<Me>", "Private:a", "Private:b", "Private:c"], Log(rig));
+    }
+
+    [Fact]
+    public async Task WithNoRelayStartKnown_OnlyANameChangeResends()
+    {
+        var rig = new Rig();
+        await rig.StartAsync();
+        await rig.Identity.UpdateNamesAsync("Old", "OLD");
+        await rig.Router.SendTextAsync("a", "Private");
+        await rig.Router.SendTextAsync("b", "Private");
+        await rig.Identity.UpdateNamesAsync("New", "NEW");
+        await rig.Router.SendTextAsync("c", "Private");
+        await rig.Router.SendTextAsync("d", "Private");
+
+        Assert.Equal(["Private:<Old>", "Private:a", "Private:b", "Private:<New>", "Private:c", "Private:d"], Log(rig));
+    }
+
+    [Fact]
+    public async Task TheFirstPositionAfterARelayRestart_IsPrecededByOurNames_TheNextIsNot()
+    {
+        var rig = new Rig { Epoch = 1 };
+        await rig.StartAsync();
+        await rig.Channels.SetBroadcastAsync(1); // Private
+        await rig.Identity.UpdateNamesAsync("Me", "ME");
+        await rig.Router.SendPositionAsync(47.6, -122.3);
+        await rig.Router.SendPositionAsync(47.7, -122.3);
+        rig.Epoch = 2;
+        await rig.Router.SendPositionAsync(47.8, -122.3);
+
+        Assert.Equal(["Private:<Me>", "Private:pos", "Private:pos", "Private:<Me>", "Private:pos"], Log(rig));
+    }
+
+    [Fact]
+    public async Task AWaypoint_IsPrecededByOurNames_OncePerRelayStart()
+    {
+        var rig = new Rig { Epoch = 1 };
+        await rig.StartAsync();
+        await rig.Identity.UpdateNamesAsync("Me", "ME");
+        var draft = new WaypointDraft(0, 45, -93, "Camp", "", 0, false, null, "Private");
+        await rig.Router.SendWaypointAsync(draft);
+        await rig.Router.SendWaypointAsync(draft);
+        rig.Epoch = 2;
+        await rig.Router.SendWaypointAsync(draft);
+
+        Assert.Equal(["Private:<Me>", "Private:wp", "Private:wp", "Private:<Me>", "Private:wp"], Log(rig));
+    }
+
+    [Fact]
+    public async Task AReplacedNamesPacket_DoesNotBlockTheChannel()
+    {
+        var rig = new Rig { Epoch = 1 };
+        await rig.StartAsync();
+        await rig.Identity.UpdateNamesAsync("A", "A");
+        rig.Offline();
+        await rig.Router.SendTextAsync("a", "Private");
+        await rig.Identity.UpdateNamesAsync("B", "B");
+        await rig.Router.SendTextAsync("b", "Private"); // the waiting names packet is replaced: the first one is never confirmed
+        await rig.ReconnectAsync();
+
+        rig.Epoch = 2;
+        await rig.Router.SendTextAsync("c", "Private");
+        await rig.Identity.UpdateNamesAsync("A", "A"); // the names of the replaced packet
+        await rig.Router.SendTextAsync("d", "Private");
+
+        Assert.Equal(["Private:<B>", "Private:a", "Private:b", "Private:<B>", "Private:c", "Private:<A>", "Private:d"], Log(rig));
+    }
+
+    [Fact]
+    public async Task NamesChangedAndChangedBack_WhileOffline_GoOutAsTheLatest_Once()
+    {
+        var rig = new Rig { Epoch = 1 };
+        await rig.StartAsync();
+        await rig.Identity.UpdateNamesAsync("A", "A");
+        rig.Offline();
+        await rig.Router.SendTextAsync("a", "Private");
+        await rig.Identity.UpdateNamesAsync("B", "B");
+        await rig.Router.SendTextAsync("b", "Private"); // replaces the waiting names packet
+        await rig.Identity.UpdateNamesAsync("A", "A");
+        await rig.Router.SendTextAsync("c", "Private"); // replaces it again, back to A
+        await rig.ReconnectAsync();
+        await rig.Router.SendTextAsync("d", "Private");
+
+        Assert.Equal(["Private:<A>", "Private:a", "Private:b", "Private:c", "Private:d"], Log(rig));
+    }
+
+    [Fact]
+    public async Task NamesChangedAndChangedBack_WhileTheirPacketIsInFlight_EndWithTheLatestOnTheRelay()
+    {
+        var rig = new Rig { Epoch = 1 };
+        await rig.StartAsync();
+        await rig.Identity.UpdateNamesAsync("A", "A");
+        // Hold publishes open, so the first names packet stays in flight while the others queue behind it.
+        var gate = new TaskCompletionSource();
+        rig.Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Callback<string, byte[], CancellationToken>((t, p, _) => rig.Sent.Add((t, p))).Returns(() => gate.Task);
+        await rig.Router.SendTextAsync("a", "Private"); // <A> in flight
+        await rig.Identity.UpdateNamesAsync("B", "B");
+        await rig.Router.SendTextAsync("b", "Private"); // <B> waits behind it
+        await rig.Identity.UpdateNamesAsync("A", "A");
+        await rig.Router.SendTextAsync("c", "Private"); // back to A: the waiting <B> must not be the last word
+        gate.SetResult();
+        for (var i = 0; i < 200 && rig.Router.QueuedCount > 0; i++) await Task.Delay(10);
+        await rig.Router.SendTextAsync("d", "Private");
+        for (var i = 0; i < 200 && rig.Router.QueuedCount > 0; i++) await Task.Delay(10);
+
+        // <B> was replaced in line; the first <A> was already on its way, so A goes twice, and is what the relay has last.
+        Assert.Equal(["Private:<A>", "Private:a", "Private:<A>", "Private:b", "Private:c", "Private:d"], Log(rig));
+    }
+
+    [Fact]
+    public async Task OldSavedNamesFormat_IsReadAsEmpty()
+    {
+        var rig = new Rig { Epoch = 1 };
+        var me = await rig.Identity.GetAsync();
+        // What the old format held for this channel and these names: channel id to names.
+        var id = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData([.. "Private"u8, 0, .. rig.Private.Key]).AsSpan(0, 8));
+        var old = new Dictionary<string, string> { [id] = $"{MeshPacketCodec.FormatNodeId(me.NodeNum)}|{me.ShortName}|{me.LongName}" };
+        rig.Storage.Setup(s => s.GetItemAsync("mesh_channel_names")).ReturnsAsync(System.Text.Json.JsonSerializer.Serialize(old));
+
+        Assert.Empty(await rig.Identity.GetChannelNamesAsync());
+        await rig.StartAsync();
+        await rig.Router.SendTextAsync("a", "Private");
+
+        Assert.Equal([$"Private:<{me.LongName}>", "Private:a"], Log(rig));
     }
 
     // ---- C10: NodeInfo requests ----
@@ -1046,7 +1255,7 @@ public class PositionRequestTests
 
         var id = await rig.Router.SendWaypointAsync(new WaypointDraft(0, 45, -93, "Camp", "", 0, false, null, "Private"));
 
-        Assert.StartsWith("msh/US/2/e/Private/", Assert.Single(rig.Sent).Topic);
+        Assert.Equal([$"Private:<{rig.Me.LongName}>", "Private:wp"], Log(rig));
         Assert.Equal("Private", rig.Nodes.GetWaypoint(id)!.Channel);
     }
 

@@ -144,3 +144,12 @@
 .pref-bar-row { display: flex; align-items: center; gap: 12px; }
 .pref-bar-text { flex: 1 1 0; min-width: 0; }
 .pref-bar-buttons { display: flex; gap: 8px; flex: 0 0 auto; }
+/* Notifications (Shared/NotificationRow): the bell's shape and colour say the state, as the status line does in words. */
+.notify-icon { flex: 0 0 auto; font-size: 1.25rem; }
+.notify-field { padding-top: 0; }
+.notify-status { padding: 0 16px 12px; }
+.notify-color-grey { color: var(--text-2); }
+.notify-color-yellow { color: #ffc107; }
+.notify-color-green { color: var(--accent); }
+.notify-color-red { color: #ff8f8f; }
+.notify-allow { padding: 4px 0; font-size: inherit; font-weight: 600; }

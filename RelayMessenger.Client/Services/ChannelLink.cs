@@ -1,5 +1,6 @@
 using Google.Protobuf;
 using Meshtastic.Protobufs;
+using RelayMessenger.Shared;
 
 namespace RelayMessenger.Client.Services;
 
@@ -9,11 +10,16 @@ namespace RelayMessenger.Client.Services;
 /// Our links carry it in the URL fragment (<c>https://host/#channel=...</c>): a fragment never reaches the web server,
 /// its logs or a proxy, and the key is in it. <c>?channel=...</c> is accepted as well. Each channel also carries its
 /// position precision (<c>module_settings.position_precision</c>, 0 = no position sharing), as the Meshtastic apps do.
+/// A single-channel link of ours may also carry the channel's notifications key, a secret too, as a second parameter
+/// (<c>&amp;push=...</c>): a <c>ChannelSettings</c> has no field for it.
 /// </summary>
 public static class ChannelLink
 {
     /// <summary>The URL parameter (fragment or query) that carries the payload.</summary>
     public const string Param = "channel";
+
+    /// <summary>The second parameter of a single-channel link: the channel's notifications key.</summary>
+    public const string PushParam = "push";
 
     /// <summary>Longer input is refused unread: a real link is well under 200 characters.</summary>
     public const int MaxInputLength = 2048;
@@ -21,12 +27,14 @@ public static class ChannelLink
     /// <summary>A Meshtastic radio has 8 channel slots; a link with more is not a real one.</summary>
     public const int MaxChannels = 8;
 
-    /// <summary>The share link for <paramref name="channel"/>: <c>{baseUri}#channel={payload}</c>.</summary>
+    /// <summary>The share link for <paramref name="channel"/>: <c>{baseUri}#channel={payload}</c>, with <c>&amp;push={key}</c> when it has a notifications key.</summary>
     public static string ShareUrl(string baseUri, ChannelConfig channel)
     {
         ArgumentNullException.ThrowIfNull(baseUri);
         var root = baseUri.Split('#', 2)[0].Split('?', 2)[0];
-        return $"{root}#{Param}={Encode(channel)}";
+        var link = $"{root}#{Param}={Encode(channel)}";
+        // Encode has checked the key: base64url, nothing to escape.
+        return string.IsNullOrEmpty(channel.PushKey) ? link : $"{link}&{PushParam}={channel.PushKey}";
     }
 
     /// <summary>The base64url <c>ChannelSet</c> holding just <paramref name="channel"/>.</summary>
@@ -47,11 +55,13 @@ public static class ChannelLink
 
     /// <summary>
     /// Takes an invite out of the address the app was opened with: the <c>channel</c> parameter in the fragment or the
-    /// query. <paramref name="clean"/> is the same address without it, for the address bar.
+    /// query, and every <c>push</c> parameter (a secret: it must not stay in the address bar). <paramref name="clean"/> is
+    /// the same address without them. <paramref name="link"/> is what <see cref="TryParse"/> reads: the bare payload, or
+    /// <c>channel=...&amp;push=...</c> when there was a key. A key without a channel is taken too and does not parse.
     /// </summary>
-    public static bool TryTakeFromUri(string uri, out string payload, out string clean)
+    public static bool TryTakeFromUri(string uri, out string link, out string clean)
     {
-        payload = string.Empty;
+        link = string.Empty;
         clean = uri;
         if (string.IsNullOrEmpty(uri)) return false;
 
@@ -62,24 +72,28 @@ public static class ChannelLink
         var query = mark >= 0 ? beforeHash[(mark + 1)..] : string.Empty;
         var path = mark >= 0 ? beforeHash[..mark] : beforeHash;
 
-        if (TakeParam(fragment, out var fromFragment, out var restFragment))
-        {
-            payload = fromFragment;
-            clean = path + (query.Length > 0 ? "?" + query : string.Empty) + (restFragment.Length > 0 ? "#" + restFragment : string.Empty);
-            return true;
-        }
-        if (TakeParam(query, out var fromQuery, out var restQuery))
-        {
-            payload = fromQuery;
-            clean = path + (restQuery.Length > 0 ? "?" + restQuery : string.Empty) + (hash >= 0 ? "#" + fragment : string.Empty);
-            return true;
-        }
-        return false;
+        var inFragment = TakePush(fragment, out var keptFragment);
+        var inQuery = TakePush(query, out var keptQuery);
+        var push = inFragment ?? inQuery;
+
+        string? payload = null;
+        if (TakeParam(keptFragment, out var fromFragment, out var restFragment))
+            (payload, keptFragment) = (fromFragment, restFragment);
+        else if (TakeParam(keptQuery, out var fromQuery, out var restQuery))
+            (payload, keptQuery) = (fromQuery, restQuery);
+        if (payload is null && push is null) return false;
+
+        link = push is null ? payload!
+            : (payload is null ? string.Empty : $"{Param}={Uri.EscapeDataString(payload)}&") + $"{PushParam}={Uri.EscapeDataString(push)}";
+        clean = path + (keptQuery.Length > 0 ? "?" + keptQuery : string.Empty) + (keptFragment.Length > 0 ? "#" + keptFragment : string.Empty);
+        return true;
     }
 
     /// <summary>
     /// Reads the channels from an invite: one of our links, a Meshtastic channel link (<c>meshtastic.org/e/#...</c>)
-    /// or the bare payload. Unnamed channels get their preset's name, as on a radio ("LongFast").
+    /// or the bare payload. Unnamed channels get their preset's name, as on a radio ("LongFast"). A link with one channel gives
+    /// it the <c>push</c> parameter as its <see cref="ChannelConfig.PushKey"/> (a malformed one fails the whole link); a link
+    /// with several ignores it.
     /// </summary>
     public static bool TryParse(string? input, out IReadOnlyList<ChannelConfig> channels, out string? error)
     {
@@ -89,7 +103,7 @@ public static class ChannelLink
         if (text.Length == 0) { error = "Paste a channel link."; return false; }
         if (text.Length > MaxInputLength) { error = "That is not a channel link."; return false; }
 
-        var payload = FindPayload(text);
+        var payload = FindPayload(text, out var push);
         if (string.IsNullOrEmpty(payload)) { error = "That is not a channel link."; return false; }
 
         ChannelSet set;
@@ -124,6 +138,11 @@ public static class ChannelLink
             }
             if (list.All(c => c.Name != name)) list.Add(config);
         }
+        if (list.Count == 1 && push is not null)
+        {
+            if (!PushProof.IsValidKey(push)) { error = "The link is damaged or incomplete."; return false; }
+            list[0] = list[0] with { PushKey = push };
+        }
         channels = list;
         return true;
     }
@@ -144,22 +163,43 @@ public static class ChannelLink
         };
     }
 
-    private static string? FindPayload(string text)
+    private static string? FindPayload(string text, out string? push)
     {
-        if (!text.Contains("://", StringComparison.Ordinal))
+        push = null;
+        if (text.Contains("://", StringComparison.Ordinal))
         {
-            // A bare payload, or "channel=..." on its own.
-            if (TakeParam(text.TrimStart('#', '?'), out var p, out _)) return p;
-            return text.TrimStart('#');
+            if (!TryTakeFromUri(text, out var ours, out _))
+            {
+                // Meshtastic: https://meshtastic.org/e/#<payload> (Android adds "?add=true" inside the fragment).
+                var hash = text.IndexOf('#');
+                if (hash < 0) return null;
+                var path = text[..hash].TrimEnd('/');
+                if (!path.EndsWith("/e", StringComparison.OrdinalIgnoreCase)) return null;
+                return text[(hash + 1)..].Split('?', 2)[0];
+            }
+            text = ours;
         }
-        if (TryTakeFromUri(text, out var ours, out _)) return ours;
+        // A bare payload, or "channel=..." (perhaps with "&push=...") on its own.
+        push = TakePush(text.TrimStart('#', '?'), out var rest);
+        if (TakeParam(rest, out var p, out _)) return p;
+        return push is null ? text.TrimStart('#') : null;
+    }
 
-        // Meshtastic: https://meshtastic.org/e/#<payload> (Android adds "?add=true" inside the fragment).
-        var hash = text.IndexOf('#');
-        if (hash < 0) return null;
-        var path = text[..hash].TrimEnd('/');
-        if (!path.EndsWith("/e", StringComparison.OrdinalIgnoreCase)) return null;
-        return text[(hash + 1)..].Split('?', 2)[0];
+    /// <summary>Takes every <c>push=value</c> out of the parameters and returns the first value (maybe empty), or null when there is none.</summary>
+    private static string? TakePush(string parameters, out string rest)
+    {
+        rest = parameters;
+        string? value = null;
+        var kept = new List<string>();
+        foreach (var part in parameters.Split('&'))
+        {
+            var eq = part.IndexOf('=');
+            var key = eq >= 0 ? part[..eq] : part;
+            if (!string.Equals(key, PushParam, StringComparison.OrdinalIgnoreCase)) kept.Add(part);
+            else value ??= Uri.UnescapeDataString(eq >= 0 ? part[(eq + 1)..] : string.Empty);
+        }
+        if (value is not null) rest = string.Join('&', kept);
+        return value;
     }
 
     /// <summary>Finds <c>channel=value</c> among <c>&amp;</c>-separated parameters; <paramref name="rest"/> is the others.</summary>

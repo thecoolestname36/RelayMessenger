@@ -17,6 +17,7 @@
 @inject ChannelService Channels
 @inject ChannelInvites Invites
 @inject OutboundQueue Outbound
+@inject NotificationService Notifications
 
 <PageTitle>RelayMessenger · @Title(Nav.CurrentView)</PageTitle>
 
@@ -353,10 +354,16 @@
     {
         if (!firstRender) return;
         var invite = TakeInvite(); // cleans the address first: Back's first entry must not hold the link
+        var open = TakeOpen();
         // The phone's Back button steps back through tabs, threads and screens instead of leaving the app. Started before the
         // invite opens its page, so Back from there (and from the joined channel) shows the app's first screen.
+        Back.LinkArrived += OnLinkArrived;
         await Back.StartAsync();
+        // Push notifications (does nothing in a build without a push service): first, because an invite page's switch reads
+        // the permission as it opens.
+        await Notifications.StartAsync();
         if (invite is not null) await OfferInviteAsync(invite);
+        if (open is not null) await Notifications.OpenAsync(open);
         // Back in the foreground (an installed app resumed, a tab switched back to) or back online: check the relay
         // connection and look for a new release.
         _self = DotNetObjectReference.Create(this);
@@ -367,7 +374,7 @@
     private DotNetObjectReference<Index>? _self;
 
     [JSInvokable]
-    public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckOnVisibleAsync(), Location.CheckNowAsync());
+    public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckOnVisibleAsync(), Location.CheckNowAsync(), Notifications.RefreshAsync());
 
     /// <summary>
     /// Opened with a channel invite (<c>#channel=...</c> or <c>?channel=...</c>, Services/ChannelLink): takes it out of the
@@ -380,6 +387,20 @@
         NavManager.NavigateTo(clean, replace: true);
         return link;
     }
+
+    /// <summary>A tapped notification that opened the app (<c>#open=</c>, Services/OpenLink): taken out of the address like an invite.</summary>
+    private string? TakeOpen()
+    {
+        if (!Notifications.IsAvailable || !OpenLink.TryTake(NavManager.Uri, out var id, out var clean)) return null;
+        NavManager.NavigateTo(clean, replace: true);
+        return id;
+    }
+
+    // An invite opened while the app is already open (the installed app is reused for a tapped link).
+    private void OnLinkArrived(string url) => _ = InvokeAsync(async () =>
+    {
+        if (ChannelLink.TryTakeFromUri(url, out var link, out _)) await OfferInviteAsync(link);
+    });
 
     private async Task OfferInviteAsync(string link)
     {
@@ -412,6 +433,7 @@
     public void Dispose()
     {
         _disposed = true;
+        Back.LinkArrived -= OnLinkArrived;
         Nav.OnChanged -= Refresh;
         Identity.OnIdentityChanged -= Refresh;
         Identity.OnParticipatingChanged -= Refresh;

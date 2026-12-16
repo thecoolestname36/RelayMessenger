@@ -173,9 +173,9 @@ public class PositionChannelTests
     {
         var (router, payloads, channels) = await RouterAsync(new ChannelConfig("LongFast", "AQ==", 13, false), new ChannelConfig("Ops", Own, 13, true));
         Assert.True(await router.SendPositionAsync(40.5, -74.25));
-        await WaitAsync(() => payloads.Count == 1);
-        Assert.StartsWith("msh/US/2/e/Ops/", _topics[0]);
-        var d = MeshPacketCodec.TryDecode(payloads[0], [MeshChannel.FromBase64("Ops", Own)])!;
+        await WaitAsync(() => payloads.Count == 2); // our NodeInfo on Ops, then the position
+        Assert.All(_topics, t => Assert.StartsWith("msh/US/2/e/Ops/", t));
+        var d = MeshPacketCodec.TryDecode(payloads[1], [MeshChannel.FromBase64("Ops", Own)])!;
         var p = Position.Parser.ParseFrom(d.Data!.Payload);
         Assert.Equal(13u, p.PrecisionBits);
         Assert.Equal(405012480, p.LatitudeI);
@@ -187,8 +187,8 @@ public class PositionChannelTests
     {
         var (router, payloads, channels) = await RouterAsync(new ChannelConfig("LongFast", "AQ==", 13, true));
         Assert.True(await router.SendPositionAsync(40.5, -74.25));
-        await WaitAsync(() => payloads.Count == 1);
-        var p = Position.Parser.ParseFrom(MeshPacketCodec.TryDecode(payloads[0], [MeshChannel.FromBase64("LongFast", "AQ==")])!.Data!.Payload);
+        await WaitAsync(() => payloads.Count == 2); // our NodeInfo, then the position
+        var p = Position.Parser.ParseFrom(MeshPacketCodec.TryDecode(payloads[1], [MeshChannel.FromBase64("LongFast", "AQ==")])!.Data!.Payload);
         Assert.Equal(13u, p.PrecisionBits);
         Assert.Equal(15, PositionPrecision.OnWireBits(32, "AQ=="));
     }

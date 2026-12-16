@@ -1,0 +1,2 @@
+/* The bubble's own colour, so it reads on received (dark) and sent (green) ones. */
+.msg-link, .msg-link:hover { color: inherit; text-decoration: underline; overflow-wrap: anywhere; }

@@ -132,7 +132,7 @@ public sealed class RelayHistoryService : IDisposable
     /// </summary>
     public event Action<int>? AdminRequestsChanged;
 
-    // ---- Leases and access requests (the thread toggle; Settings → History) ----
+    // ---- Leases and access requests (the thread toggle; Connection → History) ----
 
     /// <summary>
     /// Keeps this conversation on the relay for this identity (approved or admin). The answer's status (Mine) is applied
@@ -195,7 +195,7 @@ public sealed class RelayHistoryService : IDisposable
     /// lease on the <b>old</b> conversation, whose button can no longer be reached. Sent whenever the identity may lease and is connected, without
     /// relying on a cached status (releasing what you do not keep is harmless: the relay answers with its status). Best
     /// effort: waits at most <see cref="ReinstallTimeout"/> and never throws or fails the change that follows; if the relay
-    /// does not answer, the keep stays until the user removes it in Settings → History or an admin clears it.
+    /// does not answer, the keep stays until the user removes it in Connection → History or an admin clears it.
     /// </summary>
     public async Task ReleaseForChangeAsync(ConversationId oldId)
     {

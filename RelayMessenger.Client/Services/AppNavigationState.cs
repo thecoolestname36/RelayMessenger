@@ -17,7 +17,6 @@ public enum SettingsGroup
     Security,
     Channels,
     Position,
-    History,
     NodeDatabase,
 }
 

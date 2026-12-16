@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- The notification badge (service-worker.js): the logo's three circles, each cut back around the ones above it. Android
+     keeps only the transparency (and tints it), so the greys are opacities: 55%, 75%, solid from bottom to top. Drawn on a
+     canvas and read out as a data URL (make-icons.sh): headless Chromium cannot make a window as small as 96 px. -->
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+  <mask id="bottom" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+    <rect width="96" height="96" fill="white"/><circle cx="48" cy="48" r="36"/><circle cx="62" cy="34" r="36"/>
+  </mask>
+  <mask id="middle" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+    <rect width="96" height="96" fill="white"/><circle cx="62" cy="34" r="36"/>
+  </mask>
+  <g mask="url(#bottom)"><circle cx="34" cy="62" r="30" fill="white" fill-opacity=".55"/></g>
+  <g mask="url(#middle)"><circle cx="48" cy="48" r="30" fill="white" fill-opacity=".75"/></g>
+  <circle cx="62" cy="34" r="30" fill="white"/>
+</svg>
+<script>
+  const image = new Image();
+  image.onload = () => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 96, height: 96 });
+    canvas.getContext("2d").drawImage(image, 0, 0);
+    document.body.textContent = canvas.toDataURL("image/png");
+  };
+  image.src = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(document.querySelector("svg")));
+</script>

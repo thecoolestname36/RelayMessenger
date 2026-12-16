@@ -244,14 +244,19 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .conn-symbol, .conn-light { position: absolute; left: 50%; top: 50%; width: 1.3rem; height: 1.3rem; transform: translate(-50%, -50%); overflow: visible; pointer-events: none; }
 .conn-symbol { color: var(--accent); }
 .conn-light { opacity: 0; }
-.app-side :is(.conn-symbol, .conn-light) { width: 1.15rem; height: 1.15rem; }
+/* The Connection icon is a little larger than the other nav icons. The drawing's box matches the font size, so it sits over
+   the symbol; the tab's pill keeps its size. */
+.app-tab .conn-glyph > i { font-size: 1.5rem; padding: 5px 19px; }
+.app-tab :is(.conn-symbol, .conn-light) { width: 1.5rem; height: 1.5rem; }
+.app-side .conn-glyph { font-size: 1.3rem; }
+.app-side :is(.conn-symbol, .conn-light) { width: 1.3rem; height: 1.3rem; }
 .conn-arc, .conn-lift, .conn-mist, .conn-sent .conn-core { opacity: 0; }
 .conn-rest { transform: scale(1.25); }
 .conn-glyph:not(.syncing) .conn-core, .conn-glyph.syncing :is(.conn-symbol, .conn-arc, .conn-rest) { display: none; }
 .conn-glyph.syncing .conn-off { transform: translateY(-3.5px) scale(.8); } /* the sync arrows are rounder than the top arc */
 .conn-light-defs { position: absolute; }
 /* Loading history: the sync arrows turn (the glyph only, not the pill behind it). */
-.conn-glyph .conn-sync::before { animation: app-spin 1.6s linear infinite; }
+.conn-glyph .conn-sync::before { animation: app-spin 1.3s linear infinite; }
 /* A sent position: one soft, fading green glow spreading out of the location pin. */
 .loc-pulse { position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; pointer-events: none; opacity: 0; animation: loc-pulse 1.2s ease-out; }
 @keyframes loc-pulse { from { opacity: 1; box-shadow: 0 0 0 0 rgba(75, 224, 75, .35); } to { opacity: 1; box-shadow: 0 0 6px 12px rgba(75, 224, 75, 0); } }

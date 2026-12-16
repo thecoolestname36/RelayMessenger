@@ -23,6 +23,7 @@ builder.Services.AddOptions<MqttOptions>().Bind(builder.Configuration.GetSection
 builder.Services.AddOptions<LocationSharingOptions>().Bind(builder.Configuration.GetSection(LocationSharingOptions.SectionName));
 builder.Services.AddOptions<DefaultChannelOptions>().Bind(builder.Configuration.GetSection(DefaultChannelOptions.SectionName));
 builder.Services.AddOptions<MapOptions>().Bind(builder.Configuration.GetSection(MapOptions.SectionName));
+builder.Services.AddOptions<PushServiceOptions>().Bind(builder.Configuration.GetSection(PushServiceOptions.SectionName));
 
 // Web clients connect over MQTT-over-WebSocket. Radios use the same WebSocket through the Meshtastic phone app, or the
 // broker's TCP listener on the home network (MqttSettings:DeviceServer; empty = not offered).
@@ -101,6 +102,10 @@ builder.Services.AddScoped<MapChannelSelection>();
 builder.Services.AddScoped<MapStartView>();
 builder.Services.AddScoped<MapChatDock>();
 builder.Services.AddScoped<UpdateCheckService>();
+// Push notifications (docs/push-notifications-poc-plan.md): inert without PushService:Url.
+builder.Services.AddScoped<PushClient>();
+builder.Services.AddScoped<INotificationInterop, NotificationInterop>();
+builder.Services.AddScoped<NotificationService>();
 
 await builder.Build().RunAsync();
 

@@ -38,7 +38,7 @@ public class AppNavigationStateTests
         var nav = new AppNavigationState();
         nav.SelectTab(AppView.Settings);
         nav.ToggleSettingsGroup(SettingsGroup.Position);
-        nav.ToggleSettingsGroup(SettingsGroup.History);
+        nav.ToggleSettingsGroup(SettingsGroup.NodeDatabase);
 
         nav.SelectTab(AppView.Map);
         nav.SelectTab(AppView.Settings); // coming back keeps what was open
@@ -48,7 +48,7 @@ public class AppNavigationStateTests
         nav.OnChanged += () => changed++;
         nav.SelectTab(AppView.Settings); // the active tab again: the default view
         Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.Position));
-        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.History));
+        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.NodeDatabase));
         Assert.Equal(1, changed);
 
         nav.SelectTab(AppView.Settings); // already the default view: nothing to do

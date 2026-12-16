@@ -116,4 +116,36 @@ await A.tab('Nodes'); await sleep(500);
 await A.ev(`document.querySelector('.node-card').click(); true`); await sleep(800);
 ok('MS.10 on a wide screen the arrow shows only when it leads back to the conversation', fromThread && back && !(await arrow()), JSON.stringify({ fromThread, back }));
 await A.send('Emulation.clearDeviceMetricsOverride');
+
+// Web addresses in a message are links; an invite link is answered in this tab (a new one would take the node).
+await size(412, 892, true);
+await A.send('Page.reload'); await sleep(1000); await A.waitFor(`document.querySelectorAll('.conv-card').length > 0`, 60000); await sleep(3000);
+await openConversation(A, 'LongFast');
+// A ChannelSet with one channel: settings (1) { psk (2), name (3) }.
+const field2 = (n, bytes) => Buffer.concat([Buffer.from([n << 3 | 2, bytes.length]), bytes]);
+const invite = 'https://relay.example/#channel=' + field2(1, Buffer.concat([field2(2, Buffer.alloc(32, 7)), field2(3, Buffer.from('MsLink'))])).toString('base64url');
+const linked = `links ${run} https://example.com/a, http://example.org. ${invite}`;
+say('MS-known', linked);
+await A.waitFor(`document.body.innerText.includes('links ${run}')`, 15000); await sleep(500);
+const bubble = `[...document.querySelectorAll('.conv-bubble')].find(b => b.textContent.includes('links ${run}'))`;
+const found = await A.ev(`({ text: ${bubble}.querySelector('.conv-text').textContent, links: [...${bubble}.querySelectorAll('a')].map(a => [a.getAttribute('href'), a.target, a.rel]) })`);
+const out = ['_blank', 'noopener noreferrer'];
+ok('MS.14 web addresses are links, the text as sent; they open in a new tab, the invite link does not',
+  found.text === linked && JSON.stringify(found.links) === JSON.stringify([['https://example.com/a', ...out], ['http://example.org', ...out], [invite, '', '']]), JSON.stringify(found));
+await shot('message-links');
+
+const targets = async () => (await A.send('Target.getTargets')).targetInfos.filter(t => t.type === 'page').length;
+const pages = await targets();
+await A.ev(`(() => { const b = [...document.querySelectorAll('.conv-bubble')].find(b => b.textContent.includes('third ${run}')); b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); return true; })()`); await sleep(500);
+await A.ev(`${bubble}.querySelector('a').click(); true`); await sleep(1000);
+const picked = await A.ev(`document.querySelectorAll('.conv-bubble.selected').length`);
+ok('MS.15 while messages are selected, a tap on a link selects and opens nothing', picked === 2 && await targets() === pages, JSON.stringify({ picked, pages, now: await targets() }));
+await A.ev(`document.querySelector('.conv-selbar-thread [aria-label=Cancel]').click(); true`); await sleep(500);
+
+await A.ev(`${bubble}.querySelectorAll('a')[2].click(); true`);
+await A.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 8000);
+const offered = await A.ev(`document.body.innerText`);
+await A.ev(`document.querySelector('[data-testid=page-cancel]').click(); true`);
+ok('MS.16 the invite link offers its channel in this tab; Cancel returns to the thread', offered.includes('Join') && await inThread() && await targets() === pages);
+await A.send('Emulation.clearDeviceMetricsOverride');
 done();

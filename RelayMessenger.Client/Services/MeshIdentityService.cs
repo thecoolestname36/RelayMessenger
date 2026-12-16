@@ -5,6 +5,9 @@ using RelayMessenger.Shared;
 
 namespace RelayMessenger.Client.Services;
 
+/// <summary>Our names as the relay has them on a channel, and that relay's start (<see cref="IMqttService.RelayEpochMs"/>; null when unknown).</summary>
+public sealed record ChannelNames(string Names, long? Epoch);
+
 /// <summary>
 /// Loads/creates/persists this browser's Meshtastic node identity. The node number is never chosen: it is the CRC-32 of
 /// the public key (<see cref="MeshNodeNumber.FromPublicKey"/>), as Meshtastic firmware 2.8 numbers nodes. So a new key
@@ -102,19 +105,19 @@ public sealed class MeshIdentityService
     /// The names last announced on each channel (saved once the relay had them), by the channel's id. A NodeInfo reaches only
     /// the channel it is sent on, so this tells where our current names are still unknown. Empty when never, or unreadable.
     /// </summary>
-    public async Task<Dictionary<string, string>> GetChannelNamesAsync()
+    public async Task<Dictionary<string, ChannelNames>> GetChannelNamesAsync()
     {
         try
         {
             if (await _storage.GetItemAsync(ChannelNamesKey).ConfigureAwait(false) is { Length: > 0 } json
-                && JsonSerializer.Deserialize<Dictionary<string, string>>(json) is { } saved) return saved;
+                && JsonSerializer.Deserialize<Dictionary<string, ChannelNames>>(json) is { } saved) return saved;
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Reading the names announced per channel failed"); }
         return [];
     }
 
     /// <summary>Saves what <see cref="GetChannelNamesAsync"/> reads. Never throws.</summary>
-    public async Task SetChannelNamesAsync(IReadOnlyDictionary<string, string> names)
+    public async Task SetChannelNamesAsync(IReadOnlyDictionary<string, ChannelNames> names)
     {
         try { await _storage.SetItemAsync(ChannelNamesKey, JsonSerializer.Serialize(names)).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the names announced per channel failed"); }

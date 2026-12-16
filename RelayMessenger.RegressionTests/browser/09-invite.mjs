@@ -193,6 +193,17 @@ await B.waitFor(`!!document.querySelector('[data-testid=invite-dialog]')`, 15000
 ok('IN.14 a link with two channels asks in a dialog that lists both', /Join 2 channels\?/.test(await dialog(B, 'invite-dialog')) && /Two09a/.test(await dialog(B, 'invite-dialog')) && /Two09b/.test(await dialog(B, 'invite-dialog')), (await dialog(B, 'invite-dialog')).replace(/\n/g, ' | '));
 await B.clickExact('[data-testid=invite-dialog] button', 'Cancel'); await sleep(400);
 
+// A link tapped while the app is already open changes only the fragment: no page loads, and the app still offers it.
+await B.ev(`window.__same = true`);
+const openLink = `${new URL(B_URL).origin}/#channel=${bytes(0x0a, Buffer.concat([bytes(0x12, crypto.randomBytes(16)), bytes(0x1a, Buffer.from('Open09'))])).toString('base64url')}&push=abcdefghijklmnop`;
+await B.send('Page.navigate', { url: openLink });
+await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
+pg = await page(B);
+ok('IN.16 a link that reaches the open app is offered without a reload, and it and its key leave the address',
+  pg.title === 'Join channel' && await B.ev(`!!window.__same && !location.href.includes('#') && !location.href.includes('push')`), JSON.stringify([pg.title, await B.ev(`location.href`)]));
+await B.ev(`document.querySelector('.pref-cancel')?.click()`); await sleep(800);
+ok('IN.16b Cancel returns to the app', await B.ev(`!document.querySelector('[data-testid=invite-join]') && !!document.querySelector('.app-tab') && !!window.__same`));
+
 // Leave both browsers as they were.
 await B.ev(`['location_sharing', 'location_skipped'].forEach(k => localStorage.removeItem(k)); true`);
 await B.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(savedB.filter(c => ![NAME, POS, 'Add09a', 'Add09b'].includes(c.Name))))}); true`);

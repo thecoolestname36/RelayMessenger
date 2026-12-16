@@ -65,6 +65,13 @@ public sealed class BackNavigation : IAsyncDisposable
         _ = Safe(_history.PushAsync(_steps.Count - 1));
     }
 
+    /// <summary>A link reached the app while it was open (a tapped channel invite): its full address.</summary>
+    public event Action<string>? LinkArrived;
+
+    /// <summary>See <see cref="LinkArrived"/>.</summary>
+    [JSInvokable]
+    public void OnLink(string url) => LinkArrived?.Invoke(url);
+
     /// <summary>The browser moved to our history entry number <paramref name="depth"/> (Back, or Forward).</summary>
     [JSInvokable]
     public void OnPopState(int depth)
