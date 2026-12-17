@@ -28,4 +28,8 @@ render 180 apple apple-touch-icon.png
 [ -s "$WORK/badge-96.png" ] || { echo "badge-96.png was not drawn" >&2; exit 1; }
 cp "$WORK/badge-96.png" "$WWW/badge-96.png"
 echo "wwwroot/badge-96.png (96 px)"
+# The service worker carries the badge itself, so that showing a notification needs no download for it.
+grep -q "^const BADGE = 'data:image/png;base64," "$WWW/service-worker.js" || { echo "service-worker.js has no BADGE line" >&2; exit 1; }
+sed -i "s|^const BADGE = .*|const BADGE = 'data:image/png;base64,$(base64 -w0 "$WWW/badge-96.png")';|" "$WWW/service-worker.js"
+echo "wwwroot/service-worker.js (BADGE)"
 rm -rf "$WORK"

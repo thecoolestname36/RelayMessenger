@@ -502,7 +502,20 @@ static files on `http://localhost:5080` and goes through the basics. The page re
 | RB.4–RB.5 | A radio's text; a message of its own | Shown; arrives in another browser |
 | RB.6–RB.7 | Name chip and Back; the Map tab | The sender's details; the map starts |
 | RB.8 | Reload | The same identity and messages |
+| RB.11–RB.12 | A radio's DM; a DM to that radio | Read and acknowledged; read by the radio and "Delivered to recipient" (a Release build is trimmed, BouncyCastle too) |
+| RB.13 | A Direct message to another web app, which approves it | Read there, "Delivered to recipient" |
 | RB.9–RB.10 | What was loaded | Every script of ours has the release stamp; nothing missing, no error |
+
+## 46-skeleton: while the app loads (`browser/46-skeleton.mjs`)
+
+The skeleton in `index.html` (`#boot`) is drawn by hand from the shell's layout classes; these checks fail when the shell or the conversation
+list changes and the skeleton is left behind.
+
+| Check | Action | Expected |
+|---|---|---|
+| SK.1 | Reload, looking at every frame | The skeleton until the app's first screen, no blank frame between, then a quick fade and it is gone |
+| SK.2 | The same reload | The progress bar only grows and stops short of full |
+| SK.3–SK.8 | Phone, small tablet, tablet, desktop; sidebar as by default, opened, closed | Bars, list and first card within 4 px of where the app draws them |
 
 ## Not covered yet (manual)
 

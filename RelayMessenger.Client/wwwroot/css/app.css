@@ -218,18 +218,38 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 
 .app-update-banner { flex: 0 0 auto; border: 0; width: 100%; padding: 8px 16px; background: var(--mesh-green); color: #000; font-size: .9rem; font-weight: 600; text-align: center; }
 
-/* Splash in index.html while the app downloads. Blazor sets --blazor-load-percentage on <html> as files arrive. */
-.app-splash { height: 100%; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: var(--app-bg); color: var(--text); }
-.app-splash-icon { width: 96px; height: 96px; }
-.app-splash-name { font-size: 1.15rem; font-weight: 600; letter-spacing: .02em; }
-.app-splash-bar { position: relative; width: 140px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.12); }
-/* The fill shows load progress (at least a sliver from the start). Over it, index.html's script sends one pulse left to right
-   (a message going out, from the start) and then 2-4 fainter ones back right to left (nodes rebroadcasting it) that stop at the
-   load progress, like Meshtastic flood routing. */
-.app-splash-bar span { display: block; height: 100%; min-width: 6px; border-radius: 2px; width: var(--blazor-load-percentage, 0%); background: var(--mesh-green); transition: width .2s; }
-.app-splash-pulses { position: absolute; inset: 0; pointer-events: none; }
-.app-splash-pulses b { position: absolute; top: -2px; left: -12px; width: 12px; height: 8px; border-radius: 4px; opacity: 0;
-    background: radial-gradient(closest-side, #eaffea 0%, rgba(120,255,120,.7) 55%, rgba(75,224,75,0) 100%); box-shadow: 0 0 8px 2px rgba(75,224,75,.5); }
+/* Skeleton in index.html while the app downloads and starts, over the (still empty) #app. The shell around the blocks is the app's own
+   (.app-shell and its parts); the sizes here follow the conversation list (Views/ConversationsView.razor.css). Only the progress bar moves. */
+.boot { position: fixed; inset: 0; z-index: 2000; overflow: hidden; background: var(--app-bg); }
+/* The app has drawn its first screen beneath: a quick fade, with the app already usable. */
+.boot.done { opacity: 0; pointer-events: none; transition: opacity .15s ease-out; }
+/* Blazor sets --blazor-load-percentage on <html> as files arrive. A sliver from the start, and 93% when all are there: the app still has to start. */
+.boot-progress { position: absolute; inset: 0 0 auto; z-index: 10; height: 3px; background: rgba(255,255,255,.12); }
+.boot-progress span { position: absolute; inset: 0; overflow: hidden; background: var(--mesh-green); transform: translateX(calc(var(--blazor-load-percentage, 0%) * .9 - 97%)); transition: transform .2s; }
+/* Every 2.5 s a light runs along the green part, so a long start does not look stuck. Transform only: the browser keeps it moving while .NET starts
+   and the page's thread is busy. */
+.boot-progress i { position: absolute; inset: 0 auto 0 0; width: 40%; background: linear-gradient(90deg, rgba(180,255,180,0), rgba(180,255,180,.9), rgba(180,255,180,0)); animation: boot-shimmer 2.5s ease-in-out infinite; }
+@keyframes boot-shimmer { from { transform: translateX(-100%); } 50%, to { transform: translateX(250%); } }
+.boot-block { display: block; border-radius: 6px; background: #414141; }
+.boot-icon { width: 22px; height: 22px; }
+.boot-label { width: 96px; height: 12px; }
+.boot-pin { width: 24px; height: 24px; margin: 4px; border-radius: 50%; }
+.boot-pill { width: 52px; height: 24px; border-radius: 12px; }
+.boot-tab { flex: 1 1 0; display: flex; align-items: center; justify-content: center; }
+.boot-split { height: 100%; overflow: hidden; }
+.boot-toolbar { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px 4px; }
+.boot-toolbar .boot-block { width: 104px; height: 34px; border-radius: 17px; }
+.boot-toolbar .boot-block + .boot-block { width: 76px; }
+.boot-section { padding: 21px 20px 14px; }
+.boot-section .boot-block { width: 104px; height: 12px; }
+.boot-card { margin: 0 12px 10px; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 14px; }
+.boot-card-top { display: flex; align-items: center; gap: 12px; }
+.boot-slot { width: 44px; height: 30px; border-radius: 8px; }
+.boot-name { width: 38%; height: 14px; }
+.boot-preview { padding: 13px 2px 6px; }
+.boot-preview .boot-block { width: 72%; height: 12px; }
+@media (min-width: 1024px) { .boot-list { width: 340px; height: 100%; border-right: 1px solid var(--line); } }
+@media (prefers-reduced-motion: reduce) { .boot.done, .boot-progress span { transition: none; } .boot-progress i { display: none; } }
 /* Banners above the page (no one-tab guard over HTTP, update available, catch-up progress). */
 .app-http-warning { display: flex; align-items: flex-start; gap: 10px; padding: 10px 16px; background: #ffc107; color: #000; font-size: .85rem; line-height: 1.35; }
 .app-http-warning > i { font-size: 1.1rem; line-height: 1.2; }
@@ -262,7 +282,6 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 @keyframes loc-pulse { from { opacity: 1; box-shadow: 0 0 0 0 rgba(75, 224, 75, .35); } to { opacity: 1; box-shadow: 0 0 6px 12px rgba(75, 224, 75, 0); } }
 @keyframes app-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .app-spin { animation: none; } .conn-glyph .conn-sync::before { animation: none; } .conn-lift, .conn-mist { opacity: 1; } .loc-pulse { display: none; } }
-@media (prefers-reduced-motion: reduce) { .app-splash-pulses { display: none; } }
 
 /* ---- Sidebar (tablet and desktop: 600 px wide and up, either orientation) ----
    Replaces the top bar and bottom tabs. Full width from 1200 px, an icon rail (with tooltips) from 768 to 1199 px;

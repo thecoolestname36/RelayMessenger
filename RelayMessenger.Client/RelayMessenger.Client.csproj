@@ -41,6 +41,17 @@
     <InternalsVisibleTo Include="RelayMessenger.Client.UnitTests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Not marked trimmable by their authors, so a Release publish would ship them whole. We use a small part of BouncyCastle
+         (2.1 MB compressed, 0.2 MB trimmed); the others come with the Meshtastic package (radio over Bluetooth and USB) and
+         go away entirely. Only a Release build is trimmed: 31-release in the regression run checks the crypto there. -->
+    <TrimmableAssembly Include="BouncyCastle.Cryptography" />
+    <TrimmableAssembly Include="InTheHand.BluetoothLE" />
+    <TrimmableAssembly Include="LibUsbDotNet.LibUsbDotNet" />
+    <TrimmableAssembly Include="Linux.Bluetooth" />
+    <TrimmableAssembly Include="Tmds.DBus" />
+  </ItemGroup>
+
   <Import Project="build/CacheBusting.targets" />
 
 </Project>

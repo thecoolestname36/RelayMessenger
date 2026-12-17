@@ -12,6 +12,10 @@
   Cache-Control: no-cache
 /manifest.webmanifest
   Cache-Control: no-cache
+# The large icon of a notification: kept by the phone, so showing one does not wait for the network. A new drawing can take
+# this long to reach everyone.
+/icon-192.png
+  Cache-Control: public, max-age=2592000
 # Vendored libraries live in folders named by their version (lib/maplibre-gl-6.21.0/), so a file never changes in place.
 /lib/*
   Cache-Control: public, max-age=31536000, immutable

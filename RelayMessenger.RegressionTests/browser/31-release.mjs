@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { open, sleep, ok, done, closeAll, identity, radio, openConversation, stubMapHost, waitSynced, A_URL, PROJECT, RUN } from './lib.mjs';
+import { open, sleep, ok, done, closeAll, identity, radio, radioAsync, radioKey, radioListen, openConversation, openCard, messageNode, approveRequest, say, thread, stubMapHost, waitSynced, A_URL, PROJECT, RUN } from './lib.mjs';
+import { person } from './direct.mjs';
 
 const REPO = path.resolve(PROJECT, '..'), DIR = path.join(RUN, 'release'), SRC = path.join(DIR, 'src'), WWW = path.join(DIR, 'out', 'wwwroot');
 const PORT = 5080, URL_ = `http://localhost:${PORT}/`; // an origin the Development relay allows
@@ -76,6 +77,30 @@ await R.ev(`[...document.querySelectorAll('.conv-sender')].find(e => e.innerText
 const detail = await R.waitFor(`document.querySelector('.node-detail')?.innerText.includes('Release Radio')`, 8000);
 await R.ev(`document.querySelector('.node-back')?.click(); true`);
 ok('RB.6 the name chip opens the sender, Back returns', detail && await R.waitFor(`!!document.querySelector('.conv-thread .conv-composer')`, 5000));
+// Direct messages: a Release build is trimmed (BouncyCastle too, RelayMessenger.Client.csproj), so the crypto is checked here and not only in Debug.
+const ridge = radioKey('RB31');
+const delivered = t => R.waitFor(`[...document.querySelectorAll('.conv-bubble')].some(b => b.querySelector('.conv-text')?.textContent === ${JSON.stringify(t)} && b.querySelector('[data-testid=conv-status]')?.innerText.trim() === 'Delivered to recipient')`, 20000);
+await messageNode(R, ridge.node);
+const fromRadio = `radio dm ${TAG}`, toRadio = `dm to the radio ${TAG}`;
+const acked = await radioAsync('dm', 'canon', 'RB31', who.node.slice(1), who.pub, fromRadio, '--await', '6');
+ok('RB.11 a radio\'s encrypted DM is read and acknowledged', await has(R, fromRadio) && acked.some(l => l.startsWith('ack None')), acked.join(' | '));
+const listening = radioListen('canon', 'RB31', who.pub, 'ack', '--await', '14');
+await listening.ready;
+await say(R, toRadio);
+const radioHas = await delivered(toRadio), heard = await listening.done;
+ok('RB.12 its own DM is read by the radio and confirmed', radioHas && heard.some(l => l.startsWith('dm from') && l.includes(toRadio)), heard.join(' | '));
+// Someone who joins now, so that this app hears their NodeInfo; a text from a proven web app makes the DM Direct.
+const peer = await person(A_URL, 'Release Peer', 'PEER');
+await openConversation(peer, 'LongFast'); await say(peer, `hello from a peer ${TAG}`);
+await R.tab('Nodes');
+const known = await R.waitFor(`[...document.querySelectorAll('.node-card')].some(c => c.innerText.includes(${JSON.stringify(peer.who.node)}))`, 20000);
+const direct = `direct ${TAG}`;
+await messageNode(R, peer.who.node);
+await say(R, direct);
+const mode = (await thread(R)).modeIcon?.mode, card = await openCard(peer, direct);
+await approveRequest(peer);
+ok('RB.13 a Direct message to another web app is read there and confirmed', known && mode === 'direct' && card && await has(peer, direct) && await delivered(direct), JSON.stringify([known, mode, card]));
+await peer.close();
 await R.tab('Map');
 ok('RB.7 the map starts', await R.waitFor(`!!document.querySelector('.maplibregl-canvas')`, 30000) && !(await R.ev(`/Could not load|can't show the map/.test(document.body.innerText)`)));
 
