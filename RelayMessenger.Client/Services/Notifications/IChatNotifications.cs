@@ -43,4 +43,10 @@ public interface IChatNotifications
 
     /// <summary>Requests the browser permission (inside the user's tap), then registers.</summary>
     Task RequestPermissionAsync();
+
+    /// <summary>
+    /// The thread is on screen: the notifications shown for it are closed, so the phone does not keep (or remind about) a message
+    /// that was read. Only while the page is visible; never throws.
+    /// </summary>
+    Task CloseShownAsync(ConversationKey thread);
 }

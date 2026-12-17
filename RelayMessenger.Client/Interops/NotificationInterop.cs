@@ -31,6 +31,12 @@ public interface INotificationInterop
 
     /// <summary>Calls <paramref name="onOpened"/> with the conversation id when a notification is tapped.</summary>
     Task ListenAsync(Func<string, Task> onOpened);
+
+    /// <summary>
+    /// Closes the notifications shown for <paramref name="conversation"/> (<c>c:Name</c> or <c>d:node</c>), only while the page is
+    /// on screen. Never throws.
+    /// </summary>
+    Task CloseShownAsync(string conversation);
 }
 
 public sealed class NotificationInterop(IJSRuntime js) : INotificationInterop, IAsyncDisposable
@@ -104,6 +110,18 @@ public sealed class NotificationInterop(IJSRuntime js) : INotificationInterop, I
         catch (Exception ex) when (IsJsFailure(ex))
         {
             // The service drops an endpoint the push service no longer knows; nothing to do here.
+        }
+    }
+
+    public async Task CloseShownAsync(string conversation)
+    {
+        try
+        {
+            await _js.InvokeAsync<int>("relayMessenger.notifications.closeFor", conversation);
+        }
+        catch (Exception ex) when (IsJsFailure(ex))
+        {
+            // Nothing closed: the phone keeps the notification until it is tapped or swiped away.
         }
     }
 

@@ -453,6 +453,35 @@ public class NotificationServiceTests
         Assert.Null(_nav.OpenThread);
     }
 
+    [Fact]
+    public async Task ReadingAThread_ClosesItsNotifications_ByTheIdTheWorkerGaveThem()
+    {
+        var service = Service();
+        await service.CloseShownAsync(ConversationKey.ForDirect(305419896));
+        await service.CloseShownAsync(ConversationKey.ForChannel("One"));
+        Assert.Equal(["close d:305419896", "close c:One"], _browser.Log);
+    }
+
+    [Fact]
+    public async Task BackToTheFront_WithAThreadOpen_ClosesItsNotifications_AlsoWithoutServices()
+    {
+        var service = Service(url: false);
+        _nav.OpenConversation(ConversationKey.ForDirect(7));
+        await service.RefreshAsync();
+        Assert.Equal(["close d:7"], _browser.Log);
+    }
+
+    [Fact]
+    public async Task BackToTheFront_OnAnotherTab_ClosesNothing_TheThreadIsNotOnScreen()
+    {
+        var service = Service(url: false);
+        _nav.OpenConversation(ConversationKey.ForDirect(7));
+        _nav.Navigate(AppView.Map);
+        await service.RefreshAsync();
+        await service.StartAsync();
+        Assert.Empty(_browser.Log);
+    }
+
     private sealed class Storage : IStorageInterop
     {
         public Dictionary<string, string> Items { get; } = [];
@@ -493,5 +522,7 @@ public class NotificationServiceTests
         }
 
         public Task ListenAsync(Func<string, Task> onOpened) { Tap = onOpened; return Task.CompletedTask; }
+
+        public Task CloseShownAsync(string conversation) { Log.Add("close " + conversation); return Task.CompletedTask; }
     }
 }

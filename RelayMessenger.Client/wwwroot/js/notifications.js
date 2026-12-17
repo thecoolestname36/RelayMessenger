@@ -103,6 +103,23 @@ window.relayMessenger = window.relayMessenger || {};
             } catch (e) { /* the service deletes an endpoint the push service no longer knows */ }
         },
 
+        // Closes the notifications of one conversation (data.conversation, as service-worker.js sets it: `c:Name` or `d:node`),
+        // only while the page is on screen, as the user then has the thread in front of them. Returns how many; never rejects.
+        closeFor: async function (conversation) {
+            try {
+                if (document.visibilityState !== 'visible' || !('serviceWorker' in navigator)) return 0;
+                const registration = await navigator.serviceWorker.getRegistration();
+                if (!registration || typeof registration.getNotifications !== 'function') return 0;
+                let closed = 0;
+                for (const notification of await registration.getNotifications()) {
+                    if (notification.data && notification.data.conversation === conversation) { notification.close(); closed++; }
+                }
+                return closed;
+            } catch (e) {
+                return 0;
+            }
+        },
+
         // Calls ref.OnNotificationOpened(conversationId) when a notification is tapped (the worker's 'rm-open' message).
         // startMessages() releases messages the worker posted before Blazor was ready (a tap that launched the app).
         // Listening again replaces the earlier listener.

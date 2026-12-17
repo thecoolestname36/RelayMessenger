@@ -102,13 +102,20 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         Sync(); // endpoints can rotate, so every load registers again
     }
 
-    /// <summary>The app came back to the front: permission and state are read again.</summary>
+    /// <summary>The app came back to the front: permission and state are read again, and the open thread's notifications are closed.</summary>
     public async Task RefreshAsync()
     {
+        if (_nav.CurrentView == AppView.Conversations && _nav.OpenThread is { } open) await CloseShownAsync(open).ConfigureAwait(false);
         if (!_services.IsAvailable || _start is not { } start) return;
         await start.ConfigureAwait(false);
         if (Apply(await _interop.ReadAsync().ConfigureAwait(false))) Raise();
         Sync();
+    }
+
+    public Task CloseShownAsync(ConversationKey thread)
+    {
+        ArgumentNullException.ThrowIfNull(thread);
+        return _interop.CloseShownAsync(MessageTombstones.ConversationId(thread));
     }
 
     /// <summary>A tapped notification (or <c>#open=</c>): opens the conversation <paramref name="id"/> (<c>c:Name</c> or <c>d:node</c>); unknown ones are ignored.</summary>

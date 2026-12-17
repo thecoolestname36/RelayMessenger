@@ -298,6 +298,7 @@ A row "Notifications", **not shown at all when the build has no `PushService:Url
   - An existing browser subscription made with another VAPID key makes `subscribe` throw: compare
     `subscription.options.applicationServerKey`, unsubscribe, subscribe again.
 - `wwwroot/service-worker.js`: `push` and `notificationclick` handlers; `index.html` loads the script (cache-busted).
+- Later (v3.4): opening a thread, or coming back to the app with one on screen, closes that thread's notifications (`closeFor` in `notifications.js`, matched by `data.conversation`).
 - `#open=<channel>` in the address and the worker's `postMessage` open the thread (`ConversationKey.ForChannel`); an unknown
   channel is ignored.
 - `Views/Settings/ChannelEditor.razor` row, `CopyButton` gains `Disabled`.

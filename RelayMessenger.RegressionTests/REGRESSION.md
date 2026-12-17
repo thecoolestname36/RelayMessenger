@@ -871,6 +871,7 @@ Stubbed Web Push (`lib.mjs` `pushInit`): permission and a subscription whose end
 | NT.16 | A taps it | The row is `on` and the history stored |
 | NT.17 | A sends a DM | B is pushed, A is not |
 | NT.18 | A's DM reaches B, who approves the request (a first DM from someone new) and opens the DM page and bell | History stored, notifications `on` with the switch on, the bell on: B enabled nothing |
+| NT.19 | A shows a notification for its DM with B and one for another chat, goes to the Map tab and back to the DM | The DM's notification is closed (the thread is read on screen), the other stays: a read message is not left on the phone, where it could remind again |
 
 ## 39-keyless: a channel with no encryption (`browser/39-keyless.mjs`)
 

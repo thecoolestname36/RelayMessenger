@@ -818,6 +818,8 @@
             sendError = null;
             // A request waits for the user's answer: nothing asks until it is approved.
             if (lastOpen is { DirectNode: { } from } opened && !Conversations.IsRequest(from)) AskToNotify(opened);
+            // What the phone still shows for this thread was just read here (the app's return to the front does the same).
+            if (lastOpen is { } shown) _ = ChatNotes.CloseShownAsync(shown);
         }
         if (lastOpen is { } k)
         {

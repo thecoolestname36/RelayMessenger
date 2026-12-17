@@ -138,6 +138,24 @@ const hB = await historyState(B);
 ok('NT.18 the recipient had nothing to enable: B\'s DM page shows the history stored and notifications on, switch on, and the header bell is on',
   seen && r.state === 'on' && r.switchOn === true && /Stored/.test(hB.status ?? '') && bellB === 'on', JSON.stringify([r, hB.status, bellB]));
 await closeHistory(B);
+
+// ---- A read thread takes its notifications off the phone ----
+// The worker files a DM's notification under the sender's thread (data.conversation `d:<node>`). A shows one for its DM with B and
+// one for another chat, is on another tab, then comes back to the DM: only that one goes. Real notifications (headless Chromium shows
+// them to the page's own registration once the permission is granted for real: the stub only answers Notification.permission).
+const bThread = `d:${parseInt(b.node.slice(1), 16)}`;
+await A.send('Browser.grantPermissions', { origin: new URL(A_URL).origin, permissions: ['notifications'] });
+await A.send('Page.bringToFront');
+await A.tab('Map');
+const shown = () => A.ev(`(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map(n => n.data?.conversation).sort().join(','))()`);
+await A.ev(`(async () => { const r = await navigator.serviceWorker.ready;
+  for (const c of [${JSON.stringify(bThread)}, 'c:Elsewhere']) await r.showNotification('t', { tag: c, data: { conversation: c } }); return true; })()`);
+const before = await shown();
+await A.tab('Conversations');
+const closedOne = await A.waitFor(`(async () => (await (await navigator.serviceWorker.ready).getNotifications()).length === 1)()`, 10000);
+const after = await shown();
+ok('NT.19 back on the DM with B, its notification is closed and another chat\'s stays', before === [bThread, 'c:Elsewhere'].sort().join(',') && closedOne && after === 'c:Elsewhere', `before ${before}; after ${after}`);
+await A.ev(`(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); return true; })()`);
 await resetOrigin(A); await resetOrigin(B, { all: true });
 await A.close(); await B.close();
 done();
