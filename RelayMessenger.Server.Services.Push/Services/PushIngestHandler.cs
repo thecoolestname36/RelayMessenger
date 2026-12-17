@@ -2,17 +2,18 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RelayMessenger.Server.Services.Common.Options;
 using RelayMessenger.Server.Services.Common.Relay;
+using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Push.Services;
 
 /// <summary>
 /// Push's relay ingest (<c>AddRelayConnection&lt;PushIngestHandler&gt;("push", "Push:Relay")</c>): subscribes the channel and PKI
-/// topics of the region and hands each packet to <see cref="Alerts"/>. It only reads: a service account cannot publish.
+/// topics of the region and the Direct texts, and hands each packet to <see cref="Alerts"/>. It only reads: a service account cannot publish.
 /// </summary>
 public sealed class PushIngestHandler(IOptions<ServicesOptions> services, Alerts alerts, ILogger<PushIngestHandler> log) : IRelayPacketHandler
 {
     // Every channel and PKI topic of the region; the leased channels are picked in code, as their set changes at runtime.
-    public IReadOnlyList<string> TopicFilters { get; } = [$"msh/{services.Value.Region}/2/e/#"];
+    public IReadOnlyList<string> TopicFilters { get; } = [$"msh/{services.Value.Region}/2/e/#", WebTopic.ServiceTextFilter];
 
     public async Task OnPacketAsync(RelayPacket packet, CancellationToken ct)
     {

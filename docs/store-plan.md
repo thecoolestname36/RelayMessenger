@@ -67,7 +67,7 @@ stored before any was offered sets it to its own time. History offers one on eve
 
 ## Size
 
-Measured 2026-12-15: 60 MB empty, 180 MB holding the full 50,000 packets of 300 bytes; a page of 500 took 18 ms.
+Measured 2026-12-15: 60 MB empty, 180 MB holding the full 50,000 packets of 300 bytes; a page of 500 took 18 ms. Since v3.1 a stored `web/` Direct message can be up to 16 KB, so the count does not bound the memory as it did: set `History:MaxPackets` for the memory the store has (50,000 of 16 KB would be about 800 MB). The store itself did not change.
 
 ## Radio safety
 

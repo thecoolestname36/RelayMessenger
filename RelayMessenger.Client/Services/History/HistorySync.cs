@@ -697,7 +697,9 @@ public sealed class HistorySync : IDisposable
 
     /// <summary>
     /// One hole: pages of <see cref="PageLimit"/>, the next one asked only after the last was handled, with
-    /// <c>Before</c> = the oldest packet's relay time - 1. False when it stopped on a failure (set as <see cref="LastError"/>).
+    /// <c>Before</c> = the page's <c>NextBeforeMs</c>: where History says the next page starts, counted over what it read and not over
+    /// what it gave (a page may be empty because packets were left out, and still have more behind it). After each page the hole's
+    /// top moves there, so a closed page resumes below it. False when it stopped on a failure (set as <see cref="LastError"/>).
     /// </summary>
     private async Task<bool> ReadHoleAsync(string stream, HoleSpec spec, CancellationToken ct)
     {
@@ -742,8 +744,10 @@ public sealed class HistorySync : IDisposable
                 CloseHole(stream, spec.Id, asOf);
                 return true;
             }
-            if (page.Packets.Length == 0) return true; // more, with nothing: do not loop on it
-            before = page.Packets[^1].RelayTimeMs - 1;
+            // The loop always ends: a start that does not go down (or none, from a Services that does not say) would ask the same page again.
+            if (page.NextBeforeMs is not { } next || next >= (before ?? long.MaxValue)) return true;
+            if (PacketHandled(tag, spec.Id, next + 1)) return true; // the hole's top is (From, next], so it closed on its own
+            before = next;
             if (before <= spec.After) { CloseHole(stream, spec.Id, asOf); return true; }
         }
     }

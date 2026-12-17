@@ -7,7 +7,8 @@ public sealed record ConversationSummary(
     string? Subtitle,
     DateTime? LastMessageUtc,
     int UnreadCount,
-    bool CanSend);
+    bool CanSend,
+    bool IsRequest = false);
 
 /// <summary>
 /// Builds the conversation list (channels + direct-message threads) from <see cref="MessageRouterService"/>
@@ -20,7 +21,6 @@ public sealed class ConversationService : IDisposable
     private readonly NodeService _nodes;
     private readonly object _gate = new();
     private readonly Dictionary<ConversationKey, DateTime> _readMarkers = new();
-    private readonly HashSet<uint> _openedThreads = new();
     private readonly MessageArchive? _archive;
 
     public ConversationService(MessageRouterService router, ChannelService channels, NodeService nodes, MessageArchive? archive = null)
@@ -32,6 +32,7 @@ public sealed class ConversationService : IDisposable
         _router.OnChatMessage += HandleChat;
         _router.OnSendQueueChanged += HandleChanged;
         _router.OnMessagesChanged += HandleChanged;
+        _router.OnRequestDropped += DropRequest;
         _channels.OnChannelsChanged += HandleChanged;
         _nodes.OnNodesUpdated += HandleChanged;
         if (_archive is not null)
@@ -88,9 +89,7 @@ public sealed class ConversationService : IDisposable
     {
         ArgumentNullException.ThrowIfNull(key);
         if (key.DirectNode is not { } n) return;
-        bool added;
-        lock (_gate) { added = _openedThreads.Add(n); }
-        if (added) OnChanged?.Invoke();
+        if (_router.OpenThread(n)) OnChanged?.Invoke();
     }
 
     public void MarkRead(ConversationKey key)
@@ -138,14 +137,13 @@ public sealed class ConversationService : IDisposable
             result.Add(Summarize(key, cfg.Name, _router.MessagesIn(key), canSend: true));
         }
 
-        var nodes = new HashSet<uint>();
-        lock (_gate) { nodes.UnionWith(_openedThreads); }
+        var nodes = new HashSet<uint>(_router.OpenedThreads);
         nodes.UnionWith(_router.DirectPeers());
 
         var dms = nodes.Select(n =>
         {
             var key = ConversationKey.ForDirect(n);
-            return Summarize(key, TitleFor(n), _router.MessagesIn(key), _nodes.GetPublicKey(n) is not null);
+            return Summarize(key, TitleFor(n), _router.MessagesIn(key), _nodes.GetPublicKey(n) is not null, _router.IsRequest(n));
         }).OrderByDescending(s => s.LastMessageUtc ?? DateTime.MinValue).ThenBy(s => s.Title, StringComparer.Ordinal);
 
         result.AddRange(dms);
@@ -186,9 +184,9 @@ public sealed class ConversationService : IDisposable
             foreach (var k in set)
             {
                 _readMarkers.Remove(k);
-                if (k.DirectNode is { } n) _openedThreads.Remove(n);
             }
         }
+        _router.ForgetDelivery(set.Where(k => k.DirectNode.HasValue).Select(k => k.DirectNode!.Value));
         if (_archive is not null)
         {
             foreach (var k in set) _archive.Tombstones.DeleteConversation(k, upTo);
@@ -214,7 +212,8 @@ public sealed class ConversationService : IDisposable
     public async Task<int> DeleteAllAsync()
     {
         var removed = _router.RemoveMessages(_ => true);
-        lock (_gate) { _readMarkers.Clear(); _openedThreads.Clear(); }
+        lock (_gate) { _readMarkers.Clear(); }
+        await _router.ForgetAllDeliveryAsync().ConfigureAwait(false);
         if (_archive is not null)
         {
             var upTo = _router.RelayNowUtc;
@@ -229,11 +228,38 @@ public sealed class ConversationService : IDisposable
     private static ConversationKey KeyOf(ChatMessage m)
         => m.IsDirect ? ConversationKey.ForDirect(m.IsOutgoing ? m.To : m.From) : ConversationKey.ForChannel(m.Channel ?? "");
 
-    public string TitleFor(uint nodeNum) => _nodes.DisplayName(nodeNum);
+    /// <summary>
+    /// A DM's title: the recorded name; for a request that has none, the newest name its texts carried; else the node id.
+    /// </summary>
+    public string TitleFor(uint nodeNum)
+        => _nodes.GetUser(nodeNum)?.LongName is { Length: > 0 } || !_router.IsRequest(nodeNum) ? _nodes.DisplayName(nodeNum)
+            : _router.RequestName(nodeNum) ?? _nodes.DisplayName(nodeNum);
+
+    /// <summary>
+    /// Deny: the request and its texts are deleted as deleting a conversation does, and nothing is sent. There is no block list:
+    /// the next text from that sender is a new request. Nothing when no request of that sender waits.
+    /// </summary>
+    public Task DenyRequestAsync(uint peer)
+    {
+        if (_router.IsRequest(peer)) DeleteConversations([ConversationKey.ForDirect(peer)]);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Whether this DM is a request that still waits for the user's answer.</summary>
+    public bool IsRequest(uint peer) => _router.IsRequest(peer);
+
+    /// <summary>Approve: the request is a DM as any other (<see cref="MessageRouterService.ApproveRequestAsync"/>).</summary>
+    public async Task ApproveRequestAsync(uint peer)
+    {
+        await _router.ApproveRequestAsync(peer).ConfigureAwait(false);
+        OnChanged?.Invoke();
+    }
+
+    private void DropRequest(uint peer) => DeleteConversations([ConversationKey.ForDirect(peer)]);
 
     public string TitleFor(ConversationKey key) => key.DirectNode is { } n ? TitleFor(n) : key.Channel ?? "";
 
-    private ConversationSummary Summarize(ConversationKey key, string title, IReadOnlyList<ChatMessage> msgs, bool canSend)
+    private ConversationSummary Summarize(ConversationKey key, string title, IReadOnlyList<ChatMessage> msgs, bool canSend, bool isRequest = false)
     {
         var last = msgs.Count > 0 ? msgs[^1] : null;
         DateTime marker;
@@ -243,7 +269,7 @@ public sealed class ConversationService : IDisposable
         for (var i = msgs.Count - 1; i >= 0 && msgs[i].TimestampUtc > marker; i--)
             if (!msgs[i].IsOutgoing) unread++;
         var subtitle = last is null ? null : $"{(last.IsOutgoing ? "You" : _nodes.GetUser(last.From)?.LongName is { Length: > 0 } n ? n : last.FromName)}: {last.Text}";
-        return new ConversationSummary(key, title, subtitle, last?.TimestampUtc, unread, canSend);
+        return new ConversationSummary(key, title, subtitle, last?.TimestampUtc, unread, canSend, isRequest);
     }
 
     private void HandleChat(ChatMessage _) => OnChanged?.Invoke();
@@ -255,6 +281,7 @@ public sealed class ConversationService : IDisposable
         _router.OnChatMessage -= HandleChat;
         _router.OnSendQueueChanged -= HandleChanged;
         _router.OnMessagesChanged -= HandleChanged;
+        _router.OnRequestDropped -= DropRequest;
         if (_archive is not null) _archive.Loaded -= OnArchiveLoaded;
         _channels.OnChannelsChanged -= HandleChanged;
         _nodes.OnNodesUpdated -= HandleChanged;

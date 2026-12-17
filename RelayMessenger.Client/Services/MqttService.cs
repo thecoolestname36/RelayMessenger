@@ -17,6 +17,8 @@ public interface IMqttService
     event Action<bool> OnConnectionStatusChanged;
     /// <summary>A mesh message on a subscribed topic (see <see cref="MeshDelivery"/>).</summary>
     event Action<MeshDelivery> RawMessageReceived;
+    /// <summary>A Direct message on a <c>web/</c> topic (see <see cref="WebDelivery"/>); never raised for <c>msh/</c>, and <see cref="RawMessageReceived"/> never carries <c>web/</c>.</summary>
+    event Action<WebDelivery> WebMessageReceived;
 
     Task SubscribeAsync(string topic);
     Task ConnectAsync(CancellationToken cancellationToken = default);
@@ -33,8 +35,15 @@ public interface IMqttService
     /// </summary>
     Task PublishAsync(string topic, byte[] payload, CancellationToken ct = default);
     /// <summary>
-    /// A mesh packet crossed the relay link: one of ours (after <see cref="PublishAsync"/> was confirmed, never when it threw) or
-    /// a live one that came in. For show (the light in the Connection icon): a
+    /// Publishes a sealed Direct message to a <c>web/</c> topic (QoS 1, not retained) and returns once the relay has confirmed it;
+    /// confirmation, silence and refusals are as for <see cref="PublishAsync"/>. Only a topic whose <c>from</c> is the key this
+    /// connection proved: anything else throws <see cref="ArgumentException"/>. Throws <see cref="InvalidOperationException"/>
+    /// unless <see cref="WebDm"/> is <see cref="WebDmStatus.Ready"/>.
+    /// </summary>
+    Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default);
+    /// <summary>
+    /// A packet (<c>msh/</c> or <c>web/</c>) crossed the relay link: one of ours (after <see cref="PublishAsync"/> or
+    /// <see cref="PublishWebAsync"/> was confirmed, never when it threw) or a live one that came in. For show (the light in the Connection icon): a
     /// failing handler costs nothing.
     /// </summary>
     event Action<LinkActivity>? OnActivity;
@@ -43,6 +52,12 @@ public interface IMqttService
 
     /// <summary>The shortest average time between publishes the relay accepts from us (its CONNACK); zero if it did not say.</summary>
     TimeSpan MinPublishInterval { get; }
+
+    /// <summary>The shortest average time between <c>web/</c> publishes the relay accepts from us (its CONNACK, <c>web-rate-interval-ms</c>); zero if it did not say.</summary>
+    TimeSpan MinWebPublishInterval { get; }
+
+    /// <summary>Whether this connection can carry <c>web/</c>; it changes with <see cref="OnConnectionStatusChanged"/>.</summary>
+    WebDmStatus WebDm { get; }
 
     /// <summary>
     /// The relay's clock minus ours, from its CONNACK (zero until known). Our own messages are stamped in relay time,
@@ -123,6 +138,15 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     /// that decide whether the link can carry a packet (publishing, pings, the reconnect loop) look at the raw client.
     /// </summary>
     private volatile bool _subscribed;
+    /// <summary>The relay said <c>web-dm</c> = 1 on this connection and both <c>web/</c> filters are in (set before "connected" is announced).</summary>
+    private volatile bool _webReady;
+    /// <summary>What the CONNACK of this connection said about <c>web-dm</c>: null when it did not say.</summary>
+    private bool? _webDmAnswer;
+    /// <summary>How many times in a row a connect was repeated because the relay could not confirm the key <see cref="_unprovenKey"/>.</summary>
+    private int _unprovenRetries;
+    private byte[]? _unprovenKey;
+    /// <summary>A connect is repeated at most this often for a key the relay could not confirm; then the connection stays, <c>msh/</c> only.</summary>
+    internal const int MaxUnprovenRetries = 3;
     private Task? _connectTask;
     private Task? _reconnectTask;
     private bool _wantConnected;
@@ -131,9 +155,13 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
 
     public event Action<bool>? OnConnectionStatusChanged;
     public event Action<MeshDelivery>? RawMessageReceived;
+    public event Action<WebDelivery>? WebMessageReceived;
     public event Action<LinkActivity>? OnActivity;
 
     public TimeSpan MinPublishInterval { get; private set; }
+    public TimeSpan MinWebPublishInterval { get; private set; }
+
+    public WebDmStatus WebDm => !IsConnected ? WebDmStatus.NotConnected : _webReady ? WebDmStatus.Ready : WebDmStatus.Unproven;
     public TimeSpan RelayClockOffset { get; private set; }
 
     private bool _rateLimited;
@@ -153,6 +181,8 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         _region = region;
         _logger = logger;
         _identity = identity;
+        _meshBucket = new PublishBucket(() => Slower(MinPublishInterval), RelayProtocol.WebClientBurst);
+        _webBucket = new PublishBucket(() => Slower(MinWebPublishInterval), RelayProtocol.WebDirectBurst);
 
         _client = createClient();
         Hook(_client);
@@ -192,6 +222,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             if (_disposed || !ReferenceEquals(old, _client)) return; // already replaced
             Unhook(old);
             _subscribed = false;
+            _webReady = false;
             _client = _createClient();
             Hook(_client);
         }
@@ -229,15 +260,16 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     internal async Task HandleConnectedAsync(MqttClientConnectedEventArgs args)
     {
         _subscribed = false; // a new session starts with no subscriptions
+        _webReady = false;
         MarkHeard();
         LastConnectedAtUtc = DateTime.UtcNow;
         // The relay says how fast it lets us publish (RelayProtocol); the OutboundQueue never goes faster.
         var intervalMs = ReadLong(args.ConnectResult?.UserProperties, RelayProtocol.RateIntervalProperty);
         MinPublishInterval = intervalMs is > 0 ? TimeSpan.FromMilliseconds(intervalMs.Value) : TimeSpan.Zero;
         var burst = ReadLong(args.ConnectResult?.UserProperties, RelayProtocol.RateBurstProperty);
-        _publishBurst = burst is > 0 ? (int)Math.Min(burst.Value, 100) : RelayProtocol.WebClientBurst;
-        lock (_bucketGate) { _tokens = PublishBucketCapacity; _bucketTicks = Environment.TickCount64; }
+        _meshBucket.Reset(burst is > 0 ? (int)Math.Min(burst.Value, 100) : RelayProtocol.WebClientBurst);
         _rateLimited = false;
+        ReadWebConnack(args.ConnectResult);
         if (ReadLong(args.ConnectResult?.UserProperties, RelayProperties.ServerTime) is { } relayNowMs)
             RelayClockOffset = DateTimeOffset.FromUnixTimeMilliseconds(relayNowMs).UtcDateTime - DateTime.UtcNow;
 
@@ -248,7 +280,8 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         lock (_gate) { initial = _connectTask; }
         if (initial is null)
         {
-            try { await SubscribeAllAsync(client, _disposeCts.Token).ConfigureAwait(false); }
+            bool web;
+            try { web = await SubscribeAllAsync(client, _connectedKey, _disposeCts.Token).ConfigureAwait(false); }
             catch (Exception ex)
             {
                 // A link without its subscriptions carries nothing: never announce it, replace it.
@@ -257,7 +290,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
                 StartReconnectLoop();
                 return;
             }
-            MarkConnected(client);
+            MarkConnected(client, web);
         }
     }
 
@@ -265,13 +298,14 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     /// Every subscription of this connection is acknowledged: announce "connected" (once per connection). Ignored for a
     /// client that has since been replaced.
     /// </summary>
-    private void MarkConnected(IMqttClient client)
+    private void MarkConnected(IMqttClient client, bool web)
     {
         lock (_gate)
         {
             if (_disposed || !ReferenceEquals(client, _client)) return;
             _isConnecting = false;
             if (_subscribed) return;
+            _webReady = web; // before "connected": WebDm is never Ready without its filters
             _subscribed = true;
         }
         OnConnectionStatusChanged?.Invoke(true);
@@ -281,6 +315,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     {
         _isConnecting = false;
         _subscribed = false;
+        _webReady = false;
         LastDisconnectedAtUtc = DateTime.UtcNow;
         _rateLimited = args?.Reason == MqttClientDisconnectReason.MessageRateTooHigh;
         if (_rateLimited)
@@ -293,8 +328,31 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// What the CONNACK says about <c>web/</c>: whether our key was proven (<c>web-dm</c>) and the budget (its own bucket, as
+    /// <c>rate-interval-ms</c> and <c>rate-burst</c> are for <c>msh/</c>).
+    /// </summary>
+    private void ReadWebConnack(MqttClientConnectResult? result)
+    {
+        var props = result?.UserProperties;
+        _webDmAnswer = ReadLong(props, RelayProtocol.WebDmProperty) is { } dm ? dm == 1 : null;
+        var intervalMs = ReadLong(props, RelayProtocol.WebRateIntervalProperty);
+        MinWebPublishInterval = intervalMs is > 0 ? TimeSpan.FromMilliseconds(intervalMs.Value) : TimeSpan.Zero;
+        var burst = ReadLong(props, RelayProtocol.WebRateBurstProperty);
+        _webBucket.Reset(burst is > 0 ? (int)Math.Min(burst.Value, 100) : RelayProtocol.WebDirectBurst);
+    }
+
     private static long? ReadLong(IEnumerable<MQTTnet.Packets.MqttUserProperty>? properties, string name)
         => long.TryParse(properties?.FirstOrDefault(p => p.Name == name)?.ReadValueAsString(), out var v) ? v : null;
+
+    /// <summary>The proven key the relay stamped (<c>relay-key</c>); null unless it is 32 bytes of base64.</summary>
+    private static byte[]? ReadKey(IEnumerable<MQTTnet.Packets.MqttUserProperty>? properties)
+    {
+        var text = properties?.FirstOrDefault(p => p.Name == RelayProperties.Key)?.ReadValueAsString();
+        if (text is null) return null;
+        var buffer = new byte[RelayIdentityProof.KeyLength];
+        return Convert.TryFromBase64String(text, buffer, out var written) && written == buffer.Length && text.Length == 44 ? buffer : null;
+    }
 
     internal Task HandleIncomingAsync(MqttApplicationMessageReceivedEventArgs args)
     {
@@ -305,7 +363,14 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         RaiseActivity(LinkActivity.Received);
         var payload = System.Buffers.BuffersExtensions.ToArray(message.Payload);
         DateTime? relayTime = relayMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : null;
-        var delivery = new MeshDelivery(topic, payload, relayTime, false);
+        if (topic.StartsWith(WebTopic.Prefix, StringComparison.Ordinal))
+        {
+            try { WebMessageReceived?.Invoke(new WebDelivery(topic, payload, relayTime)); }
+            catch (Exception ex) { _logger.LogError(ex, "WebMessageReceived handler failed"); } // the topic names two keys: not logged
+            return Task.CompletedTask;
+        }
+        var source = message.UserProperties?.FirstOrDefault(p => p.Name == RelayProperties.Source)?.ReadValueAsString();
+        var delivery = new MeshDelivery(topic, payload, relayTime, false, RelaySource: source, RelayKey: ReadKey(message.UserProperties));
         try { RawMessageReceived?.Invoke(delivery); }
         catch (Exception ex) { _logger.LogError(ex, "RawMessageReceived handler failed for {Topic}", topic); }
         return Task.CompletedTask;
@@ -349,11 +414,13 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
                 .WithCleanSession(true);
             RelayAuthHandler.Apply(builder, identity.PrivateKey, identity.PublicKey, clientId);
             // WaitAsync: the limit holds even where the client does not watch the token.
-            await client.ConnectAsync(builder.Build(), limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
             _connectedKey = identity.PublicKey;
+            var connack = await client.ConnectAsync(builder.Build(), limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
+            ReadWebConnack(connack);
+            RetryIfUnproven(identity.PublicKey);
             // The SUBACKs are in: only now are we connected.
-            await SubscribeAllAsync(client, limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
-            MarkConnected(client);
+            var web = await SubscribeAllAsync(client, identity.PublicKey, limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
+            MarkConnected(client, web);
         }
         catch (Exception ex)
         {
@@ -379,7 +446,29 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         }
     }
 
-    private async Task SubscribeAllAsync(IMqttClient client, CancellationToken ct)
+    /// <summary>
+    /// The relay could not confirm our key (<c>web-dm</c> = 0): treat the connect as a failed attempt, so the reconnect loop
+    /// tries again at its usual backoff, up to <see cref="MaxUnprovenRetries"/> times in a row for one key. After that, and for
+    /// every later connect, the connection is taken as it is (<see cref="WebDmStatus.Unproven"/>) until the relay does confirm
+    /// the key or the key changes. A CONNACK that does not say counts as no answer: nothing to repeat.
+    /// </summary>
+    private void RetryIfUnproven(byte[] key)
+    {
+        if (_webDmAnswer is true) { _unprovenRetries = 0; _unprovenKey = null; return; }
+        if (_webDmAnswer is not false) return;
+        if (_unprovenKey is null || !_unprovenKey.AsSpan().SequenceEqual(key)) { _unprovenKey = key; _unprovenRetries = 0; }
+        if (_unprovenRetries >= MaxUnprovenRetries) return;
+        _unprovenRetries++;
+        _logger.LogInformation("The relay could not confirm our key; connecting again ({Try} of {Max})", _unprovenRetries, MaxUnprovenRetries);
+        throw new InvalidOperationException("The relay could not confirm our key.");
+    }
+
+    /// <summary>
+    /// Subscribes what was asked for and, when the relay proved <paramref name="key"/>, the two <c>web/</c> filters made from it
+    /// (not kept in <c>_subscriptions</c>: they are made anew at each connect, so a changed key never leaves the old key's filter,
+    /// which the relay would close the connection for). True when the <c>web/</c> filters are in.
+    /// </summary>
+    private async Task<bool> SubscribeAllAsync(IMqttClient client, byte[]? key, CancellationToken ct)
     {
         string[] topics;
         lock (_gate) { topics = _subscriptions.ToArray(); }
@@ -387,6 +476,10 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         {
             await client.SubscribeAsync(NewSubscribeOptions(topic), ct).ConfigureAwait(false);
         }
+        if (_webDmAnswer is not true || key is null) return false;
+        await client.SubscribeAsync(NewSubscribeOptions(WebTopic.ToMeFilter(key)), ct).ConfigureAwait(false);
+        await client.SubscribeAsync(NewSubscribeOptions(WebTopic.FromMeFilter(key)), ct).ConfigureAwait(false);
+        return true;
     }
 
     private static MqttClientSubscribeOptions NewSubscribeOptions(string topic)
@@ -533,12 +626,32 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         }
     }
 
-    public async Task PublishAsync(string topic, byte[] payload, CancellationToken ct = default)
+    public Task PublishAsync(string topic, byte[] payload, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(topic);
         ArgumentNullException.ThrowIfNull(payload);
         if (!topic.StartsWith("msh/", StringComparison.Ordinal))
             throw new ArgumentException("Topic must be within the msh/ namespace.", nameof(topic));
+        return PublishCoreAsync(topic, payload, _meshBucket, ct);
+    }
+
+    public Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(topic);
+        ArgumentNullException.ThrowIfNull(payload);
+        if (!WebTopic.TryParse(topic, out var parsed))
+            throw new ArgumentException("Topic must be a web/ topic.", nameof(topic));
+        if (WebDm != WebDmStatus.Ready)
+            throw new InvalidOperationException("The relay has not confirmed our key: web/ is not available.");
+        // The relay refuses any other sender; saying so here keeps the message from ever going out.
+        if (_connectedKey is not { } key || !string.Equals(parsed.From, Convert.ToHexStringLower(key), StringComparison.Ordinal))
+            throw new ArgumentException("A web/ message goes out only from the key this connection proved.", nameof(topic));
+        return PublishCoreAsync(topic, payload, _webBucket, ct);
+    }
+
+    /// <summary>The send both lanes share: its own turn in the bucket, QoS 1, the relay's confirmation, and what its silence means.</summary>
+    private async Task PublishCoreAsync(string topic, byte[] payload, PublishBucket bucket, CancellationToken ct)
+    {
         if (!_client.IsConnected)
             throw new InvalidOperationException("MQTT client is not connected.");
 
@@ -549,7 +662,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
             .WithRetainFlag(false)
             .Build();
-        await TakePublishTokenAsync(ct).ConfigureAwait(false);
+        await bucket.TakeAsync(ct).ConfigureAwait(false);
         var client = _client;
         if (!client.IsConnected) throw new InvalidOperationException("MQTT client is not connected."); // lost while waiting for our turn
         MqttClientPublishResult? result;
@@ -609,40 +722,54 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     // mesh packets and relay requests alike, and disconnects one that goes over. The OutboundQueue already spaces mesh
     // packets; this token bucket sits underneath it so requests (opening a thread = watch + fetch) can use the burst
     // but the two together never exceed the relay's limit. One token is kept in reserve for network jitter.
-    private readonly object _bucketGate = new();
-    private readonly SemaphoreSlim _bucketTurn = new(1, 1);
-    private int _publishBurst = RelayProtocol.WebClientBurst;
-    private double _tokens = Math.Max(1, RelayProtocol.WebClientBurst - 1);
-    private long _bucketTicks = Environment.TickCount64;
-
-    private int PublishBucketCapacity => Math.Max(1, _publishBurst - 1);
-
-    private TimeSpan PublishInterval => MinPublishInterval > RelayProtocol.ClientSendInterval ? MinPublishInterval : RelayProtocol.ClientSendInterval;
-
-    private async Task TakePublishTokenAsync(CancellationToken ct)
+    // web/ has its own budget at the relay (CONNACK web-rate-*), so it has its own bucket: the two never wait for each other.
+    private sealed class PublishBucket(Func<TimeSpan> interval, int defaultBurst)
     {
-        await _bucketTurn.WaitAsync(ct).ConfigureAwait(false);
-        try
+        private readonly object _gate = new();
+        private readonly SemaphoreSlim _turn = new(1, 1);
+        private int _burst = defaultBurst;
+        private double _tokens = Math.Max(1, defaultBurst - 1);
+        private long _ticks = Environment.TickCount64;
+
+        private int Capacity => Math.Max(1, _burst - 1);
+
+        /// <summary>A new connection: the relay's burst for it, and the bucket full again.</summary>
+        public void Reset(int burst)
         {
-            while (true)
+            lock (_gate) { _burst = burst; _tokens = Capacity; _ticks = Environment.TickCount64; }
+        }
+
+        public async Task TakeAsync(CancellationToken ct)
+        {
+            await _turn.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                TimeSpan wait;
-                lock (_bucketGate)
+                while (true)
                 {
-                    var now = Environment.TickCount64;
-                    _tokens = Math.Min(PublishBucketCapacity, _tokens + (now - _bucketTicks) / PublishInterval.TotalMilliseconds);
-                    _bucketTicks = now;
-                    if (_tokens >= 1) { _tokens -= 1; return; }
-                    wait = TimeSpan.FromMilliseconds((1 - _tokens) * PublishInterval.TotalMilliseconds);
+                    TimeSpan wait;
+                    lock (_gate)
+                    {
+                        var every = interval();
+                        var now = Environment.TickCount64;
+                        _tokens = Math.Min(Capacity, _tokens + (now - _ticks) / every.TotalMilliseconds);
+                        _ticks = now;
+                        if (_tokens >= 1) { _tokens -= 1; return; }
+                        wait = TimeSpan.FromMilliseconds((1 - _tokens) * every.TotalMilliseconds);
+                    }
+                    await Task.Delay(wait, ct).ConfigureAwait(false);
                 }
-                await Task.Delay(wait, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _turn.Release();
             }
         }
-        finally
-        {
-            _bucketTurn.Release();
-        }
     }
+
+    private readonly PublishBucket _meshBucket;
+    private readonly PublishBucket _webBucket;
+
+    private static TimeSpan Slower(TimeSpan relays) => relays > RelayProtocol.ClientSendInterval ? relays : RelayProtocol.ClientSendInterval;
 
     public async ValueTask DisposeAsync()
     {

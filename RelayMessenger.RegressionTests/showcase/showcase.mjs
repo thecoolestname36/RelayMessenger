@@ -1,10 +1,10 @@
-// Stages a made-up mesh (channels, people, positions, DMs) on the local regression stack and screenshots the app for
+// Stages a made-up mesh (channels, people, positions, DMs; Alice is a second web app, so her DM with Bob is Direct) on the local regression stack and screenshots the app for
 // the README showcase image. All names, keys and places are fictional; the position is a public park in Boulder, CO.
 // Run with showcase/make-showcase.sh (the stack's default software WebGL lets MapLibre draw; the OpenFreeMap tiles come from the internet here).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { open, closeAll, sleep, radio, identity, shareLocation, openHistory, closeHistory, keepHistory, pillCloud, pushInit, A_URL, RUN } from '../browser/lib.mjs';
+import { open, closeAll, sleep, radio, identity, shareLocation, openHistory, closeHistory, keepHistory, pillCloud, pushInit, contactLink, openContactLink, A_URL, B_URL, RUN } from '../browser/lib.mjs';
 
 const OUT = path.join(RUN, 'showcase');
 fs.mkdirSync(OUT, { recursive: true });
@@ -20,11 +20,11 @@ const ch = name => `${name}:${channels.find(c => c.Name === name).Psk}`;
 const people = {
   base: { name: 'Basecamp Relay', short: 'BASE', at: [40.0150, -105.2705] },
   ridge: { name: 'Ridge Runner', short: 'RDGE', at: [39.9875, -105.2930] },
-  alice: { name: 'Alice', short: 'ALIC', at: [40.0035, -105.2640] },
   hawk: { name: 'Canyon Hawk', short: 'HAWK', at: [40.0225, -105.2890] },
   summit: { name: 'Summit Repeater', short: 'SUMT', at: [39.9705, -105.3010] },
 };
 const me = { lat: 39.9990, lon: -105.2830 }; // Chautauqua Park, Boulder
+const alice = { name: 'Alice', short: 'ALIC', at: [40.0035, -105.2640] }; // a second web app (the other origin), not a radio
 
 const openThread = async (p, title) => {
   await p.tab('Conversations');
@@ -33,6 +33,13 @@ const openThread = async (p, title) => {
 };
 const fake = (cmd, who, ...rest) => radio(cmd, 'canon', 'showcase-' + who, ...rest);
 const text = (who, channel, t) => fake('text', who, t, '--channel', ch(channel));
+// Taps Approve on a request (a first DM, also from a radio) and goes back to the list: the demo's DMs are all approved.
+const approve = async (p, title) => {
+  await openThread(p, title);
+  if (!await p.ev(`(() => { const b = document.querySelector('[data-testid=request-approve]'); b?.click(); return !!b; })()`)) { console.error(`${title}: no request to approve (${await p.ev(`document.querySelector('.conv-thread')?.innerText.slice(0, 300)`)}).`); process.exit(1); }
+  await sleep(1500);
+  await p.ev(`document.querySelector('.conv-thread .conv-back')?.click(); true`);
+};
 
 await closeAll();
 // Headless Chromium has no real Web Push: the stub lets a chat's notifications be turned on, so the header's bell is in the pictures.
@@ -62,6 +69,29 @@ await sleep(2000);
 const self = await identity(p);
 await p.tab('Conversations');
 
+// Alice: the same channel (Trailhead, sharing her position), her own browser on the other origin.
+const aliceChannels = JSON.stringify([channels[0], { ...channels[1] }]);
+let al = await open(B_URL, { seed: false, geo: { latitude: alice.at[0], longitude: alice.at[1] }, init: `try { if (!localStorage.getItem('staged_showcase')) { localStorage.setItem('staged_showcase', '1'); localStorage.setItem('mesh_channels', ${JSON.stringify(aliceChannels)}); } } catch {}` });
+await al.ev(`(()=>{const id=JSON.parse(localStorage.getItem('mesh_identity')); id.LongName=${JSON.stringify(alice.name)}; id.ShortName=${JSON.stringify(alice.short)}; localStorage.setItem('mesh_identity', JSON.stringify(id)); return true;})()`);
+await al.send('Page.reload');
+await al.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
+await sleep(5000);
+await al.ev(`[...document.querySelectorAll('[data-testid=location-bar-dismiss]')].forEach(b => b.click()); true`);
+if (!await shareLocation(al)) { console.error('Sharing Alice\'s location did not start.'); process.exit(1); }
+// A hidden tab is throttled and loads no history, so whoever acts is in front and Bob's tab is in front again after.
+const front = q => q.send('Page.bringToFront');
+const alSay = async (t, title) => {
+  await front(al);
+  if (title) await openThread(al, title);
+  await al.ev(`(()=>{const a=document.querySelector('.conv-composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(a, ${JSON.stringify(t)}); a.dispatchEvent(new Event('input',{bubbles:true})); return true;})()`);
+  await sleep(300);
+  await al.ev(`document.querySelector('.conv-send')?.click()`);
+  await al.waitFor(`[...document.querySelectorAll('.conv-messages')].some(m => m.textContent.includes(${JSON.stringify(t)}))`, 15000);
+  await sleep(3000);
+  await front(p);
+};
+await front(p);
+
 for (const [who, x] of Object.entries(people)) {
   fake('nodeinfo', who, x.name, '--short', x.short);
   fake('position', who, String(x.at[0]), String(x.at[1]));
@@ -85,7 +115,7 @@ text('ridge', 'LongFast', 'Anyone near the Mesa Trail junction?');
 dm('ridge', 'Sent you my GPX for the loop.');
 text('base', 'Trailhead', 'Morning all, Basecamp Relay is up for the day.');
 text('hawk', 'Trailhead', 'Forecast says clear until 2, then wind.');
-text('alice', 'Trailhead', 'Meeting at the Chautauqua lot at 7:30. Bring layers!');
+await alSay('Meeting at the Chautauqua lot at 7:30. Bring layers!', 'Trailhead');
 text('ridge', 'Trailhead', 'Trail is dry past the first bridge.');
 await sleep(1500);
 await openThread(p, 'Trailhead');
@@ -100,7 +130,7 @@ await p.waitFor(`document.querySelector('[data-testid=notify-icon]')?.getAttribu
 await closeHistory(p);
 await notifies('Trailhead');
 await say('On my way, 10 minutes out.');
-text('alice', 'Trailhead', 'Saving you a spot by the ranger cottage.');
+await alSay('Saving you a spot by the ranger cottage.');
 await sleep(1500);
 // light: 'received' or 'sent' stops the Connection icon's light (ui.js, connLight) at its best moment, as if a packet just passed.
 const shot = async (name, light) => {
@@ -116,27 +146,36 @@ const shot = async (name, light) => {
 await shot('2-channel', 'received');
 
 await p.tab('Conversations');
-dm('alice', 'Morning! Still in for the Royal Arch hike?');
+// Alice opens Bob's contact link (Share my contact) and writes: the DM is Direct from her first message, and Bob needs no approval for it.
+const link = await contactLink(p);
+await front(al);
+if (!link || !await openContactLink(al, link)) { console.error('Alice could not open Bob\'s contact link.'); process.exit(1); }
+await alSay('Morning! Still in for the Royal Arch hike?');
 await sleep(1500);
+await p.tab('Conversations');
 await openThread(p, 'Alice');
 await keepHistory(p, 'Keep history'); // a direct message notifies once its history is kept
 await notifies('Alice');
 await say('Definitely. Leaving in 20.');
-dm('alice', 'Did you grab the spare battery pack?');
-await sleep(6000);
+await alSay('Did you grab the spare battery pack?');
+await sleep(3000);
 await say('Yes, two of them. See you at the lot.');
-dm('alice', 'Perfect, thanks!');
+await alSay('Perfect, thanks!');
 await sleep(1500);
+// Keeping the history opened a hole: the picture shows the thread once it is closed.
+if (!await p.waitFor(`!document.querySelector('[data-testid=conv-loading-earlier]')`, 30000)) { console.error('The DM still loads earlier messages.'); process.exit(1); }
 await shot('3-dm');
 
 await p.tab('Conversations');
 dm('hawk', 'Thanks for relaying earlier!');
 await sleep(2000);
+await approve(p, 'Ridge Runner'); await approve(p, 'Canyon Hawk');
+await p.tab('Conversations');
 await shot('1-conversations');
 
 // Only the made-up mesh: a real browser left open on this origin joins the local relay and shares its real position,
 // so any node that is not part of the demo is removed before the map is shot.
-const demo = new Set([...Object.values(people).map(x => x.short), 'BOB']);
+const demo = new Set([...Object.values(people).map(x => x.short), 'BOB', alice.short]);
 await p.tab('Nodes');
 for (let i = 0; i < 10; i++) {
   const stranger = await p.ev(`(()=>{const ok=${JSON.stringify([...demo])};

@@ -50,6 +50,7 @@ build there). A full run takes about 18 minutes, about 50 with `--serial` (12 an
   `weblease [--keyfile f] <conversation>...` (`POST /history/leases`; `dm:lo:hi` must include the identity's node, prints `leased N`, exit 3 if refused),
   `webstream --channel name:psk [--starts N] [--keyfile f]` (pages the channel's stored history from `/history/page`, prints `paged: N starts, P packets per start`),
   `weblisten [--keyfile f] [--seconds N]` (an MQTT web session on `RELAY_WS` counting live mesh packets; no `relay/req` exists any more).
+  `--keyfile f` also works on the radio commands (`nodeinfo`, `text`, `dm`, `position`, ...): the radio then holds that web app's key instead of the seed's (one person on a radio and in the app; the seed argument is not used, `canon` is that key's node).
   Push: `fakepush [--out f]` is the fake push service (the stack starts it on `FAKEPUSH_PORT`; it answers 201, or 410 under `/gone`, and records
   `{at, path, topic, ttl, urgency, encoding, bytes}` per POST in `run/fakepush.jsonl`; the body is encrypted so only its size is kept;
   `GET http://127.0.0.1:$FAKEPUSH_PORT/received` lists them, `DELETE` clears; use `127.0.0.1`, not `localhost`), `pushlog [--topic t] [--path p]` prints them and
@@ -76,6 +77,7 @@ build there). A full run takes about 18 minutes, about 50 with `--serial` (12 an
     (concatenate it with another init script if needed); `longTasks(p, { reset })` returns `{ count, max, total, tasks: [{ start, duration }] }`
     in ms (`null` when the recorder is not installed; `reset` clears it after reading, e.g. to drop start-up). `throttleCpu(p, rate)`
     slows the tab's CPU (`Emulation.setCPUThrottlingRate`; 4 = four times slower, 1 = off); it belongs to the tab and is not undone by a reload of other tabs.
+  - Direct messages (`docs/direct-delivery-plan.md`; `browser/direct.mjs` stages them for 42-44): `open(url, { context: true })` is a tab in a browser context of its own (own storage and identity) on the same origin, which is how a third web client gets an allowed origin; closing it disposes the context. `RX_INIT` (init script) makes a tab record the topic of every PUBLISH it receives and `received(p)` reads them. `named(url, long, short, opts)` opens a tab, sets its names and reloads. `direct.mjs`: `person(url, long, short, { context, admin })` (a tab with `.who` = node, pub, key), `watch(radio, clients)` (`mark()`, `since()`: the topics a fake radio listening as a gateway and the clients received over a window), `isPki`, `isWeb`, `keyFile(p, name)`, `openDm(p, other)`, `dmTitles(p)`. In `lib.mjs`: `say`, `thread` (composer placeholder, own messages' `data-mode`, icon name and words, header pill, whether it is a request), `openCard`, `messageNode`, `approveRequest`, `denyRequest`, `deliveryState` (opens the DM settings page: switch, mode, text), `toggleDirect`, `backToThread`, `contactLink`, `openContactLink`, `skipNotifyAsk`. A count that "does not move" is read together with a control in the same window: a message that does reach them.
   - There is no browser-script helper for talking to the relay or Services directly: use the tool's commands above (`radioTry`);
     the browser scripts read what the UI shows.
 - `scripts/`: `start-stack.sh`, `stop-stack.sh`, `start-relay.sh` (the relay alone; `--stop`, `--start`, `--wait`, `--restart`; add `--with-services` to do
@@ -83,7 +85,7 @@ build there). A full run takes about 18 minutes, about 50 with `--serial` (12 an
   showcase passes the same flags).
 - `showcase/`: the README picture (`docs/images/showcase.png`). `make-showcase.sh` starts a fresh stack, `showcase.mjs`
   stages a made-up mesh (four channels, five fake radios around a public park in Boulder, CO, channel chatter and DMs,
-  replies typed as "Bob" (who has the admin key, and turns on notifications for one channel and the DM), DMs with "Alice"), takes phone screenshots, and `compose.html` lays them out. The map tiles come from OpenFreeMap over the
+  replies typed as "Bob" (who has the admin key, and turns on notifications for one channel and the DM), "Alice" a second web app on the other origin whose DM with Bob is Direct), takes phone screenshots, and `compose.html` lays them out. The map tiles come from OpenFreeMap over the
   internet (no key; the regression run itself stubs them). Any node that is not part of the demo (a real browser left open on
   `localhost:5001` joins the local relay) is removed before the map is shot. Use made-up names and places only.
 - `run/` (git-ignored): the admin key, Services' state (`state/`), logs, the browser profile, `results.log`.

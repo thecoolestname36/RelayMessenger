@@ -15,8 +15,10 @@ namespace RelayMessenger.Client.Services;
 /// Called by the router once it has handled the message (including duplicates and drops). For streamed history this sends
 /// the PUBACK that lets the relay send the next packet (docs/history-sync-plan.md §6). Null for live messages.
 /// </param>
+/// <param name="RelaySource">The relay's <c>relay-src</c> (who sent it: radio, web-proven, web); null if absent. Not logged.</param>
+/// <param name="RelayKey">The proven sender's public key from <c>relay-key</c>; null when absent or not 32 bytes of base64.</param>
 public sealed record MeshDelivery(string Topic, byte[] Payload, DateTime? RelayTime, bool Replayed, string? Hole = null,
-    Func<ValueTask>? Handled = null)
+    Func<ValueTask>? Handled = null, string? RelaySource = null, byte[]? RelayKey = null)
 {
     /// <summary>Reports the message handled (see <see cref="Handled"/>); a no-op when there is nothing to acknowledge.</summary>
     public ValueTask MarkHandledAsync() => Handled?.Invoke() ?? ValueTask.CompletedTask;

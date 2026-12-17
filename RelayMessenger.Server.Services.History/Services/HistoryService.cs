@@ -110,9 +110,21 @@ public sealed class HistoryService(
                 : await repository.GetPageAsync(sources.Values.ToArray(), request.Before, request.Limit, ct).ConfigureAwait(false);
         }
         catch (StoreUnavailableException) { return HistoryResult<HistoryPageResponse>.Fail(HistoryFailures.NotReady); }
-        var packets = page.Packets.Select(p => new HistoryPacket(p.Topic, p.Payload, p.RelayTimeMs)).ToArray();
-        return HistoryResult<HistoryPageResponse>.Ok(new HistoryPageResponse(packets, page.More, asOf));
+        // Where the next page starts is counted over what was read, before the key check below: a device must be able to go on
+        // past packets it may not have, also from a page that comes out empty.
+        long? nextBefore = page.More && page.Packets.Count > 0 ? page.Packets[^1].RelayTimeMs - 1 : null;
+        var callerKey = Convert.ToHexStringLower(Convert.FromBase64String(caller.Key));
+        var packets = page.Packets.Where(p => MayRead(p, callerKey)).Select(p => new HistoryPacket(p.Topic, p.Payload, p.RelayTimeMs)).ToArray();
+        return HistoryResult<HistoryPageResponse>.Ok(new HistoryPageResponse(packets, page.More, asOf, nextBefore));
     }
+
+    /// <summary>
+    /// A <c>msh/</c> packet is for whoever its conversation's node is. A <c>web/</c> message is for the two keys in its topic
+    /// only: the DM's node numbers are no proof (a second key with the same number can be made).
+    /// </summary>
+    private static bool MayRead(StoredPacket packet, string callerKeyHex)
+        => !packet.Topic.StartsWith(WebTopic.Prefix, StringComparison.Ordinal)
+            || (WebTopic.TryParse(packet.Topic, out var topic) && (topic.To == callerKeyHex || topic.From == callerKeyHex));
 
     private async Task<HistoryStatus[]> StatusesAsync(HistoryCaller caller, KeepSnapshot snapshot, IReadOnlyList<KeyedConversationId> conversations, CancellationToken ct)
     {

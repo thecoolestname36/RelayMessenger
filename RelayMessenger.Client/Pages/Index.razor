@@ -16,6 +16,9 @@
 @inject MapChatDock MapChat
 @inject ChannelService Channels
 @inject ChannelInvites Invites
+@inject ContactInvites Contacts
+@inject NodeService Nodes
+@inject DeliveryModeService Delivery
 @inject OutboundQueue Outbound
 @inject NotificationService Notifications
 @inject IRelayServicesClient RelayServices
@@ -167,9 +170,11 @@
 
 @* Asks before joining the channels of an invite link (opened with #channel=..., or pasted in Conversations). *@
 <ChannelJoinDialog />
+<ContactLinkDialog />
 <LocationAsk />
 <NotificationAsk />
 <ConnLightDefs />
+<ModeCloudDefs />
 
 @code {
     /// <summary>From <see cref="ActiveTabGate"/>: <see cref="TabState.Unsupported"/> shows the HTTP warning.</summary>
@@ -355,7 +360,7 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
-        var invite = TakeInvite(); // cleans the address first: Back's first entry must not hold the link
+        var links = TakeLinks(); // cleans the address first: Back's first entry must not hold a link
         var open = TakeOpen();
         // The phone's Back button steps back through tabs, threads and screens instead of leaving the app. Started before the
         // invite opens its page, so Back from there (and from the joined channel) shows the app's first screen.
@@ -364,7 +369,8 @@
         // Push notifications (does nothing in a build without a push service): first, because an invite page's switch reads
         // the permission as it opens.
         await Notifications.StartAsync();
-        if (invite is not null) await OfferInviteAsync(invite);
+        if (links.Channel is not null) await OfferInviteAsync(links.Channel);
+        if (links.Contact is not null) await OpenContactAsync(links.Contact);
         if (open is not null) await Notifications.OpenAsync(open);
         // Back in the foreground (an installed app resumed, a tab switched back to) or back online: check the relay
         // connection and look for a new release.
@@ -379,15 +385,16 @@
     public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckOnVisibleAsync(), Location.CheckNowAsync(), Notifications.RefreshAsync());
 
     /// <summary>
-    /// Opened with a channel invite (<c>#channel=...</c> or <c>?channel=...</c>, Services/ChannelLink): takes it out of the
-    /// address bar at once (it holds the channel key, and a reload must not ask again), then offers to join. Only the
-    /// active tab gets here (Shared/ActiveTabGate); a tab opened with an invite is the newest and takes the node at once.
+    /// Opened with a channel invite (<c>#channel=...</c> or <c>?channel=...</c>, Services/ChannelLink) or a contact link
+    /// (<c>#dm=...&amp;t=...</c>, Services/Direct/ContactLink): takes them out of the address bar at once (an invite holds the
+    /// channel key, and a reload must not ask again), then offers or opens them. Only the active tab gets here
+    /// (Shared/ActiveTabGate); a tab opened with a link is the newest and takes the node at once.
     /// </summary>
-    private string? TakeInvite()
+    private AddressLinks TakeLinks()
     {
-        if (!ChannelLink.TryTakeFromUri(NavManager.Uri, out var link, out var clean)) return null;
-        NavManager.NavigateTo(clean, replace: true);
-        return link;
+        var links = AddressLinks.Take(NavManager.Uri);
+        if (links.Any) NavManager.NavigateTo(links.Clean, replace: true);
+        return links;
     }
 
     /// <summary>A tapped notification that opened the app (<c>#open=</c>, Services/OpenLink): taken out of the address like an invite.</summary>
@@ -399,16 +406,27 @@
         return id;
     }
 
-    // An invite opened while the app is already open (the installed app is reused for a tapped link).
+    // An invite or contact link opened while the app is already open (the installed app is reused for a tapped link).
     private void OnLinkArrived(string url) => _ = InvokeAsync(async () =>
     {
-        if (ChannelLink.TryTakeFromUri(url, out var link, out _)) await OfferInviteAsync(link);
+        var links = AddressLinks.Take(url);
+        if (links.Channel is not null) await OfferInviteAsync(links.Channel);
+        if (links.Contact is not null) await OpenContactAsync(links.Contact);
     });
 
     private async Task OfferInviteAsync(string link)
     {
         await Channels.EnsureLoadedAsync();
         Invites.Offer(link);
+    }
+
+    // Opens the DM once the saved nodes and delivery entries are loaded: the link is checked against the key on record. A refused
+    // link is shown by ContactLinkDialog.
+    private async Task OpenContactAsync(string link)
+    {
+        await Nodes.LoadAsync();
+        await Delivery.EnsureLoadedAsync();
+        await Contacts.OpenAsync(link);
     }
 
     protected override async Task OnInitializedAsync()

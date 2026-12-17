@@ -16,14 +16,14 @@ spec sections the package names, "Worker rules" and the project `AGENTS.md` file
 separate service that is just an MQTT subscriber with its own HTTP API. This refactor applies that shape to everything
 beyond relaying. It grew from an earlier draft photographed in `~/Downloads/refactor` (outside the repo).
 
-- **Relay** (`RelayMessenger.Server.Relay`): only the broker. A web client talks to it as a radio does (`msh/` only).
+- **Relay** (`RelayMessenger.Server.Relay`): only the broker. A web client talks to it as a radio does (`msh/`; since v3.1 also `web/`, see below).
 - **Services** (`RelayMessenger.Server.Services`): one ASP.NET host composing Access, History and Push modules (a project
   each), room for more. A module that reads the mesh is its own MQTT client with a read-only service account.
 - **Isolation:** Services down leaves chat, map and DMs working. The client reaches Services over REST and SignalR.
 - **Radio safety becomes structural:** no server code puts stored history into the broker; it leaves only as an HTTPS response.
 
 ```
-Browser ── wss /msh (msh/ only, X25519 proof, rate limited) ──► Server.Relay
+Browser ── wss /msh (msh/ and web/, X25519 proof, rate limited) ──► Server.Relay
    └───── https REST + SignalR /hub ──► Server.Services (Access, History, Push) ── MQTT, read-only accounts ──► Server.Relay
 Radios ── tcp 1883 / wss (device login) ──► Server.Relay
 ```
@@ -125,7 +125,7 @@ no notifications.** On the wire a radio sends them like any channel: the `encryp
 `relay-access` and `relay-epoch-ms`.
 
 **Change:**
-- `TopicAcl`: publish and subscribe `msh/` only.
+- `TopicAcl`: publish and subscribe `msh/` only. (v3.1: `web/` joins it for a web session with a proven key and for the service accounts, [direct-delivery-plan.md](direct-delivery-plan.md).)
 - `RelayGuards`: identity check yields `RelayIdentity { PublicKey, Node, Proven }`; no access levels, no state store.
 - New `RelayStamp` (publish interceptor, `msh/…/2/e/…`): strip client `relay-*` properties; set `relay-time-ms` from
   a new `RelayClock` (extracted from `ConversationStore.NextStamp` / `NowUtc`: strictly increasing, whole milliseconds); set `relay-src` = `radio` (device),
@@ -237,7 +237,7 @@ A full controller-based ASP.NET Core Web API, not the POC's minimal API in one f
 - Copy `ConversationStore` and the kept/lease half of `RelayStateStore` (`history.json`); turn the history rules of
   `RelayRequestHandler` into a transport-free `HistoryService`. Drop `HistoryWiring`, `MqttSessionSink`,
   `HistoryStreamer`, the ack window.
-- Ingest: subscribe `msh/#`, keep `…/2/e/…`; store with the received `relay-time-ms`; a packet without it is not
+- Ingest: subscribe `msh/#`, keep `…/2/e/…` (v3.1: also `web/1/text/#` and `web/1/mode/#`, the sealed Direct messages, stored only when `relay-src` is `web-proven` and `relay-key` is the topic's `from`); store with the received `relay-time-ms`; a packet without it is not
   stored (a second clock would break `HoleBook`'s unique relay times). A `decoded` (plaintext) packet is never stored (§0). History
   trusts a packet when `relay-src` is `radio`, or `web-proven` with a `relay-key` that `ITrustedUsers` accepts. It now
   outlives the relay, so after a relay restart with a clock step back it stores `max(relay-time-ms, newest + 1)`.
@@ -264,7 +264,7 @@ A full controller-based ASP.NET Core Web API, not the POC's minimal API in one f
   - `POST /history/sync` (was `history.set`) → statuses and `epochMs`. The statuses include every kept DM with the token's node, for **any**
     proven identity: today only approved users get these, so a recipient with no thread would be notified and load nothing.
   - `POST /history/page` `{conversations[{id, fromMs}], after, before?, limit}` → `{topic, payload, relayTimeMs}` newest
-    first, `more`, `asOfMs`. The next page is asked only after the last was handled (replaces the window).
+    first, `more`, `asOfMs`. The next page is asked only after the last was handled (replaces the window). v3.1 adds `nextBeforeMs` to the answer (the oldest relay time History read, minus 1, while `more`): the device goes on from it, also after an empty page, and a `web/` packet is given only to a token whose key is in its topic.
   - `GET/POST/DELETE /history/leases[/{conversation}]`
   - `/history/admin/*`: list, keep, unkeep, purge, clear-lease
 - Auth: `sync` and `page` need a `Proven` token (stricter than today; our client always has a key). A DM only if it includes
@@ -331,6 +331,7 @@ A full controller-based ASP.NET Core Web API, not the POC's minimal API in one f
 **Alerts**
 - *Channel* (as the POC): decrypt with the leased keys of push-enabled channels; plaintext packets are ignored (§0); text only;
   a broadcast alerts all subscribers but the sender, a directed text only its target.
+- *Direct on `web/` (v3.1):* Push also subscribes `web/1/text/#` and alerts only the subscription whose key is the topic's `to`, under the same rules as a PKI DM.
 - *Direct, PKI:* subscribe `msh/{region}/2/e/PKI/#`. The service cannot decrypt, so it uses the outer packet: `to` = a
   subscriber with `allDirects` and that DM not muted, and the `{from, to}` DM push-enabled. Alert **only when `relay-src` is `radio` or
   `web-proven`**, so an unproven web session cannot forge alerts.

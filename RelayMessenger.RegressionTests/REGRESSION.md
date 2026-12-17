@@ -383,7 +383,7 @@ the stream brought.
 | HS.17–HS.17b | B opens an invite with another key for the same name | The channel page says B has the name with a different key, the button reads "Replace key", and the same release warning (`invite-release`); replacing releases B's lease |
 | HS.18a–HS.18 | A removes a kept channel | Its Remove confirm carries the release warning (`channel-remove-release`); the lease is gone |
 | HS.19a–HS.19d | A renames a kept channel whose load switch is off and has a starting point | The editor warns (`channel-release-note`) and disables the History section; saving releases the keep on the old name; the new name has no starting point, the switch keeps its position (off); its page says not stored |
-| HS.20 | A DM thread header | One settings pill with cloud and gear (no location pin), the encryption lock stays, no cloud button |
+| HS.20 | A DM thread header (after the radio's first DM, a request, is approved) | One settings pill with cloud and gear (no location pin), no encryption lock (the mode is on the settings page), no cloud button |
 | HS.21 | The pill | Opens the DM settings page: the other person's name as title, Back, no Save or other actions, the same History section |
 | HS.22–HS.22d | Back; keeping the DM; its load switch | Back returns to the thread in Conversations; the keeper turns green; turning loading off is saved (`history_dm_choice`) and shows muted |
 | HS.23–HS.23c | The same from the chat docked on the Map tab | The page opens; Back and the browser's Back return to the Map tab with the thread open in the docked chat |
@@ -402,7 +402,7 @@ HS.S5-HS.S7 check that nothing cuts a client off, not a guard). IDs are `HS.S*` 
 | HS.S0 | Setup | A is Admin and keeps both channels (pill cloud filled) |
 | HS.S1 | A NodeInfo sent while the tab was closed | On the Nodes tab after reopening, with no thread or map opened first |
 | HS.S2 | A first DM from a stranger (its NodeInfo, older, never seen live; the DM leased by the admin) | Arrives through the stream and shows in Conversations (name from the NodeInfo, the text as preview) |
-| HS.S3 | 66 DMs from 66 new senders, each newer than its sender's NodeInfo (so the stream brings every DM first and holds it for the key) | All 66 shown: none dropped by the router's 64 hold cap |
+| HS.S3 | 66 DMs from 66 new senders, each newer than its sender's NodeInfo (so the stream brings every DM first and holds it for the key) | Each is a first DM, so a request, and at most 50 requests wait: exactly the newest 50 (`hs25c dm 17`–`66`) are listed. (Was: all 66 shown, none dropped by the router's 64 hold cap; the cap is now the request limit, `docs/direct-delivery-plan.md`) |
 | HS.S4 | 8,000 texts stored (`HS_FILL`) while the tab is closed; the tab reloads at 6x CPU throttle (`HS_THROTTLE`), and while the stream runs (the Connection icon's sync arrows show) a live text is sent | The live text shows on the large channel's card within 8 s (including about 1 s for the radio tool to start) and the stream was still running when it did |
 | HS.S4b | Afterwards | The sync says "Up to date" again (the hole completes) |
 | HS.S5 | Eight channel joins in a row (each a new sync set) and thread opens | The app stays connected and synced (Admin), the sync row says "Up to date". (Before wave 4 this also asserted the relay logged no `History guard` line: the guard no longer exists.) |
@@ -418,7 +418,7 @@ Release build: no freeze over about 100 ms, every tap answered within about 200 
 
 | ID | Step | Expected |
 |---|---|---|
-| UR.0–2 | Setup | A is the admin, seven conversations are kept, a live text from the script's radio arrives |
+| UR.0–2 | Setup | A is the admin, seven conversations are kept (the three DMs are first DMs from radios, so requests: the script approves each before it keeps it), a live text from the script's radio arrives |
 | UR.3 | The tab comes back | The app starts, connects, and the sync arrows show the stream |
 | UR.4 | Main-thread long tasks during the stream | None over 300 ms |
 | UR.5 | The probes | At least 5 tab switches, 2 thread opens and 6 scrolls fell within the stream |
@@ -728,6 +728,8 @@ it gets. `weblease` (REST, as the admin identity) makes History keep the DM so t
 | DA.5 | A second DM from it; a radio that listens on the channel counts NodeInfo requests addressed to the sender | Exactly one request, however many DMs |
 | DA.6 | The radio's NodeInfo arrives | The line goes and both texts show |
 
+Since Direct delivery (`docs/direct-delivery-plan.md`) a radio's first DM is a request until the user approves it: DA.1–DA.6 are unchanged because the radio's acknowledgment, the request thread's texts and the held line do not depend on it (the plan: a Broadcast text still gets the mesh acknowledgment).
+
 ## 23-send-pulse: the light in the Connection icon (`browser/23-send-pulse.mjs`)
 
 Light runs through the icon for each mesh packet: up for one the browser sent, down for a live one that came in
@@ -854,7 +856,7 @@ Stubbed Web Push (`lib.mjs` `pushInit`): permission and a subscription whose end
 | NT.15 | A opens a DM with B (after B's first text announced its NodeInfo) | History off; the one-step "Keep history and notify" |
 | NT.16 | A taps it | The row is `on` and the history stored |
 | NT.17 | A sends a DM | B is pushed, A is not |
-| NT.18 | B's DM page and bell | History stored, notifications `on` with the switch on, the bell on: B enabled nothing |
+| NT.18 | A's DM reaches B, who approves the request (a first DM from someone new) and opens the DM page and bell | History stored, notifications `on` with the switch on, the bell on: B enabled nothing |
 
 ## 39-keyless: a channel with no encryption (`browser/39-keyless.mjs`)
 
@@ -906,3 +908,49 @@ Same stubbed Web Push as 38. A admin, B a new anonymous identity. B becomes Appr
 | SE.14 | A saved channel's name is being edited | The Notifications section says "Save the channel …" and has no switch or button; undoing the edit brings them back |
 | SE.15 | The app is started by a tapped notification (`#open=c:<channel>`) | That chat is open; the link is gone from the address |
 | SE.11–SE.13 | The app starts with an empty `RelayServices:Url` | No sync, access, admin or offline row; no cloud or bell; no history or notification section; chat works |
+
+## 42-direct-delivery: a DM between two web apps is Direct (`browser/42-direct-delivery.mjs`)
+
+Bob (A, the relay admin, localhost), Alice (B, 127.0.0.1), a third web client Sam (a browser context of its own on localhost, `RX_INIT` records every PUBLISH its relay connection receives) and a fake radio that listens as a gateway does (`keyless-radio.mjs` `listen`). A count is read over a window and a radio's DM sent as a control after it must be seen to arrive at both (`watch`, `isPki`, `isWeb` in `direct.mjs`).
+
+| ID | Step | Expect |
+|---|---|---|
+| DD.1 | Bob and Alice have each sent a channel text (so each is heard live from a proven web app); Bob opens a DM with Alice from her node card | Composer "Type a message (Direct)", the header pill says Direct, the settings page's switch is on, mode `direct`, and its note says "Radios are left out" |
+| DD.2 | Bob writes; Alice opens the card | A request (Deny and Approve, no composer) holding the text |
+| DD.3 | Alice approves | A DM, Direct on her side too, nobody switched anything |
+| DD.4–DD.4b | Both write | Every own message has the Direct cloud (`Sent Direct`, `data-mode=direct`); Bob's DM card keeps Alice's name as its title |
+| DD.5 | **Window**: all of the above | The fake radio and the third web client received no packet on a `PKI` topic and nothing on `web/` |
+| DD.6 | **Control**: a radio sends Bob a DM | The same two counters each read 1, so DD.5 could have moved |
+| DD.7–DD.7b | A fresh browser with Bob's key (the other device) syncs (History keeps the DM: Bob is the admin and kept it) | Both texts and his own messages with the Direct icon; the card is titled with Alice's name, not Bob's |
+| DD.8 | A radio that holds Alice's key (`--keyfile`) sends Bob a DM while the DM is Direct | Not shown; still Direct |
+| DD.9 | Bob opens the settings page, turns Direct off | The page names the mode the next message gets (`data-mode`) and shows the radio note only while the switch is on |
+| DD.10 | The radio sends another DM | Shown (off is Broadcast) |
+| DD.11 | Bob writes with Direct off | It goes out as Broadcast, the way every DM did before Direct: the radio and the third web client each get the packet; Alice's app does not show it; Bob's bubble says "Not received" and is a Broadcast |
+| DD.12 | | The switch is still off |
+| DD.13 | Bob turns it on and taps Resend in the status dialog ("... dropped this message") | Alice shows the text once, Bob's bubble is the same one, now with the Direct icon |
+
+## 43-direct-link-requests: a link starts a Direct DM, a stranger's text is a request (`browser/43-direct-link-requests.mjs`)
+
+Bob (A), Sam (C, own context, the observer), Alice (B, opened only after Bob and Sam have heard each other, so she has heard nothing), a fake radio listening.
+
+| ID | Step | Expect |
+|---|---|---|
+| DL.1 | Bob: Settings, User, "Share my contact" | A link `…/#dm=…&t=…` |
+| DL.2 | Alice opens it | The DM is open with "Type a message (Direct)" and nothing sent |
+| DL.3 | She writes | Bob gets it with no request (a composer and the text), Alice's bubble is Direct |
+| DL.4 | Bob answers | Alice shows it, Bob's bubble and switch are Direct: no one approved or heard anything first |
+| DL.5 | **Window**: link to answer | The fake radio and Sam received **nothing at all** (no packet of any topic) |
+| DL.6 | **Control**: a radio's channel text | Each reads 1 |
+| DL.7 | Sam (no link) writes to Bob | A request: Deny and Approve, no composer, the text shown |
+| DL.8 | Bob approves | A DM: Bob writes, Sam gets it |
+| DL.9 | A radio's first DM; Bob denies | It is a request too; Deny deletes it and its card |
+
+## 44-direct-off: Direct off belongs to the user (`browser/44-direct-off.mjs`)
+
+| ID | Step | Expect |
+|---|---|---|
+| DO.1–DO.2 | Bob opens a DM with Dana (who has heard each other) and turns Direct off before writing anything | Switch off, mode `broadcast`, composer "(Broadcast)" |
+| DO.3 | Dana writes (Direct, she has heard Bob) | Her status is Direct |
+| DO.4 | Bob opens it (approving the request if there is one) and Dana writes again | Both texts shown; his switch is off and the page says Broadcast |
+| DO.5 | Reload | Still off |
+| DO.6 | A node only ever seen as a radio sends a DM, Bob approves | The switch is off **and locked**, and the page says "Ridge Runner has not been seen on the web app" |

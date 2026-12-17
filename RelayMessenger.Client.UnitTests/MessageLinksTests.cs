@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using RelayMessenger.Client.Services;
 using Xunit;
 
@@ -46,4 +47,47 @@ public class MessageLinksTests
         Assert.Equal(may, MessageLinks.MayContain(text));
         if (!may) Assert.DoesNotContain(MessageLinks.Split(text), s => s.Href is not null);
     }
+
+    // ---- Contact links in a message ----
+
+    private static string ContactAddress(string token = "AAAAAAAAAAAAAAAAAAAAAA")
+    {
+        var key = RelayMessenger.Client.Services.Mesh.MeshCrypto.GenerateKeyPair().PublicKey;
+        var contact = new Meshtastic.Protobufs.SharedContact
+        {
+            NodeNum = RelayMessenger.Shared.MeshNodeNumber.FromPublicKey(key),
+            User = new Meshtastic.Protobufs.User { LongName = "Ada", ShortName = "ADA", PublicKey = Google.Protobuf.ByteString.CopyFrom(key) },
+        };
+        return $"https://host/#dm={Convert.ToBase64String(contact.ToByteArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_')}&t={token}";
+    }
+
+    [Fact]
+    public void AContactLinkInAMessage_IsOneLinkThatOpensInPlace()
+    {
+        var link = ContactAddress();
+        Assert.Equal([link], Links($"write me: {link}."));
+        Assert.Equal(LinkKind.Contact, MessageLinks.KindOf(link));
+    }
+
+    [Fact]
+    public void ABrokenContactLink_IsStillAContactLink_SoTappingItSaysWhyItWasRefused()
+    {
+        Assert.Equal(LinkKind.Contact, MessageLinks.KindOf("https://host/#dm=not-a-contact&t=x"));
+        Assert.True(MessageLinks.IsContactLink("dm=AAAA"));
+    }
+
+    [Theory]
+    [InlineData("https://example.com/a?b=1#c")]
+    [InlineData("https://host/#t=abc")]
+    [InlineData("https://host/#channel=CgIIAQ")]
+    public void OtherAddresses_AreNotContactLinks(string address)
+        => Assert.NotEqual(LinkKind.Contact, MessageLinks.KindOf(address));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("CgIIAQ")]
+    [InlineData("https://meshtastic.org/e/#CgIIAQ")]
+    public void TextThatIsNoContactLink_IsLeftToTheChannelDialog(string pasted)
+        => Assert.False(MessageLinks.IsContactLink(pasted));
 }

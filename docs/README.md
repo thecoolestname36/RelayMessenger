@@ -7,6 +7,8 @@ The [main README](../README.MD) says what RelayMessenger is, how to run it and h
 - [login-flow.md](login-flow.md): how the web app, radios and Relay Services sign in, and who may do what.
 
 **Design records**: why it was built this way. They describe the plan at the time; where they differ, the code and the pages above are right.
+- [direct-delivery-plan.md](direct-delivery-plan.md): direct messages between two web apps on their own `web/` topics, to those two only (v3.1).
+  [direct-delivery-build.md](direct-delivery-build.md) split the work into packages.
 - [relay-services-plan.md](relay-services-plan.md): the split into the relay and Relay Services (v3.0).
 - [store-plan.md](store-plan.md): the store, which keeps history across restarts of Relay Services (v3.0).
 - [history-sync-plan.md](history-sync-plan.md), [history-switch-plan.md](history-switch-plan.md), [history-plan.md](history-plan.md): history before v3.0.

@@ -1,5 +1,7 @@
 using System.Text.Json;
+using System.Security.Cryptography;
 using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared;
 
@@ -17,8 +19,8 @@ public sealed record ChannelNames(string Names, long? Epoch);
 public sealed class MeshIdentityService
 {
     private const string StorageKey = "mesh_identity";
-    private const int MaxLongName = 39;
-    private const int MaxShortName = 4;
+    public const int MaxLongName = 39;
+    public const int MaxShortName = 4;
 
     private readonly IStorageInterop _storage;
     private readonly ILogger<MeshIdentityService> _logger;
@@ -142,6 +144,60 @@ public sealed class MeshIdentityService
 
     public event Action? OnIdentityChanged;
 
+    private const string ContactTokenKey = "mesh_contact_token";
+    private readonly SemaphoreSlim _tokenGate = new(1, 1);
+    private byte[]? _contactToken;
+
+    /// <summary>
+    /// This device's contact-link token (<see cref="ContactLink.TokenLength"/> random bytes): made on first use and saved on
+    /// the device, apart from the identity record. It lets the first text of someone who opened our link in without a request.
+    /// A new or imported key gets a new one. Never throws; when storage fails the token lasts for this visit.
+    /// </summary>
+    public async Task<byte[]> GetContactTokenAsync()
+    {
+        await _tokenGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_contactToken is { } known) return known.ToArray();
+            try
+            {
+                var saved = await _storage.GetItemAsync(ContactTokenKey).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(saved) && Convert.FromBase64String(saved) is { Length: ContactLink.TokenLength } bytes)
+                    return (_contactToken = bytes).ToArray();
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidOperationException or Microsoft.JSInterop.JSException)
+            {
+                _logger.LogDebug(ex, "The saved contact token was unreadable; making a new one");
+            }
+            return (await MakeTokenAsync().ConfigureAwait(false)).ToArray();
+        }
+        finally { _tokenGate.Release(); }
+    }
+
+    /// <summary>Replaces the token ("New link"): links made with the old one then give a request.</summary>
+    public async Task<byte[]> NewContactTokenAsync()
+    {
+        await _tokenGate.WaitAsync().ConfigureAwait(false);
+        try { return (await MakeTokenAsync().ConfigureAwait(false)).ToArray(); }
+        finally { _tokenGate.Release(); }
+    }
+
+    /// <summary>Whether <paramref name="candidate"/> is this device's token, compared in constant time.</summary>
+    public async Task<bool> IsContactTokenAsync(byte[]? candidate)
+        => candidate is not null && ContactLink.TokensEqual(await GetContactTokenAsync().ConfigureAwait(false), candidate);
+
+    private async Task<byte[]> MakeTokenAsync()
+    {
+        var token = RandomNumberGenerator.GetBytes(ContactLink.TokenLength);
+        _contactToken = token;
+        try { await _storage.SetItemAsync(ContactTokenKey, Convert.ToBase64String(token)).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is Microsoft.JSInterop.JSException)
+        {
+            _logger.LogDebug(ex, "Saving the contact token failed");
+        }
+        return token;
+    }
+
     /// <summary>The saved form: the private key and the names. The public key and the node number follow from the private key.</summary>
     private sealed record StoredIdentity(string LongName, string ShortName, string PrivateKey);
 
@@ -157,6 +213,7 @@ public sealed class MeshIdentityService
     {
         var identity = Generate();
         await PersistAsync(identity);
+        await NewContactTokenAsync().ConfigureAwait(false);
         SetCurrent(identity);
         return identity;
     }
@@ -189,6 +246,7 @@ public sealed class MeshIdentityService
         var updated = MeshIdentity.FromPrivateKey(ParsePrivateKey(base64PrivateKey), current.LongName, current.ShortName);
         if (!MeshNodeNumber.IsUsable(updated.NodeNum)) throw new ArgumentException("This key can't be used: its node number is reserved.", nameof(base64PrivateKey));
         await PersistAsync(updated).ConfigureAwait(false);
+        await NewContactTokenAsync().ConfigureAwait(false);
         SetCurrent(updated);
         return updated;
     }

@@ -268,4 +268,31 @@ public class RadioSafetyTests
         await relay.SentinelAsync(await relay.RadioAsync(), watcher);
         Assert.All(watcher.Mesh(), m => Assert.Equal(TestRelay.TopicOf("Sentinel"), m.Topic));
     }
+
+    [Fact]
+    public async Task RadioSafety_AWebTopic_NeverReachesARadio()
+    {
+        // Direct messages live on web/, which only proven web sessions and service accounts may use. A radio subscribed to
+        // everything it may have gets none of them; its own web/ subscription is refused and closes the connection, and so is
+        // its publish. The web client's repeat check and QoS rule apply there too.
+        await using var relay = await TestRelay.StartAsync();
+        var (alice, bob) = (TestIdentity.Create(), TestIdentity.Create());
+        var radio = await relay.RadioAsync(version: MqttProtocolVersion.V500);
+        await radio.SubscribeAsync("msh/#", MqttQualityOfServiceLevel.AtLeastOnce);
+        var recipient = await relay.SessionAsync(bob, MqttQualityOfServiceLevel.AtLeastOnce);
+        var sender = await relay.WebAsync(alice);
+        var topic = WebDirect.Topic(WebTopic.Text, bob, alice);
+
+        await sender.SendAsync(topic);
+        await sender.SendAsync(WebDirect.Topic(WebTopic.Mode, bob, alice));
+        await recipient.WaitForWebAsync(2);
+        await relay.SentinelAsync(sender, radio);
+        Assert.Empty(radio.WebMessages());
+
+        Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, (await radio.SendAsync(WebDirect.Topic(WebTopic.Text, alice, bob))).ReasonCode);
+        foreach (var filter in new[] { WebTopic.ToMeFilter(bob.PublicKey), WebTopic.FromMeFilter(bob.PublicKey), "web/#", "web/1/+/+/+", WebTopic.ServiceTextFilter })
+            Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(filter));
+        await relay.SentinelAsync(sender, recipient);
+        Assert.Equal(2, recipient.WebMessages().Length); // the refused radio publish reached nobody
+    }
 }

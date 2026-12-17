@@ -1,0 +1,483 @@
+using System.Text;
+using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services.Direct;
+using RelayMessenger.Client.Services.Mesh;
+using RelayMessenger.Shared;
+using RelayMessenger.Shared.Services;
+
+namespace RelayMessenger.Client.Services;
+
+// Direct messages between web apps (docs/direct-delivery-plan.md): the <c>web/</c> handler beside the mesh one, the decision every
+// direct text passes (<c>web/</c> and <c>msh/</c> alike), the <c>mode</c> notices, requests and the switch.
+// RADIO SAFETY: nothing here publishes on msh/. What the app answers to a stored packet goes out through
+// OutboundQueue.EnqueueWeb only, a lane no radio can subscribe to.
+public sealed partial class MessageRouterService
+{
+    /// <summary>The ids an own device or this one reported as ignored, and the texts ignored, are remembered up to this many.</summary>
+    private const int MaxRemembered = 2048;
+
+    private readonly DeliveryModeService _delivery;
+    private readonly ContactLinks _contactLinks;
+    private readonly HashSet<uint> _openedThreads = new();                  // DM threads the user opened or a link made (guarded by _gate)
+    private readonly Remembered<(uint Peer, uint Id)> _reported = new();     // texts of the peer a <c>mode</c> reported (ours or an own device's)
+    private readonly Remembered<(uint From, uint Id)> _ignored = new();      // direct texts on msh/ that were ignored: a repeat is not acknowledged either
+    private readonly Dictionary<uint, WaitingMode> _waitingModes = new();   // the <c>mode</c> that still waits in the queue, per peer (guarded by _gate)
+
+    private sealed record WaitingMode(uint MessageId, List<uint> Ids);
+
+    /// <summary>A set that forgets its oldest entries.</summary>
+    private sealed class Remembered<T> where T : notnull
+    {
+        private readonly HashSet<T> _set = new();
+        private readonly Queue<T> _order = new();
+        public bool Contains(T item) => _set.Contains(item);
+        public bool Add(T item)
+        {
+            if (!_set.Add(item)) return false;
+            _order.Enqueue(item);
+            while (_order.Count > MaxRemembered) _set.Remove(_order.Dequeue());
+            return true;
+        }
+    }
+
+    /// <summary>Storage that keeps nothing, for a router built without one (tests): the switch then lasts for the session.</summary>
+    private sealed class MemoryStorage : IStorageInterop
+    {
+        private readonly Dictionary<string, string> _items = new();
+        public Task<string?> GetItemAsync(string key) => Task.FromResult(_items.GetValueOrDefault(key));
+        public Task SetItemAsync(string key, string value) { _items[key] = value; return Task.CompletedTask; }
+    }
+
+    /// <summary>
+    /// A request had to give way to a newer one (at most <see cref="MessageRequests.MaxRequests"/> wait): it goes as a denied one,
+    /// which <see cref="ConversationService"/> carries out. Raised outside every lock.
+    /// </summary>
+    public event Action<uint>? OnRequestDropped;
+
+    /// <summary>Relay time now, Unix ms.</summary>
+    internal long RelayNowMs => new DateTimeOffset(DateTime.SpecifyKind(RelayNowUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+
+    // ---- Threads that exist ----
+
+    /// <summary>Makes a DM thread count as a conversation before it has a message (the user opened it, or a link did). True when it was not yet.</summary>
+    public bool OpenThread(uint peer)
+    {
+        lock (_gate) { return _openedThreads.Add(peer); }
+    }
+
+    /// <summary>The DM threads opened without a message yet.</summary>
+    public IReadOnlyList<uint> OpenedThreads
+    {
+        get { lock (_gate) { return _openedThreads.ToList(); } }
+    }
+
+    internal void CloseThread(uint peer)
+    {
+        lock (_gate) { _openedThreads.Remove(peer); }
+    }
+
+    private bool HasConversation(uint peer)
+    {
+        lock (_gate) { return _openedThreads.Contains(peer) || (_threads.TryGetValue($"d:{peer}", out var list) && list.Count > 0); }
+    }
+
+    // ---- Receiving on web/ ----
+
+    private void OnWebMessage(WebDelivery d) => Enqueue(new Inbound(new MeshDelivery(d.Topic, d.Payload, d.RelayTime, false)));
+
+    /// <summary>
+    /// A Direct message, live or from a history page (the same handler; <paramref name="replayed"/> only keeps it from being
+    /// reported when it is old, and the caps from running mid-stream). Nothing here enters the mesh decoder or the packet stream.
+    /// Dropped unopened: another kind than <c>text</c> and <c>mode</c> (<c>ack</c> included), a topic without our key. Dropped:
+    /// what does not open, bad content, another key than the one on record.
+    /// </summary>
+    private async Task HandleWebAsync(string topic, byte[] payload, DateTime? relayTimeUtc, bool replayed)
+    {
+        if (_identity.Current is not { } me || !WebTopic.TryParse(topic, out var t)) return;
+        if (t.Kind is not (WebTopic.Text or WebTopic.Mode)) return;
+        var fromOwn = t.FromKey.AsSpan().SequenceEqual(me.PublicKey);
+        if (!fromOwn && !t.ToKey.AsSpan().SequenceEqual(me.PublicKey)) return;
+        if (WebMessage.Open(me.PrivateKey, t, payload) is not { } content || !WebMessage.TryReadId(payload, out var id)) return;
+
+        var peerKey = fromOwn ? t.ToKey : t.FromKey;
+        var peer = fromOwn ? t.ToNode : t.FromNode;
+        if (peer == me.NodeNum || !MeshNodeNumber.IsUsable(peer)) return;
+        var from = fromOwn ? me.NodeNum : peer;
+        var relayMs = RelayMsOf(relayTimeUtc) ?? RelayNowMs;
+        await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
+
+        if (t.Kind == WebTopic.Mode)
+        {
+            if (WebMessage.ReadMode(content) is { } mode && MarkSeen(from, id)) await HandleModeAsync(me, peer, peerKey, fromOwn, mode, relayMs).ConfigureAwait(false);
+            return;
+        }
+        if (WebMessage.ReadText(content) is not { } text) return;
+        // Our own copy comes back (live echo, or history after a reload): AddMessage tells whether it is news.
+        if (!fromOwn && !MarkSeen(from, id)) return;
+
+        var sentName = fromOwn ? string.Empty : CutName(text.Name); // our own text carries our name, which says nothing about them
+        var at = relayTimeUtc is { } r && r < Clock() ? r : Clock();
+        var msg = new ChatMessage(id, from, fromOwn ? peer : me.NodeNum,
+            fromOwn ? me.LongName : NameOf(peer, sentName), text.Text, null, true, fromOwn, at, relayMs, DeliveryMode.Direct);
+        if (_archive?.Tombstones.IsHidden(msg, replayed) == true) return;
+        if (fromOwn && KnownMessage(from, id)) { AddMessage(msg, replayed); return; }
+
+        var arrival = new TextArrival(peer, from, !fromOwn, ArrivalPath.Web, id, relayMs, replayed, peerKey, text.Invite, sentName, Pki: true, WebProven: false);
+        if (await DecideTextAsync(arrival).ConfigureAwait(false) is not { Show: true }) return;
+        AddMessage(msg, replayed);
+        await AfterTextShownAsync(peer, !fromOwn).ConfigureAwait(false);
+    }
+
+    private async Task HandleModeAsync(MeshIdentity me, uint peer, byte[] peerKey, bool fromOwn, WebMode mode, long relayMs)
+    {
+        var recorded = _nodes.GetPublicKey(peer);
+        if (recorded is not null && !recorded.AsSpan().SequenceEqual(peerKey))
+        {
+            _nodes.NoteOfferedKey(peer, peerKey, relayMs);
+            return;
+        }
+        // Only a conversation the user started or approved is told anything: a request that waits answers nothing.
+        var dm = _delivery.StateOf(peer, HasConversation(peer) || _delivery.LinkOpened(peer)); // a link the user opened is a conversation they started
+        var arrival = new Arrival(ArrivalKind.Mode, ArrivalPath.Web, relayMs, fromOwn ? ArrivalFrom.OwnDevice : ArrivalFrom.Peer, 0);
+        var decision = DeliveryRules.Decide(arrival, dm, RelayNowMs);
+        if (!decision.Show) return;
+        if (decision.NowSeen) NoteSeen(peer, peerKey, relayMs, null);
+        // Reported by one device: the others need not report it again. An own device's mode marks nothing.
+        if (fromOwn) foreach (var id in mode.Ignored) lock (_gate) { _reported.Add((peer, id)); }
+        if (decision.Marks) MarkNotReceived(peer, mode.Ignored);
+    }
+
+    private bool KnownMessage(uint from, uint id)
+    {
+        lock (_gate) { return _messageKeys.Contains((from, id)); }
+    }
+
+    /// <summary>The name a first Direct text carries is the sender's own: it stands in only where none is on record.</summary>
+    private string NameOf(uint peer, string sealedName)
+        => _nodes.GetUser(peer)?.LongName is { Length: > 0 } recorded ? recorded
+            : sealedName.Length > 0 ? sealedName
+            : _nodes.DisplayName(peer);
+
+    private static string CutName(string? name)
+    {
+        var text = (name ?? string.Empty).Trim();
+        if (text.Length <= MeshIdentityService.MaxLongName) return text;
+        text = text[..MeshIdentityService.MaxLongName];
+        return char.IsHighSurrogate(text[^1]) ? text[..^1] : text;
+    }
+
+    /// <summary>Their web app is seen from <paramref name="relayMs"/>. A key not yet on record is recorded first (a Direct message opened with it, so it is theirs).</summary>
+    private void NoteSeen(uint peer, byte[] key, long relayMs, string? sealedName)
+    {
+        if (_nodes.GetPublicKey(peer) is null) _nodes.RecordContact(peer, key, sealedName, null, relayMs);
+        _nodes.NoteSeenOnWeb(peer, key, relayMs);
+    }
+
+    // ---- The decision every direct text passes ----
+
+    /// <param name="Peer">The other person's node.</param>
+    /// <param name="From">The node that sent the packet (the peer, or us when it comes from an own device).</param>
+    /// <param name="Key">The peer's key the <c>web/</c> topic names; null on <c>msh/</c>, where it is the recorded one.</param>
+    /// <param name="Pki">Sealed with the peer's key: only such a text is reported in a <c>mode</c>.</param>
+    /// <param name="WebProven">A live <c>msh/</c> packet whose proven key is the one on record.</param>
+    private readonly record struct TextArrival(uint Peer, uint From, bool FromPeer, ArrivalPath Path, uint Id, long RelayMs, bool Replayed,
+        byte[]? Key, string? Invite, string? SealedName, bool Pki, bool WebProven);
+
+    /// <summary>
+    /// Decides a direct text, from the peer or from one of our own devices, on <c>web/</c> or <c>msh/</c>: the key must be the one
+    /// on record, it is a request or a DM, <see cref="DeliveryRules"/> says whether it is shown and what is owed, and the
+    /// side effects of that happen here (the person seen on the web app, a <c>mode</c> queued). Null: dropped (a key that
+    /// differs is recorded as today's mismatch). The message itself is the caller's to add.
+    /// </summary>
+    private async Task<DeliveryDecision?> DecideTextAsync(TextArrival a)
+    {
+        var recorded = _nodes.GetPublicKey(a.Peer);
+        if (a.Key is { } key)
+        {
+            var waiting = _delivery.IsWaiting(a.Peer);
+            if ((recorded is not null && !recorded.AsSpan().SequenceEqual(key)) || (waiting && !await _delivery.NoteWaitingKeyAsync(a.Peer, key).ConfigureAwait(false)))
+            {
+                _nodes.NoteOfferedKey(a.Peer, key, a.RelayMs);
+                return null;
+            }
+        }
+
+        var standing = MessageRequests.Classify(new RequestInput(
+            ConversationExists: HasConversation(a.Peer), UserWroteFirst: false, LinkOpened: _delivery.LinkOpened(a.Peer),
+            CarriesToken: a.FromPeer && await IsOurTokenAsync(a.Invite).ConfigureAwait(false),
+            RequestWaiting: _delivery.IsWaiting(a.Peer), OwnText: !a.FromPeer));
+        switch (standing)
+        {
+            case TextStanding.StartsRequest:
+            case TextStanding.JoinsRequest: // history brings older texts last: the request starts at its earliest text
+                await _delivery.SetWaitingAsync(a.Peer, a.RelayMs, a.Key).ConfigureAwait(false);
+                break;
+            case TextStanding.EndsRequest:
+                // The user wrote to them from another device: it is a DM, as if approved.
+                await ApproveRequestAsync(a.Peer).ConfigureAwait(false);
+                break;
+            // Also when the key came first and no name with it (our own text from another device): their text brings the name.
+            case TextStanding.NoRequest when a.Key is { } known && (recorded is null || a.SealedName is { Length: > 0 } && _nodes.GetUser(a.Peer)?.LongName is not { Length: > 0 }):
+                _nodes.RecordContact(a.Peer, known, a.SealedName, null, a.RelayMs);
+                break;
+        }
+
+        var approved = standing is TextStanding.NoRequest or TextStanding.EndsRequest;
+        var arrival = new Arrival(ArrivalKind.Text, a.Path, a.RelayMs, a.FromPeer ? ArrivalFrom.Peer : ArrivalFrom.OwnDevice, a.Id, a.WebProven);
+        var decision = DeliveryRules.Decide(arrival, _delivery.StateOf(a.Peer, approved), RelayNowMs);
+        var peerKey = a.Key ?? _nodes.GetPublicKey(a.Peer);
+        if (decision.NowSeen && peerKey is not null) _nodes.NoteSeenOnWeb(a.Peer, peerKey, a.RelayMs);
+        if (!decision.Show && a.Path == ArrivalPath.Mesh) lock (_gate) { _ignored.Add((a.From, a.Id)); }
+        // A text under a channel key can be forged by anyone on the channel: only one sealed with the peer's key is answered.
+        if (decision.Owed is { } owed && (owed.IgnoredId is null || a.Pki)) await OweModeAsync(a.Peer, owed.IgnoredId).ConfigureAwait(false);
+        return decision;
+    }
+
+    private async Task<bool> IsOurTokenAsync(string? invite)
+    {
+        if (string.IsNullOrEmpty(invite)) return false;
+        try { return await _identity.IsContactTokenAsync(ContactLink.FromBase64Url(invite)).ConfigureAwait(false); }
+        catch (FormatException) { return false; }
+    }
+
+    /// <summary>Whether a direct text on <c>msh/</c> was ignored (a Direct conversation): a radio's repeat of it is not acknowledged either.</summary>
+    private bool IsIgnoredText(uint from, uint id)
+    {
+        lock (_gate) { return _ignored.Contains((from, id)); }
+    }
+
+    /// <summary>A shown text of theirs: the token of their link is no longer needed, and a request keeps only what its caps allow.</summary>
+    private async Task AfterTextShownAsync(uint peer, bool fromPeer)
+    {
+        if (fromPeer && _delivery.InviteFor(peer) is not null) await _delivery.ClearInviteAsync(peer).ConfigureAwait(false);
+        if (_delivery.IsWaiting(peer)) EnforceRequestCaps(peer);
+    }
+
+    /// <summary>A direct text on <c>msh/</c> from the peer. False when it is ignored (nothing is shown, saved or acknowledged).</summary>
+    private async Task<bool> HandleTextAsync(DecodedMeshPacket decoded, MeshIdentity? me, bool replayed, string? relaySource, byte[]? relayKey)
+    {
+        var packet = decoded.Packet;
+        var broadcast = packet.To == MeshPacketCodec.BroadcastAddress;
+        if (!broadcast && (me is null || packet.To != me.NodeNum)) return true;
+
+        var msg = new ChatMessage(
+            packet.Id, packet.From, packet.To,
+            _nodes.DisplayName(packet.From),
+            decoded.Data!.Payload.ToStringUtf8(),
+            broadcast ? decoded.ChannelName : null,
+            IsDirect: !broadcast,
+            IsOutgoing: false,
+            PacketTime(decoded),
+            RelayMsOf(decoded.RelayTimeUtc));
+        if (broadcast) { AddMessage(msg, replayed); return true; }
+        if (_archive?.Tombstones.IsHidden(msg, replayed) == true) return true;
+
+        var recorded = _nodes.GetPublicKey(packet.From);
+        var webProven = !replayed && relaySource == RelayProperties.SourceWebProven && relayKey is not null && recorded is not null && recorded.AsSpan().SequenceEqual(relayKey);
+        var arrival = new TextArrival(packet.From, packet.From, true, ArrivalPath.Mesh, packet.Id, RelayMsOf(decoded.RelayTimeUtc) ?? RelayNowMs, replayed,
+            null, null, null, decoded.IsPki, webProven);
+        if (await DecideTextAsync(arrival).ConfigureAwait(false) is not { Show: true }) return false;
+        AddMessage(msg, replayed);
+        await AfterTextShownAsync(packet.From, true).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>Our own packet on <c>msh/</c>: a copy of what we sent, or a text of one of our other devices (an ignored Broadcast one stays unseen).</summary>
+    private async Task HandleOwnTextAsync(DecodedMeshPacket decoded, MeshIdentity me, bool replayed)
+    {
+        var packet = decoded.Packet;
+        var broadcast = packet.To == MeshPacketCodec.BroadcastAddress;
+        var msg = new ChatMessage(
+            packet.Id, me.NodeNum, packet.To, me.LongName,
+            decoded.Data!.Payload.ToStringUtf8(),
+            broadcast ? decoded.ChannelName : null,
+            IsDirect: !broadcast,
+            IsOutgoing: true,
+            PacketTime(decoded),
+            RelayMsOf(decoded.RelayTimeUtc));
+        if (!broadcast && !KnownMessage(me.NodeNum, packet.Id) && _archive?.Tombstones.IsHidden(msg, replayed) != true)
+        {
+            var arrival = new TextArrival(packet.To, me.NodeNum, false, ArrivalPath.Mesh, packet.Id, RelayMsOf(decoded.RelayTimeUtc) ?? RelayNowMs, replayed,
+                null, null, null, decoded.IsPki, false);
+            if (await DecideTextAsync(arrival).ConfigureAwait(false) is not { Show: true }) return;
+        }
+        AddMessage(msg, replayed);
+    }
+
+    // ---- What goes out by itself ----
+
+    /// <summary>
+    /// A <c>mode</c> is owed to <paramref name="peer"/>: <paramref name="ignoredId"/> names the text it reports, or null for an empty
+    /// one ("this conversation is Direct"). An id joins the <c>mode</c> that still waits, up to <see cref="WebMessage.MaxIgnoredIds"/>,
+    /// else another goes; an id that was reported already (also by an own device) is not reported again. Goes on <c>web/</c> only,
+    /// also for a text from history: a radio never gets an answer.
+    /// </summary>
+    private async Task OweModeAsync(uint peer, uint? ignoredId)
+    {
+        if (_nodes.GetPublicKey(peer) is not { } peerKey) return;
+        var me = await _identity.GetAsync().ConfigureAwait(false);
+        var id = MeshCrypto.NewPacketId();
+        WebPublish publish;
+        WaitingMode? replace = null;
+        List<uint> ids;
+        lock (_gate)
+        {
+            if (ignoredId is { } reported && !_reported.Add((peer, reported))) return;
+            _waitingModes.TryGetValue(peer, out var waiting);
+            if (waiting is not null && !_outbound.IsQueued(waiting.MessageId)) waiting = null;
+            if (ignoredId is null) { if (waiting is not null) return; ids = []; }
+            else if (waiting is not null && waiting.Ids.Count < WebMessage.MaxIgnoredIds) { replace = waiting; ids = [.. waiting.Ids, ignoredId.Value]; }
+            else ids = [ignoredId.Value];
+        }
+        var topic = WebTopic.Build(WebTopic.Mode, peerKey, me.PublicKey);
+        publish = new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, ServicesJson.Serialize(new WebMode([.. ids]))), id);
+        if (replace is null || !_outbound.ReplaceWaiting(replace.MessageId, publish)) _outbound.EnqueueWeb(publish, OutboundKind.WebMode);
+        lock (_gate) { _waitingModes[peer] = new WaitingMode(id, ids); }
+    }
+
+    private WebPublish BuildWebText(MeshIdentity me, uint to, byte[] key, string text, uint id)
+    {
+        var topic = WebTopic.Build(WebTopic.Text, key, me.PublicKey);
+        var invite = _delivery.InviteFor(to) is { } token ? ContactLink.ToBase64Url(token) : null;
+        var content = ServicesJson.Serialize(new WebText(text, RelayNowMs, me.LongName ?? string.Empty, invite));
+        return new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, content), id);
+    }
+
+    /// <summary>
+    /// The user turns Direct on or off for a DM (<see cref="DeliveryModeService"/> keeps the choice). On: from the relay's
+    /// current time, and one empty <c>mode</c> goes out so the other app knows at once (only when it went from off to on, and not
+    /// while locked). Off: nothing goes out.
+    /// </summary>
+    public async Task SetDirectDeliveryAsync(uint peer, bool direct)
+    {
+        await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
+        if (!direct) { await _delivery.TurnOffAsync(peer).ConfigureAwait(false); return; }
+        if (await _delivery.TurnOnAsync(peer, RelayNowMs).ConfigureAwait(false)) await OweModeAsync(peer, null).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Marks the texts a <c>mode</c> of the peer lists that this device sent to that peer as Broadcast "not received" (saved with
+    /// them). Nothing is sent: the user's Resend does that.
+    /// </summary>
+    private void MarkNotReceived(uint peer, IReadOnlyCollection<uint> ids)
+    {
+        if (ids.Count == 0) return;
+        var wanted = ids.ToHashSet();
+        var changed = new List<(ChatMessage Message, bool Pending)>();
+        lock (_gate)
+        {
+            if (!_threads.TryGetValue($"d:{peer}", out var thread)) return;
+            for (var i = 0; i < thread.Count; i++)
+            {
+                if (thread[i].Message is not { IsOutgoing: true, Mode: DeliveryMode.Broadcast, NotReceived: false } m || !wanted.Contains(m.PacketId)) continue;
+                var marked = m with { NotReceived = true };
+                thread[i] = thread[i] with { Message = marked };
+                changed.Add((marked, _pendingIds.Contains(m.PacketId)));
+            }
+            if (changed.Count > 0) StaleLocked($"d:{peer}");
+        }
+        foreach (var (m, pending) in changed) _archive?.Save(m, pending);
+        if (changed.Count > 0) OnSendQueueChanged?.Invoke(); // the bubble now says "Not received"
+    }
+
+    // ---- Requests ----
+
+    /// <summary>A first text from someone this device has no conversation with waits as a request until the user approves or denies it.</summary>
+    public bool IsRequest(uint peer) => _delivery.IsWaiting(peer);
+
+    /// <summary>
+    /// The sender's name for a request's title: the newest name its texts carried (the sealed one, cut to the app's limit), or
+    /// null when they carried none. The recorded name, when there is one, is the caller's first choice.
+    /// </summary>
+    public string? RequestName(uint peer)
+    {
+        lock (_gate)
+        {
+            if (!_threads.TryGetValue($"d:{peer}", out var thread)) return null;
+            for (var i = thread.Count - 1; i >= 0; i--)
+                if (thread[i].Message is { IsOutgoing: false, FromName: { Length: > 0 } name } && name != MeshPacketCodec.FormatNodeId(peer)) return name;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Approve: the request is a DM as any other. Records the key it held and the newest name, marks the person seen on the web app
+    /// from the earliest Direct text held, ends the waiting, and sends the empty <c>mode</c> when the DM is Direct and the request
+    /// holds Broadcast texts of theirs (their app learns that this one is Direct). Nothing when no request waits.
+    /// </summary>
+    public async Task ApproveRequestAsync(uint peer)
+    {
+        await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
+        if (!_delivery.IsWaiting(peer)) return;
+        ChatMessage[] held;
+        lock (_gate) { held = _threads.TryGetValue($"d:{peer}", out var thread) ? thread.Select(e => e.Message).ToArray() : []; }
+        var key = _delivery.WaitingKey(peer);
+        var since = _delivery.WaitingSinceMs(peer) ?? RelayNowMs;
+        if (key is not null) _nodes.RecordContact(peer, key, RequestName(peer), null, since);
+        var approval = MessageRequests.Approve(
+            held.Select(m => new ApprovedText(m.Mode == DeliveryMode.Direct ? ArrivalPath.Web : ArrivalPath.Mesh, m.RelayMs ?? new DateTimeOffset(DateTime.SpecifyKind(m.TimestampUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds(), !m.IsOutgoing)).ToList(),
+            seenBefore: _nodes.GetWebSinceMs(peer) is not null, off: _delivery.IsOff(peer));
+        if (approval.SeenFromMs is { } seenFrom && (key ?? _nodes.GetPublicKey(peer)) is { } seenKey) _nodes.NoteSeenOnWeb(peer, seenKey, seenFrom);
+        await _delivery.ClearWaitingAsync(peer).ConfigureAwait(false);
+        if (approval.OwesEmptyMode) await OweModeAsync(peer, null).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The caps on requests (20 texts each, 50 requests), which run only while no history stream is pending (history comes newest
+    /// first, so a real conversation looks like a request until our own older text arrives) and once when it ends. A cut text is
+    /// removed without a tombstone: a flood must not push the user's own deletions out of that bounded list. A request that gives
+    /// way is raised as <see cref="OnRequestDropped"/>.
+    /// </summary>
+    private void EnforceRequestCaps(uint? only)
+    {
+        lock (_gate) { if (_streaming) return; }
+        foreach (var peer in only is { } one ? [one] : _delivery.WaitingPeers)
+        {
+            if (!_delivery.IsWaiting(peer)) continue;
+            List<HeldText> held;
+            lock (_gate)
+            {
+                held = _threads.TryGetValue($"d:{peer}", out var thread)
+                    ? thread.Where(e => !e.Message.IsOutgoing).Select(e => new HeldText(e.Message.From, e.Message.PacketId, e.Message.RelayMs ?? 0)).ToList()
+                    : [];
+            }
+            var cut = MessageRequests.TextsToCut(held).Select(h => h.PacketId).ToHashSet();
+            if (cut.Count > 0) RemoveMessages(m => m.IsDirect && !m.IsOutgoing && m.From == peer && cut.Contains(m.PacketId));
+        }
+        foreach (var peer in MessageRequests.RequestsToDrop(_delivery.Requests)) OnRequestDropped?.Invoke(peer);
+    }
+
+    /// <summary>A DM thread was deleted or a request denied: its delivery entry (switch, waiting mark, link token) goes.</summary>
+    internal void ForgetDelivery(IEnumerable<uint> peers)
+    {
+        foreach (var peer in peers) { CloseThread(peer); _ = _delivery.ForgetAsync(peer); }
+    }
+
+    /// <summary>Every conversation was deleted.</summary>
+    internal Task ForgetAllDeliveryAsync()
+    {
+        lock (_gate) { _openedThreads.Clear(); }
+        return _delivery.ForgetAllAsync();
+    }
+
+    // ---- Contact links ----
+
+    /// <summary>
+    /// Opens a contact link (the address, "Join link" or a link in a message): records the key and names, marks the person seen on
+    /// the web app, and, when a request of theirs waits, approves it (the user opened their link, so none is needed). Publishes
+    /// nothing. A link whose key differs from the key a waiting request holds is refused like one that differs from the record.
+    /// </summary>
+    public async Task<ContactOpenResult> OpenContactLinkAsync(string? link)
+    {
+        // A link in the address at start-up can arrive before the saved nodes are read: its key must meet the one on record.
+        await _nodes.LoadAsync().ConfigureAwait(false);
+        await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
+        ContactLink.TryParse(link, out var contact, out _);
+        if (contact is not null && _delivery.WaitingKey(contact.Node) is { } held && !held.AsSpan().SequenceEqual(contact.Key))
+            return new ContactOpenResult(ContactOutcome.KeyDiffers, contact.Node);
+        var result = await _contactLinks.OpenAsync(link, RelayNowMs).ConfigureAwait(false);
+        if (result.Outcome == ContactOutcome.KeyDiffers && contact is not null) return result with { Peer = contact.Node };
+        if (result is { Outcome: ContactOutcome.Opened, Peer: { } peer } && _delivery.IsWaiting(peer)) await ApproveRequestAsync(peer).ConfigureAwait(false);
+        return result;
+    }
+}

@@ -10,7 +10,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { open, sleep, ok, done, closeAll, identity, access, radio, nodeCards, openConversation, openHistory, closeHistory, historyState, pushInit, pushesFor, resetOrigin, waitSynced, openAdmin, A_URL, B_URL, RUN } from './lib.mjs';
+import { approveRequest, open, sleep, ok, done, closeAll, identity, access, radio, nodeCards, openConversation, openHistory, closeHistory, historyState, pushInit, pushesFor, resetOrigin, waitSynced, openAdmin, A_URL, B_URL, RUN } from './lib.mjs';
 
 const TAG = crypto.randomBytes(4).toString('hex');
 const PRIV = `Nt${TAG.slice(0, 5)}`, KEY = crypto.randomBytes(32).toString('base64');
@@ -130,6 +130,7 @@ ok('NT.17 A\'s DM alerts B (the recipient), not A', bDm === b2 + 1 && pushesFor(
 await B.tab('Conversations');
 const seen = await B.waitFor(`document.body.innerText.includes('dm to B ${TAG}')`, 20000);
 await openConversation(B, 'Admin');
+await approveRequest(B); // A's DM is a first message to B: a request until B approves it
 const bellB = await bell(B);
 await openSettings(B);
 r = await row(B);

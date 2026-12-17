@@ -1,5 +1,5 @@
-@* The settings page of one direct message thread (opened from its header's pill): its history (the same section as a channel's) and, below it, its notifications: History is the parent, so keeping the history is
-   what enables notifications for both members. Nothing shows without Relay Services. No Save: everything acts at once. Back returns to the tab it came from (the thread is kept); if the
+@* The settings page of one direct message thread (opened from its header's pill): how it is delivered (the Direct switch, shown with or without Relay Services), its history (the same section as a channel's) and, below it, its notifications: History is the parent, so keeping the history is
+   what enables notifications for both members. History and notifications show only with Relay Services. No Save: everything acts at once. Back returns to the tab it came from (the thread is kept); if the
    thread is deleted meanwhile the page closes. The page watches the conversation so the relay's status stays current. *@
 @implements IDisposable
 @inject ConversationService Conversations
@@ -7,11 +7,44 @@
 @inject AppNavigationState Nav
 @inject MeshIdentityService Identity
 @inject IRelayServicesClient Services
+@inject DeliveryModeService Delivery
+@inject MessageRouterService Router
+@inject IMqttService Mqtt
 
 @if (_peer is { } peer)
 {
     <div class="pref-body">
         <PrefPageHeader Title="@Conversations.TitleFor(peer)" />
+        @{ var row = DeliveryRow.For(Delivery, Mqtt.WebDm, peer, Conversations.TitleFor(peer)); }
+        <PrefSection Title="Delivery">
+            <ChildContent>
+                @* The clouds are decoration (the words carry the meaning): the Broadcast one on the off side of the switch, the Direct one on the on side. *@
+                <div>
+                <div class="pref-row">
+                    <span class="pref-text"><span class="pref-title">Direct delivery</span></span>
+                    <span class="delivery-ctl">
+                        <span class="delivery-cloud notify-color-@(row.IsGreen(DeliveryMode.Broadcast) ? "green" : "grey")"><ModeCloud Mode="DeliveryMode.Broadcast" Size="24" /></span>
+                        <span class="form-check form-switch pref-switch">
+                            <input class="form-check-input" type="checkbox" role="switch" aria-label="Direct delivery" data-testid="direct-switch" aria-describedby="direct-mode"
+                                   checked="@row.SwitchOn" disabled="@row.SwitchDisabled" @onchange="e => SetAsync(peer, e.Value is true)" />
+                        </span>
+                        <span class="delivery-cloud notify-color-@(row.IsGreen(DeliveryMode.Direct) ? "green" : "grey")"><ModeCloud Mode="DeliveryMode.Direct" Size="24" /></span>
+                    </span>
+                </div>
+                <div class="pref-summary delivery-mode" id="direct-mode" data-testid="direct-mode" data-mode="@(row.Mode == DeliveryMode.Direct ? "direct" : "broadcast")">
+                    <span class="notify-color-green"><ModeCloud Mode="row.Mode" Size="17" /></span>
+                    <span>@row.Text</span>
+                </div>
+                @if (row.ShowUnproven)
+                {
+                    <div class="pref-summary delivery-mode" role="status" data-testid="direct-unproven">
+                        <i class="bi bi-exclamation-triangle-fill notify-color-yellow" aria-hidden="true"></i>
+                        <span>@DeliveryRow.UnprovenText</span>
+                    </div>
+                }
+                </div>
+            </ChildContent>
+        </PrefSection>
         @if (Services.IsAvailable)
         {
             <PrefSection Title="History">
@@ -39,7 +72,18 @@
         _throttle = new RefreshThrottle(() => InvokeAsync(RefreshAsync));
         Conversations.OnChanged += _throttle.Request;
         Nodes.OnNodesUpdated += _throttle.Request;
+        Delivery.OnChanged += _throttle.Request;
+        Mqtt.OnConnectionStatusChanged += OnConnection;
         if (!ThreadExists(peer)) Nav.CloseSettingsPage();
+    }
+
+    private void OnConnection(bool _) => _throttle?.Request();
+
+    // The switch acts at once; nothing reaches the mesh by turning it.
+    private async Task SetAsync(uint peer, bool direct)
+    {
+        await Router.SetDirectDeliveryAsync(peer, direct);
+        StateHasChanged();
     }
 
     // A thread deleted meanwhile (its list card) leaves nothing to set.
@@ -58,6 +102,8 @@
         {
             Conversations.OnChanged -= t.Request;
             Nodes.OnNodesUpdated -= t.Request;
+            Delivery.OnChanged -= t.Request;
+            Mqtt.OnConnectionStatusChanged -= OnConnection;
             t.Dispose();
         }
     }

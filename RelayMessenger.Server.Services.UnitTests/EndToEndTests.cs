@@ -250,6 +250,71 @@ public sealed class EndToEndTests
         Assert.Equal(HttpStatusCode.Forbidden, (await stack.CallAsync<HistoryStatus>(user, HttpMethod.Post, ServicesRoutes.HistoryLeases, new LeaseBody(direct))).Status);
     }
 
+    /// <summary>A sealed Direct text from <paramref name="from"/>, published by a proven web session as the app does.</summary>
+    private static Task SendDirectAsync(Probe session, TestIdentity to, uint id, string text)
+    {
+        var from = session.Identity!;
+        var topic = WebTopic.Build(WebTopic.Text, to.PublicKey, from.PublicKey);
+        var content = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new WebText(text, 1, "Sender"), ServicesJson.Options);
+        return session.Client.PublishBinaryAsync(topic.Topic, WebMessage.Seal(from.PrivateKey, topic, id, content), MqttQualityOfServiceLevel.AtLeastOnce);
+    }
+
+    [Fact]
+    public async Task ADirectText_FromAProvenWebClient_IsKept_PagedByBothMembers_AndRefusedToAThird()
+    {
+        await using var stack = await ServicesStack.StartAsync();
+        var (me, peer, third) = (stack.Admin, TestIdentity.Create(), TestIdentity.Create()); // the admin may lease the DM
+        var direct = KeyedConversationId.Direct(me.Node, peer.Node).ToString();
+        Assert.Equal(HttpStatusCode.OK, (await stack.CallAsync<HistoryStatus>(me, HttpMethod.Post, ServicesRoutes.HistoryLeases, new LeaseBody(direct))).Status);
+
+        var gateway = await stack.Relay.RadioAsync();
+        await gateway.SubscribeAsync();
+        var session = await stack.Relay.WebAsync(peer);
+        await SendDirectAsync(session, me, id: 5, "hello");
+        stack.Relay.Time.Advance(TimeSpan.FromSeconds(2));
+        await SendDirectAsync(session, me, id: 6, "again");
+
+        var page = await stack.WaitStoredAsync(me, direct, 2);
+        Assert.All(page.Packets, p => Assert.Equal(WebTopic.Build(WebTopic.Text, me.PublicKey, peer.PublicKey).Topic, p.Topic));
+        var forPeer = await stack.PageAsync(peer, direct);
+        Assert.Equal(page.Packets.Select(p => p.Payload), forPeer.Packets.Select(p => p.Payload));
+        var topic = WebTopic.Build(WebTopic.Text, me.PublicKey, peer.PublicKey);
+        Assert.Equal("hello", System.Text.Json.JsonSerializer.Deserialize<WebText>(WebMessage.Open(me.PrivateKey, topic, page.Packets[1].Payload)!, ServicesJson.Options)!.Text);
+
+        var (status, _) = await stack.CallAsync<HistoryPageResponse>(third, HttpMethod.Post, ServicesRoutes.HistoryPage,
+            new HistoryPageRequest([new PageConversation(direct)], 0, null, ServicesLimits.MaxPageLimit));
+        Assert.Equal(HttpStatusCode.Forbidden, status);
+        await stack.Relay.SentinelAsync(await stack.Relay.WebAsync(), gateway);
+        Assert.Single(gateway.Mesh()); // only the sentinel: a Direct message never reaches a radio
+    }
+
+    [Fact]
+    public async Task AFullPageOf16KilobyteDirectMessages_PassesTheStoreAndServices_Whole()
+    {
+        var url = $"http://127.0.0.1:{TestRelay.FreePort()}";
+        await using var store = Store.Program.Build([$"--Kestrel:Endpoints:Store:Url={url}", $"--Store:Key={ServicesStack.StoreKey}"]);
+        await store.StartAsync();
+        await using var stack = await ServicesStack.StartAsync(storeUrl: url);
+        var (me, peer) = (stack.Admin, TestIdentity.Create());
+        var direct = KeyedConversationId.Direct(me.Node, peer.Node);
+        Assert.Equal(HttpStatusCode.OK, (await stack.CallAsync<HistoryStatus>(me, HttpMethod.Post, ServicesRoutes.HistoryLeases, new LeaseBody(direct.ToString()))).Status);
+
+        // What History would have stored, put in straight away: sending 500 of them through the relay would take minutes at its pace.
+        var topic = WebTopic.Build(WebTopic.Text, me.PublicKey, peer.PublicKey).Topic;
+        using var http = new HttpClient { BaseAddress = new Uri(url), Timeout = TimeSpan.FromSeconds(5) };
+        var repository = new Server.Services.History.Storage.Remote.RemoteHistoryRepository(http, ServicesStack.StoreKey);
+        for (var i = 1; i <= ServicesLimits.MaxPageLimit; i++)
+        {
+            var payload = new byte[WebMessage.MaxPayloadLength];
+            payload[0] = WebMessage.Version;
+            Assert.True(await repository.AddAsync(new StoredPacket(topic, payload, 10_000_000_000 + i, peer.Node, (uint)i, direct.Bucket, true)));
+        }
+
+        var page = await stack.PageAsync(me, direct.ToString());
+        Assert.Equal(ServicesLimits.MaxPageLimit, page.Packets.Length);
+        Assert.All(page.Packets, p => Assert.Equal(WebMessage.MaxPayloadLength, p.Payload.Length));
+    }
+
     private static async Task<StorageUsageEntry> UsageAsync(ServicesStack stack)
     {
         var (status, overview) = await stack.CallAsync<HistoryAdminOverview>(stack.Admin, HttpMethod.Get, ServicesRoutes.HistoryAdmin);

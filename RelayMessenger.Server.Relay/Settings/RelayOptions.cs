@@ -20,6 +20,13 @@ public sealed class RateLimitOptions
         Burst = RelayMessenger.Shared.RelayProtocol.WebClientBurst,
     };
 
+    /// <summary>The limit for <c>web/</c> publishes (Direct messages), counted apart from <see cref="Web"/>.</summary>
+    public RateLimitRule WebDirect { get; set; } = new()
+    {
+        PermitsPerSecond = RelayMessenger.Shared.RelayProtocol.WebDirectPublishesPerSecond,
+        Burst = RelayMessenger.Shared.RelayProtocol.WebDirectBurst,
+    };
+
     // No Device or Service rule: logged-in radios are relayed exactly as they send (LoRa airtime already limits a real radio), and service accounts never publish.
 }
 

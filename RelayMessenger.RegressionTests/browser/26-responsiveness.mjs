@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { open, sleep, ok, done, closeAll, identity, radioKey, openConversation, keepHistory, pillCloud, syncState, waitSynced, throttleCpu, longTasks, drawAllNodes, LONGTASK_INIT, nodeOfKey, crc32, A_URL, RUN, PROJECT } from './lib.mjs';
+import { approveRequest, open, sleep, ok, done, closeAll, identity, radioKey, openConversation, keepHistory, pillCloud, syncState, waitSynced, throttleCpu, longTasks, drawAllNodes, LONGTASK_INIT, nodeOfKey, crc32, A_URL, RUN, PROJECT } from './lib.mjs';
 
 const TAG = crypto.randomBytes(4).toString('hex');
 const TOTAL = Number(process.env.UR_PACKETS ?? 5000);
@@ -161,6 +161,7 @@ await sleep(3000);
 let kept = 0;
 for (const name of [...CHANNELS.map(c => c.name), ...peers.map(r => r.name)]) {
   await openConversation(A, name);
+  await approveRequest(A); // a DM from a radio is a request until it is approved; a request has no settings to keep it from
   if (!(await pillCloud(A))?.stored) await keepHistory(A, 'Keep history'); // a run on a used stack: the threads may be kept already
   if ((await pillCloud(A))?.stored) kept++;
 }

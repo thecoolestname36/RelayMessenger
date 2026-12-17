@@ -1,4 +1,5 @@
 @using System.Text
+@using RelayMessenger.Client.Services.Direct
 @using RelayMessenger.Client.Services.History
 @implements IDisposable
 @inject AppNavigationState Nav
@@ -10,6 +11,8 @@
 @inject HistoryChoiceService Choices
 @inject MessageArchive Archive
 @inject ChannelInvites Invites
+@inject RelayMessenger.Client.Services.Direct.ContactInvites Contacts
+@inject RelayMessenger.Client.Services.Direct.DeliveryModeService Delivery
 @inject NavigationManager NavManager
 @inject IJSRuntime JS
 @inject RelayMessenger.Client.Services.Notifications.IChatNotifications ChatNotes
@@ -36,7 +39,7 @@
         {
             @* The list's actions sit in a row at the top, on the right (as the title bars of the settings pages): no floating button. *@
             <div class="conv-toolbar" role="toolbar" aria-label="Channel actions" data-testid="conv-toolbar">
-                <button type="button" class="pref-page-btn" title="Join a channel from a link" data-testid="conv-join-link" @onclick="OpenImport">
+                <button type="button" class="pref-page-btn" title="@ThreadText.JoinTitle" data-testid="conv-join-link" @onclick="OpenImport">
                     <i class="bi bi-link-45deg" aria-hidden="true"></i><span>Join link</span>
                 </button>
                 <button type="button" class="pref-page-btn" title="Add channel" aria-label="Add channel" data-testid="conv-add-channel" @onclick="AddChannel">
@@ -142,30 +145,35 @@
                 <button type="button" class="conv-icon-btn conv-key-mismatch" aria-label="Public key mismatch: open node details" title="Public key mismatch: this node announced a different key. Tap for details."
                         @onclick="() => Nav.OpenNodeFromThread(mismatchNode)"><i class="bi bi-exclamation-triangle-fill"></i></button>
             }
-            else if (key.IsDirect) { <i class="bi bi-lock-fill" title="Encrypted (PKI)"></i> }
             @{
                 var cloudStatus = Sync.GetStatus(key);
                 var loads = Choices.Loads(key);
                 var cloudLabel = HistoryNotice.CloudLabel(cloudStatus, loads);
-                var cloud = $"bi {HistoryNotice.CloudIcon(cloudStatus, loads)} channel-history-cloud {(HistoryNotice.CloudStored(cloudStatus) ? "stored" : "")}";
+                var historyCloud = $"bi {HistoryNotice.CloudIcon(cloudStatus, loads)} channel-history-cloud {(HistoryNotice.CloudStored(cloudStatus) ? "stored" : "")}";
                 // Without RelayServices:Url there is no history or notification UI at all (docs/relay-services-plan.md §3).
                 var services = RelayServices.IsAvailable;
                 var bell = NotificationText.Row(ChatNotes.GetState(ServicesId(key) ?? ""), key.IsDirect);
                 var bellShown = services && bell.Visible && ServicesId(key) is not null;
                 var extra = (services ? $" · {cloudLabel}" : "") + (bellShown ? $" · Notifications: {bell.Status}" : "");
             }
-            @if (key.DirectNode is { } peer)
+            @if (key.DirectNode is { } requestFrom && Conversations.IsRequest(requestFrom))
+            {
+                @* A request has no settings yet: the user decides first. Both act at once; Deny closes the thread, which is gone with it. *@
+                <button type="button" class="pref-page-btn" data-testid="request-deny" @onclick="() => DenyAsync(requestFrom)">Deny</button>
+                <button type="button" class="pref-page-btn pref-page-btn-save" data-testid="request-approve" @onclick="() => ApproveAsync(key, requestFrom)">Approve</button>
+            }
+            else if (key.DirectNode is { } peer)
             {
                 @* The settings pill: history cloud + gear. The whole pill opens the page of this conversation's history settings. *@
-                var label = $"Direct message settings{extra}";
-                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="direct-settings-button" @onclick="() => Nav.OpenDirectSettings(peer)">@if (services) { <i class="@cloud" aria-hidden="true"></i> }@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
+                var label = ThreadText.DirectPillLabel(Delivery.ModeOf(peer), extra);
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="direct-settings-button" @onclick="() => Nav.OpenDirectSettings(peer)">@if (services) { <i class="@historyCloud" aria-hidden="true"></i> }@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
             }
             else if (channelIdx is { } ci)
             {
                 var cfg = Channels.Configs[ci];
                 var label = $"{PositionChannelText.SettingsLabel(cfg)}{extra}";
                 @* Cloud (history), then the pin: filled = broadcasts our position here (crosshair = precise), outline = answers position requests only, crossed out = both off. *@
-                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)">@if (services) { <i class="@cloud" aria-hidden="true"></i> }<i class="bi @PositionChannelText.HeaderPinClass(cfg)" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : cfg.PositionRequests ? "channel-requests-pin" : "channel-off-pin")" aria-hidden="true"></i>@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)">@if (services) { <i class="@historyCloud" aria-hidden="true"></i> }<i class="bi @PositionChannelText.HeaderPinClass(cfg)" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : cfg.PositionRequests ? "channel-requests-pin" : "channel-off-pin")" aria-hidden="true"></i>@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
             }
         </div>
 
@@ -189,10 +197,16 @@
                     @if (m.IsOutgoing)
                     {
                         @* As in the Meshtastic Android app: tapping the status opens the status dialog, with Resend when it failed. *@
-                        var sendStatus = SendStatusText.Of(Router.IsQueued(m), Router.IsFailed(m));
-                        <button type="button" class="conv-status-btn @(sendStatus == SendStatus.Failed ? "failed" : "")" title="Show message status" data-testid="conv-status" @onclick="() => OpenStatus(m)" @onclick:stopPropagation>
-                            <i class="bi @SendStatusText.Icon(sendStatus) conv-status" aria-hidden="true"></i>
-                            <span>@SendStatusText.Title(sendStatus, m.IsDirect)</span>
+                        var sendStatus = SendStatusText.Of(Router.IsQueued(m), Router.IsFailed(m), m.NotReceived);
+                        var cloud = SendStatusText.CloudMode(sendStatus, m.IsDirect, m.Mode);
+                        <button type="button" class="conv-status-btn @(SendStatusText.IsFailure(sendStatus) ? "failed" : "")" title="Show message status" data-testid="conv-status" data-mode="@SendStatusText.DataMode(m.IsDirect, m.Mode)" @onclick="() => OpenStatus(m)" @onclick:stopPropagation>
+                            @if (cloud is { } sent)
+                            {
+                                @* The mark says how it went; the name is on the element around it (the icon itself is decoration). *@
+                                <span class="conv-status-mode" role="img" aria-label="@SendStatusText.SentName(sent)" title="@SendStatusText.SentName(sent)" data-testid="conv-status-mode"><ModeCloud Mode="sent" Size="16" /></span>
+                            }
+                            else { <i class="bi @SendStatusText.Icon(sendStatus) conv-status" aria-hidden="true"></i> }
+                            <span>@SendStatusText.Title(sendStatus, m.IsDirect, m.Mode)</span>
                         </button>
                     }
                 </div>
@@ -223,6 +237,12 @@
             <div class="conv-top" aria-hidden="true"></div>
         </div>
 
+        @if (key.DirectNode is { } requestPeer && Conversations.IsRequest(requestPeer))
+        {
+            <div class="conv-composer conv-request-note" role="status" data-testid="request-note">@ThreadText.RequestNote(Conversations.TitleFor(key))</div>
+        }
+        else
+        {
         <div class="conv-composer">
             @if (!canSend)
             {
@@ -236,7 +256,7 @@
                conv-grow draws the text a second time, unseen, so the field is as high as its text. *@
             <div class="conv-field @(ByteCount > MaxBytes ? "over" : "")">
                 <div class="conv-grow" data-text="@(text + " ")">
-                <textarea rows="1" placeholder="Type a message" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput"
+                <textarea rows="1" placeholder="@ThreadText.Placeholder(key.IsDirect, ModeOf(key))" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput"
                           @onkeydown="OnKeyDown" @onkeydown:preventDefault="@enterPressed" disabled="@(!canSend)"></textarea>
                 </div>
                 <button type="button" class="conv-send" aria-label="Send" @onclick="SendAsync"
@@ -249,6 +269,7 @@
                 <div class="conv-counter @(ByteCount > MaxBytes ? "over" : "")">@ByteCount/@MaxBytes</div>
             }
         </div>
+        }
     </div>
     }
 </div>
@@ -270,15 +291,20 @@
 @if (_statusMessage is { } shown)
 {
     var current = Router.Messages.FirstOrDefault(x => x.From == shown.From && x.PacketId == shown.PacketId) ?? shown;
-    var status = SendStatusText.Of(Router.IsQueued(current), Router.IsFailed(current));
+    var status = SendStatusText.Of(Router.IsQueued(current), Router.IsFailed(current), current.NotReceived);
+    var peerNode = current.IsDirect ? current.To : (uint?)null;
+    var tooLong = peerNode is { } toPeer && SendStatusText.IsFailure(status) && SendStatusText.TooLongForBroadcast(current.Text, Delivery.ModeOf(toPeer));
     <div class="app-modal-backdrop" @onclick="CloseStatus">
         <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="msg-status-title" @onclick:stopPropagation>
-            <h3 id="msg-status-title">@SendStatusText.Title(status, current.IsDirect)</h3>
-            <p>@SendStatusText.Text(status, current.IsDirect)</p>
+            <h3 id="msg-status-title">@SendStatusText.Title(status, current.IsDirect, current.Mode)</h3>
+            @foreach (var line in SendStatusText.Lines(status, current.IsDirect, current.Mode, peerNode is { } named ? Conversations.TitleFor(named) : "", peerNode is { } own && Delivery.IsOff(own), tooLong))
+            {
+                <p>@line</p>
+            }
             @if (_resendError is not null) { <p class="text-danger" role="alert">@_resendError</p> }
             <div class="app-modal-actions">
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseStatus">Close</button>
-                @if (SendStatusText.CanResend(status))
+                @if (SendStatusText.CanResend(status, tooLong))
                 {
                     <button type="button" class="btn btn-sm btn-primary" disabled="@_resending" @onclick="() => ResendAsync(current)">Resend</button>
                 }
@@ -339,19 +365,22 @@
     <div class="app-modal-backdrop" @onclick="CloseImport">
         <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="import-title" @onclick:stopPropagation data-testid="import-dialog">
             <h3 id="import-title">Join from a link</h3>
-            <p>Paste a channel link from RelayMessenger or a Meshtastic app (meshtastic.org/e/#…).</p>
-            <textarea class="form-control settings-mono" rows="3" aria-label="Channel link" @bind="_importText" @bind:event="oninput"></textarea>
+            <p>@ThreadText.JoinPrompt</p>
+            <textarea class="form-control settings-mono" rows="3" aria-label="@ThreadText.JoinLabel" @bind="_importText" @bind:event="oninput"></textarea>
             @if (_importError is not null) { <p class="text-danger mt-2" role="alert">@_importError</p> }
             <div class="app-modal-actions mt-3">
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseImport">Cancel</button>
-                <button type="button" class="btn btn-sm btn-success" disabled="@string.IsNullOrWhiteSpace(_importText)" @onclick="ImportLink">Continue</button>
+                <button type="button" class="btn btn-sm btn-success" disabled="@(string.IsNullOrWhiteSpace(_importText) || _importing)" @onclick="ImportLink">Continue</button>
             </div>
         </div>
     </div>
 }
 
 @code {
-    private const int MaxBytes = 200;
+    /// <summary>The open thread's limit: follows its mode, which can change while the user types.</summary>
+    private int MaxBytes => ThreadText.Limit(Nav.OpenThread?.IsDirect == true, Nav.OpenThread is { } k ? ModeOf(k) : DeliveryMode.Broadcast);
+
+    private DeliveryMode ModeOf(ConversationKey key) => key.DirectNode is { } peer ? Delivery.ModeOf(peer) : DeliveryMode.Broadcast;
 
     // ---- Share a channel (thread header) and join from a pasted link (the "+" menu) ----
 
@@ -426,8 +455,26 @@
 
     private void CloseImport() => _importOpen = false;
 
-    private void ImportLink()
+    private bool _importing;
+
+    private async Task ImportLink()
     {
+        if (MessageLinks.IsContactLink(_importText))
+        {
+            _importing = true;
+            try
+            {
+                if (await Contacts.OpenAsync(_importText)) _importOpen = false;
+                else _importError = Contacts.Error;
+            }
+            finally
+            {
+                // The reason is shown here, so the host's own dialog for a refused link must not show it a second time.
+                if (!_importOpen || _importError is not null) Contacts.Dismiss();
+                _importing = false;
+            }
+            return;
+        }
         if (!ChannelLink.TryParse(_importText, out _, out var error)) { _importError = error; return; }
         _importOpen = false;
         Invites.Offer(_importText);
@@ -758,6 +805,7 @@
         Nav.OnChanged += Refresh;
         ChatNotes.OnChanged += _throttle.Request;      // the header's bell
         RelayServices.OnChanged += _throttle.Request;  // services configured, reachable or not
+        Delivery.OnChanged += _throttle.Request;       // the mode of a DM: placeholder, limit, pill, dialogs
         _ = Router.StartAsync();
     }
 
@@ -774,15 +822,32 @@
             _selMsgs.Clear();
             text = "";
             sendError = null;
-            // A push-enabled DM opened while the browser has not been asked yet: the popup (the service decides whether it shows).
-            if (lastOpen is { DirectNode: not null } opened && ChatNotes.Permission == "default" && ServicesId(opened) is { } dm)
-                NotifyAsk.AskOnOpenDirect(dm, Conversations.TitleFor(opened));
+            // A request waits for the user's answer: nothing asks until it is approved.
+            if (lastOpen is { DirectNode: { } from } opened && !Conversations.IsRequest(from)) AskToNotify(opened);
         }
         if (lastOpen is { } k)
         {
             Conversations.EnsureThread(k);
             Conversations.MarkRead(k);
         }
+    }
+
+    /// <summary>A push-enabled DM opened while the browser has not been asked yet: the popup (the service decides whether it shows).</summary>
+    private void AskToNotify(ConversationKey dm)
+    {
+        if (ChatNotes.Permission == "default" && ServicesId(dm) is { } id) NotifyAsk.AskOnOpenDirect(id, Conversations.TitleFor(dm));
+    }
+
+    private async Task ApproveAsync(ConversationKey key, uint peer)
+    {
+        await Conversations.ApproveRequestAsync(peer);
+        AskToNotify(key);
+    }
+
+    private async Task DenyAsync(uint peer)
+    {
+        await Conversations.DenyRequestAsync(peer);
+        Nav.CloseConversation();
     }
 
     private void Refresh() => _ = InvokeAsync(() =>
@@ -839,6 +904,7 @@
             Nodes.OnNodesUpdated -= t.Request;
             ChatNotes.OnChanged -= t.Request;
             RelayServices.OnChanged -= t.Request;
+            Delivery.OnChanged -= t.Request;
             t.Dispose();
         }
         Nav.OnChanged -= Refresh;

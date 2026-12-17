@@ -635,6 +635,7 @@ public class MessageRouterServiceTests
     {
         var me = await StartAsync();
         var radio = KnownRadio();
+        _router.OpenThread(radio.NodeNum); // a conversation of the user's: a stranger's texts would be a request, which keeps 20
         _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>())).Returns(new TaskCompletionSource().Task);
         for (var i = 0; i < 50; i++) RaiseDm(radio, me);
         Assert.Equal(50, _router.Messages.Count);
@@ -1265,6 +1266,7 @@ public class MessageRouterServiceTests
     private (MeshIdentity Friend, List<MeshDelivery> Dms) HeldDms(MeshIdentity me, int count, string prefix)
     {
         var friend = Other();
+        _router.OpenThread(friend.NodeNum); // a conversation of the user's: a stranger's texts would be a request, which keeps 20
         var dms = new List<MeshDelivery>();
         for (var i = 0; i < count; i++)
         {

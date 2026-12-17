@@ -2,16 +2,17 @@
    a new tab it would take the node from this one (ActiveTabGate). While messages are selected a tap selects, so links lead
    nowhere. No white space may be added around the parts: the bubble keeps it (pre-wrap). *@
 @inject ChannelInvites Invites
+@inject RelayMessenger.Client.Services.Direct.ContactInvites Contacts
 
-@foreach (var (segment, invite) in _parts)
+@foreach (var (segment, kind) in _parts)
 {
     if (segment.Href is null)
     {
         @segment.Text
     }
-    else if (invite)
+    else if (kind != LinkKind.Web)
     {
-        <a class="msg-link" href="@segment.Href" @onclick="() => Offer(segment.Href)" @onclick:preventDefault @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
+        <a class="msg-link" href="@segment.Href" data-link="@(kind == LinkKind.Contact ? "contact" : "channel")" @onclick="() => Offer(segment.Href, kind)" @onclick:preventDefault @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
     }
     else
     {
@@ -25,18 +26,20 @@
     /// <summary>True while messages are selected: a tap on a link goes to the bubble.</summary>
     [Parameter] public bool Selecting { get; set; }
 
-    private List<(TextSegment Segment, bool Invite)> _parts = [];
+    private List<(TextSegment Segment, LinkKind Kind)> _parts = [];
     private string? _split;
 
     protected override void OnParametersSet()
     {
         if (Text == _split) return;
         _split = Text;
-        _parts = MessageLinks.Split(Text).Select(s => (s, s.Href is not null && ChannelLink.TryParse(s.Href, out _, out _))).ToList();
+        _parts = MessageLinks.Split(Text).Select(s => (s, s.Href is null ? LinkKind.Web : MessageLinks.KindOf(s.Href))).ToList();
     }
 
-    private void Offer(string link)
+    private void Offer(string link, LinkKind kind)
     {
-        if (!Selecting) Invites.Offer(link);
+        if (Selecting) return;
+        if (kind == LinkKind.Contact) _ = Contacts.OpenAsync(link);
+        else Invites.Offer(link);
     }
 }

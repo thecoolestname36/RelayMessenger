@@ -406,19 +406,3 @@ public class HistoryUiTests
         Assert.Equal("", HistoryNotice.Fingerprint(null));
     }
 }
-
-public class SendStatusTextTests
-{
-    [Theory]
-    [InlineData(true, false, false, SendStatus.Sending, "Sending...", false)]
-    [InlineData(false, true, true, SendStatus.Failed, "Failed to deliver to mesh", true)]
-    [InlineData(false, false, false, SendStatus.Delivered, "Delivered to mesh", false)]
-    [InlineData(false, false, true, SendStatus.Delivered, "Relayed, not confirmed by recipient", false)]
-    public void StatusDialog_TitleAndResend_AsInTheAndroidApp(bool queued, bool failed, bool direct, SendStatus status, string title, bool canResend)
-    {
-        Assert.Equal(status, SendStatusText.Of(queued, failed));
-        Assert.Equal(title, SendStatusText.Title(status, direct));
-        Assert.False(string.IsNullOrWhiteSpace(SendStatusText.Text(status, direct)));
-        Assert.Equal(canResend, SendStatusText.CanResend(status));
-    }
-}

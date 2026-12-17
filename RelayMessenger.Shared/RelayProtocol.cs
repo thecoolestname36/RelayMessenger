@@ -37,6 +37,28 @@ public static class RelayProtocol
     /// <summary>CONNACK user property: how many publishes in a row the relay accepts from this client.</summary>
     public const string RateBurstProperty = "rate-burst";
 
+    /// <summary>
+    /// <c>web/</c> (Direct messages) has its own budget, counted apart from <c>msh/</c>: the same numbers, so a Direct text
+    /// and a mesh packet never wait for each other. Average publishes per second the relay allows before disconnecting.
+    /// </summary>
+    public const double WebDirectPublishesPerSecond = 1;
+
+    /// <summary>Publishes on <c>web/</c> a client may send back to back before the average applies.</summary>
+    public const int WebDirectBurst = 3;
+
+    /// <summary>CONNACK user property: the shortest average interval between <c>web/</c> publishes, in ms (as <see cref="RateIntervalProperty"/>).</summary>
+    public const string WebRateIntervalProperty = "web-rate-interval-ms";
+
+    /// <summary>CONNACK user property: how many <c>web/</c> publishes in a row the relay accepts (as <see cref="RateBurstProperty"/>).</summary>
+    public const string WebRateBurstProperty = "web-rate-burst";
+
+    /// <summary>
+    /// CONNACK user property of a web session: <c>1</c> when its key is proven, else <c>0</c>. A failed proof does not refuse
+    /// the connection, and the relay closes an unproven session that subscribes to <c>web/</c>, so the app subscribes only
+    /// after <c>1</c>.
+    /// </summary>
+    public const string WebDmProperty = "web-dm";
+
     // ---- Identity check ----
 
     /// <summary>

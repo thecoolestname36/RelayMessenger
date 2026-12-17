@@ -1,8 +1,14 @@
+using RelayMessenger.Server.Relay.Access;
+using RelayMessenger.Shared.Services;
+
 namespace RelayMessenger.Server.Relay.Broker;
 
 /// <summary>
-/// Topic access control for the relay: the Meshtastic <c>msh/</c> namespace only, for publishing and subscribing alike.
-/// A web client talks to the relay as a radio does; everything else (the old <c>relay/</c> request topics included) is refused.
+/// Topic access control for the relay, the one place that decides it. <c>msh/</c> (the Meshtastic namespace) is open to
+/// every session for subscribing and to every session but a service account for publishing. <c>web/</c> (Direct messages,
+/// docs/direct-delivery-plan.md) is for web sessions that proved their key, and only where that key stands in the topic
+/// (<see cref="WebTopic"/> is the only parser); a service account takes exactly its two filters and never publishes; a radio
+/// takes nothing there. Everything else (the old <c>relay/</c> request topics included) is refused.
 /// </summary>
 public sealed class TopicAcl
 {
@@ -11,6 +17,39 @@ public sealed class TopicAcl
     public static bool IsAllowedTopic(string? topic) =>
         !string.IsNullOrWhiteSpace(topic) && topic.StartsWith(AllowedPrefix, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>True for a topic a client may publish to: <c>msh/…</c> only (service accounts may not publish at all, see <see cref="RelayGuards"/>).</summary>
+    /// <summary>True for a topic that may be published to on <c>msh/</c>: <c>msh/…</c> only.</summary>
     public static bool IsAllowedPublish(string? topic) => IsAllowedTopic(topic);
+
+    /// <summary>
+    /// Whether this session may publish to <paramref name="topic"/>. On <c>web/</c> only a proven web session, only the exact
+    /// form with its own key as <c>from</c>, and at most <see cref="WebMessage.MaxPayloadLength"/> bytes.
+    /// </summary>
+    public static bool MayPublish(ClientKind kind, RelayIdentity? identity, string? topic, long payloadLength)
+    {
+        if (kind == ClientKind.Service) return false;
+        if (IsAllowedPublish(topic)) return true;
+        return kind == ClientKind.Web && identity is { Proven: true } &&
+               WebTopic.TryParse(topic, out var web) && web.From == Convert.ToHexStringLower(identity.PublicKey) &&
+               payloadLength <= WebMessage.MaxPayloadLength;
+    }
+
+    /// <summary>
+    /// Whether this session may subscribe with <paramref name="filter"/>. On <c>web/</c> exactly the filters of its own proven
+    /// key (to me, from my other devices), or for a service account the two service filters: no other filter, no wildcard
+    /// in a key's place.
+    /// </summary>
+    public static bool MaySubscribe(ClientKind kind, RelayIdentity? identity, string? filter)
+    {
+        if (IsAllowedTopic(filter)) return true;
+        return kind switch
+        {
+            ClientKind.Web => identity is { Proven: true } &&
+                              (filter == WebTopic.ToMeFilter(identity.PublicKey) || filter == WebTopic.FromMeFilter(identity.PublicKey)),
+            ClientKind.Service => filter is WebTopic.ServiceTextFilter or WebTopic.ServiceModeFilter,
+            _ => false,
+        };
+    }
+
+    /// <summary>True for a topic in the <c>web/</c> namespace, well formed or not.</summary>
+    public static bool IsWebNamespace(string? topic) => topic is not null && topic.StartsWith(WebTopic.Prefix, StringComparison.Ordinal);
 }

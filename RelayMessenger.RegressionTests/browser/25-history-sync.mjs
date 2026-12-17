@@ -67,7 +67,7 @@ ok('HS.S2 a first DM from a stranger (whose NodeInfo the browser never saw live)
   r.synced && r.out.code === 0 && list.some(c => /Stranger Sue/.test(c) && /first hello from the stranger/.test(c)), `${r.out.out} || ${list.filter(c => /Stranger|hs25/.test(c)).join(' // ')}`);
 
 // ---- HS.S3: more DMs than the router holds for a key (64), each newer than its sender's NodeInfo ----
-const CROWD = 66;
+const CROWD = 66, REQUESTS = 50;
 r = await whileAway(() => {
   const senders = radio('crowd', 'nodeinfo', 'hs25c', String(CROWD), ...on(KEY, NAME)).split(': ')[1].split(' ');
   const lease = radioTry('weblease', '--keyfile', KEYFILE, ...senders.map(s => dmId(me.node, s)));
@@ -76,8 +76,10 @@ r = await whileAway(() => {
 });
 list = await convCards(A);
 const shown = list.filter(c => /hs25c dm \d+/.test(c)).length;
-ok(`HS.S3 ${CROWD} DMs from new senders, each streamed before its sender's older NodeInfo, are all shown (none dropped by the 64 hold cap)`,
-  r.synced && r.out.lease.code === 0 && shown === CROWD, `shown ${shown}/${CROWD}; ${r.out.lease.out}`);
+// Every one of them is a first DM, so a request, and at most 50 requests wait (the newest 50, docs/direct-delivery-plan.md).
+const newest = list.filter(c => /hs25c dm \d+/.test(c)).every(c => Number(c.match(/hs25c dm (\d+)/)[1]) > CROWD - REQUESTS);
+ok(`HS.S3 ${CROWD} DMs from new senders, each streamed before its sender's older NodeInfo, wait as requests: exactly the newest ${REQUESTS}`,
+  r.synced && r.out.lease.code === 0 && shown === REQUESTS && newest, `shown ${shown}/${CROWD}; ${r.out.lease.out}`);
 
 // ---- HS.S4: a live message arrives promptly while a large hole streams ----
 const FILL = Number(process.env.HS_FILL ?? 8000), RATE = Number(process.env.HS_THROTTLE ?? 6);

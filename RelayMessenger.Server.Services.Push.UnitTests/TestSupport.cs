@@ -54,18 +54,21 @@ internal sealed class TestBrowser
     private readonly ECDiffieHellman _subscription = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
     private readonly byte[] _auth = RandomNumberGenerator.GetBytes(16);
 
-    public TestBrowser(string endpoint = "https://fcm.googleapis.com/fcm/send/browser-1")
+    public TestBrowser(string endpoint = "https://fcm.googleapis.com/fcm/send/browser-1") : this(RandomNumberGenerator.GetBytes(32), endpoint)
+    {
+    }
+
+    /// <summary>A browser with a chosen identity (two keys with one node number are pinned in the relay's tests).</summary>
+    public TestBrowser(byte[] privateKey, string endpoint)
     {
         Endpoint = endpoint;
-        PrivateKey = RandomNumberGenerator.GetBytes(32);
+        PrivateKey = privateKey;
         PublicKey = new byte[32];
         X25519.GeneratePublicKey(PrivateKey, 0, PublicKey, 0);
     }
 
-    private TestBrowser(TestBrowser identity, string endpoint) : this(endpoint)
+    private TestBrowser(TestBrowser identity, string endpoint) : this(identity.PrivateKey, endpoint)
     {
-        PrivateKey = identity.PrivateKey;
-        PublicKey = identity.PublicKey;
     }
 
     /// <summary>The same identity on another device.</summary>
@@ -141,6 +144,15 @@ internal static class Mesh
         if (encrypted) packet.Encrypted = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(40));
         else packet.Decoded = new Data { Portnum = PortNum.TextMessageApp, Payload = ByteString.CopyFromUtf8("plain") };
         return new ServiceEnvelope { Packet = packet, ChannelId = "PKI", GatewayId = "!0000aaaa" }.ToByteArray();
+    }
+
+    /// <summary>A Direct message: sealed bytes Push never reads (only the id, in the clear), on its <c>web/</c> topic.</summary>
+    public static RelayPacket Web(string kind, TestBrowser to, TestBrowser from, uint id = 1, string? source = RelayProperties.SourceWebProven, string? key = "from")
+    {
+        var payload = new byte[60];
+        payload[0] = WebMessage.Version;
+        BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(1), id);
+        return Packet(WebTopic.Build(kind, to.PublicKey, from.PublicKey).Topic, payload, source, key == "from" ? from.Key : key);
     }
 
     public static string Topic(string channel) => $"msh/US/2/e/{channel}/!0000aaaa";

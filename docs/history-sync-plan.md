@@ -1,6 +1,6 @@
 # History sync: holes streamed newest first
 
-> **Transport superseded by `docs/relay-services-plan.md` (2026-12-15):** `relay/req`, `relay/resp`, `history.set`, `history.stream`, the stream markers, the `relay-hole` / `relay-replay` / `relay-epoch-ms` properties, the 100-packet window and the streamed-packet guard no longer exist. The client sends its set with `POST /history/sync` and pages each hole with `POST /history/page`. The hole rules (what a hole is, joins, read markers, persistence, priority) still stand.
+> **Transport superseded by `docs/relay-services-plan.md` (2026-12-15):** `relay/req`, `relay/resp`, `history.set`, `history.stream`, the stream markers, the `relay-hole` / `relay-replay` / `relay-epoch-ms` properties, the 100-packet window and the streamed-packet guard no longer exist. The client sends its set with `POST /history/sync` and pages each hole with `POST /history/page`. The hole rules (what a hole is, joins, read markers, persistence, priority) still stand. Since v3.1 a page's answer also carries `nextBeforeMs`, and the device goes on from it (also after an empty page) and moves the hole's top there, because a page can leave packets out that the token may not read (`docs/direct-delivery-plan.md`, Relay Services).
 
 Status: Built (waves 0–4, 2026-12-10); full regression passed 2026-12-10 (536 checks, after the code review fixes); UI responsiveness (G6) done 2026-12-10; open: deployment. The build was split into packages for parallel workers (§11).
 
@@ -168,7 +168,7 @@ again. Live traffic is never part of the stream; the router works it as it arriv
 - Each streamed packet carries its relay time and its `relay-hole` tag (`{stream}:{hole}`). A hole's top moves only
   for packets tagged with it, so packets of a replaced stream can never move another hole's top.
 - Within a hole the stream is strictly newest first, so the hole's top is
-  the oldest relay time **the router has handled**, not merely received. That is the same moment the client sends its
+  the oldest relay time **the router has handled**, not merely received. (Since v3.1 it also moves to a page's `nextBeforeMs`: what History read and left out was not the device's to have.) That is the same moment the client sends its
   PUBACK. The client saves that.
 - **Markers** on `relay/resp` carry the stream id and the client's hole id:
   - `{stream, hole, asOfMs}` when a hole starts;

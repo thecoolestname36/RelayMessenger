@@ -8,11 +8,17 @@ internal sealed class FlakyRepository(IHistoryRepository inner) : IHistoryReposi
 {
     public bool Down { get; set; }
 
+    /// <summary>How often a page was read, to show that one request reads the store once.</summary>
+    public int PageReads { get; private set; }
+
     private IHistoryRepository Inner => Down ? throw new StoreUnavailableException("The store cannot be reached.") : inner;
 
     public async Task<bool> AddAsync(StoredPacket packet, CancellationToken ct = default) => await Inner.AddAsync(packet, ct);
     public async Task<PageResult> GetPageAsync(IReadOnlyList<PageSource> sources, long? beforeMs, int limit, CancellationToken ct = default)
-        => await Inner.GetPageAsync(sources, beforeMs, limit, ct);
+    {
+        PageReads++;
+        return await Inner.GetPageAsync(sources, beforeMs, limit, ct);
+    }
     public async Task<int> PurgeAsync(ConversationId? bucket, CancellationToken ct = default) => await Inner.PurgeAsync(bucket, ct);
     public async Task<HistoryUsage> GetUsageAsync(CancellationToken ct = default) => await Inner.GetUsageAsync(ct);
     public async Task<long?> GetNewestRelayTimeAsync(CancellationToken ct = default) => await Inner.GetNewestRelayTimeAsync(ct);

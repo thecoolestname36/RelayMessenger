@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1420 1164" width="1420" height="1164" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1420 1506" width="1420" height="1506" role="img" aria-labelledby="t d">
   <title id="t">Traffic between web clients, the relay, Relay Services and radios</title>
-  <desc id="d">Four columns: web client, Relay Services, relay broker and radio. The web client connects to the relay, proves its key, subscribes to msh/region/2/e/# and publishes packets it builds; the broker relays them live, and a gateway radio transmits them on the air. Radios uplink what they hear, through the Meshtastic phone app's proxy or straight over TCP, and the broker relays it live to the web clients. Relay Services subscribes with a read-only account, stores the packets of kept chats and raises notifications. The web client asks Relay Services for history over HTTPS and gets it in the response; a SignalR connection tells it that access or a chat's status changed, never carrying packets; notifications come through the browser vendor's push service. Relay Services cannot publish, stored history is never sent to a radio, and radios cannot ask for it.</desc>
+  <desc id="d">Four columns (web client, Relay Services, relay broker and radio) and four sections: connecting, the mesh on msh/, Direct messages on web/, and history and notifications over HTTPS. The web client connects to the relay, proves its key, subscribes to msh/region/2/e/# and publishes packets it builds; the broker relays them live, and a gateway radio transmits them on the air. Radios uplink what they hear, through the Meshtastic phone app's proxy or straight over TCP, and the broker relays it live to the web clients. Relay Services subscribes with a read-only account, stores the packets of kept chats and raises notifications. Between two web clients, a Direct message goes on its own web/ topic: each client subscribes to the two filters that hold its own proven key and publishes under it, the broker hands a message only to the recipient and to the sender's other devices (and to Relay Services, which stores kept ones and alerts the recipient), and a radio can neither subscribe nor publish on web/. The web client asks Relay Services for history over HTTPS and gets it in the response; a SignalR connection tells it that access or a chat's status changed, never carrying packets; notifications come through the browser vendor's push service. Relay Services cannot publish, stored history is never sent to a radio, and radios cannot ask for it.</desc>
   <defs>
     <style>
       text { font-family: Inter, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1c1c1c; }
@@ -8,11 +8,15 @@
       .topic { font-family: ui-monospace, "Courier New", Consolas, monospace; font-size: 13px; font-weight: 700; }
       .detail { font-size: 12px; }
       .cap { font-size: 14px; fill: #333; }
+      .sec { font-size: 15px; font-weight: 700; fill: #1c1c1c; }
+      .sub { font-size: 13px; fill: #4a4f5c; }
+      .sec { font-size: 15px; font-weight: 700; fill: #1c1c1c; }
+      .sub { font-size: 13px; fill: #4a4f5c; }
       .leg { font-size: 13px; fill: #333; }
     </style>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1c1c1c"/></marker>
   </defs>
-  <rect width="1420" height="1164" fill="#ffffff"/>
+  <rect width="1420" height="1506" fill="#ffffff"/>
   <text x="110" y="22" text-anchor="start" dominant-baseline="middle" class="leg">Each pill has the colour of the column that sends it.</text>
   <rect x="505" y="12" width="44" height="20" rx="10" fill="#ffffff" stroke="#f57c00" stroke-width="3" stroke-dasharray="9 5"/>
   <text x="561" y="22" text-anchor="start" dominant-baseline="middle" class="leg">from the web to the air</text>
@@ -20,98 +24,137 @@
   <text x="826" y="22" text-anchor="start" dominant-baseline="middle" class="leg">from the air to the web</text>
   <rect x="1035" y="12" width="44" height="20" rx="10" fill="#f8cecc" stroke="#b85450" stroke-width="1.5"/>
   <text x="1091" y="22" text-anchor="start" dominant-baseline="middle" class="leg">path that does not exist</text>
-  <line x1="160" y1="102" x2="160" y2="1094" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="98.5" y="68" width="123" height="28" rx="14" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="1.5"/>
+  <line x1="160" y1="102" x2="160" y2="1440" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="98.5" y="68" width="123" height="28" rx="14" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="1.5"/>
   <text x="160" y="82" text-anchor="middle" dominant-baseline="middle" class="head" style="fill:#ffffff">WEB CLIENT</text>
-  <text x="160" y="1120" text-anchor="middle" dominant-baseline="middle" class="cap">builds and encrypts its packets,</text>
-  <text x="160" y="1140" text-anchor="middle" dominant-baseline="middle" class="cap">never republishes what it receives</text>
-  <line x1="530" y1="102" x2="530" y2="1094" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="449.5" y="68" width="161" height="28" rx="14" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="1.5"/>
+  <text x="160" y="1464" text-anchor="middle" dominant-baseline="middle" class="cap">builds and encrypts its packets,</text>
+  <text x="160" y="1484" text-anchor="middle" dominant-baseline="middle" class="cap">never republishes what it receives</text>
+  <line x1="530" y1="102" x2="530" y2="1440" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="449.5" y="68" width="161" height="28" rx="14" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="1.5"/>
   <text x="530" y="82" text-anchor="middle" dominant-baseline="middle" class="head" style="fill:#ffffff">RELAY SERVICES</text>
-  <text x="530" y="1120" text-anchor="middle" dominant-baseline="middle" class="cap">reads the relay, never publishes;</text>
-  <text x="530" y="1140" text-anchor="middle" dominant-baseline="middle" class="cap">keeps only kept chats, still encrypted</text>
-  <line x1="830" y1="102" x2="830" y2="1094" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="759" y="68" width="142" height="28" rx="14" fill="#67ea94" stroke="#1c1c1c" stroke-width="1.5"/>
+  <text x="530" y="1464" text-anchor="middle" dominant-baseline="middle" class="cap">reads the relay, never publishes;</text>
+  <text x="530" y="1484" text-anchor="middle" dominant-baseline="middle" class="cap">keeps only kept chats, still encrypted</text>
+  <line x1="830" y1="102" x2="830" y2="1440" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="759.0" y="68" width="142" height="28" rx="14" fill="#67ea94" stroke="#1c1c1c" stroke-width="1.5"/>
   <text x="830" y="82" text-anchor="middle" dominant-baseline="middle" class="head" style="fill:#1c1c1c">RELAY BROKER</text>
-  <text x="830" y="1120" text-anchor="middle" dominant-baseline="middle" class="cap">msh/ ACL, rate limit, retain cleared,</text>
-  <text x="830" y="1140" text-anchor="middle" dominant-baseline="middle" class="cap">stores nothing, sends nothing on connect</text>
-  <line x1="1270" y1="102" x2="1270" y2="1094" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="1184.75" y="68" width="170.5" height="28" rx="14" fill="#ffb627" stroke="#1c1c1c" stroke-width="1.5"/>
+  <text x="830" y="1464" text-anchor="middle" dominant-baseline="middle" class="cap">msh/ + web/ ACL, rate limits, retain cleared,</text>
+  <text x="830" y="1484" text-anchor="middle" dominant-baseline="middle" class="cap">stores nothing, sends nothing on connect</text>
+  <line x1="1270" y1="102" x2="1270" y2="1440" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="1184.75" y="68" width="170.5" height="28" rx="14" fill="#ffb627" stroke="#1c1c1c" stroke-width="1.5"/>
   <text x="1270" y="82" text-anchor="middle" dominant-baseline="middle" class="head" style="fill:#1c1c1c">RADIO (GATEWAY)</text>
-  <text x="1270" y="1120" text-anchor="middle" dominant-baseline="middle" class="cap">hears and transmits on the air,</text>
-  <text x="1270" y="1140" text-anchor="middle" dominant-baseline="middle" class="cap">online by itself or via a phone</text>
-  <rect x="146" y="122" width="658" height="44" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="475" y="136" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">CONNECT wss://relay/msh</text>
-  <text x="475" y="153" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">key proved inside CONNECT (relay-x25519)</text>
-  <line x1="804" y1="144" x2="827" y2="144" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="186" y="178" width="636" height="44" rx="22" fill="#67ea94" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="504" y="192" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">CONNACK</text>
-  <text x="504" y="209" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">server-time-ms · send rate</text>
-  <line x1="186" y1="200" x2="163" y2="200" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="146" y="234" width="658" height="44" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="475" y="248" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE msh/{region}/2/e/#</text>
-  <text x="475" y="265" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">its only subscription</text>
-  <line x1="804" y1="256" x2="827" y2="256" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="516" y="290" width="288" height="44" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="660" y="304" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE msh/</text>
-  <text x="660" y="321" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">read-only service account</text>
-  <line x1="804" y1="312" x2="827" y2="312" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="149" y="357" width="652" height="66" rx="25" fill="#2c2d3c"/>
-  <rect x="147.5" y="355.5" width="655" height="69" rx="26.5" fill="none" stroke="#f57c00" stroke-width="3" stroke-dasharray="12 7"/>
-  <text x="475" y="374" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">PUBLISH msh/{region}/2/e/{channel|PKI}/{!node}</text>
-  <text x="475" y="391" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">a packet it built, paced 1/s</text>
-  <text x="475" y="407" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">relayed live</text>
-  <line x1="804" y1="390" x2="827" y2="390" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="841" y="357" width="400" height="66" rx="25" fill="#67ea94"/>
-  <rect x="839.5" y="355.5" width="403" height="69" rx="26.5" fill="none" stroke="#f57c00" stroke-width="3" stroke-dasharray="12 7"/>
-  <text x="1041" y="374" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">msh/ downlink, live</text>
-  <text x="1041" y="391" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">relayed by the broker as it arrives</text>
-  <text x="1041" y="407" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">the radio transmits it on the air</text>
-  <line x1="1244" y1="390" x2="1267" y2="390" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="859" y="445" width="422" height="66" rx="25" fill="#ffb627"/>
-  <rect x="857.5" y="443.5" width="425" height="69" rx="26.5" fill="none" stroke="#1c1c1c" stroke-width="3" stroke-dasharray="12 7"/>
-  <text x="1070" y="462" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">PUBLISH msh/{region}/2/e/{channel|PKI}/{!gateway}</text>
-  <text x="1070" y="479" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#2a2000">uplink through the phone app&#x27;s MQTT proxy: wss://relay/msh</text>
-  <text x="1070" y="495" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#2a2000">or from an internet-connected radio: TCP :1883</text>
-  <line x1="856" y1="478" x2="833" y2="478" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="189" y="445" width="630" height="66" rx="25" fill="#67ea94"/>
-  <rect x="187.5" y="443.5" width="633" height="69" rx="26.5" fill="none" stroke="#1c1c1c" stroke-width="3" stroke-dasharray="12 7"/>
-  <text x="504" y="462" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">msh/{region}/2/e/# live</text>
-  <text x="504" y="479" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">to every web client, stamped with</text>
-  <text x="504" y="495" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">relay-time-ms and relay-src</text>
-  <line x1="186" y1="478" x2="163" y2="478" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="556" y="532" width="266" height="60" rx="22" fill="#67ea94" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="689" y="546" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">the same live packets</text>
-  <text x="689" y="563" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">kept chats are stored, still encrypted;</text>
-  <text x="689" y="579" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">enabled chats raise a notification</text>
-  <line x1="556" y1="562" x2="533" y2="562" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="146" y="610" width="358" height="76" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="325" y="624" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">HTTPS POST /history/page</text>
-  <text x="325" y="641" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">a token from the same key proof; also keepers,</text>
-  <text x="325" y="657" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">access requests and notification settings</text>
-  <text x="325" y="673" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">straight to Relay Services, not through the relay</text>
-  <line x1="504" y1="648" x2="527" y2="648" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="186" y="704" width="358" height="60" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="365" y="718" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">200 OK: stored packets, newest first</text>
-  <text x="365" y="735" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">in the response to the browser that asked,</text>
-  <text x="365" y="751" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">and nowhere else</text>
-  <line x1="186" y1="734" x2="163" y2="734" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="186" y="776" width="358" height="60" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="365" y="790" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">live updates: SignalR /api/v1/hub</text>
-  <text x="365" y="807" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">says that access or a chat&#x27;s status changed, so</text>
-  <text x="365" y="823" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">the app asks again; never carries packets</text>
-  <line x1="186" y1="806" x2="163" y2="806" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="186" y="848" width="358" height="60" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="365" y="862" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">Web Push</text>
-  <text x="365" y="879" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">through the browser vendor&#x27;s push service, encrypted</text>
-  <text x="365" y="895" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">to the browser; names the chat, never the text</text>
-  <line x1="186" y1="878" x2="163" y2="878" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
-  <rect x="516" y="926" width="288" height="44" rx="22" fill="#f8cecc" stroke="#b85450" stroke-width="2"/>
-  <text x="660" y="940" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">PUBLISH</text>
-  <text x="660" y="957" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#5a2a28">refused: read-only</text>
-  <line x1="804" y1="948" x2="830" y2="948" stroke="#b85450" stroke-width="2"/><path d="M823,941 L837,955 M823,955 L837,941" stroke="#b85450" stroke-width="3"/>
-  <rect x="516" y="982" width="728" height="44" rx="22" fill="#f8cecc" stroke="#b85450" stroke-width="2"/>
-  <text x="880" y="996" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">stored history</text>
-  <text x="880" y="1013" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#5a2a28">never sent to a radio</text>
-  <line x1="1244" y1="1004" x2="1270" y2="1004" stroke="#b85450" stroke-width="2"/><path d="M1263,997 L1277,1011 M1263,1011 L1277,997" stroke="#b85450" stroke-width="3"/>
-  <rect x="856" y="1038" width="428" height="44" rx="22" fill="#f8cecc" stroke="#b85450" stroke-width="2"/>
-  <text x="1070" y="1052" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">a request for history</text>
-  <text x="1070" y="1069" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#5a2a28">MQTT has none: radios cannot ask</text>
-  <line x1="856" y1="1060" x2="830" y2="1060" stroke="#b85450" stroke-width="2"/><path d="M823,1053 L837,1067 M823,1067 L837,1053" stroke="#b85450" stroke-width="3"/>
+  <text x="1270" y="1464" text-anchor="middle" dominant-baseline="middle" class="cap">hears and transmits on the air,</text>
+  <text x="1270" y="1484" text-anchor="middle" dominant-baseline="middle" class="cap">online by itself or via a phone</text>
+  <rect x="20" y="116" width="1380" height="34" rx="6" fill="#e7eaf0"/>
+  <rect x="20" y="116" width="6" height="34" rx="3" fill="#2c2d3c"/>
+  <text x="40" y="133" dominant-baseline="middle"><tspan class="sec">1. Connecting</tspan><tspan class="sub" dx="12">one WebSocket; the key is proved before anything else</tspan></text>
+  <rect x="146" y="164" width="658" height="44" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="475" y="177.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">CONNECT wss://relay/msh</text>
+  <text x="475" y="194.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">key proved inside CONNECT (relay-x25519)</text>
+  <line x1="804" y1="186" x2="827" y2="186" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="186" y="220" width="636" height="44" rx="22" fill="#67ea94" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="504" y="233.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">CONNACK</text>
+  <text x="504" y="250.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">server-time-ms · send rates · web-dm</text>
+  <line x1="186" y1="242" x2="163" y2="242" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="20" y="290" width="1380" height="34" rx="6" fill="#e7eaf0"/>
+  <rect x="20" y="290" width="6" height="34" rx="3" fill="#2c2d3c"/>
+  <text x="40" y="307" dominant-baseline="middle"><tspan class="sec">2. Mesh: msh/</tspan><tspan class="sub" dx="12">Meshtastic packets, for web clients and radios alike</tspan></text>
+  <rect x="146" y="338" width="658" height="44" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="475" y="351.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE msh/{region}/2/e/#</text>
+  <text x="475" y="368.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">channels, positions, node infos, Broadcast direct messages</text>
+  <line x1="804" y1="360" x2="827" y2="360" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="516" y="394" width="288" height="44" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="660" y="407.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE msh/</text>
+  <text x="660" y="424.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">read-only service account</text>
+  <line x1="804" y1="416" x2="827" y2="416" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="149" y="453" width="652" height="66" rx="25" fill="#2c2d3c"/>
+  <rect x="147.5" y="451.5" width="655" height="69" rx="26.5" fill="none" stroke="#f57c00" stroke-width="3" stroke-dasharray="12 7"/>
+  <text x="475" y="469.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">PUBLISH msh/{region}/2/e/{channel|PKI}/{!node}</text>
+  <text x="475" y="486.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">a packet it built, paced 1/s</text>
+  <text x="475" y="502.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">relayed live</text>
+  <line x1="804" y1="486" x2="827" y2="486" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="841" y="453" width="400" height="66" rx="25" fill="#67ea94"/>
+  <rect x="839.5" y="451.5" width="403" height="69" rx="26.5" fill="none" stroke="#f57c00" stroke-width="3" stroke-dasharray="12 7"/>
+  <text x="1041" y="469.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">msh/ downlink, live</text>
+  <text x="1041" y="486.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">relayed by the broker as it arrives</text>
+  <text x="1041" y="502.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">the radio transmits it on the air</text>
+  <line x1="1244" y1="486" x2="1267" y2="486" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="189" y="541" width="630" height="66" rx="25" fill="#67ea94"/>
+  <rect x="187.5" y="539.5" width="633" height="69" rx="26.5" fill="none" stroke="#1c1c1c" stroke-width="3" stroke-dasharray="12 7"/>
+  <text x="504" y="557.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">msh/{region}/2/e/# live</text>
+  <text x="504" y="574.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">to every web client, stamped with</text>
+  <text x="504" y="590.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">relay-time-ms and relay-src</text>
+  <line x1="186" y1="574" x2="163" y2="574" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="859" y="541" width="422" height="66" rx="25" fill="#ffb627"/>
+  <rect x="857.5" y="539.5" width="425" height="69" rx="26.5" fill="none" stroke="#1c1c1c" stroke-width="3" stroke-dasharray="12 7"/>
+  <text x="1070" y="557.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">PUBLISH msh/{region}/2/e/{channel|PKI}/{!gateway}</text>
+  <text x="1070" y="574.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#2a2000">uplink through the phone app's MQTT proxy: wss://relay/msh</text>
+  <text x="1070" y="590.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#2a2000">or from an internet-connected radio: TCP :1883</text>
+  <line x1="856" y1="574" x2="833" y2="574" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="556" y="626" width="266" height="60" rx="22" fill="#67ea94" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="689" y="639.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">the same live packets</text>
+  <text x="689" y="656.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">kept chats are stored, still encrypted;</text>
+  <text x="689" y="672.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">enabled chats raise a notification</text>
+  <line x1="556" y1="656" x2="533" y2="656" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="20" y="712" width="1380" height="34" rx="6" fill="#e7eaf0"/>
+  <rect x="20" y="712" width="6" height="34" rx="3" fill="#2c2d3c"/>
+  <text x="40" y="729" dominant-baseline="middle"><tspan class="sec">3. Direct messages: web/</tspan><tspan class="sub" dx="12">between two web apps only, sealed between their two keys</tspan></text>
+  <rect x="146" y="760" width="658" height="44" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="475" y="773.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE web/1/+/{own key}/+ and web/1/+/+/{own key}</text>
+  <text x="475" y="790.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">only once the CONNACK says web-dm = 1: the relay proved this key</text>
+  <line x1="804" y1="782" x2="827" y2="782" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="516" y="816" width="288" height="44" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="660" y="829.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE web/1/text/#, mode/#</text>
+  <text x="660" y="846.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">read-only service account</text>
+  <line x1="804" y1="838" x2="827" y2="838" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="146" y="872" width="658" height="60" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="475" y="885.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">PUBLISH web/1/{text|mode}/{to}/{own key}</text>
+  <text x="475" y="902.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">sealed for the other key, paced 1/s;</text>
+  <text x="475" y="918.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">only under its own proven key</text>
+  <line x1="804" y1="902" x2="827" y2="902" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="186" y="944" width="636" height="60" rx="22" fill="#67ea94" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="504" y="957.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">web/1/+/{own key}/+ live</text>
+  <text x="504" y="974.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">only to the recipient's web app and the sender's other devices,</text>
+  <text x="504" y="990.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">stamped with relay-time-ms, relay-src and relay-key</text>
+  <line x1="186" y1="974" x2="163" y2="974" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="838" y="944" width="406" height="60" rx="22" fill="#f8cecc" stroke="#b85450" stroke-width="2"/>
+  <text x="1041" y="957.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">web/ never reaches a radio</text>
+  <text x="1041" y="974.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#5a2a28">it can neither subscribe</text>
+  <text x="1041" y="990.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#5a2a28">nor publish there</text>
+  <line x1="1244" y1="974" x2="1270" y2="974" stroke="#b85450" stroke-width="2"/><path d="M1263,967 L1277,981 M1263,981 L1277,967" stroke="#b85450" stroke-width="3"/>
+  <rect x="556" y="1016" width="266" height="60" rx="22" fill="#67ea94" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="689" y="1029.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">the same sealed messages</text>
+  <text x="689" y="1046.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">kept DMs are stored, still sealed;</text>
+  <text x="689" y="1062.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">a text alerts the recipient's key</text>
+  <line x1="556" y1="1046" x2="533" y2="1046" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="20" y="1102" width="1380" height="34" rx="6" fill="#e7eaf0"/>
+  <rect x="20" y="1102" width="6" height="34" rx="3" fill="#2c2d3c"/>
+  <text x="40" y="1119" dominant-baseline="middle"><tspan class="sec">4. History and notifications: HTTPS</tspan><tspan class="sub" dx="12">straight between the browser and Relay Services, not through the relay</tspan></text>
+  <rect x="146" y="1150" width="358" height="60" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="325" y="1163.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">HTTPS POST /history/page</text>
+  <text x="325" y="1180.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">a token from the same key proof; also keepers,</text>
+  <text x="325" y="1196.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">access requests and notification settings</text>
+  <line x1="504" y1="1180" x2="527" y2="1180" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="186" y="1222" width="358" height="60" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="365" y="1235.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">200 OK: stored packets, newest first</text>
+  <text x="365" y="1252.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">in the response to the browser that asked,</text>
+  <text x="365" y="1268.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">and nowhere else</text>
+  <line x1="186" y1="1252" x2="163" y2="1252" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="556" y="1230" width="688" height="44" rx="22" fill="#f8cecc" stroke="#b85450" stroke-width="2"/>
+  <text x="900" y="1243.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">stored history</text>
+  <text x="900" y="1260.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#5a2a28">never sent to a radio</text>
+  <line x1="1244" y1="1252" x2="1270" y2="1252" stroke="#b85450" stroke-width="2"/><path d="M1263,1245 L1277,1259 M1263,1259 L1277,1245" stroke="#b85450" stroke-width="3"/>
+  <rect x="186" y="1294" width="358" height="60" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="365" y="1307.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">live updates: SignalR /api/v1/hub</text>
+  <text x="365" y="1324.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">says that access or a chat's status changed, so</text>
+  <text x="365" y="1340.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">the app asks again; never carries packets</text>
+  <line x1="186" y1="1324" x2="163" y2="1324" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="556" y="1302" width="248" height="44" rx="22" fill="#f8cecc" stroke="#b85450" stroke-width="2"/>
+  <text x="680" y="1315.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">PUBLISH</text>
+  <text x="680" y="1332.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#5a2a28">refused: read-only</text>
+  <line x1="804" y1="1324" x2="830" y2="1324" stroke="#b85450" stroke-width="2"/><path d="M823,1317 L837,1331 M823,1331 L837,1317" stroke="#b85450" stroke-width="3"/>
+  <rect x="186" y="1366" width="358" height="60" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
+  <text x="365" y="1379.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">Web Push</text>
+  <text x="365" y="1396.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">through the browser vendor's push service, encrypted</text>
+  <text x="365" y="1412.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">to the browser; names the chat, never the text</text>
+  <line x1="186" y1="1396" x2="163" y2="1396" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="856" y="1374" width="428" height="44" rx="22" fill="#f8cecc" stroke="#b85450" stroke-width="2"/>
+  <text x="1070" y="1387.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">a request for history</text>
+  <text x="1070" y="1404.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#5a2a28">MQTT has none: radios cannot ask</text>
+  <line x1="856" y1="1396" x2="830" y2="1396" stroke="#b85450" stroke-width="2"/><path d="M823,1389 L837,1403 M823,1403 L837,1389" stroke="#b85450" stroke-width="3"/>
 </svg>

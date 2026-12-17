@@ -16,6 +16,10 @@ namespace RelayMessenger.Server.Relay.Broker;
 /// per receiver, and a second injected copy would be a second dispatch toward radios. MQTT 3.1.1 receivers (most radios)
 /// never see user properties; the payload is untouched. Service accounts cannot publish, so they never get a stamp.
 /// </para>
+/// <para>
+/// A <c>web/</c> message gets <c>relay-time-ms</c>, <c>relay-src: web-proven</c> and <c>relay-key</c> the same way: only a
+/// proven session may publish there (<see cref="TopicAcl"/>), under its own key.
+/// </para>
 /// </summary>
 public static class RelayStamp
 {
@@ -29,17 +33,25 @@ public static class RelayStamp
         var message = args.ApplicationMessage;
         message.UserProperties ??= new List<MqttUserProperty>();
         message.UserProperties.RemoveAll(p => p.Name is not null && p.Name.StartsWith(RelayProperties.Prefix, StringComparison.OrdinalIgnoreCase));
+        var kind = ClientKinds.Get(args.SessionItems);
+        var identity = RelayIdentities.Get(args.SessionItems);
+        if (TopicAcl.IsWebNamespace(message.Topic))
+        {
+            if (kind != ClientKind.Web || identity is not { Proven: true }) return; // the ACL has refused it already
+            message.UserProperties.Add(RelayWire.Property(RelayProperties.Time, clock.Next()));
+            message.UserProperties.Add(RelayWire.Property(RelayProperties.Source, RelayProperties.SourceWebProven));
+            message.UserProperties.Add(RelayWire.Property(RelayProperties.Key, Convert.ToBase64String(identity.PublicKey)));
+            return;
+        }
         if (!IsEnvelopeTopic(message.Topic)) return;
 
         message.UserProperties.Add(RelayWire.Property(RelayProperties.Time, clock.Next()));
-        var kind = ClientKinds.Get(args.SessionItems);
         if (kind == ClientKind.Device)
         {
             message.UserProperties.Add(RelayWire.Property(RelayProperties.Source, RelayProperties.SourceRadio));
             return;
         }
 
-        var identity = RelayIdentities.Get(args.SessionItems);
         if (identity is { Proven: true } &&
             MeshEnvelope.TryReadHeader(message.Topic, System.Buffers.BuffersExtensions.ToArray(message.Payload), out var header) &&
             header.From == identity.Node)

@@ -52,6 +52,11 @@
                     </span>
                     <CopyButton Text="@_me.UserId" Label="Copy node ID" />
                 </div>
+                <button type="button" class="pref-row pref-link" data-testid="user-share-contact" @onclick="() => _sharing = true">
+                    <span class="pref-icon"><i class="bi bi-qr-code" aria-hidden="true"></i></span>
+                    <span class="pref-text"><span class="pref-title">Share my contact</span></span>
+                    <i class="bi bi-chevron-right pref-chevron" aria-hidden="true"></i>
+                </button>
             </ChildContent>
         </PrefSection>
 
@@ -62,8 +67,14 @@
     }
 </div>
 
+@if (_sharing && _me is not null)
+{
+    <ContactShareDialog Identity="_me" OnClose="() => _sharing = false" />
+}
+
 @code {
     private MeshIdentity? _me;
+    private bool _sharing;
     private string _longName = "", _shortName = "";
     private bool _busy, _error;
     private string? _status;

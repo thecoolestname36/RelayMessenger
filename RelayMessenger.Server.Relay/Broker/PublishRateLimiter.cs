@@ -6,8 +6,9 @@ using RelayMessenger.Server.Relay.Settings;
 namespace RelayMessenger.Server.Relay.Broker;
 
 /// <summary>
-/// One token bucket per connected client (web sessions only: device and service sessions are not limited). A publish takes one token; a client
-/// with none left is over its limit. Buckets refill on demand (no timers), and are dropped when the client leaves.
+/// Token buckets per connected client (web sessions only: device and service sessions are not limited), one for <c>msh/</c>
+/// publishes and one for <c>web/</c> publishes, counted apart. A publish takes one token; a client with none left in
+/// that bucket is over its limit. Buckets refill on demand (no timers), and are dropped when the client leaves.
 /// </summary>
 public sealed class PublishRateLimiter
 {
@@ -19,6 +20,7 @@ public sealed class PublishRateLimiter
 
     private readonly RateLimitOptions _options;
     private readonly ConcurrentDictionary<string, Entry> _entries = new();
+    private readonly ConcurrentDictionary<string, Entry> _directEntries = new();
 
     public PublishRateLimiter(IOptions<RateLimitOptions> options) => _options = options.Value;
 
@@ -27,6 +29,9 @@ public sealed class PublishRateLimiter
     /// <summary>The rule web sessions are held to (devices have none).</summary>
     public RateLimitRule WebRule => _options.Web;
 
+    /// <summary>The rule for <c>web/</c> publishes (Direct messages), held apart from <see cref="WebRule"/>.</summary>
+    public RateLimitRule WebDirectRule => _options.WebDirect;
+
     /// <summary>The average interval between publishes the rule allows, in ms.</summary>
     public static long IntervalMs(RateLimitRule rule) => (long)Math.Round(1000 / Math.Max(rule.PermitsPerSecond, 0.001));
 
@@ -34,12 +39,14 @@ public sealed class PublishRateLimiter
 
     /// <summary>
     /// Whether the publish is within the client's limit, and the first time a client goes over (to disconnect and log
-    /// once). Empty client ids (server-injected) and logged-in devices are never limited.
+    /// once). Empty client ids (server-injected) and logged-in devices are never limited. <paramref name="direct"/>: a <c>web/</c> publish.
     /// </summary>
-    public Decision Check(string? clientId, ClientKind kind)
+    public Decision Check(string? clientId, ClientKind kind, bool direct = false)
     {
         if (!_options.Enabled || string.IsNullOrEmpty(clientId) || kind != ClientKind.Web) return Decision.Allowed;
-        var entry = _entries.GetOrAdd(clientId, _ => new Entry(Create(_options.Web)));
+        var entry = direct
+            ? _directEntries.GetOrAdd(clientId, _ => new Entry(Create(_options.WebDirect)))
+            : _entries.GetOrAdd(clientId, _ => new Entry(Create(_options.Web)));
         entry.Limiter.TryReplenish();
         if (entry.Limiter.AttemptAcquire(1).IsAcquired) return Decision.Allowed;
         return Interlocked.Exchange(ref entry.Tripped, 1) == 0 ? Decision.ExceededFirstTime : Decision.Exceeded;
@@ -47,7 +54,9 @@ public sealed class PublishRateLimiter
 
     public void Remove(string? clientId)
     {
-        if (clientId is not null && _entries.TryRemove(clientId, out var entry)) entry.Limiter.Dispose();
+        if (clientId is null) return;
+        if (_entries.TryRemove(clientId, out var entry)) entry.Limiter.Dispose();
+        if (_directEntries.TryRemove(clientId, out var direct)) direct.Limiter.Dispose();
     }
 
     private static TokenBucketRateLimiter Create(RateLimitRule rule)

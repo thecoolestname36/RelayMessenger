@@ -73,6 +73,10 @@ builder.Services.AddScoped<MessageRouterService>();
 builder.Services.AddScoped<ConversationService>();
 // Which conversations this device loads history for, and from when (docs/history-switch-plan.md).
 builder.Services.AddScoped<HistoryChoiceService>();
+// Direct delivery between web apps (docs/direct-delivery-plan.md): the per-DM switch and request marks, and contact links.
+builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.DeliveryModeService>();
+builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.ContactLinks>();
+builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.ContactInvites>();
 // The relay's per-user side of history: access, keeper leases and access requests, admin, the per-device load switch.
 builder.Services.AddScoped<RelayHistoryService>(sp => new RelayHistoryService(
     sp.GetRequiredService<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient>(),

@@ -9,9 +9,11 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.History.Hosted;
 
 /// <summary>
-/// History's relay subscription (<c>msh/#</c>, read-only service account). Stores the encrypted <c>…/2/e/…</c> envelopes of
-/// stored conversations with the relay's own time, nothing else: never a <c>decoded</c> (plaintext) packet, never a packet
-/// without <c>relay-time-ms</c> (a second clock would break the client's unique relay times).
+/// History's relay subscription (<c>msh/#</c> and the <c>web/</c> texts and modes, read-only service account). Stores the
+/// encrypted <c>…/2/e/…</c> envelopes and the sealed Direct messages of stored conversations with the relay's own time,
+/// nothing else: never a <c>decoded</c> (plaintext) packet, never a packet without <c>relay-time-ms</c> (a second clock
+/// would break the client's unique relay times). A Direct message is filed under the DM of the two keys' node numbers,
+/// and only when a proven session sent it under its own key.
 /// <para>RADIO SAFETY: this only receives. Nothing here publishes, and no stored packet goes back to the broker.</para>
 /// </summary>
 public sealed class HistoryIngest(
@@ -24,7 +26,7 @@ public sealed class HistoryIngest(
     private int _storeDown; // 1 while the repository cannot be reached, so an outage is logged once
     private long _lastStamp = -1; // the newest relay time handed out; -1 = not read from the repository yet
 
-    public IReadOnlyList<string> TopicFilters { get; } = ["msh/#"];
+    public IReadOnlyList<string> TopicFilters { get; } = ["msh/#", WebTopic.ServiceTextFilter, WebTopic.ServiceModeFilter];
 
     public async Task OnPacketAsync(RelayPacket packet, CancellationToken ct)
     {
@@ -32,13 +34,13 @@ public sealed class HistoryIngest(
         if (packet.RelayTimeMs is not { } relayTime) return; // not stamped by the relay: not stored
         try
         {
-            if (!MeshEnvelope.TryReadHeader(packet.Topic, packet.Payload.Span, out var header) || !header.Encrypted) return;
+            if (!TryRead(packet, out var from, out var id, out var conversation)) return;
             var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-            if (!snapshot.IsBucketStored(header.Conversation)) return; // only kept channels and leased conversations are stored
+            if (!snapshot.IsBucketStored(conversation)) return; // only kept channels and leased conversations are stored
 
             var isTrusted = await IsTrustedAsync(packet, ct).ConfigureAwait(false);
             var stamp = await NextStampAsync(relayTime, ct).ConfigureAwait(false);
-            await repository.AddAsync(new StoredPacket(packet.Topic, packet.Payload.ToArray(), stamp, header.From, header.Id, header.Conversation, isTrusted), ct)
+            await repository.AddAsync(new StoredPacket(packet.Topic, packet.Payload.ToArray(), stamp, from, id, conversation, isTrusted), ct)
                 .ConfigureAwait(false);
             if (Interlocked.Exchange(ref _storeDown, 0) == 1) logger.LogInformation("The store answers again; packets are stored.");
         }
@@ -51,6 +53,32 @@ public sealed class HistoryIngest(
         {
             relay.PacketSeen(relayTime); // after the packet is stored: "as of" never runs ahead of what is in the store
         }
+    }
+
+    /// <summary>Who wrote the packet, its id and the conversation it belongs to; false for what is not stored.</summary>
+    private static bool TryRead(RelayPacket packet, out uint from, out uint id, out ConversationId conversation)
+    {
+        (from, id, conversation) = (0, 0, null!);
+        if (packet.Topic.StartsWith(WebTopic.Prefix, StringComparison.Ordinal)) return TryReadWeb(packet, out from, out id, out conversation);
+        if (!MeshEnvelope.TryReadHeader(packet.Topic, packet.Payload.Span, out var header) || !header.Encrypted) return false;
+        (from, id, conversation) = (header.From, header.Id, header.Conversation);
+        return true;
+    }
+
+    /// <summary>
+    /// A Direct text or mode, from a proven session whose key is the topic's <c>from</c> (the relay stamps both, so a
+    /// forged one never gets this far). Two keys with one node number, or a number no node has, name no DM.
+    /// </summary>
+    private static bool TryReadWeb(RelayPacket packet, out uint from, out uint id, out ConversationId conversation)
+    {
+        (from, id, conversation) = (0, 0, null!);
+        if (!WebTopic.TryParse(packet.Topic, out var topic) || topic.Kind is not (WebTopic.Text or WebTopic.Mode)) return false;
+        if (!WebMessage.TryReadId(packet.Payload.Span, out id)) return false;
+        if (packet.Source != RelayProperties.SourceWebProven || packet.Key != Convert.ToBase64String(topic.FromKey)) return false;
+        (from, var to) = (topic.FromNode, topic.ToNode);
+        if (from == to || !MeshNodeNumber.IsUsable(from) || !MeshNodeNumber.IsUsable(to)) return false;
+        conversation = ConversationId.Direct(from, to);
+        return true;
     }
 
     public async Task OnConnectedAsync(RelayConnected connected, CancellationToken ct)

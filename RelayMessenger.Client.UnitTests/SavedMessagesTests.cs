@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
 using Xunit;
 
@@ -230,6 +231,21 @@ public class MessageArchiveTests
         var old = System.Text.Json.JsonSerializer.Deserialize<StoredMessage>(
             "{\"from\":2,\"id\":5,\"to\":4294967295,\"fromName\":\"Bob\",\"text\":\"hi\",\"channel\":\"LongFast\",\"direct\":false,\"out\":false,\"ts\":1,\"pending\":false}", options);
         Assert.Null(old!.RelayMs);
+    }
+
+    [Fact]
+    public void TheMode_AndNotReceived_SurviveTheJsonRoundTrip_AndARowWithoutThemIsBroadcastAndReceived()
+    {
+        var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        var message = new ChatMessage(7, 2, 4, "n", "t", null, true, true, DateTime.UtcNow) with { Mode = DeliveryMode.Direct, NotReceived = true };
+        var json = System.Text.Json.JsonSerializer.Serialize(StoredMessage.Of(message, false), options);
+
+        var back = System.Text.Json.JsonSerializer.Deserialize<StoredMessage>(json, options)!.ToChat();
+        Assert.Equal((DeliveryMode.Direct, true), (back.Mode, back.NotReceived));
+
+        var old = System.Text.Json.JsonSerializer.Deserialize<StoredMessage>(
+            "{\"from\":2,\"id\":5,\"to\":4,\"fromName\":\"Bob\",\"text\":\"hi\",\"channel\":null,\"direct\":true,\"out\":false,\"ts\":1,\"pending\":false}", options)!.ToChat();
+        Assert.Equal((DeliveryMode.Broadcast, false), (old.Mode, old.NotReceived));
     }
 
     [Fact]

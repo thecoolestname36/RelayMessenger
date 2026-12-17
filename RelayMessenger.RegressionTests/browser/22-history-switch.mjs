@@ -9,7 +9,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { open, sleep, ok, done, closeAll, identity, access, radio, openConversation, openAdmin, openHistory, closeHistory, historyState, pillCloud, keepHistory, accentRgb, stubMapHost, waitSynced, loadingEarlier, A_URL, B_URL, RUN } from './lib.mjs';
+import { approveRequest, open, sleep, ok, done, closeAll, identity, access, radio, openConversation, openAdmin, openHistory, closeHistory, historyState, pillCloud, keepHistory, accentRgb, stubMapHost, waitSynced, loadingEarlier, A_URL, B_URL, RUN } from './lib.mjs';
 
 const rnd = () => crypto.randomBytes(32).toString('base64');
 const KEY = rnd(), JKEY = rnd(), JKEY2 = rnd(), RKEY = rnd(), DKEY = rnd();
@@ -336,8 +336,9 @@ await closeHistory(A);
 radio('nodeinfo', 'canon', 'HD', 'Hs Direct', '--short', 'HSD'); await sleep(1500);
 radio('dm', 'canon', 'HD', me.node.slice(1), me.pub, 'hs22 dm hello'); await sleep(2500);
 await openConversation(A, 'Hs Direct');
+await approveRequest(A); // a first DM, a radio's too, is a request until the user approves it (docs/direct-delivery-plan.md)
 const dm = await A.ev(`(()=>{const b=document.querySelector('.conv-thread [data-testid=direct-settings-button]'); return { pill: !!b, cloud: !!b?.querySelector('.channel-history-cloud'), gear: !!b?.querySelector('.bi-gear'), pin: !!b?.querySelector('.bi-geo-alt, .bi-geo-alt-fill'), lock: !!document.querySelector('.conv-thread .bi-lock-fill'), oldButton: !!document.querySelector('[data-testid=history-button]'), label: b?.getAttribute('aria-label') }})()`);
-ok('HS.20 the DM thread header has one settings pill with cloud and gear (no location pin), the encryption lock stays, and no cloud button', dm.pill && dm.cloud && dm.gear && !dm.pin && dm.lock && !dm.oldButton && /History: not stored/.test(dm.label), JSON.stringify(dm));
+ok('HS.20 the DM thread header has one settings pill with cloud and gear (no location pin), no encryption lock (the mode is on the settings page), and no cloud button', dm.pill && dm.cloud && dm.gear && !dm.pin && !dm.lock && !dm.oldButton && /History: not stored/.test(dm.label), JSON.stringify(dm));
 await openHistory(A);
 const page = await A.ev(`({ title: document.querySelector('.pref-page-title')?.textContent.trim(), actions: !!document.querySelector('.pref-page-actions'), controls: !!document.querySelector('[data-testid=history-controls]'), footer: document.querySelector('.pref-page-head')?.parentElement.textContent.includes('Only you and Hs Direct can keep this conversation') })`);
 h = await historyState(A);

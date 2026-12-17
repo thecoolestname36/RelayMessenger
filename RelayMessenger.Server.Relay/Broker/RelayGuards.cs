@@ -15,7 +15,7 @@ namespace RelayMessenger.Server.Relay.Broker;
 
 /// <summary>
 /// Connection and publish guards: who may connect (a service account, the radio login or our identity check), the topic
-/// ACL (<c>msh/</c> only, for publishing and subscribing), the ban on publishing by service accounts, the web publish rate
+/// ACL (<c>msh/</c>, and <c>web/</c> for a proven key), the ban on publishing by service accounts, the web publish rate
 /// limit, and the stamp every subscriber can trust (<see cref="RelayStamp"/>).
 /// </summary>
 public static class RelayGuards
@@ -91,12 +91,18 @@ public static class RelayGuards
             e.SessionItems[ClientKinds.LoginKey] = "";
             AddServerTime(e, clock);
 
-            // Tell the client the publish limit it is held to (web sessions only).
+            // A failed proof does not refuse the connection, so the client cannot otherwise know that web/ is open to it.
+            e.ResponseUserProperties!.Add(RelayWire.Property(RelayProtocol.WebDmProperty, identity.Proven ? 1 : 0));
+
+            // Tell the client the publish limits it is held to (web sessions only).
             if (limiter.Enabled)
             {
                 var rule = limiter.WebRule;
-                e.ResponseUserProperties!.Add(RelayWire.Property(RelayProtocol.RateIntervalProperty, PublishRateLimiter.IntervalMs(rule)));
+                e.ResponseUserProperties.Add(RelayWire.Property(RelayProtocol.RateIntervalProperty, PublishRateLimiter.IntervalMs(rule)));
                 e.ResponseUserProperties.Add(RelayWire.Property(RelayProtocol.RateBurstProperty, rule.Burst));
+                var direct = limiter.WebDirectRule;
+                e.ResponseUserProperties.Add(RelayWire.Property(RelayProtocol.WebRateIntervalProperty, PublishRateLimiter.IntervalMs(direct)));
+                e.ResponseUserProperties.Add(RelayWire.Property(RelayProtocol.WebRateBurstProperty, direct.Burst));
             }
         };
 
@@ -119,7 +125,7 @@ public static class RelayGuards
 
             // A service account never publishes, on either listener, nor through a Will message (MQTTnet dispatches a Will
             // through this interceptor with the session's items). A publishing account would reach radios.
-            if (kind == ClientKind.Service || !TopicAcl.IsAllowedPublish(topic))
+            if (!TopicAcl.MayPublish(kind, RelayIdentities.Get(args.SessionItems), topic, args.ApplicationMessage.Payload.Length))
             {
                 args.ProcessPublish = false;
                 args.Response.ReasonCode = MqttPubAckReasonCode.NotAuthorized; // a refused publish is never acknowledged as accepted
@@ -131,7 +137,7 @@ public static class RelayGuards
             // radio when it next connects, putting an old packet on the air. Live delivery is unchanged.
             args.ApplicationMessage.Retain = false;
 
-            var decision = limiter.Check(args.ClientId, kind);
+            var decision = limiter.Check(args.ClientId, kind, TopicAcl.IsWebNamespace(topic));
             if (decision == PublishRateLimiter.Decision.Allowed)
             {
                 if (kind == ClientKind.Web)
@@ -161,15 +167,33 @@ public static class RelayGuards
             return Task.CompletedTask;
         };
 
-        // Nobody may subscribe outside msh/.
+        // Nobody may subscribe outside msh/, but for the web/ filters of a proven key (a service account: its two).
         server.InterceptingSubscriptionAsync += args =>
         {
             var topic = args.TopicFilter?.Topic;
-            if (!TopicAcl.IsAllowedTopic(topic))
+            if (!TopicAcl.MaySubscribe(ClientKinds.Get(args.SessionItems), RelayIdentities.Get(args.SessionItems), topic))
             {
                 logger.LogWarning("Blocked unauthorized subscription attempt on topic filter: {Topic}", topic);
                 args.ProcessSubscription = false;
                 args.CloseConnection = true;
+            }
+            return Task.CompletedTask;
+        };
+
+        // A publish nobody received is answered "no matching subscribers", which would tell a web session whether the
+        // recipient's app is online. Both acknowledgments that can say it (QoS 1 and QoS 2) say success instead; the reason
+        // code is the only thing MQTTnet puts in them that depends on the receivers.
+        server.InterceptingOutboundPacketAsync += args =>
+        {
+            if (ClientKinds.Get(args.SessionItems) != ClientKind.Web) return Task.CompletedTask;
+            switch (args.Packet)
+            {
+                case MqttPubAckPacket { ReasonCode: MqttPubAckReasonCode.NoMatchingSubscribers } ack:
+                    ack.ReasonCode = MqttPubAckReasonCode.Success;
+                    break;
+                case MqttPubRecPacket { ReasonCode: MqttPubRecReasonCode.NoMatchingSubscribers } rec:
+                    rec.ReasonCode = MqttPubRecReasonCode.Success;
+                    break;
             }
             return Task.CompletedTask;
         };

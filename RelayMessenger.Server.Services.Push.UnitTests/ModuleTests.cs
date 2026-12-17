@@ -12,7 +12,7 @@ public sealed class ModuleTests
     {
         await using var host = await PushHost.StartAsync();
         Assert.IsType<PushAccessSubscriber>(Assert.Single(host.Get<IEnumerable<IAccessSubscriber>>()));
-        Assert.Equal(["msh/US/2/e/#"], host.Handler.TopicFilters);
+        Assert.Equal(["msh/US/2/e/#", "web/1/text/#"], host.Handler.TopicFilters);
         _ = host.Get<IPushLeaseService>();
         _ = host.Get<ISubscriptionService>();
         _ = host.Get<IWebPushClient>();

@@ -1,0 +1,250 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Mesh;
+using RelayMessenger.Shared;
+using Xunit;
+
+namespace RelayMessenger.Client.UnitTests;
+
+/// <summary>"Seen on the web app" and contacts on the node record (docs/direct-delivery-plan.md, Client, State).</summary>
+public class NodeServiceWebSinceTests
+{
+    private sealed class MemoryStorage : IStorageInterop
+    {
+        public readonly Dictionary<string, string> Items = new();
+        public Task<string?> GetItemAsync(string key) => Task.FromResult(Items.TryGetValue(key, out var v) ? v : null);
+        public Task SetItemAsync(string key, string value) { Items[key] = value; return Task.CompletedTask; }
+    }
+
+    private static readonly DateTime T0 = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+    private static byte[] NewKey() => MeshCrypto.GenerateKeyPair().PublicKey;
+    private static uint NodeOf(byte[] key) => MeshNodeNumber.FromPublicKey(key);
+    private static NodeService New(MemoryStorage? storage = null) => new(NullLogger<NodeService>.Instance, storage);
+    private static MeshUser User(uint n, byte[]? key, string name = "") => new(n, name, name.Length > 0 ? name[..Math.Min(4, name.Length)] : "", key, "", T0, "");
+
+    private static (NodeService Nodes, uint Node, byte[] Key) WithKey(MemoryStorage? storage = null, long keyAtMs = 1000)
+    {
+        var nodes = New(storage);
+        var key = NewKey();
+        nodes.UpdateUser(User(NodeOf(key), key), DateTime.UnixEpoch.AddMilliseconds(keyAtMs));
+        return (nodes, NodeOf(key), key);
+    }
+
+    [Fact]
+    public void NobodyIsSeenOnTheWebApp_UntilSomethingShowsIt()
+        => Assert.Null(WithKey().Nodes.GetWebSinceMs(1234));
+
+    [Fact]
+    public void ALiveWebProvenPacket_WithTheKeyOnRecord_MarksThemSeen_AndSaysItWasTheFirstTime()
+    {
+        var (nodes, node, key) = WithKey();
+        Assert.True(nodes.NoteLiveWebProven(node, key, 5000));
+        Assert.Equal(5000, nodes.GetWebSinceMs(node));
+        Assert.False(nodes.NoteLiveWebProven(node, key, 6000));
+    }
+
+    [Fact]
+    public void APacketWithAnotherKey_DoesNotCount()
+    {
+        var (nodes, node, _) = WithKey();
+        Assert.False(nodes.NoteLiveWebProven(node, NewKey(), 5000));
+        Assert.False(nodes.NoteSeenOnWeb(node, NewKey(), 5000));
+        Assert.Null(nodes.GetWebSinceMs(node));
+    }
+
+    [Fact]
+    public void ANodeWithoutAKey_CannotBeSeenOnTheWebApp()
+        => Assert.False(New().NoteSeenOnWeb(77, NewKey(), 5000));
+
+    [Fact]
+    public void TheEarliestTimeWins_WhateverTheOrder()
+    {
+        var (nodes, node, key) = WithKey();
+        nodes.NoteSeenOnWeb(node, key, 9000);
+        Assert.False(nodes.NoteSeenOnWeb(node, key, 4000));
+        Assert.False(nodes.NoteSeenOnWeb(node, key, 8000));
+        Assert.Equal(4000, nodes.GetWebSinceMs(node));
+    }
+
+    [Fact]
+    public void AppearingRaisesNodesUpdated_ButOnlyOnce()
+    {
+        var (nodes, node, key) = WithKey();
+        var raised = 0;
+        nodes.OnNodesUpdated += () => raised++;
+        nodes.NoteSeenOnWeb(node, key, 5000);
+        nodes.NoteSeenOnWeb(node, key, 6000);
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
+    public void AChangeOfTheKeyOnRecord_ClearsWhenTheyWereSeen()
+    {
+        var (nodes, node, key) = WithKey(keyAtMs: 5000);
+        nodes.NoteSeenOnWeb(node, key, 6000);
+
+        var earlier = NewKey(); // seen earlier by the relay than the one held: it becomes the key
+        nodes.UpdateUser(User(node, earlier), DateTime.UnixEpoch.AddMilliseconds(100));
+
+        Assert.Equal(earlier, nodes.GetPublicKey(node));
+        Assert.Null(nodes.GetWebSinceMs(node));
+    }
+
+    [Fact]
+    public void AMismatchingKeyOffered_DoesNotClearWhenTheyWereSeen()
+    {
+        var (nodes, node, key) = WithKey(keyAtMs: 1000);
+        nodes.NoteSeenOnWeb(node, key, 6000);
+        nodes.UpdateUser(User(node, NewKey()), DateTime.UnixEpoch.AddMilliseconds(9000));
+        Assert.Equal(6000, nodes.GetWebSinceMs(node));
+    }
+
+    [Fact]
+    public void RemovingTheNode_ClearsWhenTheyWereSeen_AndRaisesNodesUpdated()
+    {
+        var (nodes, node, key) = WithKey();
+        nodes.NoteSeenOnWeb(node, key, 6000);
+        var raised = 0;
+        nodes.OnNodesUpdated += () => raised++;
+        nodes.RemoveNode(node);
+        Assert.Null(nodes.GetWebSinceMs(node));
+        Assert.True(raised > 0);
+        Assert.False(nodes.NoteSeenOnWeb(node, key, 7000)); // its key went too
+    }
+
+    [Fact]
+    public async Task WhenTheyWereSeen_IsSavedWithTheNode()
+    {
+        var storage = new MemoryStorage();
+        var (nodes, node, key) = WithKey(storage);
+        nodes.NoteSeenOnWeb(node, key, 6000);
+        await nodes.SaveNowAsync();
+
+        var reloaded = New(storage);
+        await reloaded.LoadAsync();
+        Assert.Equal(6000, reloaded.GetWebSinceMs(node));
+    }
+
+    [Fact]
+    public async Task ASavedTime_IsNotTakenForAnotherKeyHeldNow()
+    {
+        var storage = new MemoryStorage();
+        var (nodes, node, key) = WithKey(storage);
+        nodes.NoteSeenOnWeb(node, key, 6000);
+        await nodes.SaveNowAsync();
+
+        var reloaded = New(storage);
+        reloaded.UpdateUser(User(node, NewKey()), DateTime.UnixEpoch.AddMilliseconds(10)); // live data first, another key
+        await reloaded.LoadAsync();
+        Assert.Null(reloaded.GetWebSinceMs(node));
+    }
+
+    // ---- Contacts ----
+
+    [Fact]
+    public void ARecordedContact_GivesAKeyAndNames_WhereNoneAreOnRecord()
+    {
+        var nodes = New();
+        var key = NewKey();
+        Assert.True(nodes.RecordContact(NodeOf(key), key, "Ada Lovelace", "ADA", 5000));
+        Assert.Equal(key, nodes.GetPublicKey(NodeOf(key)));
+        Assert.Equal("Ada Lovelace", nodes.GetUser(NodeOf(key))!.LongName);
+    }
+
+    [Fact]
+    public void AContactsNames_AreCutToTheAppsLimits()
+    {
+        var nodes = New();
+        var key = NewKey();
+        nodes.RecordContact(NodeOf(key), key, new string('x', 80), "ABCDEFG", 5000);
+        var user = nodes.GetUser(NodeOf(key))!;
+        Assert.Equal(MeshIdentityService.MaxLongName, user.LongName.Length);
+        Assert.Equal(MeshIdentityService.MaxShortName, user.ShortName.Length);
+    }
+
+    [Fact]
+    public void AContact_DoesNotReplaceNamesOnRecord_ButANodeInfoReplacesThem()
+    {
+        var nodes = New();
+        var key = NewKey();
+        var node = NodeOf(key);
+        nodes.UpdateUser(User(node, key, "Real name"), DateTime.UnixEpoch.AddMilliseconds(100));
+        nodes.RecordContact(node, key, "From a link", "LNK", 5000);
+        Assert.Equal("Real name", nodes.GetUser(node)!.LongName);
+
+        var other = NewKey();
+        var n2 = NodeOf(other);
+        nodes.RecordContact(n2, other, "From a link", "LNK", 5000);
+        nodes.UpdateUser(User(n2, other, "Own name"), DateTime.UnixEpoch.AddMilliseconds(100)); // even one the relay saw long ago
+        Assert.Equal("Own name", nodes.GetUser(n2)!.LongName);
+    }
+
+    [Fact]
+    public void AContactWithAKeyThatDiffers_IsOffered_NotRecorded_AndReturnsFalse()
+    {
+        var (nodes, node, key) = WithKey();
+        var other = NewKey();
+        Assert.False(nodes.RecordContact(node, other, "X", "X", 9_000_000));
+        Assert.Equal(key, nodes.GetPublicKey(node));
+        Assert.True(nodes.HasKeyMismatch(node));
+        Assert.Equal(other, nodes.GetOfferedKey(node));
+    }
+
+    [Fact]
+    public void ADirectMessageWithADifferentKey_IsNotedAsOffered_ButOnlyAgainstAKeyOnRecord()
+    {
+        var (nodes, node, key) = WithKey();
+        Assert.False(nodes.NoteOfferedKey(node, key, 5000));
+        Assert.True(nodes.NoteOfferedKey(node, NewKey(), 5000));
+        Assert.True(nodes.HasKeyMismatch(node));
+        Assert.False(New().NoteOfferedKey(5, NewKey(), 5000));
+    }
+
+    [Fact]
+    public void AContactThatIsNotAUsableKey_IsRefused()
+    {
+        var nodes = New();
+        Assert.False(nodes.RecordContact(1234, new byte[31], "A", "A", 1));
+    }
+
+    [Fact]
+    public async Task AContact_GivesTheKeyToDecryptWith_ForANodeOnRecordWithNamesButNoKey_AndKeepsItsNames()
+    {
+        var storage = new MemoryStorage();
+        var nodes = New(storage);
+        var key = NewKey();
+        var node = NodeOf(key);
+        nodes.UpdateUser(User(node, null, "Real name"), DateTime.UnixEpoch.AddMilliseconds(100));
+        Assert.Null(nodes.GetPublicKey(node));
+
+        Assert.True(nodes.RecordContact(node, key, "From a link", "LNK", 5000));
+        Assert.Equal(key, nodes.GetPublicKey(node));
+        Assert.Equal(key, nodes.GetSenderKey(node));
+        Assert.Equal("Real name", nodes.GetUser(node)!.LongName);
+
+        await nodes.SaveNowAsync();
+        var reloaded = New(storage);
+        await reloaded.LoadAsync();
+        Assert.Equal(key, reloaded.GetPublicKey(node));
+        Assert.Equal("Real name", reloaded.GetUser(node)!.LongName);
+    }
+
+    [Fact]
+    public async Task AContactWithNoNames_StillGivesTheKeyToDecryptWith_AlsoAfterAReload()
+    {
+        var storage = new MemoryStorage();
+        var nodes = New(storage);
+        var key = NewKey();
+        var node = NodeOf(key);
+
+        Assert.True(nodes.RecordContact(node, key, null, null, 5000));
+        Assert.Equal(key, nodes.GetPublicKey(node));
+        Assert.Equal(key, nodes.GetSenderKey(node));
+
+        await nodes.SaveNowAsync();
+        var reloaded = New(storage);
+        await reloaded.LoadAsync();
+        Assert.Equal(key, reloaded.GetPublicKey(node));
+    }
+}

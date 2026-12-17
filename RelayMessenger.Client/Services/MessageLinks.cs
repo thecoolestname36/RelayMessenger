@@ -1,6 +1,18 @@
 using System.Text.RegularExpressions;
+using RelayMessenger.Client.Services.Direct;
 
 namespace RelayMessenger.Client.Services;
+
+/// <summary>What a link in a message does when tapped.</summary>
+public enum LinkKind
+{
+    /// <summary>Opens in a new tab.</summary>
+    Web,
+    /// <summary>A channel invite: offered in place, as a new tab would take the node.</summary>
+    ChannelInvite,
+    /// <summary>A contact link: opened in place for the same reason.</summary>
+    Contact,
+}
 
 /// <summary>A run of a message's text; <see cref="Href"/> is where it leads when it is a web address, else null.</summary>
 public readonly record struct TextSegment(string Text, string? Href);
@@ -17,6 +29,20 @@ public static partial class MessageLinks
     // \p{C} ends an address at control and formatting characters, such as the ones that reverse the reading order.
     [GeneratedRegex("""(?<![\w.@/-])https?://[^\s<>"\p{C}]+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Address();
+
+    /// <summary>
+    /// Whether <paramref name="text"/> (an address in a message, or what was pasted into "Join link") is meant as a contact
+    /// link, readable or not: it carries a <c>dm</c> value. A broken one is still one, so tapping it says why it was refused.
+    /// </summary>
+    public static bool IsContactLink(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return ContactLink.TryParse(text, out _, out var error) || error != ContactLinkError.NotAContactLink;
+    }
+
+    /// <summary>Where a tap on this address leads. A contact link is told first: a channel parser must not take it.</summary>
+    public static LinkKind KindOf(string href)
+        => IsContactLink(href) ? LinkKind.Contact : ChannelLink.TryParse(href, out _, out _) ? LinkKind.ChannelInvite : LinkKind.Web;
 
     /// <summary>A cheap look before <see cref="Split"/>: false means the text has no link.</summary>
     public static bool MayContain(string text) => text.Contains("://", StringComparison.Ordinal);

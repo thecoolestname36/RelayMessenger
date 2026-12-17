@@ -4,15 +4,19 @@ using System.Text.Json;
 using Google.Protobuf;
 using Meshtastic.Protobufs;
 using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Client.Services.RelayServices;
 using RelayMessenger.Shared;
+using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;
 
 /// <summary>
 /// A text message shown in chat (inbound or outbound). <paramref name="RelayMs"/>: the relay time (Unix ms) it arrived with;
 /// ours carry the relay-clock stamp they were sent with (they never come back to us live). Null when unknown.
+/// <paramref name="Mode"/>: how a DM travelled (<see cref="DeliveryMode.Direct"/> on <c>web/</c>); a message saved without one is Broadcast.
+/// <paramref name="NotReceived"/>: our Broadcast text that the other web app reported as ignored (it is Direct there).
 /// </summary>
 public sealed record ChatMessage(
     uint PacketId,
@@ -24,7 +28,9 @@ public sealed record ChatMessage(
     bool IsDirect,
     bool IsOutgoing,
     DateTime TimestampUtc,
-    long? RelayMs = null);
+    long? RelayMs = null,
+    DeliveryMode Mode = DeliveryMode.Broadcast,
+    bool NotReceived = false);
 
 /// <summary>
 /// What the user fills in for a waypoint. <paramref name="Id"/> 0 = a new one. <paramref name="Icon"/> is a Unicode
@@ -42,7 +48,7 @@ public sealed record WaypointDraft(uint Id, double Latitude, double Longitude, s
 /// <see cref="OutboundQueue"/>, which paces them to the relay's rate limit.
 /// </para>
 /// </summary>
-public sealed class MessageRouterService : Notifications.IHeldDirects
+public sealed partial class MessageRouterService : Notifications.IHeldDirects
 {
     /// <summary>
     /// Texts kept in memory per conversation: the relay's default store size (<c>History:MaxPackets</c>), so a stream
@@ -163,9 +169,12 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         MessageArchive? archive = null,
         OwnLocation? ownLocation = null,
         IStorageInterop? storage = null,
-        IRelayServicesClient? services = null)
+        IRelayServicesClient? services = null,
+        DeliveryModeService? delivery = null)
     {
         _services = services;
+        _delivery = delivery ?? new DeliveryModeService(nodes, storage ?? new MemoryStorage(), identity);
+        _contactLinks = new ContactLinks(nodes, identity, _delivery);
         _archive = archive;
         _storage = storage;
         _ownLocation = ownLocation;
@@ -179,6 +188,7 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         _nodes.RelayNow = () => RelayNowUtc;
 
         _mqtt.RawMessageReceived += OnRawMessage;
+        _mqtt.WebMessageReceived += OnWebMessage;
         _mqtt.OnConnectionStatusChanged += OnMqttConnection;
         _outbound.OnChanged += OnOutboundChanged;
         _outbound.OnSent += OnOutboundSent;
@@ -292,6 +302,7 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         await _channels.EnsureLoadedAsync().ConfigureAwait(false);
         // The saved node database first: keys and removal times must be known before any packet is handled.
         await _nodes.LoadAsync().ConfigureAwait(false);
+        await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
         // The messages kept on this device, before anything is handled: threads, previews and unread counts are back at once.
         await RestoreMessagesAsync().ConfigureAwait(false);
         await RestoreHeldAsync().ConfigureAwait(false);
@@ -417,11 +428,13 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
     }
 
     private Task ProcessAsync(Inbound item)
-        => HandleRawAsync(item.Delivery.Topic, item.Delivery.Payload, item.Delivery.RelayTime, item.Delivery.Replayed);
+        => item.Topic.StartsWith(WebTopic.Prefix, StringComparison.Ordinal)
+            ? HandleWebAsync(item.Topic, item.Delivery.Payload, item.Delivery.RelayTime, item.Delivery.Replayed)
+            : HandleRawAsync(item.Topic, item.Delivery.Payload, item.Delivery.RelayTime, item.Delivery.Replayed, item.Delivery.RelaySource, item.Delivery.RelayKey);
 
     /// <summary>
     /// A stored packet from Relay Services (a history page): handled exactly like a live one through the same queue, but as
-    /// replayed: the same dedupe, never acknowledged, never answered, never put on the air. Completes once handled.
+    /// replayed: the same dedupe, never acknowledged, never put on the air, answered only on <c>web/</c>. Completes once handled.
     /// </summary>
     public Task HandleReplayedAsync(string topic, byte[] payload, DateTime? relayTimeUtc)
     {
@@ -443,7 +456,8 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         }
     }
 
-    private async Task HandleRawAsync(string topic, byte[] payload, DateTime? relayTimeUtc = null, bool replayed = false)
+    private async Task HandleRawAsync(string topic, byte[] payload, DateTime? relayTimeUtc = null, bool replayed = false,
+        string? relaySource = null, byte[]? relayKey = null)
     {
         if (!topic.StartsWith("msh/", StringComparison.Ordinal) || !topic.Contains("/2/e/", StringComparison.Ordinal))
             return;
@@ -460,7 +474,7 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         {
             // Our own packets come back from the relay (live echo, or history after a reload). Only our chat matters:
             // it restores our side of conversations. Duplicates of what we already show are dropped by AddMessage.
-            if (decoded.Data?.Portnum == PortNum.TextMessageApp) HandleOwnText(decoded, me, replayed);
+            if (decoded.Data?.Portnum == PortNum.TextMessageApp) await HandleOwnTextAsync(decoded, me, replayed).ConfigureAwait(false);
             // Our waypoints come back the same way after a reload (history), so they stay on the map.
             else if (decoded.Data?.Portnum == PortNum.WaypointApp) HandleOwnWaypoint(decoded);
             return;
@@ -469,7 +483,7 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         {
             // A radio that missed our acknowledgment sends its message again: answer again, as the firmware does for a repeat
             // straight from the sender (NextHopRouter::shouldFilterReceived), not for a copy that was relayed.
-            if (!replayed && decoded.Data?.Portnum == PortNum.TextMessageApp && packet.HopStart > 0 && packet.HopStart == packet.HopLimit)
+            if (!replayed && decoded.Data?.Portnum == PortNum.TextMessageApp && packet.HopStart > 0 && packet.HopStart == packet.HopLimit && !IsIgnoredText(packet.From, packet.Id))
                 await AcknowledgeTextAsync(decoded, me).ConfigureAwait(false);
             return;
         }
@@ -483,8 +497,11 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         // Hops away (Meshtastic "Hops Away"): set when the sender's firmware fills hop_start.
         if (packet.HopStart > 0 && packet.HopStart >= packet.HopLimit)
             _nodes.UpdateHops(new NodeHops(packet.From, (int)(packet.HopStart - packet.HopLimit), PacketTime(decoded)), decoded.RelayTimeUtc);
+        var webProven = !replayed && relaySource == RelayProperties.SourceWebProven && relayKey is not null;
+        // Their web app showed itself on this packet, readable or not: the relay checked its from. History never counts.
         if (decoded.Data is null)
         {
+            if (webProven) _nodes.NoteLiveWebProven(packet.From, relayKey!, RelayMsOf(relayTimeUtc) ?? RelayNowMs);
             // We lack its key now, but may get it: joining the channel streams this packet again as history, and that copy
             // must not be dropped as a duplicate of this unreadable one.
             lock (_gate) { _seen.Remove((packet.From, packet.Id)); }
@@ -497,8 +514,9 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         switch (data.Portnum)
         {
             case PortNum.TextMessageApp:
-                HandleText(decoded, me, replayed);
-                if (!replayed) await AcknowledgeTextAsync(decoded, me).ConfigureAwait(false);
+                // An ignored direct text is not acknowledged: the radio is told nothing about a Direct conversation.
+                if (await HandleTextAsync(decoded, me, replayed, relaySource, relayKey).ConfigureAwait(false) && !replayed)
+                    await AcknowledgeTextAsync(decoded, me).ConfigureAwait(false);
                 break;
             case PortNum.PositionApp:
                 await HandlePositionAsync(decoded, me, replayed).ConfigureAwait(false);
@@ -519,6 +537,9 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
                 HandleTelemetry(decoded);
                 break;
         }
+        // (it may be the NodeInfo that brought the key)
+        if (webProven)
+            _nodes.NoteLiveWebProven(packet.From, relayKey, RelayMsOf(relayTimeUtc) ?? RelayNowMs);
     }
 
     /// <summary>A DM held for its sender's key; <paramref name="Seq"/> is the holding order (oldest = lowest).</summary>
@@ -589,6 +610,8 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
             _streaming = streaming;
             if (!streaming) while (_heldCount > MaxHeldForKey) DropOldestHeldLocked();
         }
+        // History comes newest first, so a real conversation looks like a request until our own older text arrives.
+        if (!streaming) EnforceRequestCaps(null);
     }
 
     /// <summary>Drops the oldest held DM (lowest holding number). Call under <c>_gate</c>.</summary>
@@ -680,24 +703,6 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
             while (_seenOrder.Count > MaxSeen) _seen.Remove(_seenOrder.Dequeue());
             return true;
         }
-    }
-
-    private void HandleText(DecodedMeshPacket decoded, MeshIdentity? me, bool replayed)
-    {
-        var packet = decoded.Packet;
-        var broadcast = packet.To == MeshPacketCodec.BroadcastAddress;
-        if (!broadcast && (me is null || packet.To != me.NodeNum)) return;
-
-        var msg = new ChatMessage(
-            packet.Id, packet.From, packet.To,
-            _nodes.DisplayName(packet.From),
-            decoded.Data!.Payload.ToStringUtf8(),
-            broadcast ? decoded.ChannelName : null,
-            IsDirect: !broadcast,
-            IsOutgoing: false,
-            PacketTime(decoded),
-            RelayMsOf(decoded.RelayTimeUtc));
-        AddMessage(msg, replayed);
     }
 
     private async Task HandlePositionAsync(DecodedMeshPacket decoded, MeshIdentity? me, bool replayed)
@@ -873,20 +878,6 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
 
     private static long? RelayMsOf(DateTime? relayTimeUtc)
         => relayTimeUtc is { } t ? new DateTimeOffset(DateTime.SpecifyKind(t, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : null;
-
-    private void HandleOwnText(DecodedMeshPacket decoded, MeshIdentity me, bool replayed)
-    {
-        var packet = decoded.Packet;
-        var broadcast = packet.To == MeshPacketCodec.BroadcastAddress;
-        AddMessage(new ChatMessage(
-            packet.Id, me.NodeNum, packet.To, me.LongName,
-            decoded.Data!.Payload.ToStringUtf8(),
-            broadcast ? decoded.ChannelName : null,
-            IsDirect: !broadcast,
-            IsOutgoing: true,
-            PacketTime(decoded),
-            RelayMsOf(decoded.RelayTimeUtc)), replayed);
-    }
 
     private void HandleNeighborInfo(DecodedMeshPacket decoded)
     {
@@ -1227,14 +1218,32 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         _outbound.Enqueue(publish, OutboundKind.Text);
     }
 
+    /// <summary>
+    /// Sends a DM in the DM's mode (<see cref="DeliveryModeService.ModeOf"/>): Direct on <c>web/</c> (no NodeInfo first, nothing
+    /// reaches the mesh, up to <see cref="WebMessage.MaxTextBytes"/>), else Broadcast as a PKI packet (<see cref="MaxTextBytes"/>).
+    /// Throws <see cref="ArgumentException"/> for a text over the mode's limit (<see cref="TextLimit"/>).
+    /// </summary>
     public async Task SendDirectTextAsync(uint to, string text, CancellationToken ct = default)
     {
-        ValidateText(text);
+        await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
+        // The user writing to a request makes it a DM.
+        if (_delivery.IsWaiting(to)) await ApproveRequestAsync(to).ConfigureAwait(false);
+        var mode = _delivery.ModeOf(to);
+        ValidateText(text, mode);
         var me = await _identity.GetAsync(ct).ConfigureAwait(false);
-        var key = _nodes.GetPublicKey(to)
-            ?? throw new InvalidOperationException($"No public key known for {MeshPacketCodec.FormatNodeId(to)}; wait for its NODEINFO");
-        await EnsureParticipatingAsync(ct).ConfigureAwait(false);
+        var key = PeerKey(to);
 
+        if (mode == DeliveryMode.Direct)
+        {
+            var id = MeshCrypto.NewPacketId();
+            var web = BuildWebText(me, to, key, text, id);
+            var at = RelayNowUtc;
+            AddMessage(new ChatMessage(id, me.NodeNum, to, me.LongName, text, null, true, true, at, RelayMsOf(at), DeliveryMode.Direct), pending: true, sealedPacket: web.Payload);
+            _outbound.EnqueueWeb(web, OutboundKind.WebText);
+            return;
+        }
+
+        await EnsureParticipatingAsync(ct).ConfigureAwait(false);
         var publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, to, key, MeshPacketCodec.TextData(text));
         var stamp = RelayNowUtc;
         AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, to, me.LongName, text, null, true, true, stamp, RelayMsOf(stamp)), pending: true, sealedPacket: publish.Payload);
@@ -1242,27 +1251,45 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
     }
 
     /// <summary>
-    /// Sends a text that was given up (<see cref="IsFailed"/>) again, as the Meshtastic app's Resend does: the same bubble
-    /// (same place, same time), back in the queue. When the relay may have it all the same (it was not confirmed, or the page
-    /// closed first) it is the same packet again, so the relay can drop it and nobody sees it twice; Android makes a new one.
-    /// A packet the relay refused gets a new id.
-    /// False when there is nothing to resend (not given up, or no longer held). Throws
+    /// Sends a text again that was given up (<see cref="IsFailed"/>) or that the other web app reported as ignored
+    /// (<see cref="ChatMessage.NotReceived"/>), as the Meshtastic app's Resend does: the same bubble (same place, same time), back
+    /// in the queue. While the DM is still in the message's mode and the relay may have it all the same (it was not confirmed, or
+    /// the page closed first) it is the same bytes again, so the relay can drop a repeat and nobody sees it twice. Otherwise it
+    /// is a new message in the DM's current mode: a new id, and the old id is tombstoned and its copy removed, so history cannot
+    /// bring the dropped one back. A packet the relay refused gets a new id as well.
+    /// False when there is nothing to resend (not given up, no longer held). Throws
     /// <see cref="InvalidOperationException"/> when it can no longer be built: no key known for the DM peer, or its
-    /// channel was removed (<see cref="ArgumentException"/>).
+    /// channel was removed (<see cref="ArgumentException"/>), or the text is too long for the DM's mode.
     /// </summary>
     public async Task<bool> ResendAsync(ChatMessage message, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(message);
-        if (!IsFailed(message)) return false;
+        var failed = IsFailed(message);
+        if (!failed && !message.NotReceived) return false;
+        await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
         var me = await _identity.GetAsync(ct).ConfigureAwait(false);
-        var data = MeshPacketCodec.TextData(message.Text);
+        var mode = message.IsDirect ? _delivery.ModeOf(message.To) : DeliveryMode.Broadcast;
         if (!message.IsDirect) await AnnounceNamesOnAsync(ResolveChannel(message.Channel), me).ConfigureAwait(false); // throws when it was removed
-        var refused = _outbound.IsFailed(message.PacketId) && _outbound.Unconfirmed(message.PacketId) is null;
-        if (!refused && me.NodeNum == message.From) return Again(message, me, data);
-        var publish = message.IsDirect
-            ? MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To,
-                PeerKey(message.To), data)
-            : MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), data);
+        var refused = failed && _outbound.IsFailed(message.PacketId) && _outbound.Unconfirmed(message.PacketId) is null && _outbound.UnconfirmedWeb(message.PacketId) is null;
+        if (failed && !refused && mode == message.Mode && me.NodeNum == message.From) return Again(message, me);
+
+        ValidateText(message.Text, mode);
+        MeshPublish? publish = null;
+        WebPublish? web = null;
+        uint newId;
+        if (message.IsDirect && mode == DeliveryMode.Direct)
+        {
+            newId = MeshCrypto.NewPacketId();
+            web = BuildWebText(me, message.To, PeerKey(message.To), message.Text, newId);
+        }
+        else
+        {
+            var data = MeshPacketCodec.TextData(message.Text);
+            publish = message.IsDirect
+                ? MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, PeerKey(message.To), data)
+                : MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), data);
+            newId = publish.Packet.Id;
+        }
         ChatMessage now;
         lock (_gate)
         {
@@ -1272,17 +1299,19 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
             _messageKeys.Remove((message.From, message.PacketId));
             _unsent.Remove((message.From, message.PacketId));
             _pendingIds.Remove(message.PacketId);
-            var resent = thread[i].Message with { PacketId = publish.Packet.Id };
+            var resent = thread[i].Message with { PacketId = newId, Mode = mode, NotReceived = false };
             thread[i] = thread[i] with { Message = resent };
             StaleLocked(MessageTombstones.ConversationId(message));
-            _messageKeys.Add((message.From, publish.Packet.Id));
+            _messageKeys.Add((message.From, newId));
             _pendingIds.Add(resent.PacketId);
             now = resent;
         }
+        if (message.IsDirect) _archive?.Tombstones.AddMessages([(message.From, message.PacketId)]);
         _archive?.Remove([message]);
-        _archive?.Save(now, true, sealedPacket: now.IsDirect ? publish.Payload : null);
+        _archive?.Save(now, true, sealedPacket: web?.Payload ?? (now.IsDirect ? publish!.Payload : null));
         _outbound.ForgetFailed(message.PacketId);
-        _outbound.Enqueue(publish, OutboundKind.Text); // raises OnSendQueueChanged: the bubble shows queued again
+        if (web is not null) _outbound.EnqueueWeb(web, OutboundKind.WebText);
+        else _outbound.Enqueue(publish!, OutboundKind.Text); // raises OnSendQueueChanged: the bubble shows queued again
         return true;
     }
 
@@ -1290,22 +1319,34 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
     /// Queues the same packet again. A channel packet is built anew, byte for byte the same. Sealing a direct message is random, so
     /// its own bytes are used, unless they are gone or the recipient has a new key and could not read them.
     /// </summary>
-    private bool Again(ChatMessage message, MeshIdentity me, Data data)
+    private bool Again(ChatMessage message, MeshIdentity me)
     {
-        MeshPublish publish;
+        MeshPublish? publish = null;
+        WebPublish? web = null;
         byte[]? resealed = null;
         if (message.IsDirect)
         {
             var key = PeerKey(message.To);
             byte[]? sent;
             lock (_gate) { _unsentSealed.TryGetValue((message.From, message.PacketId), out sent); }
-            sent = _outbound.Unconfirmed(message.PacketId)?.Payload ?? sent;
-            if (sent is not null && MeshPacketCodec.TryDecode(sent, [], me, _ => key) is { Data: not null } readable)
-                publish = new MeshPublish(MeshPacketCodec.EnvelopeTopic(_mqtt.Region, MeshPacketCodec.PkiChannelId, me.NodeNum), sent, readable.Packet);
+            if (message.Mode == DeliveryMode.Direct)
+            {
+                var topic = WebTopic.Build(WebTopic.Text, key, me.PublicKey);
+                sent = _outbound.UnconfirmedWeb(message.PacketId)?.Payload ?? sent;
+                if (sent is not null && WebMessage.Open(me.PrivateKey, topic, sent) is not null) web = new WebPublish(topic.Topic, sent, message.PacketId);
+                else resealed = (web = BuildWebText(me, message.To, key, message.Text, message.PacketId)).Payload;
+            }
             else
-                resealed = (publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, key, data, message.PacketId)).Payload;
+            {
+                var data = MeshPacketCodec.TextData(message.Text);
+                sent = _outbound.Unconfirmed(message.PacketId)?.Payload ?? sent;
+                if (sent is not null && MeshPacketCodec.TryDecode(sent, [], me, _ => key) is { Data: not null } readable)
+                    publish = new MeshPublish(MeshPacketCodec.EnvelopeTopic(_mqtt.Region, MeshPacketCodec.PkiChannelId, me.NodeNum), sent, readable.Packet);
+                else
+                    resealed = (publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, key, data, message.PacketId)).Payload;
+            }
         }
-        else publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), data, packetId: message.PacketId);
+        else publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), MeshPacketCodec.TextData(message.Text), packetId: message.PacketId);
         ChatMessage? held;
         lock (_gate)
         {
@@ -1317,7 +1358,8 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
         }
         if (resealed is not null) _archive?.Save(held, true, sealedPacket: resealed);
         _outbound.ForgetFailed(message.PacketId);
-        _outbound.Enqueue(publish, OutboundKind.Text);
+        if (web is not null) _outbound.EnqueueWeb(web, OutboundKind.WebText);
+        else _outbound.Enqueue(publish!, OutboundKind.Text);
         return true;
     }
 
@@ -1735,10 +1777,13 @@ public sealed class MessageRouterService : Notifications.IHeldDirects
             ?? throw new ArgumentException($"Unknown channel '{name}'.", nameof(name));
     }
 
-    private static void ValidateText(string text)
+    /// <summary>The longest text, in UTF-8 bytes, that goes out in <paramref name="mode"/>: 200 as Broadcast (a radio may carry it), 2,000 as Direct.</summary>
+    public static int TextLimit(DeliveryMode mode) => mode == DeliveryMode.Direct ? WebMessage.MaxTextBytes : MaxTextBytes;
+
+    private static void ValidateText(string text, DeliveryMode mode = DeliveryMode.Broadcast)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        if (Encoding.UTF8.GetByteCount(text) > MaxTextBytes)
-            throw new ArgumentException($"Text exceeds {MaxTextBytes} bytes.", nameof(text));
+        if (Encoding.UTF8.GetByteCount(text) > TextLimit(mode))
+            throw new ArgumentException($"Text exceeds {TextLimit(mode)} bytes.", nameof(text));
     }
 }

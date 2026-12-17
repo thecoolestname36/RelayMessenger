@@ -1,6 +1,7 @@
 // IndexedDB store for the chat messages kept on this device (Services/MessageArchive). Its own database, so it never
 // shares a version number with layerStore.js; ui.reinstall deletes every database of the site.
-// Records: { from, id, to, fromName, text, channel, direct, out, ts, pending, relayMs, sealed }, keyed by [from, id].
+// Records: { from, id, to, fromName, text, channel, direct, out, ts, pending, relayMs, sealed, mode, notReceived }, keyed by [from, id].
+// mode: 0 Broadcast (msh/), 1 Direct (web/); notReceived: the other web app reported our Broadcast text as ignored. A record without them is Broadcast and received.
 window.relayMessenger = window.relayMessenger || {};
 window.relayMessenger.messageStore = (function () {
     const DB = 'relay-messenger-messages', STORE = 'messages';

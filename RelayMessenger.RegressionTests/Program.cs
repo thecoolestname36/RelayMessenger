@@ -43,7 +43,8 @@ using RelayMessenger.Shared.Services;
 //   pushlog [--out <file>] [--topic <t>] [--path <p>]   prints what the fake push service recorded, then "N pushes"
 //   weblisten --keyfile <file> [--seconds N]            a web session on the relay's WebSocket (RELAY_WS): counts the live mesh packets it hears
 //
-// --keyfile <file> is the base64 private key of an identity (default for webstream and weblisten: a fresh, anonymous one).
+// --keyfile <file> is the base64 private key of an identity (default for webstream and weblisten: a fresh, anonymous one). On nodeinfo / text /
+// dm / position / posreq / inforeq it makes the radio hold that key instead of the seed's (a person with one key on a radio and in the web app).
 //
 // Options (anywhere after the command): --precision <bits> sets the position's precision bits (the map's privacy
 // circle); --channel <name>:<pskBase64> sends nodeinfo / text / position on that channel
@@ -123,6 +124,12 @@ static (byte[] Private, byte[] Public) SeededKey(string seed)
     return (priv, PKIEncryption.GetPublicKeyFromPrivateKey(priv));
 }
 
+static (byte[] Private, byte[] Public) KeyOfFile(string file)
+{
+    var priv = Convert.FromBase64String(File.ReadAllText(file).Trim());
+    return (priv, PKIEncryption.GetPublicKeyFromPrivateKey(priv));
+}
+
 static Data NeighborsData(string[] args, uint from)
 {
     var info = new NeighborInfo { NodeId = from, NodeBroadcastIntervalSecs = 900 };
@@ -164,7 +171,8 @@ static int KeyGen(string[] args)
 static async Task<int> PublishAsync(string[] args, Dictionary<string, string> options)
 {
     var mode = args[0];
-    var (priv, pub) = SeededKey(Arg(args, 2));
+    // With --keyfile the radio holds a web app's key (the same person on a radio and in the app); the seed is then not used.
+    var (priv, pub) = options.ContainsKey("keyfile") ? KeyOfFile(options["keyfile"]) : SeededKey(Arg(args, 2));
     var from = Arg(args, 1) == "canon" ? MeshNodeNumber.FromPublicKey(pub) : Convert.ToUInt32(Arg(args, 1).TrimStart('!'), 16);
     if (!MeshNodeNumber.IsUsable(from)) throw new ArgumentException("Not a usable node number.");
     var id = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);

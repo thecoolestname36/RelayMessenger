@@ -29,7 +29,7 @@ connection) and `AddPushControllers`.
   leases (option A: a channel left with none stops alerting; any trusted member can upload the key again). Leaving a channel does nothing here.
 - Channel alerts: `encrypted` packets only, decrypted with a leased key; plaintext is ignored. A text for one node (a direct message
   sent through the channel) alerts only that node, as kind `dm` naming the sender, so the tap opens the sender's thread; not when the
-  recipient muted that sender. DM alerts: PKI outer packet, `relay-src` is
+  recipient muted that sender. Direct (`web/`) texts: the ingest also subscribes `web/1/text/#` (not `mode`); `Alerts.WebDirectAsync` alerts only the subscription whose key is the topic's `to` (not one that merely has its node number), when `relay-src` is `web-proven` and `relay-key` is the topic's `from`, the DM is kept, the subscription has `allDirects` and did not mute the sender, and a bound sender node comes only from its bound key; repeats by `(from node, id)` as for DMs, and the alert is the same `dm` alert naming the sender. Push knows neither the mode nor requests, so a request's text alerts like any DM text. DM alerts: PKI outer packet, `relay-src` is
   `radio` or `web-proven`, the DM is kept, the recipient registered `allDirects` and did not mute the sender. Node binding: a bound sender node
   alerts only from its bound key (or a radio); a subscriber whose node is bound to another key gets nothing.
 - Trusted-only channels (default-derived keys) need `Approved` at send time.

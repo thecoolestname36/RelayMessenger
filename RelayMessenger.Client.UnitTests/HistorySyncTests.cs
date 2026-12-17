@@ -146,13 +146,13 @@ public class HistorySyncTests
     }
 
     [Fact]
-    public async Task NextPage_IsAskedOnlyAfterTheLastWasHandled_WithBeforeBelowTheOldest()
+    public async Task NextPage_IsAskedOnlyAfterTheLastWasHandled_AtNextBeforeMs()
     {
         await _identity.GetAsync();
         var gate = new TaskCompletionSource();
         _beforeHandled = () => gate.Task;
         _pages = req => req.Before is null
-            ? new HistoryPageResponse([Packet(9_000), Packet(8_000)], true, _asOf)
+            ? new HistoryPageResponse([Packet(9_000), Packet(8_000)], true, _asOf, NextBeforeMs: 5_000) // History read on below what it gave
             : new HistoryPageResponse([Packet(7_000)], false, _asOf);
         NewSync();
         Connect();
@@ -163,7 +163,70 @@ public class HistorySyncTests
         _beforeHandled = null;
         gate.SetResult();
         await Until(() => Pages().Count == 2);
-        Assert.Equal(7_999, Pages()[1].Before); // the oldest returned - 1
+        Assert.Equal(5_000, Pages()[1].Before); // where History said, not the oldest returned - 1
+    }
+
+    [Fact]
+    public async Task AnEmptyPageWithNextBeforeMs_IsFollowed_AndTheSyncEnds()
+    {
+        await _identity.GetAsync();
+        // Services read 200 packets the token may not have: nothing to give, but more behind them.
+        _pages = req => req.Before is null
+            ? new HistoryPageResponse([], true, _asOf, NextBeforeMs: 6_000)
+            : new HistoryPageResponse([Packet(5_000)], false, _asOf);
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && _handled.Count == 1);
+
+        Assert.Equal(6_000, Pages()[1].Before);
+        Assert.Equal(2, Pages().Count);
+    }
+
+    [Fact]
+    public async Task AfterEachPage_TheHolesTopMovesToNextBeforeMs_SoAClosedPageResumesBelowIt()
+    {
+        await _identity.GetAsync();
+        _pages = _ =>
+        {
+            _visibility.Set(false); // the page is closed right after the first page
+            return new HistoryPageResponse([], true, _asOf, NextBeforeMs: 6_000);
+        };
+        var sync = NewSync();
+        Connect();
+        await Until(() => Pages().Count >= 1);
+        await Until(() => !sync.IsStreaming);
+        await sync.SaveAsync();
+
+        using var json = System.Text.Json.JsonDocument.Parse(_store[HistorySync.StorageKey]);
+        Assert.Contains(json.RootElement.GetProperty("Holes").EnumerateArray(), h => h.GetProperty("ToMs").GetInt64() == 6_000);
+        _pages = req => new HistoryPageResponse([], false, _asOf);
+        _visibility.Set(true);
+        await Until(() => Pages().Count >= 2);
+        Assert.Equal(6_000, Pages()[1].Before); // resumes where the closed page stopped, not at the top again
+    }
+
+    [Fact]
+    public async Task ANextBeforeMsThatDoesNotGoDown_EndsTheLoop()
+    {
+        await _identity.GetAsync();
+        _pages = _ => new HistoryPageResponse([], true, _asOf, NextBeforeMs: 5_000);
+        var sync = NewSync();
+        Connect();
+        await Until(() => Pages().Count >= 2);
+        await Task.Delay(300);
+        Assert.Equal(2, Pages().Count); // the third page would have been the same as the second
+    }
+
+    [Fact]
+    public async Task APageThatSaysMoreWithoutNextBeforeMs_EndsTheLoop()
+    {
+        await _identity.GetAsync();
+        _pages = _ => new HistoryPageResponse([Packet(9_000)], true, _asOf);
+        NewSync();
+        Connect();
+        await Until(() => Pages().Count >= 1);
+        await Task.Delay(300);
+        Assert.Single(Pages());
     }
 
     [Fact]

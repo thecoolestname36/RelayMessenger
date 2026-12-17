@@ -36,8 +36,11 @@ sequenceDiagram
     App->>Relay: AUTH: answer
     Relay->>Relay: Makes the same answer from its one-time private key<br/>and the app's public key, and compares
     Note right of Relay: Right: the session is proven.<br/>Wrong or none in 10 s: connected, but unproven
-    Relay->>App: CONNACK: the relay's time, the send limit
+    Relay->>App: CONNACK: the relay's time, the send limit, web-dm = 1 (proven) or 0
     App->>Relay: SUBSCRIBE msh/(region)/2/e/#35;
+    opt web-dm = 1: Direct messages
+    App->>Relay: SUBSCRIBE web/1/+/(my key)/+ and web/1/+/+/(my key)
+    end
     Relay->>App: SUBACK
     Note over App: "Connected": live messages arrive
     end
@@ -71,9 +74,14 @@ sequenceDiagram
 - **One proof, used twice.** Both servers check the key the same way (`RelayIdentityProof` in `RelayMessenger.Shared`). The
   answer is bound to the client id or the challenge id, so it cannot be reused for another connection.
 - **An unproven session can still chat.** The relay marks its packets `web` instead of `web-proven`, and history treats them as
-  untrusted: they are the first to go when the store is full.
+  untrusted: they are the first to go when the store is full. It has no Direct messages: the relay says `web-dm` = `0` in
+  the CONNACK, the app connects again up to three times to have its key proven, and the relay would close a session that
+  subscribed to `web/` without a proof.
 - **When the token runs out,** or Relay Services restarted, a call answers 401 and the app proves its key again, once, without
   asking the user.
+- **The proof is also what Direct messages rest on.** A session may subscribe only to the two `web/` filters that hold its own
+  proven key, so only the holder of the private key can read or send what is addressed to it. The topic names are public keys, not
+  secrets; the lock is the proof, and the seal between the two keys.
 - **Another private key** (Settings → Security) is another identity: the app drops the token and the live-update connection and
   signs in again to both.
 
@@ -138,11 +146,11 @@ sequenceDiagram
 
     S->>Relay: CONNECT: its own user name and password
     Relay->>S: CONNACK: the relay's time
-    S->>Relay: SUBSCRIBE msh/...
+    S->>Relay: SUBSCRIBE msh/..., web/1/text/#35;, web/1/mode/#35;
     Note over Relay,S: Read-only: the relay refuses anything it publishes,<br/>so stored messages can never reach a radio
 ```
 
-A radio reaches the relay on port 1883, or through the Meshtastic phone app over the same WebSocket address as the web app. What
+A radio has no access to `web/`: neither a subscription nor a publish. A radio reaches the relay on port 1883, or through the Meshtastic phone app over the same WebSocket address as the web app. What
 makes it a radio is the login, not the address. A web session can never use a radio's client id, nor a radio a web session's.
 
 ## Where this is in the code

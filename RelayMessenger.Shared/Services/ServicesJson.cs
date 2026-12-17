@@ -59,5 +59,7 @@ public static class ServicesJson
 [JsonSerializable(typeof(PushLeaseStatus))]
 [JsonSerializable(typeof(PushAdminOverview))]
 [JsonSerializable(typeof(PushAlert))]
+[JsonSerializable(typeof(WebText))]
+[JsonSerializable(typeof(WebMode))]
 [JsonSerializable(typeof(string[]))]
 public sealed partial class ServicesJsonContext : JsonSerializerContext;

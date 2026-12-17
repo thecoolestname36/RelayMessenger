@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared;
 
@@ -95,6 +96,9 @@ public sealed class NodeService
     private readonly object _db = new();
     private readonly Dictionary<uint, KeyState> _keys = new();
     private readonly Dictionary<uint, long> _removed = new(); // node -> relay time (ms) of its removal
+    // When the person was first seen on the web app (relay time, ms), the earliest known. It belongs to the key on record, so
+    // it is only ever set with one, and goes when that key changes or the node is dropped.
+    private readonly Dictionary<uint, long> _webSince = new();
     // Old numbers of a node now seen under its firmware 2.8 number (crc32 of its key): old number -> that key. In memory
     // only, as in the Android app: a key in a NODEINFO is an unauthenticated hint, so it never deletes anything for good.
     // Replayed history rebuilds it each session.
@@ -517,6 +521,7 @@ public sealed class NodeService
             // Keep whichever of the old key and an already offered key was seen last.
             var (off, offAt) = s.Offered is { } prior && s.OfferedAtMs > s.KeyAtMs ? (prior, s.OfferedAtMs) : (recorded, s.KeyAtMs);
             _keys[node] = new KeyState(key, t, off, offAt);
+            _webSince.Remove(node);
             _logger.LogWarning("An earlier public key was seen for {Node}; it is now the recorded key.", $"!{node:x8}");
             return true;
         }
@@ -531,6 +536,135 @@ public sealed class NodeService
         _keys[node] = s with { Offered = key, OfferedAtMs = t };
         _logger.LogWarning("Public key mismatch for {Node}: keeping the key recorded first.", $"!{node:x8}");
         return true;
+    }
+
+    // ---- Seen on the web app (docs/direct-delivery-plan.md, Client) ----
+
+    /// <summary>The relay time at which the person was first seen on the web app (the earliest known), or null when never.</summary>
+    public long? GetWebSinceMs(uint node)
+    {
+        lock (_db) return _webSince.TryGetValue(node, out var ms) ? ms : null;
+    }
+
+    /// <summary>
+    /// A live packet from <paramref name="node"/> arrived with <c>relay-src: web-proven</c> and <c>relay-key</c>
+    /// <paramref name="relayKey"/>. It counts only when that is the key on record. True when this is the first time the person
+    /// is seen on the web app; an earlier time than the known one is kept but is not "first".
+    /// </summary>
+    public bool NoteLiveWebProven(uint node, ReadOnlySpan<byte> relayKey, long relayMs) => NoteWeb(node, relayKey, relayMs);
+
+    /// <summary>
+    /// A Direct message or a contact link shows the person on the web app, with <paramref name="key"/>: the same check and
+    /// result as <see cref="NoteLiveWebProven"/>.
+    /// </summary>
+    public bool NoteSeenOnWeb(uint node, ReadOnlySpan<byte> key, long relayMs) => NoteWeb(node, key, relayMs);
+
+    private bool NoteWeb(uint node, ReadOnlySpan<byte> key, long relayMs)
+    {
+        bool first, changed;
+        lock (_db)
+        {
+            if (key.Length != 32 || !_keys.TryGetValue(node, out var s) || s.Key is not { } recorded || !recorded.AsSpan().SequenceEqual(key)) return false;
+            first = !_webSince.TryGetValue(node, out var known);
+            changed = first || relayMs < known;
+            if (changed) _webSince[node] = relayMs;
+        }
+        if (!changed) return false;
+        MarkDirty();
+        if (first) OnNodesUpdated?.Invoke();
+        return first;
+    }
+
+    /// <summary>
+    /// Takes the key and names of a contact (an approved Direct message or a contact link) where none are on record: a key
+    /// with no key on record becomes the key, names with no names on record become the names (any NODEINFO replaces them,
+    /// as the record is marked older than any). Names are cut to the app's limits. A key that differs from the one on record
+    /// is offered (today's mismatch) and the result is false. True when the key is now the one on record.
+    /// </summary>
+    public bool RecordContact(uint node, byte[] key, string? longName, string? shortName, long relayMs)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (key.Length != 32 || !MeshNodeNumber.IsUsable(node)) return false;
+        bool recorded, changed = false;
+        lock (_db)
+        {
+            // An explicit act of the user revives a removed node; the contact counts as after the removal.
+            var t = _removed.TryGetValue(node, out var floor) ? Math.Max(relayMs, floor + 1) : relayMs;
+            _keys.TryGetValue(node, out var s);
+            if (s?.Key is { } held && !held.AsSpan().SequenceEqual(key))
+            {
+                changed = Offer(node, key, t);
+                recorded = false;
+            }
+            else
+            {
+                recorded = true;
+                if (s?.Key is null)
+                {
+                    _keys[node] = new KeyState(key, t, s?.Offered is { } o && o.AsSpan().SequenceEqual(key) ? null : s?.Offered, s?.OfferedAtMs ?? 0);
+                    changed = true;
+                }
+                // GetPublicKey reads the user record, so the key goes there too, whatever names are or are not on record.
+                var cutLong = Cut(longName, MeshIdentityService.MaxLongName);
+                var cutShort = Cut(shortName, MeshIdentityService.MaxShortName);
+                _users.TryGetValue(node, out var user);
+                var named = user is not null && (user.LongName.Length > 0 || user.ShortName.Length > 0);
+                var updated = user is null
+                    // default(DateTime): older than any NODEINFO, so the first one replaces these names, and it is no "last heard".
+                    ? new MeshUser(node, cutLong, cutShort, key, "", default)
+                    : named ? user with { PublicKey = key } : user with { LongName = cutLong, ShortName = cutShort, PublicKey = key };
+                if (user is null || !key.AsSpan().SequenceEqual(user.PublicKey) || updated.LongName != user.LongName || updated.ShortName != user.ShortName)
+                {
+                    _users[node] = updated;
+                    changed = true;
+                }
+            }
+        }
+        if (changed) { MarkDirty(); OnNodesUpdated?.Invoke(); }
+        return recorded;
+    }
+
+    /// <summary>
+    /// A Direct message came with <paramref name="key"/>, which differs from the key on record: it is offered, so the
+    /// mismatch shows as today's. False (and nothing changes) when there is no key on record or it is the same.
+    /// </summary>
+    public bool NoteOfferedKey(uint node, byte[] key, long relayMs)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        bool differs;
+        lock (_db)
+        {
+            differs = key.Length == 32 && _keys.TryGetValue(node, out var s) && s.Key is { } held && !held.AsSpan().SequenceEqual(key);
+            if (differs) Offer(node, key, relayMs);
+        }
+        if (!differs) return false;
+        MarkDirty();
+        OnNodesUpdated?.Invoke();
+        return true;
+    }
+
+    /// <summary>Records <paramref name="key"/> as the offered (mismatching) one, the latest by time. Call under <c>_db</c>; the node has a key.</summary>
+    private bool Offer(uint node, byte[] key, long t)
+    {
+        var s = _keys[node];
+        if (s.Offered is { } cur && cur.AsSpan().SequenceEqual(key))
+        {
+            if (t <= s.OfferedAtMs) return false;
+            _keys[node] = s with { OfferedAtMs = t };
+            return true;
+        }
+        if (s.Offered is not null && s.OfferedAtMs > t) return false;
+        _keys[node] = s with { Offered = key, OfferedAtMs = t };
+        _logger.LogWarning("Public key mismatch for {Node}: keeping the key recorded first.", $"!{node:x8}");
+        return true;
+    }
+
+    private static string Cut(string? name, int max)
+    {
+        var text = (name ?? string.Empty).Trim();
+        if (text.Length <= max) return text;
+        text = text[..max];
+        return char.IsHighSurrogate(text[^1]) ? text[..^1] : text;
     }
 
     public MeshUser? GetUser(uint nodeNum) => _users.TryGetValue(nodeNum, out var u) ? u : null;
@@ -668,6 +802,7 @@ public sealed class NodeService
     private void DropData(uint n)
     {
         _keys.Remove(n);
+        _webSince.Remove(n);
         _retiredKeys.Remove(n);
         _users.TryRemove(n, out _);
         _nodes.TryRemove(n, out _);
@@ -706,6 +841,7 @@ public sealed class NodeService
         public byte[]? OfferedKey { get; set; }
         public long? OfferedAtMs { get; set; }
         public long? RemovedAtMs { get; set; }
+        public long? WebSinceMs { get; set; }   // first seen on the web app; belongs to Key
         public byte[]? RetiredKey { get; set; } // an old (firmware 2.8 renumbered) number's key, only to decrypt its DMs
         public string? InfoChannel { get; set; }     // the channel its latest NODEINFO arrived on (where requests go)
         public long? InfoChannelAtMs { get; set; }
@@ -800,6 +936,9 @@ public sealed class NodeService
         if (n.Key is { Length: 32 } k && !_keys.ContainsKey(n.Num))
             _keys[n.Num] = new KeyState(k, n.KeyAtMs ?? 0, n.OfferedKey is { Length: 32 } o ? o : null, n.OfferedAtMs ?? 0);
         if (n.RetiredKey is { Length: 32 } rk && !_keys.ContainsKey(n.Num)) _retiredKeys[n.Num] = rk;
+        // Only for the key it was seen with: when live data already holds another key, the saved time is not about it.
+        if (n.WebSinceMs is { } w && n.Key is { Length: 32 } wk && HoldsKey(n.Num, wk))
+            _webSince[n.Num] = _webSince.TryGetValue(n.Num, out var cur) ? Math.Min(cur, w) : w;
         if (n.HeardMs is { } h) _heard.AddOrUpdate(n.Num, FromMs(h), (_, cur) => cur > FromMs(h) ? cur : FromMs(h));
         if (n.UserAtMs is { } u)
         {
@@ -975,6 +1114,7 @@ public sealed class NodeService
             if (k.Offered is not null) { n.OfferedKey = k.Offered; n.OfferedAtMs = k.OfferedAtMs; }
         }
         if (_removed.TryGetValue(id, out var r)) n.RemovedAtMs = r;
+        if (_webSince.TryGetValue(id, out var ws)) n.WebSinceMs = ws;
         if (_retiredKeys.TryGetValue(id, out var rk)) n.RetiredKey = rk;
         if (_infoChannels.TryGetValue(id, out var ic)) { n.InfoChannel = ic.Channel; n.InfoChannelAtMs = ToMs(ic.AtUtc); }
         if (_heardChannels.TryGetValue(id, out var hc)) { n.HeardChannel = hc.Channel; n.HeardChannelAtMs = ToMs(hc.AtUtc); }

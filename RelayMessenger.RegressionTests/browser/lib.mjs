@@ -49,9 +49,12 @@ export function done() { process.exit(failures ? 1 : 0); }
  * { init: '<js>' } runs a script before the app starts (after the seed), e.g. to stage localStorage the app reads at load.
  * { geo: { latitude, longitude } } allows location for the tab's origin and gives the tab that fix before the app starts
  * (the app reads the permission at load, and a DevTools position override belongs to the tab).
+ * { context: true } opens the tab in a browser context of its own (own storage, own identity) on the same origin: a third web client that
+ * the relay's allowed origins (localhost:5001 and 127.0.0.1:5001) still accept. Closing the tab disposes the context.
  */
-export async function open(url, { app = true, seed = true, init = '', geo = null } = {}) {
-  const t = await (await fetch(`${CDP}/json/new?about:blank`, { method: 'PUT' })).json();
+export async function open(url, { app = true, seed = true, init = '', geo = null, context = false } = {}) {
+  const made = context ? await newContext() : null;
+  const t = made ? made.target : await (await fetch(`${CDP}/json/new?about:blank`, { method: 'PUT' })).json();
   const ws = new WebSocket(t.webSocketDebuggerUrl);
   let id = 0; const pending = {}; const listeners = {};
   const send = (method, params = {}) => new Promise(r => { const i = ++id; pending[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
@@ -83,7 +86,7 @@ export async function open(url, { app = true, seed = true, init = '', geo = null
     clickText: (sel, t) => ev(`(()=>{const b=[...document.querySelectorAll(${JSON.stringify(sel)})].find(x=>x.textContent.trim().includes(${JSON.stringify(t)})); if(b){b.click(); return true} return false})()`),
     clickExact: (sel, t) => ev(`(()=>{const b=[...document.querySelectorAll(${JSON.stringify(sel)})].find(x=>x.textContent.trim()===${JSON.stringify(t)}); if(b){b.click(); return true} return false})()`),
     waitFor: async (expr, ms = 30000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await ev(expr)) return true; await sleep(250); } return false; },
-    close: () => fetch(`${CDP}/json/close/${t.id}`),
+    close: () => made ? made.dispose() : fetch(`${CDP}/json/close/${t.id}`),
     /** "app" (this tab runs the app), "elsewhere" (the one-active-tab screen) or "" (neither yet). */
     state: () => ev(`document.querySelector('.app-tab') ? 'app' : document.querySelector('[data-testid=tab-elsewhere]') ? 'elsewhere' : ''`),
   };
@@ -91,6 +94,22 @@ export async function open(url, { app = true, seed = true, init = '', geo = null
   await page.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
   await sleep(5000); // connect, identity check and first NodeInfo
   return page;
+}
+
+/** A browser context (own cookies and storage) with one blank tab: { target (as /json/new gives it), dispose() }. */
+async function newContext() {
+  const { webSocketDebuggerUrl } = await (await fetch(`${CDP}/json/version`)).json();
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  await new Promise(r => ws.onopen = r);
+  let id = 0; const pending = {};
+  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pending[m.id]) pending[m.id](m.result ?? m.error); };
+  const send = (method, params = {}) => new Promise(r => { const i = ++id; pending[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
+  const { browserContextId } = await send('Target.createBrowserContext');
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+  return {
+    target: { id: targetId, webSocketDebuggerUrl: `${CDP.replace('http', 'ws')}/devtools/page/${targetId}` },
+    dispose: async () => { await send('Target.closeTarget', { targetId }); await send('Target.disposeBrowserContext', { browserContextId }); ws.close(); },
+  };
 }
 
 /** The minimal MapLibre style the map tests serve for the map's style URLs: version 8, one background layer. */
@@ -412,3 +431,127 @@ export function pushesFor(name) {
 export const resetOrigin = (p, { all = false } = {}) => p.ev(all
   ? `localStorage.clear(); true`
   : `['mesh_channels', 'history_sync', 'notify_asked', 'notify_asked_admin', '__perm', '__sub'].forEach(k => localStorage.removeItem(k)); true`);
+
+// ---- Direct messages (docs/direct-delivery-plan.md): what a client received, the thread's composer, requests and contact links ----
+
+/**
+ * The init script that makes a tab record the topic of every MQTT PUBLISH its relay connection receives (window.__rx), so a script can
+ * say what reached a client that is not part of a conversation. Pass it to open() (concatenated with other init scripts if needed).
+ */
+export const RX_INIT = `(() => {
+  window.__rx = [];
+  const note = b => { for (let i = 0; i < b.length;) {
+    let len = 0, mul = 1, j = i + 1, d;
+    do { d = b[j++]; len += (d & 127) * mul; mul *= 128; } while (d & 128 && j < b.length);
+    if ((b[i] >> 4) === 3) { const n = (b[j] << 8) | b[j + 1]; window.__rx.push(new TextDecoder().decode(b.subarray(j + 2, j + 2 + n))); }
+    i = j + len; } };
+  const Real = window.WebSocket;
+  window.WebSocket = class extends Real { constructor(u, p) { super(u, p); this.addEventListener('message', e => { if (e.data instanceof ArrayBuffer) note(new Uint8Array(e.data)); }); } };
+})();`;
+/** The topics of every PUBLISH the tab received since it opened (needs RX_INIT). */
+export const received = p => p.ev(`window.__rx ?? []`);
+
+/** Gives a tab's identity names (the app made it on its first start) and reopens the tab, as a person who set up their name (the tab reloads: the identity stays). `opts` as open(). */
+export async function named(url, longName, shortName, opts = {}) {
+  const p = await open(url, opts);
+  await p.ev(`(()=>{const i=JSON.parse(localStorage.getItem('mesh_identity')); i.LongName=${JSON.stringify(longName)}; i.ShortName=${JSON.stringify(shortName)}; localStorage.setItem('mesh_identity', JSON.stringify(i)); return true})()`);
+  await p.send('Page.reload'); // the names are read when the app starts
+  await p.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
+  await sleep(5000);
+  await p.ev(`[...document.querySelectorAll('[data-testid=location-bar-dismiss]')].forEach(b => b.click()); true`);
+  return p;
+}
+
+/** Answers "Notify about X?" (the app asks once a conversation is kept) with Skip, so it does not stand over what the script taps next. */
+export async function skipNotifyAsk(p) {
+  if (await p.ev(`/^Notify about/.test(document.querySelector('.app-modal h3, .app-modal')?.innerText ?? '')`)) { await p.clickExact('.app-modal button', 'Skip'); await sleep(500); }
+}
+
+/** Types into the open thread's composer and sends. */
+export async function say(p, text) {
+  await skipNotifyAsk(p);
+  await p.ev(`(() => { const i = document.querySelector('.conv-composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await p.waitFor(`document.querySelector('.conv-send')?.disabled === false`, 5000);
+  await p.ev(`document.querySelector('.conv-send').click(); true`);
+  await sleep(1500);
+}
+
+/** The open thread: the composer's placeholder, the own messages' status (mode and words), the texts, the header pill's label and the request's buttons. */
+export const thread = p => p.ev(`(() => ({
+  placeholder: document.querySelector('.conv-composer textarea')?.placeholder ?? null,
+  status: [...document.querySelectorAll('[data-testid=conv-status]')].map(b => ({ mode: b.dataset.mode, icon: b.querySelector('[data-testid=conv-status-mode]')?.getAttribute('aria-label') ?? null, words: b.innerText.trim() })),
+  texts: [...document.querySelectorAll('.conv-text')].map(x => x.innerText),
+  pill: document.querySelector('[data-testid=direct-settings-button]')?.getAttribute('aria-label') ?? null,
+  request: !!document.querySelector('[data-testid=request-approve]'),
+}))()`);
+
+/** Opens the conversation card whose text includes t, from the list (goes back from an open thread first). Returns whether there was one. */
+export async function openCard(p, t) {
+  await skipNotifyAsk(p);
+  await p.ev(`document.querySelector('.conv-thread .conv-back')?.offsetParent && document.querySelector('.conv-thread .conv-back').click()`);
+  await p.tab('Conversations');
+  if (!await p.waitFor(`[...document.querySelectorAll('.conv-card')].some(c => c.innerText.includes(${JSON.stringify(t)}))`, 20000)) return false;
+  await p.ev(`[...document.querySelectorAll('.conv-card')].find(c => c.innerText.includes(${JSON.stringify(t)}))?.click()`);
+  await p.waitFor(`!!document.querySelector('.conv-thread .conv-header, .conv-thread .conv-composer')`, 10000);
+  await sleep(1000);
+  return true;
+}
+
+/** Opens the DM thread with a node from its card in the Nodes list ("Message"). */
+export async function messageNode(p, node) {
+  await skipNotifyAsk(p);
+  await nodeCards(p);
+  await p.ev(`[...document.querySelectorAll('.node-card')].find(c => c.innerText.includes(${JSON.stringify(node)}))?.click()`);
+  await sleep(1000);
+  const opened = await p.clickText('button', 'Message');
+  await p.waitFor(`!!document.querySelector('.conv-thread .conv-composer')`, 10000);
+  await sleep(1000);
+  return opened;
+}
+
+/** Approves the open thread's request ("Approve"). Returns whether the button was there. */
+export async function approveRequest(p) {
+  const was = await p.ev(`!!document.querySelector('[data-testid=request-approve]')`);
+  await p.ev(`document.querySelector('[data-testid=request-approve]')?.click(); true`);
+  await sleep(1500);
+  return was;
+}
+/** Denies the open thread's request ("Deny"). Returns whether the button was there. */
+export async function denyRequest(p) {
+  const was = await p.ev(`!!document.querySelector('[data-testid=request-deny]')`);
+  await p.ev(`document.querySelector('[data-testid=request-deny]')?.click(); true`);
+  await sleep(1500);
+  return was;
+}
+
+/** Opens the open thread's DM settings page and reads the Delivery section: { checked, disabled, mode ('direct' | 'broadcast'), text, unproven }. */
+export async function deliveryState(p) {
+  await skipNotifyAsk(p);
+  await p.ev(`document.querySelector('[data-testid=direct-settings-button]')?.click(); true`);
+  await p.waitFor(`!!document.querySelector('[data-testid=direct-switch]')`, 10000);
+  await sleep(600);
+  return p.ev(`(() => { const s = document.querySelector('[data-testid=direct-switch]'), m = document.querySelector('[data-testid=direct-mode]');
+    return { checked: s?.checked ?? null, disabled: s?.disabled ?? null, mode: m?.dataset.mode ?? null, text: m?.innerText.trim() ?? '', unproven: !!document.querySelector('[data-testid=direct-unproven]') }; })()`);
+}
+/** Taps the Direct switch on the open settings page. */
+export async function toggleDirect(p) { await p.ev(`document.querySelector('[data-testid=direct-switch]')?.click(); true`); await sleep(1200); }
+/** Back from a DM settings page to its thread. */
+export const backToThread = p => closeHistory(p);
+
+/** Settings, User, "Share my contact": the link the dialog shows ({ fresh: true } taps "New link" first). The dialog is closed again. */
+export async function contactLink(p, { fresh = false } = {}) {
+  await p.tab('Settings');
+  await p.ev(`document.querySelector('.app-bar-node')?.click(); true`); await sleep(1000);
+  await p.ev(`document.querySelector('[data-testid=user-share-contact]')?.click(); true`);
+  await p.waitFor(`!!document.querySelector('[data-testid=contact-share-dialog]')`, 5000); await sleep(600);
+  if (fresh) { await p.ev(`document.querySelector('[data-testid=contact-new-link]')?.click(); true`); await sleep(800); }
+  const link = await p.ev(`document.querySelector('[data-testid=contact-share-link]')?.innerText.match(/https?:\\S+/)?.[0] ?? null`);
+  await p.clickExact('.app-modal button', 'Close'); await sleep(400);
+  return link;
+}
+/** Opens a contact link in a tab (its fragment is all that matters; the host is the tab's own origin) and waits for the DM thread. */
+export async function openContactLink(p, link) {
+  const hash = new URL(link).hash;
+  await p.ev(`location.href = location.origin + '/' + ${JSON.stringify(hash)}; true`);
+  return p.waitFor(`!!document.querySelector('.conv-thread .conv-composer textarea')`, 15000);
+}

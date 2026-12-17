@@ -87,7 +87,7 @@ public sealed record PageConversation(
 /// <summary>
 /// One page of a hole: packets with relay time in (<paramref name="After"/>, <paramref name="Before"/>] (null = now), newest
 /// first across the conversations, at most <paramref name="Limit"/>. The next page is asked only after this one was handled,
-/// with <c>Before</c> = the oldest returned packet's relay time − 1 (relay times are unique per bucket).
+/// with <c>Before</c> = <see cref="HistoryPageResponse.NextBeforeMs"/> (relay times are unique per bucket).
 /// </summary>
 public sealed record HistoryPageRequest(
     [Required, MaxLength(ServicesLimits.MaxConversations)] PageConversation[] Conversations,
@@ -98,10 +98,17 @@ public sealed record HistoryPageRequest(
 /// <summary>
 /// The packets, newest first; <paramref name="More"/> when the limit cut the page short. <paramref name="AsOfMs"/>: the
 /// relay time History was last known to be receiving (last packet or ping); a client never closes a hole above it.
+/// <paramref name="NextBeforeMs"/>: where the next page starts, the <c>Before</c> to ask next, counted over what History
+/// read from the store and not over what it gave (it leaves out the packets the token may not have, so the packets given
+/// alone could not say where to go on). Present whenever <paramref name="More"/> is; a page can be empty and still have
+/// one. Absent when nothing more is to come.
 /// </summary>
-public sealed record HistoryPageResponse(HistoryPacket[] Packets, bool More, long AsOfMs);
+public sealed record HistoryPageResponse(HistoryPacket[] Packets, bool More, long AsOfMs, long? NextBeforeMs = null);
 
-/// <summary>A stored packet: its original <c>msh/</c> topic, the <c>ServiceEnvelope</c> bytes (base64 in JSON) and its relay time.</summary>
+/// <summary>
+/// A stored packet: its original topic (<c>msh/</c> for a mesh packet, <c>web/</c> for a Direct message), the payload
+/// (the <c>ServiceEnvelope</c> bytes, or the sealed <see cref="WebMessage"/>; base64 in JSON) and its relay time.
+/// </summary>
 public sealed record HistoryPacket(string Topic, byte[] Payload, long RelayTimeMs);
 
 /// <summary>One conversation to lease (history or push).</summary>

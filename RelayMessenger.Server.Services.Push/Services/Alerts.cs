@@ -26,7 +26,9 @@ public sealed class Alerts(IOptions<ServicesOptions> services, IPushLeaseReposit
     public async Task OnPacketAsync(RelayPacket packet, CancellationToken ct)
     {
         // Nothing is offered or alerted while History is off; leases and keys stay.
-        if (!kept.IsEnabled || !packet.Topic.StartsWith(_prefix, StringComparison.Ordinal)) return;
+        if (!kept.IsEnabled) return;
+        if (packet.Topic.StartsWith(WebTopic.Prefix, StringComparison.Ordinal)) { await WebDirectAsync(packet, ct); return; }
+        if (!packet.Topic.StartsWith(_prefix, StringComparison.Ordinal)) return;
         var rest = packet.Topic[_prefix.Length..];
         var slash = rest.IndexOf('/');
         var topicChannel = slash < 0 ? rest : rest[..slash];
@@ -111,6 +113,37 @@ public sealed class Alerts(IOptions<ServicesOptions> services, IPushLeaseReposit
         foreach (var subscription in await subscriptions.GetForDirectsAsync(to, ct))
         {
             if (Array.IndexOf(subscription.MutedDirects, from) >= 0) continue;
+            if (!await IsBoundToAsync(subscription, ct)) continue;
+            if (queue.Writer.TryWrite(new PushJob(subscription, alert))) count++;
+        }
+        if (count > 0) log.LogInformation("Direct-message alert for {Count} subscription(s)", count);
+    }
+
+    /// <summary>
+    /// A Direct text: judged from its topic alone (Push knows neither the mode nor requests). Only a proven session sending under
+    /// its own key counts, and only the subscription of the topic's <c>to</c> key is alerted, not one that merely has the same
+    /// node number. Every other rule is a DM's.
+    /// </summary>
+    private async Task WebDirectAsync(RelayPacket packet, CancellationToken ct)
+    {
+        if (!WebTopic.TryParse(packet.Topic, out var topic) || topic.Kind != WebTopic.Text || !WebMessage.TryReadId(packet.Payload.Span, out var id)) return;
+        if (packet.Source != RelayProperties.SourceWebProven || packet.Key != Convert.ToBase64String(topic.FromKey)) return;
+        var (from, to) = (topic.FromNode, topic.ToNode);
+        if (from == to || !MeshNodeNumber.IsUsable(from) || !MeshNodeNumber.IsUsable(to)) return;
+        if (!await kept.IsKeptAsync(KeyedConversationId.Direct(from, to), ct)) return;
+
+        // A trusted node's number alerts only from its bound key: a second key with the same number is not that node.
+        if (await trust.GetBoundKeyAsync(from, ct) is { } bound && bound != packet.Key) return;
+
+        if (id != 0 && _seen.Contains(from, id)) return;
+        if (id != 0) _seen.Add(from, id);
+
+        var alert = new PushAlert(1, PushKinds.Direct, From: "!" + from.ToString("x8", CultureInfo.InvariantCulture));
+        var recipient = Convert.ToBase64String(topic.ToKey);
+        var count = 0;
+        foreach (var subscription in await subscriptions.GetForDirectsAsync(to, ct))
+        {
+            if (subscription.Key != recipient || Array.IndexOf(subscription.MutedDirects, from) >= 0) continue;
             if (!await IsBoundToAsync(subscription, ct)) continue;
             if (queue.Writer.TryWrite(new PushJob(subscription, alert))) count++;
         }
