@@ -35,7 +35,7 @@ public sealed class TopicAcl
 
     /// <summary>
     /// Whether this session may subscribe with <paramref name="filter"/>. On <c>web/</c> exactly the filters of its own proven
-    /// key (to me, from my other devices), or for a service account the two service filters: no other filter, no wildcard
+    /// key (to me, from my other devices), or for a service account the three service filters: no other filter, no wildcard
     /// in a key's place.
     /// </summary>
     public static bool MaySubscribe(ClientKind kind, RelayIdentity? identity, string? filter)
@@ -45,7 +45,7 @@ public sealed class TopicAcl
         {
             ClientKind.Web => identity is { Proven: true } &&
                               (filter == WebTopic.ToMeFilter(identity.PublicKey) || filter == WebTopic.FromMeFilter(identity.PublicKey)),
-            ClientKind.Service => filter is WebTopic.ServiceTextFilter or WebTopic.ServiceModeFilter,
+            ClientKind.Service => filter is WebTopic.ServiceTextFilter or WebTopic.ServiceModeFilter or WebTopic.ServiceAckFilter,
             _ => false,
         };
     }

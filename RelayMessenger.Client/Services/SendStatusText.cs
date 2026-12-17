@@ -6,29 +6,36 @@ namespace RelayMessenger.Client.Services;
 /// <summary>Where one of our own messages is on its way to the mesh (the status line on its bubble).</summary>
 public enum SendStatus
 {
+    /// <summary>The other person's device said that it has the message. Beats every other status: it has it, whatever the relay said.</summary>
+    Confirmed,
     /// <summary>Waiting in the outbound queue, or sent and not confirmed yet.</summary>
     Sending,
     /// <summary>The relay confirmed it. The relay is to us what the mesh is to a radio: its confirmation is our acknowledgment.</summary>
     Delivered,
     /// <summary>Given up: the relay refused it or never confirmed it. Can be resent.</summary>
     Failed,
-    /// <summary>The other web app is Direct, dropped this Broadcast text and said so. Can be resent.</summary>
+    /// <summary>Their device said that it could not take the message (<see cref="Receipt"/>): the reason is in the dialog. Can be resent.</summary>
     NotReceived,
 }
 
 /// <summary>
 /// The status line under your own message and the dialog it opens, in the Meshtastic Android app's words: what happened to the
-/// message, with Close, and Resend when it failed. In a DM the delivered line also says how it went (docs/direct-delivery-plan.md, UI).
+/// message, with Close, and Resend when it failed. The line does not say how a DM went; the dialog does (docs/dm-confirmation-plan.md).
 /// </summary>
 public static class SendStatusText
 {
-    public static SendStatus Of(bool queued, bool failed, bool notReceived = false)
-        => queued ? SendStatus.Sending : failed ? SendStatus.Failed : notReceived ? SendStatus.NotReceived : SendStatus.Delivered;
+    public static SendStatus Of(bool queued, bool failed, Receipt receipt = Receipt.None)
+        => receipt == Receipt.Delivered ? SendStatus.Confirmed
+            : queued ? SendStatus.Sending
+            : failed ? SendStatus.Failed
+            : receipt.IsRefusal() ? SendStatus.NotReceived
+            : SendStatus.Delivered;
 
     /// <param name="dm">A direct message: only its recipient could say that it arrived, so it is never "delivered".</param>
     /// <param name="mode">The message's own mode; matters in a DM only.</param>
     public static string Title(SendStatus status, bool dm, DeliveryMode mode = DeliveryMode.Broadcast) => status switch
     {
+        SendStatus.Confirmed => "Delivered to recipient",
         SendStatus.Sending => "Sending...",
         SendStatus.Failed => dm && mode == DeliveryMode.Direct ? "Failed to deliver" : "Failed to deliver to mesh",
         SendStatus.NotReceived => "Not received",
@@ -37,14 +44,19 @@ public static class SendStatusText
 
     /// <summary>
     /// The dialog's lines: why, then, in a DM that went out, how it went. <paramref name="peerName"/> names the other person;
+    /// <paramref name="receipt"/> is what their device said, which picks the reason of a refusal;
     /// <paramref name="ownSwitchOff"/> is the user's own Direct switch for that DM; <paramref name="tooLong"/> is
     /// <see cref="TooLongForBroadcast"/>.
     /// </summary>
-    public static IReadOnlyList<string> Lines(SendStatus status, bool dm, DeliveryMode mode = DeliveryMode.Broadcast, string peerName = "", bool ownSwitchOff = false, bool tooLong = false)
+    public static IReadOnlyList<string> Lines(SendStatus status, bool dm, DeliveryMode mode = DeliveryMode.Broadcast, string peerName = "", bool ownSwitchOff = false, bool tooLong = false, Receipt receipt = Receipt.None)
     {
         var lines = new List<string>();
         switch (status)
         {
+            case SendStatus.Confirmed:
+                lines.Add($"{peerName}'s device has this message.");
+                lines.Add(SentName(mode));
+                break;
             case SendStatus.Sending:
                 lines.Add("Not confirmed by the relay yet. Without a connection it waits for one; once it went out, it is given up after about 30 seconds and you can send it again.");
                 break;
@@ -52,8 +64,19 @@ public static class SendStatusText
                 lines.Add("The relay did not confirm this message. You can send it again.");
                 break;
             case SendStatus.NotReceived:
-                lines.Add($"{peerName}'s app uses Direct and dropped this message.");
-                if (ownSwitchOff && !tooLong) lines.Add("Turn Direct on to reach their app.");
+                switch (receipt)
+                {
+                    case Receipt.NeedsKey:
+                        lines.Add($"{peerName} does not have your key yet.");
+                        break;
+                    case Receipt.Unreadable:
+                        lines.Add($"{peerName} could not read this message.");
+                        break;
+                    default:
+                        lines.Add($"{peerName}'s app uses Direct and dropped this message.");
+                        if (ownSwitchOff && !tooLong) lines.Add("Turn Direct on to reach their app.");
+                        break;
+                }
                 break;
             default:
                 lines.Add(dm ? "The relay has this message. Whether the recipient got it is not known." : "The relay has this message and passed it on.");
@@ -70,17 +93,15 @@ public static class SendStatusText
     public static bool TooLongForBroadcast(string text, DeliveryMode currentMode)
         => currentMode == DeliveryMode.Broadcast && Encoding.UTF8.GetByteCount(text) > MessageRouterService.TextLimit(DeliveryMode.Broadcast);
 
-    /// <summary>"Sent Direct" or "Sent as Broadcast": the name and <c>title</c> of the icon, and a line of the dialog.</summary>
+    /// <summary>"Sent Direct" or "Sent as Broadcast": a line of the dialog.</summary>
     public static string SentName(DeliveryMode mode) => mode == DeliveryMode.Direct ? "Sent Direct" : "Sent as Broadcast";
-
-    /// <summary>The cloud with the mode's mark, drawn in place of the check, when a DM was relayed; else null (the font icon of <see cref="Icon"/> stands).</summary>
-    public static DeliveryMode? CloudMode(SendStatus status, bool dm, DeliveryMode mode) => dm && status == SendStatus.Delivered ? mode : null;
 
     /// <summary>The value of <c>data-mode</c> on the status line: only a DM has one.</summary>
     public static string? DataMode(bool dm, DeliveryMode mode) => dm ? mode == DeliveryMode.Direct ? "direct" : "broadcast" : null;
 
     public static string Icon(SendStatus status) => status switch
     {
+        SendStatus.Confirmed => "bi-person-check-fill",
         SendStatus.Sending => "bi-cloud-arrow-up conv-status-queued",
         SendStatus.Failed or SendStatus.NotReceived => "bi-exclamation-circle-fill conv-status-failed",
         _ => "bi-cloud-check-fill",
@@ -99,9 +120,7 @@ public static class SendStatusText
 /// <summary>The texts of the thread that are not about one message: composer, request, header, "Join link".</summary>
 public static class ThreadText
 {
-    /// <summary>How the next message goes, in a DM; a channel says nothing about it.</summary>
-    public static string Placeholder(bool dm, DeliveryMode mode)
-        => !dm ? "Type a message" : mode == DeliveryMode.Direct ? "Type a message (Direct)" : "Type a message (Broadcast)";
+    public const string Placeholder = "Type a message";
 
     /// <summary>The longest text the composer takes, in bytes: Direct 2,000, Broadcast and channels 200.</summary>
     public static int Limit(bool dm, DeliveryMode mode) => MessageRouterService.TextLimit(dm ? mode : DeliveryMode.Broadcast);

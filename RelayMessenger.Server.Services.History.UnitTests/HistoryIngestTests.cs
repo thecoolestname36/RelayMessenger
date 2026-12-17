@@ -18,8 +18,8 @@ public sealed class HistoryIngestTests
         => (await f.Repository.GetPageAsync([new PageSource(bucket, 0)], null, 500)).Packets;
 
     [Fact]
-    public void SubscribesToTheWholeMeshNamespace_AndTheDirectTextsAndModes()
-        => Assert.Equal(["msh/#", "web/1/text/#", "web/1/mode/#"], new HistoryFixture().Ingest.TopicFilters);
+    public void SubscribesToTheWholeMeshNamespace_AndTheDirectTextsModesAndAcks()
+        => Assert.Equal(["msh/#", "web/1/text/#", "web/1/mode/#", "web/1/ack/#"], new HistoryFixture().Ingest.TopicFilters);
 
     [Fact]
     public async Task HistoryStoresRelayTime_NotItsOwn()

@@ -2,6 +2,9 @@
 
 Status: built in v3.1. Decided 2026-12-16.
 
+This page describes v3.1. v3.2 changed a few parts, each marked where it stands: the status line, the composer, the kind `ack`
+and the service filters. What v3.2 does is in [dm-confirmation-plan.md](dm-confirmation-plan.md).
+
 ## Goal
 
 A direct message (DM) between two web apps reaches only those two people's web apps. Today the relay hands every DM to every
@@ -35,12 +38,13 @@ Channels are out of scope: a channel has no single recipient.
   with answers to stored packets.
 - **The publish budget is a person's pace, on `web/` too**: one a second, burst 3, as on `msh/`.
 - **No delivery receipts in v3.1.** A Direct text is sent once the relay has it, as a Broadcast DM is today. Receipts
-  are shelved (below).
+  are shelved (below). v3.2 builds them: [dm-confirmation-plan.md](dm-confirmation-plan.md).
 - **A Direct message never falls back to Broadcast.** If the recipient is offline it arrives with history sync when the
   conversation is kept, and is lost when it is not (as any live-only message today).
 - **The icon is on the status line of your own messages**: the cloud stays, and the mode's mark stands in it where the
   check is today. Received messages carry none, and the DM
-  header shows no mode (its lock goes). The current mode is on the DM's settings page.
+  header shows no mode (its lock goes). The current mode is on the DM's settings page. (v3.2 moves it off the status line, into the text
+  field: see On your own messages and Composer below.)
 
 ## Topics
 
@@ -50,7 +54,7 @@ Channels are out of scope: a channel has no single recipient.
 |---|---|---|---|
 | `text` | a message | yes | yes |
 | `mode` | "this conversation is Direct", with the ids of ignored texts (at most 50) | yes | no |
-| `ack` | nothing yet: kept for delivery receipts (shelved, below) | no | no |
+| `ack` | in v3.1 nothing; since v3.2 "these texts of yours are here", with the ids (at most 50) ([dm-confirmation-plan.md](dm-confirmation-plan.md)) | since v3.2 | no |
 
 The topic is the address, so no MQTT property marks a message, and the relay needs no per-receiver filter. Whole keys, never
 node numbers: a node number is a CRC-32 of the key, and a second key with the same number can be made.
@@ -63,7 +67,7 @@ node numbers: a node number is a CRC-32 of the key, and a second key with the sa
 |---|---|---|
 | web, key proven | `web/1/{kind}/{other}/{own key}` | `web/1/+/{own key}/+` (to me), `web/1/+/+/{own key}` (from my other devices) |
 | web, not proven | nothing | nothing |
-| service account | nothing, as now | `web/1/text/#`, `web/1/mode/#` |
+| service account | nothing, as now | `web/1/text/#`, `web/1/mode/#`; since v3.2 also `web/1/ack/#` |
 | radio | nothing | nothing |
 
 - A publish must match the form above exactly, with a known kind (`text`, `mode`, `ack`), `to` different from `from`, and at most 16 KB. Otherwise it
@@ -135,8 +139,9 @@ The payload, the same for every kind:
 |---|---|
 | `text` | `text` (up to 2,000 bytes; `msh/` stays at 200), `sentMs`, `name` (the sender's long name), `invite` (optional, the token of a link) |
 | `mode` | `ignored` (ids, may be empty, at most 50) |
+| `ack` (v3.2) | `ids` (at most 50) |
 
-Unknown fields are ignored. A payload with an unknown version, and a kind the app does not handle (`ack` in v3.1), is
+Unknown fields are ignored. A payload with an unknown version, and a kind the app does not handle (`ack` in v3.1, the only one), is
 dropped. 16 KB holds a 2,000-byte text however JSON
 escapes it (six bytes for one at worst). The id is in the clear because History and Push
 use it to recognise a repeat, as they do a packet id. It stays 32 bits, so messages keep their `(From, PacketId)` key in the
@@ -289,7 +294,7 @@ as a channel invite is, so it never reaches the web host.
 
 ## Relay Services
 
-**History** also subscribes to `web/1/text/#` and `web/1/mode/#`. A message is filed under the DM's existing conversation id
+**History** also subscribes to `web/1/text/#` and `web/1/mode/#` (and, since v3.2, `web/1/ack/#`). A message is filed under the DM's existing conversation id
 (the two node numbers, from the keys in the topic), so what is kept, leases and paging do not change. `StoredPacket`, the
 store's wire record and `HistoryPacket` already hold the topic, so **the store does not change**, and the contract gains
 one field (`nextBeforeMs`, below).
@@ -318,11 +323,12 @@ Services still never publishes.
 
 ## UI
 
-Mocks: [messages](images/direct-delivery/mock-messages-1.png), [a dropped text](images/direct-delivery/mock-messages-2.png),
+Mocks as of v3.1 (v3.2 changed the status line and the composer): [messages](images/direct-delivery/mock-messages-1.png), [a dropped text](images/direct-delivery/mock-messages-2.png),
 [the DM settings page](images/direct-delivery/mock-settings.png),
 [a request and the contact link](images/direct-delivery/mock-requests-and-contact.png).
 
-**On your own messages.** The status line inside the bubble (`conv-status-btn`) says the status in words. In a DM, once the
+**On your own messages.** (v3.2 changed this: the status line has the icon of its status again, and how a DM went is in the dialog.
+See [dm-confirmation-plan.md](dm-confirmation-plan.md).) The status line inside the bubble (`conv-status-btn`) says the status in words. In a DM, once the
 relay has the message, its icon says how it went instead of repeating the status:
 
 | Message in a DM | Icon | Words |
@@ -335,7 +341,7 @@ relay has the message, its icon says how it went instead of repeating the status
 
 - `SendStatusText` gains the mode. The icon gets an accessible name and `title`, "Sent Direct" or "Sent as Broadcast", and
   the status dialog says the same in words.
-- **The two cloud icons are drawn for the app**, as one component (`ModeCloud`): the icon font has no cloud with these
+- (v3.2 went back to the plain icons, `ModeIcon`.) **The two cloud icons are drawn for the app**, as one component (`ModeCloud`): the icon font has no cloud with these
   marks, and its arrows and broadcast glyphs are too thin to read inside a cloud at this size. Each is the font's
   filled cloud (the outline of `bi-cloud-check-fill`) with the mark cut out in bold, as the check is: two arrows for
   Direct, a dot between two pairs of arcs for Broadcast, as in `bi-broadcast`. A cloud means the relay has the message; what is in it says how it
@@ -351,7 +357,7 @@ relay has the message, its icon says how it went instead of repeating the status
 DMs only, with or without Relay Services. `ChatMessage` and `StoredMessage` gain the mode; a saved message without one is
 Broadcast.
 
-**Composer.** The placeholder says how the next message goes: "Type a message (Direct)" or "Type a message (Broadcast)". The
+**Composer.** (v3.2 changed this: the placeholder is "Type a message" and the mode's icon stands in the settings pill.) The placeholder said in v3.1 how the next message goes: "Type a message (Direct)" or "Type a message (Broadcast)". The
 length limit follows the mode.
 
 **DM settings page** (`DirectSettings.razor`): a "Delivery" section above History, shown with or without Relay Services. One
@@ -399,7 +405,7 @@ label gains the mode. The conversation list's cards do not change.
   turning it off publishes nothing, turning it on sends one `mode`; a `msh/` text that shows the other person on the web
   app sends one empty `mode`; the switch is locked for someone never seen on the web app; a packet that does not decrypt
   causes no answer; a `mode` carries at most 50 ids; a text waiting in the `web/` lane goes out before a waiting `mode`;
-  an `ack` that arrives causes nothing; a reported text is marked "Not received" and nothing is
+  an `ack` that arrives causes nothing (v3.2: it marks the text delivered); a reported text is marked "Not received" and nothing is
   published for it; Resend sends it Direct in the same bubble, and the dropped copy from history does not come back; a
   `mode` from a key without a conversation causes nothing; a second device has its own switch and does not repeat
   a `mode`; a first text from someone new, Direct or Broadcast, makes one request, an unread card under "Direct messages"; more
@@ -444,7 +450,7 @@ label gains the mode. The conversation list's cards do not change.
   text and reports it. The sender sees "Not received"; radios still get the text, and everyone saw the pair. To talk
   between the two web apps, both leave Direct on or both turn it off.
 - **A dropped text is lost when its sender never gets the report**: it went offline first and the conversation is not
-  kept. Its bubble stays at "Relayed, not confirmed by recipient".
+  kept. Its bubble stays at "Relayed, not confirmed by recipient" (v3.2: a Direct text that reached the other app is marked delivered).
 - **A device that loads the conversation from history shows the Broadcast texts in it, also ones that were dropped at the
   time**: it reads newest first, so it does not know yet from when the DM was Direct. A dropped text that was sent again
   then shows twice, as it does on another device of the sender that showed the first copy. Not tracked (history is best
@@ -512,20 +518,24 @@ is the better trade only for groups much larger than ten.
 v3.1 already fits this: the kind is in the topic and the relay refuses kinds it does not know (so the relay is released
 first again), sealed content ignores unknown fields, and a person's devices already get every kind their key sends.
 
-## Delivery receipts (shelved, not in v3.1)
+## Delivery receipts (shelved in v3.1, built in v3.2)
+
+Built in v3.2 as [dm-confirmation-plan.md](dm-confirmation-plan.md) says, together with confirmations from radios. What follows
+is the sketch from v3.1; where it differs, that page is right.
 
 The recipient's app would confirm each Direct text, so its sender sees "Delivered" in place of "sent".
 
 - **Kind `ack`**, content `ids`: sent at once for each `text`, up to 50 ids of one conversation in one message; for a
-  text from history too, unless it is more than 7 days old; not for a request that waits. Not kept by History, so one
-  sent while the sender is offline is lost.
+  text from history too, unless it is more than 7 days old; not for a request that waits. Not kept by History (in v3.2 it is),
+  so one sent while the sender is offline is lost.
 - **Status**: Direct and confirmed "Delivered"; Direct and not confirmed "Sent, not received yet", which is then also
   what a text shows that arrived nowhere.
 - **What it costs**: one publish for nearly every text received (most of what the app would send by itself), a status
   saved with each message, another device's confirmations to follow, and whoever the user writes with sees roughly when
   their app was open.
 
-The relay accepts the kind already and v3.1 apps drop it, so receipts can come as a release of the web app alone.
+The relay accepts the kind already and v3.1 apps drop it, so receipts could come as a release of the web app alone. (They came with
+History keeping the kind, so v3.2 released the relay and Relay Services first.)
 
 ## Order of work
 

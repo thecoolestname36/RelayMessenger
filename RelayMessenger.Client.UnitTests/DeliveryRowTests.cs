@@ -8,7 +8,7 @@ namespace RelayMessenger.Client.UnitTests;
 public class DeliveryRowTests
 {
     [Fact]
-    public void On_SaysDirect_WithTheSwitchOn_AndTheDirectCloudGreen()
+    public void On_SaysDirect_WithTheSwitchOn_AndTheDirectIconGreen()
     {
         var row = DeliveryRow.From(DeliveryMode.Direct, locked: false, WebDmStatus.Ready, "Alice");
 
@@ -20,7 +20,7 @@ public class DeliveryRowTests
     }
 
     [Fact]
-    public void Off_SaysBroadcast_WithTheSwitchOffButUsable_AndTheBroadcastCloudGreen()
+    public void Off_SaysBroadcast_WithTheSwitchOffButUsable_AndTheBroadcastIconGreen()
     {
         var row = DeliveryRow.From(DeliveryMode.Broadcast, locked: false, WebDmStatus.Ready, "Alice");
 

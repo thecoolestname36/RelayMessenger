@@ -237,7 +237,7 @@ A full controller-based ASP.NET Core Web API, not the POC's minimal API in one f
 - Copy `ConversationStore` and the kept/lease half of `RelayStateStore` (`history.json`); turn the history rules of
   `RelayRequestHandler` into a transport-free `HistoryService`. Drop `HistoryWiring`, `MqttSessionSink`,
   `HistoryStreamer`, the ack window.
-- Ingest: subscribe `msh/#`, keep `…/2/e/…` (v3.1: also `web/1/text/#` and `web/1/mode/#`, the sealed Direct messages, stored only when `relay-src` is `web-proven` and `relay-key` is the topic's `from`); store with the received `relay-time-ms`; a packet without it is not
+- Ingest: subscribe `msh/#`, keep `…/2/e/…` (v3.1: also `web/1/text/#` and `web/1/mode/#`, v3.2 `web/1/ack/#` too, the sealed Direct messages, stored only when `relay-src` is `web-proven` and `relay-key` is the topic's `from`); store with the received `relay-time-ms`; a packet without it is not
   stored (a second clock would break `HoleBook`'s unique relay times). A `decoded` (plaintext) packet is never stored (§0). History
   trusts a packet when `relay-src` is `radio`, or `web-proven` with a `relay-key` that `ITrustedUsers` accepts. It now
   outlives the relay, so after a relay restart with a clock step back it stores `max(relay-time-ms, newest + 1)`.
@@ -331,7 +331,7 @@ A full controller-based ASP.NET Core Web API, not the POC's minimal API in one f
 **Alerts**
 - *Channel* (as the POC): decrypt with the leased keys of push-enabled channels; plaintext packets are ignored (§0); text only;
   a broadcast alerts all subscribers but the sender, a directed text only its target.
-- *Direct on `web/` (v3.1):* Push also subscribes `web/1/text/#` and alerts only the subscription whose key is the topic's `to`, under the same rules as a PKI DM.
+- *Direct on `web/` (v3.1):* Push also subscribes `web/1/text/#` (not `mode` or `ack`) and alerts only the subscription whose key is the topic's `to`, under the same rules as a PKI DM.
 - *Direct, PKI:* subscribe `msh/{region}/2/e/PKI/#`. The service cannot decrypt, so it uses the outer packet: `to` = a
   subscriber with `allDirects` and that DM not muted, and the `{from, to}` DM push-enabled. Alert **only when `relay-src` is `radio` or
   `web-proven`**, so an unproven web session cannot forge alerts.

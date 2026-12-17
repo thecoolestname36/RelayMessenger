@@ -164,9 +164,10 @@
             }
             else if (key.DirectNode is { } peer)
             {
-                @* The settings pill: history cloud + gear. The whole pill opens the page of this conversation's history settings. *@
-                var label = ThreadText.DirectPillLabel(Delivery.ModeOf(peer), extra);
-                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="direct-settings-button" @onclick="() => Nav.OpenDirectSettings(peer)">@if (services) { <i class="@historyCloud" aria-hidden="true"></i> }@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
+                @* The settings pill: history cloud, how the next message goes (two arrows = Direct, radio waves = Broadcast), bell, gear. The whole pill opens the DM's settings. *@
+                var mode = Delivery.ModeOf(peer);
+                var label = ThreadText.DirectPillLabel(mode, extra);
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="direct-settings-button" data-mode="@SendStatusText.DataMode(true, mode)" @onclick="() => Nav.OpenDirectSettings(peer)">@if (services) { <i class="@historyCloud" aria-hidden="true"></i> }<ModeIcon Mode="mode" />@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
             }
             else if (channelIdx is { } ci)
             {
@@ -197,15 +198,9 @@
                     @if (m.IsOutgoing)
                     {
                         @* As in the Meshtastic Android app: tapping the status opens the status dialog, with Resend when it failed. *@
-                        var sendStatus = SendStatusText.Of(Router.IsQueued(m), Router.IsFailed(m), m.NotReceived);
-                        var cloud = SendStatusText.CloudMode(sendStatus, m.IsDirect, m.Mode);
+                        var sendStatus = SendStatusText.Of(Router.IsQueued(m), Router.IsFailed(m), m.Receipt);
                         <button type="button" class="conv-status-btn @(SendStatusText.IsFailure(sendStatus) ? "failed" : "")" title="Show message status" data-testid="conv-status" data-mode="@SendStatusText.DataMode(m.IsDirect, m.Mode)" @onclick="() => OpenStatus(m)" @onclick:stopPropagation>
-                            @if (cloud is { } sent)
-                            {
-                                @* The mark says how it went; the name is on the element around it (the icon itself is decoration). *@
-                                <span class="conv-status-mode" role="img" aria-label="@SendStatusText.SentName(sent)" title="@SendStatusText.SentName(sent)" data-testid="conv-status-mode"><ModeCloud Mode="sent" Size="16" /></span>
-                            }
-                            else { <i class="bi @SendStatusText.Icon(sendStatus) conv-status" aria-hidden="true"></i> }
+                            <i class="bi @SendStatusText.Icon(sendStatus) conv-status" aria-hidden="true"></i>
                             <span>@SendStatusText.Title(sendStatus, m.IsDirect, m.Mode)</span>
                         </button>
                     }
@@ -256,7 +251,7 @@
                conv-grow draws the text a second time, unseen, so the field is as high as its text. *@
             <div class="conv-field @(ByteCount > MaxBytes ? "over" : "")">
                 <div class="conv-grow" data-text="@(text + " ")">
-                <textarea rows="1" placeholder="@ThreadText.Placeholder(key.IsDirect, ModeOf(key))" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput"
+                <textarea rows="1" placeholder="@ThreadText.Placeholder" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput"
                           @onkeydown="OnKeyDown" @onkeydown:preventDefault="@enterPressed" disabled="@(!canSend)"></textarea>
                 </div>
                 <button type="button" class="conv-send" aria-label="Send" @onclick="SendAsync"
@@ -291,13 +286,13 @@
 @if (_statusMessage is { } shown)
 {
     var current = Router.Messages.FirstOrDefault(x => x.From == shown.From && x.PacketId == shown.PacketId) ?? shown;
-    var status = SendStatusText.Of(Router.IsQueued(current), Router.IsFailed(current), current.NotReceived);
+    var status = SendStatusText.Of(Router.IsQueued(current), Router.IsFailed(current), current.Receipt);
     var peerNode = current.IsDirect ? current.To : (uint?)null;
     var tooLong = peerNode is { } toPeer && SendStatusText.IsFailure(status) && SendStatusText.TooLongForBroadcast(current.Text, Delivery.ModeOf(toPeer));
     <div class="app-modal-backdrop" @onclick="CloseStatus">
         <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="msg-status-title" @onclick:stopPropagation>
             <h3 id="msg-status-title">@SendStatusText.Title(status, current.IsDirect, current.Mode)</h3>
-            @foreach (var line in SendStatusText.Lines(status, current.IsDirect, current.Mode, peerNode is { } named ? Conversations.TitleFor(named) : "", peerNode is { } own && Delivery.IsOff(own), tooLong))
+            @foreach (var line in SendStatusText.Lines(status, current.IsDirect, current.Mode, peerNode is { } named ? Conversations.TitleFor(named) : "", peerNode is { } own && Delivery.IsOff(own), tooLong, current.Receipt))
             {
                 <p>@line</p>
             }
@@ -811,7 +806,6 @@
 
     protected override void OnParametersSet() => SyncThread();
 
-
     private void SyncThread()
     {
         if (!Equals(lastOpen, Nav.OpenThread))
@@ -820,7 +814,7 @@
             _shown = HistoryNotice.ThreadPage;
             _topVisible = false;
             _selMsgs.Clear();
-            text = "";
+            text = Nav.TakeUnsentText(lastOpen);
             sendError = null;
             // A request waits for the user's answer: nothing asks until it is approved.
             if (lastOpen is { DirectNode: { } from } opened && !Conversations.IsRequest(from)) AskToNotify(opened);
@@ -894,6 +888,8 @@
 
     public void Dispose()
     {
+        // The settings pill leaves the thread: what is being written must survive that.
+        if (lastOpen is { } left) Nav.KeepUnsentText(left, text);
         Channels.OnChannelsChanged -= OnPositionChannelChanged;
         if (_throttle is { } t)
         {

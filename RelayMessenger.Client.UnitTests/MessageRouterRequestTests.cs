@@ -259,7 +259,7 @@ public class MessageRouterRequestTests
     }
 
     [Fact]
-    public async Task OpeningTheirContactLink_ApprovesTheirWaitingRequest_AndPublishesNothing()
+    public async Task OpeningTheirContactLink_ApprovesTheirWaitingRequest_AndOnlyConfirmsItsText()
     {
         var (sam, mia) = await StrangerAsync();
         await SendAsync(sam, mia, "hello");
@@ -271,7 +271,8 @@ public class MessageRouterRequestTests
         Assert.False(mia.Router.IsRequest(sam.Me.NodeNum));
         Assert.Equal(sam.Me.PublicKey, mia.Nodes.GetPublicKey(sam.Me.NodeNum));
         Assert.Single(mia.Thread(sam));
-        Assert.Empty(mia.WebPublished);
+        Assert.Empty(mia.Sent(WebTopic.Mode));
+        Assert.Single(mia.Sent(WebTopic.Ack));
         Assert.Empty(mia.MeshPublished);
     }
 

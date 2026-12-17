@@ -19,6 +19,9 @@ public sealed record WebText(string Text, long SentMs, string Name, string? Invi
 /// <summary>The content of a <see cref="WebTopic.Mode"/> message: "this conversation is Direct", with the ids of ignored texts.</summary>
 public sealed record WebMode(uint[] Ignored);
 
+/// <summary>The content of a <see cref="WebTopic.Ack"/> message: the ids of the other person's texts that this device has.</summary>
+public sealed record WebAck(uint[] Ids);
+
 /// <summary>
 /// The sealed payload of a Direct message (docs/direct-delivery-plan.md, Message format):
 /// <c>version (1) ‖ id (u32 LE) ‖ nonce (13) ‖ ciphertext ‖ tag (16)</c>. X25519 between the two identity keys, HKDF-SHA256
@@ -42,6 +45,9 @@ public static class WebMessage
     public const int MaxPayloadLength = 16_384;
     public const int MaxTextBytes = 2_000;
     public const int MaxIgnoredIds = 50;
+
+    /// <summary>The most ids one <c>ack</c> carries.</summary>
+    public const int MaxAckIds = 50;
 
     /// <summary>
     /// Seals <paramref name="content"/> (the JSON of a <see cref="WebText"/> or <see cref="WebMode"/>) between the two keys of
@@ -118,6 +124,13 @@ public static class WebMessage
     {
         var mode = ServicesJson.Deserialize<WebMode>(content);
         return mode is { Ignored.Length: <= MaxIgnoredIds } ? mode : null;
+    }
+
+    /// <summary>The content of a <see cref="WebTopic.Ack"/> message; null for bad JSON, no id or more than <see cref="MaxAckIds"/>.</summary>
+    public static WebAck? ReadAck(ReadOnlySpan<byte> content)
+    {
+        var ack = ServicesJson.Deserialize<WebAck>(content);
+        return ack is { Ids.Length: > 0 and <= MaxAckIds } ? ack : null;
     }
 
     /// <summary>The key of the topic's two parties, from our private key; null if we are neither or the other key is low-order.</summary>

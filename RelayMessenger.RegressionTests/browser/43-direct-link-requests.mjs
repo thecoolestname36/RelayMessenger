@@ -22,7 +22,7 @@ ok('DL.1 "Share my contact" gives a link with the contact in its fragment', /^ht
 await w.mark();
 const opened = await openContactLink(B, link);
 const open1 = await thread(B);
-ok('DL.2 Alice opens the link: the DM is open, Direct, and she has written nothing yet', opened && /Direct/.test(open1.placeholder ?? '') && open1.status.length === 0, JSON.stringify(open1));
+ok('DL.2 Alice opens the link: the DM is open, Direct, and she has written nothing yet', opened && open1.modeIcon?.mode === 'direct' && open1.status.length === 0, JSON.stringify(open1));
 const first = `dl first ${TAG}`, reply = `dl reply ${TAG}`;
 await say(B, first);
 const arrived = await openCard(A, 'Alice');

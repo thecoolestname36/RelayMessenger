@@ -16,7 +16,7 @@ namespace RelayMessenger.Client.Services;
 /// A text message shown in chat (inbound or outbound). <paramref name="RelayMs"/>: the relay time (Unix ms) it arrived with;
 /// ours carry the relay-clock stamp they were sent with (they never come back to us live). Null when unknown.
 /// <paramref name="Mode"/>: how a DM travelled (<see cref="DeliveryMode.Direct"/> on <c>web/</c>); a message saved without one is Broadcast.
-/// <paramref name="NotReceived"/>: our Broadcast text that the other web app reported as ignored (it is Direct there).
+/// <paramref name="Receipt"/>: what the other person's device said about our DM.
 /// </summary>
 public sealed record ChatMessage(
     uint PacketId,
@@ -30,7 +30,11 @@ public sealed record ChatMessage(
     DateTime TimestampUtc,
     long? RelayMs = null,
     DeliveryMode Mode = DeliveryMode.Broadcast,
-    bool NotReceived = false);
+    Receipt Receipt = Receipt.None)
+{
+    /// <summary>Their device said that it could not take it: it can be sent again.</summary>
+    public bool NotReceived => Receipt.IsRefusal();
+}
 
 /// <summary>
 /// What the user fills in for a waypoint. <paramref name="Id"/> 0 = a new one. <paramref name="Icon"/> is a Unicode
@@ -84,6 +88,9 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     private const int MaxWaitingAcks = 10;
     /// <summary>The same message is acknowledged again only after this long: copies from several gateways arrive closer together, a radio's retries further apart.</summary>
     private static readonly TimeSpan AckAgainAfter = TimeSpan.FromSeconds(5);
+    /// <summary>A node that lacks our key is sent our NodeInfo at most this often.</summary>
+    private static readonly TimeSpan KeyRepairGap = TimeSpan.FromMinutes(1);
+    private readonly Dictionary<uint, DateTime> _keyRepairs = new(); // when we last sent a node our NodeInfo for its missing key (guarded by _gate)
     private readonly Dictionary<(uint From, uint Id), DateTime> _acked = new(); // when we last acknowledged a message (guarded by _gate)
 
     /// <summary>A pause this long between packets means the browser had its turn, so a new slice starts.</summary>
@@ -483,8 +490,10 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         {
             // A radio that missed our acknowledgment sends its message again: answer again, as the firmware does for a repeat
             // straight from the sender (NextHopRouter::shouldFilterReceived), not for a copy that was relayed.
-            if (!replayed && decoded.Data?.Portnum == PortNum.TextMessageApp && packet.HopStart > 0 && packet.HopStart == packet.HopLimit && !IsIgnoredText(packet.From, packet.Id))
-                await AcknowledgeTextAsync(decoded, me).ConfigureAwait(false);
+            // The same for a routing packet that asks for an acknowledgment (an answer repeated by a radio that missed ours).
+            if (!replayed && packet.HopStart > 0 && packet.HopStart == packet.HopLimit &&
+                (decoded.Data?.Portnum == PortNum.RoutingApp || (decoded.Data?.Portnum == PortNum.TextMessageApp && !IsIgnoredText(packet.From, packet.Id))))
+                await AnswerWantAckAsync(decoded, me).ConfigureAwait(false);
             return;
         }
         if (decoded.Data is null && decoded.IsPki && me is not null && packet.To == me.NodeNum && _nodes.GetSenderKey(packet.From) is null)
@@ -516,13 +525,13 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             case PortNum.TextMessageApp:
                 // An ignored direct text is not acknowledged: the radio is told nothing about a Direct conversation.
                 if (await HandleTextAsync(decoded, me, replayed, relaySource, relayKey).ConfigureAwait(false) && !replayed)
-                    await AcknowledgeTextAsync(decoded, me).ConfigureAwait(false);
+                    await AnswerWantAckAsync(decoded, me).ConfigureAwait(false);
                 break;
             case PortNum.PositionApp:
                 await HandlePositionAsync(decoded, me, replayed).ConfigureAwait(false);
                 break;
             case PortNum.RoutingApp:
-                HandleRouting(decoded, me);
+                await HandleRoutingAsync(decoded, me, replayed).ConfigureAwait(false);
                 break;
             case PortNum.NodeinfoApp:
                 await HandleNodeInfoAsync(decoded, me, replayed).ConfigureAwait(false);
@@ -786,24 +795,29 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     }
 
     /// <summary>
-    /// Acknowledges a live direct message to us whose sender asked for it (<c>want_ack</c>), as a radio does
-    /// (<c>ReliableRouter::sniffReceived</c>): without it the sender's radio transmits the message again and again and reports
-    /// it as undelivered. It goes back the way the message came: sealed to the sender for a PKI message (the firmware's own
-    /// form when the two share no channel), else on the message's channel. Once, and again when the sender repeats the message.
+    /// Acknowledges a live packet to us whose sender asked for it (<c>want_ack</c>), as a radio does
+    /// (<c>ReliableRouter::sniffReceived</c>): without it the sender's radio transmits the packet again and again and reports
+    /// it as undelivered. That is a direct message, or a radio's answer to one of ours (its acknowledgment or error asks too).
+    /// It goes back the way the packet came: sealed to the sender for a PKI packet (the firmware's own form when the two share
+    /// no channel), else on the packet's channel. Once, and again when the sender repeats the packet.
+    /// An answer is acknowledged only when it came straight from its sender (hop limit 0, so it reaches no further) and
+    /// without asking in turn.
     /// <para>
-    /// RADIO SAFETY: never for history or an old message (callers pass only live ones), and one that cannot go out in time is
-    /// dropped: by then the sender's radio has long stopped waiting, and it would only cost airtime.
+    /// RADIO SAFETY: never for history or an old packet (callers pass only live ones, and the age is checked here), and one
+    /// that cannot go out in time is dropped: by then the sender's radio has long stopped waiting, and it would only cost airtime.
     /// </para>
     /// </summary>
-    private async Task AcknowledgeTextAsync(DecodedMeshPacket decoded, MeshIdentity? me)
+    private async Task AnswerWantAckAsync(DecodedMeshPacket decoded, MeshIdentity? me)
     {
         var packet = decoded.Packet;
         if (me is null || !packet.WantAck || packet.To != me.NodeNum || IsStaleRequest(decoded)) return;
+        var answer = decoded.Data?.Portnum == PortNum.RoutingApp;
+        if (answer && (packet.HopStart == 0 || packet.HopStart != packet.HopLimit)) return;
         if (!await _identity.IsParticipatingAsync().ConfigureAwait(false)) return;
         if (_outbound.CountOf(OutboundKind.Ack) >= MaxWaitingAcks) return;
 
         var data = MeshPacketCodec.AckData(packet.Id);
-        var hops = MeshPacketCodec.ResponseHopLimit(packet);
+        var hops = answer ? 0 : MeshPacketCodec.ResponseHopLimit(packet);
         MeshPublish ack;
         if (decoded.IsPki)
         {
@@ -825,22 +839,86 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         _outbound.Enqueue(ack, OutboundKind.Ack, packet.Id, MaxRequestAge);
     }
 
-    /// <summary>A routing packet to us: a "no response" error for one of our position requests (matched by its request id).</summary>
-    private void HandleRouting(DecodedMeshPacket decoded, MeshIdentity? me)
+    /// <summary>
+    /// A routing packet to us. An error or acknowledgment for one of our direct texts (matched by its request id, and only
+    /// when it comes from the node the text went to) marks the text, live or from history alike
+    /// (<see cref="MarkReceipts"/>); "no response" ends one of our position requests; an answer that asks for an acknowledgment
+    /// gets one.
+    /// <para>
+    /// RADIO SAFETY: the answer to an answer and the NodeInfo after a missing key are the only sends here, and both need a live
+    /// packet (<paramref name="replayed"/> false) that is not old (<see cref="IsStaleRequest"/>).
+    /// </para>
+    /// </summary>
+    private async Task HandleRoutingAsync(DecodedMeshPacket decoded, MeshIdentity? me, bool replayed)
     {
         if (me is null || decoded.Packet.To != me.NodeNum) return;
         Routing routing;
         try { routing = Routing.Parser.ParseFrom(decoded.Data!.Payload); }
         catch (InvalidProtocolBufferException) { return; }
-        if (routing.VariantCase != Routing.VariantOneofCase.ErrorReason || routing.ErrorReason != Routing.Types.Error.NoResponse) return;
 
+        var packet = decoded.Packet;
         var requestId = decoded.Data.RequestId;
+        if (routing.VariantCase == Routing.VariantOneofCase.ErrorReason && requestId != 0)
+        {
+            switch (routing.ErrorReason)
+            {
+                case Routing.Types.Error.NoResponse:
+                    ClearNoResponse(packet.From, requestId);
+                    break;
+                case Routing.Types.Error.None:
+                    MarkReceipts(packet.From, [requestId], Receipt.Delivered, DeliveryMode.Broadcast);
+                    break;
+                case Routing.Types.Error.PkiUnknownPubkey:
+                    var repair = !replayed && !IsStaleRequest(decoded) && AwaitsConfirmation(packet.From, requestId);
+                    MarkReceipts(packet.From, [requestId], Receipt.NeedsKey, DeliveryMode.Broadcast);
+                    if (repair) await SendNodeInfoForMissingKeyAsync(decoded, me).ConfigureAwait(false);
+                    break;
+                case Routing.Types.Error.NoChannel:
+                    MarkReceipts(packet.From, [requestId], Receipt.Unreadable, DeliveryMode.Broadcast);
+                    break;
+            }
+        }
+        if (!replayed) await AnswerWantAckAsync(decoded, me).ConfigureAwait(false);
+    }
+
+    private void ClearNoResponse(uint from, uint requestId)
+    {
         lock (_gate)
         {
-            if (requestId == 0 || !_requests.TryGetValue(decoded.Packet.From, out var pending) || !pending.Ids.Contains(requestId)) return;
+            if (!_requests.TryGetValue(from, out var pending) || !pending.Ids.Contains(requestId)) return;
             pending.Status = new PositionRequestStatus(PositionRequestState.NoPositionReturned);
         }
         OnPositionRequestChanged?.Invoke();
+    }
+
+    /// <summary>True when <paramref name="id"/> is a Broadcast text of ours to <paramref name="peer"/> that is not confirmed yet.</summary>
+    private bool AwaitsConfirmation(uint peer, uint id)
+    {
+        lock (_gate)
+        {
+            return _threads.TryGetValue($"d:{peer}", out var thread)
+                && thread.Any(e => e.Message is { IsOutgoing: true, Mode: DeliveryMode.Broadcast } m && m.PacketId == id && m.Receipt != Receipt.Delivered);
+        }
+    }
+
+    /// <summary>
+    /// Our NodeInfo to a node whose radio said that it lacks our key, as the radio itself sends its own then, on the channel the
+    /// answer came in on (none for a sealed answer: then nothing goes), at most once per <see cref="KeyRepairGap"/> per node.
+    /// Nothing is sent again: the user taps Resend. The caller has checked that the answer is live and recent.
+    /// </summary>
+    private async Task SendNodeInfoForMissingKeyAsync(DecodedMeshPacket decoded, MeshIdentity me)
+    {
+        if (ArrivalChannel(decoded) is not { } name) return;
+        var to = decoded.Packet.From;
+        if (!await _identity.IsParticipatingAsync().ConfigureAwait(false)) return;
+        var now = Clock();
+        lock (_gate)
+        {
+            if (_keyRepairs.TryGetValue(to, out var last) && now - last < KeyRepairGap) return;
+            _keyRepairs[to] = now;
+        }
+        var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(name), MeshPacketCodec.NodeInfoData(me), to);
+        _outbound.Enqueue(publish, OutboundKind.NodeInfoReply);
     }
 
     /// <summary>
@@ -1010,6 +1088,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     {
         // Deleted on this device: history or another copy must not bring it back.
         if (_archive?.Tombstones.IsHidden(msg, replayed) == true) return;
+        msg = WithEarlyReceipt(msg);
         List<ChatMessage> trimmed;
         ChatMessage? delivered = null;
         lock (_gate)
@@ -1244,14 +1323,14 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         }
 
         await EnsureParticipatingAsync(ct).ConfigureAwait(false);
-        var publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, to, key, MeshPacketCodec.TextData(text));
+        var publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, to, key, MeshPacketCodec.TextData(text), wantAck: true);
         var stamp = RelayNowUtc;
         AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, to, me.LongName, text, null, true, true, stamp, RelayMsOf(stamp)), pending: true, sealedPacket: publish.Payload);
         _outbound.Enqueue(publish, OutboundKind.Text);
     }
 
     /// <summary>
-    /// Sends a text again that was given up (<see cref="IsFailed"/>) or that the other web app reported as ignored
+    /// Sends a text again that was given up (<see cref="IsFailed"/>) or that the other device could not take
     /// (<see cref="ChatMessage.NotReceived"/>), as the Meshtastic app's Resend does: the same bubble (same place, same time), back
     /// in the queue. While the DM is still in the message's mode and the relay may have it all the same (it was not confirmed, or
     /// the page closed first) it is the same bytes again, so the relay can drop a repeat and nobody sees it twice. Otherwise it
@@ -1286,7 +1365,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         {
             var data = MeshPacketCodec.TextData(message.Text);
             publish = message.IsDirect
-                ? MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, PeerKey(message.To), data)
+                ? MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, PeerKey(message.To), data, wantAck: true)
                 : MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), data);
             newId = publish.Packet.Id;
         }
@@ -1299,7 +1378,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             _messageKeys.Remove((message.From, message.PacketId));
             _unsent.Remove((message.From, message.PacketId));
             _pendingIds.Remove(message.PacketId);
-            var resent = thread[i].Message with { PacketId = newId, Mode = mode, NotReceived = false };
+            var resent = thread[i].Message with { PacketId = newId, Mode = mode, Receipt = Receipt.None };
             thread[i] = thread[i] with { Message = resent };
             StaleLocked(MessageTombstones.ConversationId(message));
             _messageKeys.Add((message.From, newId));
@@ -1343,7 +1422,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
                 if (sent is not null && MeshPacketCodec.TryDecode(sent, [], me, _ => key) is { Data: not null } readable)
                     publish = new MeshPublish(MeshPacketCodec.EnvelopeTopic(_mqtt.Region, MeshPacketCodec.PkiChannelId, me.NodeNum), sent, readable.Packet);
                 else
-                    resealed = (publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, key, data, message.PacketId)).Payload;
+                    resealed = (publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, key, data, message.PacketId, wantAck: true)).Payload;
             }
         }
         else publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), MeshPacketCodec.TextData(message.Text), packetId: message.PacketId);

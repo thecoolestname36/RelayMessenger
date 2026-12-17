@@ -368,6 +368,8 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .pos-slider { display: flex; align-items: center; gap: 10px; }
 .pos-slider .form-range { flex: 1; }
 .pos-precision-link { align-self: flex-start; margin: -6px 0 4px 28px; padding: 0; font-size: .8rem; }
+/* The icon font strikes its bell out the other way round than its cloud and eye (and our pins below); a bell is symmetric, so mirroring it turns only the stroke. */
+.bi-bell-slash::before { transform: scaleX(-1); }
 /* Position pin: the header location icon's own colours (muted when off, the accent when on) */
 .pos-icon { color: rgba(255,255,255,.6); }
 .pos-icon.on { color: var(--accent); }

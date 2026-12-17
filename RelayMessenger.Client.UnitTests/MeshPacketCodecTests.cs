@@ -204,6 +204,18 @@ public class MeshPacketCodecTests
         Assert.True(MeshPacketCodec.TryDecode(routing.Payload, [open])!.IsDecoded);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APkiPacket_AsksForAnAcknowledgment_OnlyWhenToldTo(bool wantAck)
+    {
+        var a = NewIdentity();
+        var b = NewIdentity();
+        var pub = MeshPacketCodec.BuildPkiPacket("US", a, b.NodeNum, b.PublicKey, MeshPacketCodec.TextData("dm"), wantAck: wantAck);
+        Assert.Equal(wantAck, pub.Packet.WantAck);
+        Assert.Equal(wantAck, ServiceEnvelope.Parser.ParseFrom(pub.Payload).Packet.WantAck);
+    }
+
     [Fact]
     public void Pki_RoundTrips_BetweenIdentities_AndIgnoresOthers()
     {

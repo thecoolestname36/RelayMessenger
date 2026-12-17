@@ -234,18 +234,18 @@ public class MessageArchiveTests
     }
 
     [Fact]
-    public void TheMode_AndNotReceived_SurviveTheJsonRoundTrip_AndARowWithoutThemIsBroadcastAndReceived()
+    public void TheMode_AndTheReceipt_SurviveTheJsonRoundTrip_AndARowWithoutThemIsBroadcastAndUnheard()
     {
         var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
-        var message = new ChatMessage(7, 2, 4, "n", "t", null, true, true, DateTime.UtcNow) with { Mode = DeliveryMode.Direct, NotReceived = true };
+        var message = new ChatMessage(7, 2, 4, "n", "t", null, true, true, DateTime.UtcNow) with { Mode = DeliveryMode.Direct, Receipt = Receipt.Delivered };
         var json = System.Text.Json.JsonSerializer.Serialize(StoredMessage.Of(message, false), options);
 
         var back = System.Text.Json.JsonSerializer.Deserialize<StoredMessage>(json, options)!.ToChat();
-        Assert.Equal((DeliveryMode.Direct, true), (back.Mode, back.NotReceived));
+        Assert.Equal((DeliveryMode.Direct, Receipt.Delivered), (back.Mode, back.Receipt));
 
         var old = System.Text.Json.JsonSerializer.Deserialize<StoredMessage>(
             "{\"from\":2,\"id\":5,\"to\":4,\"fromName\":\"Bob\",\"text\":\"hi\",\"channel\":null,\"direct\":true,\"out\":false,\"ts\":1,\"pending\":false}", options)!.ToChat();
-        Assert.Equal((DeliveryMode.Broadcast, false), (old.Mode, old.NotReceived));
+        Assert.Equal((DeliveryMode.Broadcast, Receipt.None), (old.Mode, old.Receipt));
     }
 
     [Fact]

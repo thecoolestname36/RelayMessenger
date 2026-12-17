@@ -9,7 +9,7 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.History.Hosted;
 
 /// <summary>
-/// History's relay subscription (<c>msh/#</c> and the <c>web/</c> texts and modes, read-only service account). Stores the
+/// History's relay subscription (<c>msh/#</c> and the <c>web/</c> texts, modes and acks, read-only service account). Stores the
 /// encrypted <c>…/2/e/…</c> envelopes and the sealed Direct messages of stored conversations with the relay's own time,
 /// nothing else: never a <c>decoded</c> (plaintext) packet, never a packet without <c>relay-time-ms</c> (a second clock
 /// would break the client's unique relay times). A Direct message is filed under the DM of the two keys' node numbers,
@@ -26,7 +26,7 @@ public sealed class HistoryIngest(
     private int _storeDown; // 1 while the repository cannot be reached, so an outage is logged once
     private long _lastStamp = -1; // the newest relay time handed out; -1 = not read from the repository yet
 
-    public IReadOnlyList<string> TopicFilters { get; } = ["msh/#", WebTopic.ServiceTextFilter, WebTopic.ServiceModeFilter];
+    public IReadOnlyList<string> TopicFilters { get; } = ["msh/#", WebTopic.ServiceTextFilter, WebTopic.ServiceModeFilter, WebTopic.ServiceAckFilter];
 
     public async Task OnPacketAsync(RelayPacket packet, CancellationToken ct)
     {
@@ -66,13 +66,13 @@ public sealed class HistoryIngest(
     }
 
     /// <summary>
-    /// A Direct text or mode, from a proven session whose key is the topic's <c>from</c> (the relay stamps both, so a
+    /// A Direct text, mode or ack, from a proven session whose key is the topic's <c>from</c> (the relay stamps both, so a
     /// forged one never gets this far). Two keys with one node number, or a number no node has, name no DM.
     /// </summary>
     private static bool TryReadWeb(RelayPacket packet, out uint from, out uint id, out ConversationId conversation)
     {
         (from, id, conversation) = (0, 0, null!);
-        if (!WebTopic.TryParse(packet.Topic, out var topic) || topic.Kind is not (WebTopic.Text or WebTopic.Mode)) return false;
+        if (!WebTopic.TryParse(packet.Topic, out var topic) || topic.Kind is not (WebTopic.Text or WebTopic.Mode or WebTopic.Ack)) return false;
         if (!WebMessage.TryReadId(packet.Payload.Span, out id)) return false;
         if (packet.Source != RelayProperties.SourceWebProven || packet.Key != Convert.ToBase64String(topic.FromKey)) return false;
         (from, var to) = (topic.FromNode, topic.ToNode);

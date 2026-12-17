@@ -1,7 +1,7 @@
 // DD: a DM between two web apps is Direct (docs/direct-delivery-plan.md). Bob (A, the relay admin) and Alice (B) hear each other on the web
 // app and their DM is Direct by itself; a fake radio listening as a gateway does, and a third web client (Sam, a browser context of its own),
 // are counted over the window, and a radio's DM sent as a control in the end is seen to arrive at both (a count that cannot move proves nothing).
-// Then Bob's other device (a fresh browser with his key) syncs the conversation with the icons on his own messages; a radio that holds Alice's
+// Then Bob's other device (a fresh browser with his key) syncs the conversation with the mode on his own messages; a radio that holds Alice's
 // key sends Bob a DM that is not shown; after Bob turns Direct off it is shown, his texts reach the radio and not Alice's app, they say "Not
 // received", the switch stays off, and the text arrives once after the switch is on again and Resend.
 import { open, sleep, ok, done, closeAll, radio, radioTry, openConversation, openCard, messageNode, approveRequest, deliveryState, toggleDirect, backToThread, keepHistory, say, thread, waitSynced, received } from './lib.mjs';
@@ -24,8 +24,8 @@ await say(A, `dd hello ${TAG} from Bob`); await sleep(2500); await say(B, `dd he
 await messageNode(A, b.node);
 const t0 = await thread(A);
 const sw0 = await deliveryState(A);
-ok('DD.1 Bob has heard Alice on the web app: the new DM is Direct (composer, header, switch on, its note says radios are left out)',
-  /Direct/.test(t0.placeholder ?? '') && /Direct/.test(t0.pill ?? '') && sw0.checked === true && sw0.mode === 'direct' && /Radios are left out/.test(sw0.text), JSON.stringify([t0.placeholder, t0.pill, sw0]));
+ok('DD.1 Bob has heard Alice on the web app: the new DM is Direct (the icon and the name in the header, switch on, its note says radios are left out)',
+  t0.modeIcon?.mode === 'direct' && t0.modeIcon.icon.includes('bi-arrow-left-right') && t0.placeholder === 'Type a message' && /Direct/.test(t0.pill ?? '') && sw0.checked === true && sw0.mode === 'direct' && /Radios are left out/.test(sw0.text), JSON.stringify([t0.modeIcon, t0.placeholder, t0.pill, sw0]));
 await backToThread(A);
 await keepHistory(A, 'Keep history'); // Bob is the admin: History keeps this conversation, for the device of the end
 
@@ -41,9 +41,9 @@ await backToThread(B);
 await say(B, reply); await sleep(2500);
 await say(A, again); await sleep(2500);
 const ta = await thread(A), tb = await thread(B);
-ok('DD.4 both directions arrive, and each own message says it was sent Direct (the icon and the status line)',
+ok('DD.4 both directions arrive, and each own message is a Direct one (the status line\'s mode)',
   ta.texts.some(x => x.includes(reply)) && tb.texts.some(x => x.includes(first)) && tb.texts.some(x => x.includes(again)) &&
-  ta.status.length >= 2 && ta.status.every(s => s.mode === 'direct' && s.icon === 'Sent Direct') && tb.status.length >= 1 && tb.status.every(s => s.mode === 'direct' && s.icon === 'Sent Direct'),
+  ta.status.length >= 2 && ta.status.every(s => s.mode === 'direct') && tb.status.length >= 1 && tb.status.every(s => s.mode === 'direct'),
   JSON.stringify([ta.status, tb.status]));
 ok('DD.4b a DM keeps the other person\'s name as its title after Bob has sent a text (his own name goes with his texts, not into the title)', (await dmTitles(A)).includes(b.long), JSON.stringify(await dmTitles(A)));
 await openDm(A, B);
@@ -64,8 +64,8 @@ const titled = await A2.ev(`[...document.querySelectorAll('.conv-card')].some(c 
 await openDm(A2, B);
 await A2.waitFor(`document.body.innerText.includes(${JSON.stringify(reply)})`, 20000);
 const t2 = await thread(A2);
-ok('DD.7 a fresh device with Bob\'s key syncs the conversation, and his own messages there carry the Direct icon',
-  t2.texts.some(x => x.includes(first)) && t2.texts.some(x => x.includes(reply)) && t2.status.length === 2 && t2.status.every(s => s.mode === 'direct' && s.icon === 'Sent Direct'), JSON.stringify(t2));
+ok('DD.7 a fresh device with Bob\'s key syncs the conversation, and his own messages there are Direct ones',
+  t2.texts.some(x => x.includes(first)) && t2.texts.some(x => x.includes(reply)) && t2.status.length === 2 && t2.status.every(s => s.mode === 'direct'), JSON.stringify(t2));
 ok('DD.7b and the conversation is titled with the other person\'s name, not Bob\'s own', titled);
 await A2.close();
 
@@ -102,7 +102,7 @@ await A.ev(`[...document.querySelectorAll('[data-testid=conv-status]')].find(b =
 const dialog = await A.ev(`document.querySelector('.app-modal')?.innerText ?? ''`);
 await A.clickExact('.app-modal button', 'Resend'); await sleep(4000);
 const after = await thread(A);
-ok('DD.13 with the switch on again, Resend sends it Direct in the same bubble: Alice shows it once, and the bubble has the Direct icon',
+ok('DD.13 with the switch on again, Resend sends it Direct in the same bubble: Alice shows it once, and the bubble is a Direct one',
   /dropped this message/.test(dialog) && (await countText(B, lost)) === 1 && (await countText(A, lost)) === 1 && after.status.every(s => s.mode === 'direct'), JSON.stringify([dialog, after.status]));
 w.close();
 for (const p of [A, B, C]) await p.close();

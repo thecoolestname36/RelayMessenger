@@ -1,8 +1,10 @@
 // UP: the "new version available" banner. The app compares the release stamp (?v=) in a freshly fetched index.html with the
 // release compiled into the running build, each time it comes back to the foreground (visibilitychange, focus, a
-// back/forward-cache restore, resume), at most once per 30 s. The stack's client is built as release 20000101000000
+// back/forward-cache restore, resume) or reconnects to the relay, at most once per 30 s. The stack's client is built as release 20000101000000
 // (start-stack.sh); the index.html fetches are answered here (DevTools Fetch domain) so the "served" release can change.
-import { open, ok, done, closeAll, sleep, A_URL } from './lib.mjs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { open, ok, done, closeAll, sleep, A_URL, PROJECT } from './lib.mjs';
 
 const RUNNING = '20000101000000', NEWER = '20300101000000';
 const GAP_MS = 36000; // UpdateCheckService.MinGap (30 s) plus a margin: the page's clock (the gap is measured with it) can run slower than this script's timers, as under WSL2
@@ -53,6 +55,23 @@ const shown = await A.waitFor(`document.querySelector('.app-update-banner') !== 
 ok('UP.5 the window is focused and a newer release is served: the banner appears', shown, await banner());
 ok('UP.5b focus and visibility together cost one request', asked - before === 1, `requests ${asked - before}`);
 ok('UP.5c the banner offers a reload', /new version is available/i.test(await banner()));
+
+// A page that stays on screen: no foreground event, only the relay going away and coming back.
+served = RUNNING;
+await A.send('Page.reload');
+await A.waitFor(`document.querySelector('.conn-glyph')?.title === 'Connected'`, 60000);
+await sleep(GAP_MS);
+ok('UP.6 reloaded with the running release served again: no banner', (await banner()) === '');
+served = NEWER;
+const relay = how => execFileSync(path.join(PROJECT, 'scripts', 'start-relay.sh'), [how], { stdio: ['ignore', 'ignore', 'inherit'] });
+before = asked;
+relay('--stop');
+const gone = await A.waitFor(`document.querySelector('.conn-glyph')?.title !== 'Connected'`, 30000);
+await sleep(2000);
+ok('UP.6b the relay goes away: no check, no banner', gone && asked === before && (await banner()) === '', `requests ${asked - before}`);
+relay('--start');
+const told = await A.waitFor(`document.querySelector('.app-update-banner') !== null`, 75000); // its retries back off to 30 s
+ok('UP.6c the app reconnects by itself: one check, and the banner appears without the page ever leaving the screen', told && asked - before === 1, `requests ${asked - before}, ${await banner()}`);
 
 await A.close();
 done();

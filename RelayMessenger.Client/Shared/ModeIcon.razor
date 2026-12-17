@@ -1,0 +1,10 @@
+@* How a direct message goes: two arrows for Direct, radio waves for Broadcast, the same icons wherever the mode shows. The waves reach less
+   far to their box's edges than the arrows do, so they are drawn 2 px larger to look the same size. Decoration only: the element around it carries the name. *@
+<i class="bi @(Mode == DeliveryMode.Direct ? "bi-arrow-left-right" : "bi-broadcast") mode-icon" style="font-size:@(Mode == DeliveryMode.Direct ? Size : Size + 2)px" aria-hidden="true"></i>
+
+@code {
+    [Parameter, EditorRequired] public DeliveryMode Mode { get; set; }
+
+    /// <summary>The size of the arrows in pixels.</summary>
+    [Parameter] public int Size { get; set; } = 16;
+}

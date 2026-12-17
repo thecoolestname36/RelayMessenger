@@ -15,7 +15,7 @@ SETUP="01 02 03"
 # Balanced by time; a script stays after those it builds on (04 after 03). New scripts not named here join the first group.
 GROUPS_OF=(
   "04 05 06 07 08 09 10 20 23 28 29 41"
-  "12 16 38 40 44"
+  "12 16 38 40 44 45"
   "21 31 32 36 37 39 42"
   "22 30 33 34 43"
   "11 13 14 15 17 18 19 24 25 35"

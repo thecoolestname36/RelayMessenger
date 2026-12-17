@@ -35,6 +35,8 @@ public enum OutboundKind
     WebText,
     /// <summary>A Direct <c>mode</c> on <c>web/</c>: the app's own answer, so it waits behind texts and goes silently when given up.</summary>
     WebMode,
+    /// <summary>A Direct <c>ack</c> on <c>web/</c>: like a <see cref="WebMode"/> the app's own answer, last in its lane and silent when given up.</summary>
+    WebAck,
 }
 
 /// <summary>A message for the <c>web/</c> lane: its topic, the sealed bytes and the message id (kept so a retry sends the same bytes).</summary>
@@ -237,7 +239,7 @@ public sealed class OutboundQueue : IDisposable
         ArgumentNullException.ThrowIfNull(publish);
         if (publish.Payload is null || publish.Topic is null || !publish.Topic.StartsWith("msh/", StringComparison.Ordinal))
             throw new ArgumentException("Outbound packets need a payload and a topic within msh/.", nameof(publish));
-        if (kind is OutboundKind.WebText or OutboundKind.WebMode)
+        if (kind is OutboundKind.WebText or OutboundKind.WebMode or OutboundKind.WebAck)
             throw new ArgumentException("A web/ message goes through EnqueueWeb.", nameof(kind));
         bool start;
         lock (_gate)
@@ -264,15 +266,16 @@ public sealed class OutboundQueue : IDisposable
     }
 
     /// <summary>
-    /// Queues a <c>web/</c> message in its own lane (<paramref name="kind"/> is <see cref="OutboundKind.WebText"/> or
-    /// <see cref="OutboundKind.WebMode"/>). A text goes before every waiting <c>mode</c>; texts keep their order. Throws
+    /// Queues a <c>web/</c> message in its own lane (<paramref name="kind"/> is <see cref="OutboundKind.WebText"/>,
+    /// <see cref="OutboundKind.WebMode"/> or <see cref="OutboundKind.WebAck"/>). A text goes before every waiting <c>mode</c> and
+    /// a <c>mode</c> before every waiting <c>ack</c>; each keeps its order among its own kind. Throws
     /// <see cref="ArgumentException"/> for a topic that is not a <c>web/</c> one.
     /// </summary>
     public void EnqueueWeb(WebPublish publish, OutboundKind kind)
     {
         ArgumentNullException.ThrowIfNull(publish);
-        if (kind is not (OutboundKind.WebText or OutboundKind.WebMode))
-            throw new ArgumentException("Only a web/ text or mode goes into the web/ lane.", nameof(kind));
+        if (kind is not (OutboundKind.WebText or OutboundKind.WebMode or OutboundKind.WebAck))
+            throw new ArgumentException("Only a web/ text, mode or ack goes into the web/ lane.", nameof(kind));
         if (publish.Payload is null || !WebTopic.TryParse(publish.Topic, out _))
             throw new ArgumentException("A web/ message needs a payload and a web/ topic.", nameof(publish));
         bool start;
@@ -308,18 +311,22 @@ public sealed class OutboundQueue : IDisposable
         }
     }
 
+    /// <summary>Where a <c>web/</c> message stands in line: a text goes first, then a <c>mode</c>, then an <c>ack</c>.</summary>
+    private static int Rank(OutboundKind kind) => kind switch { OutboundKind.WebMode => 1, OutboundKind.WebAck => 2, _ => 0 };
+
     /// <summary>
-    /// Puts an item in its lane's line (caller holds the gate). In the <c>web/</c> lane every text goes before the first waiting
-    /// <c>mode</c>; a new <c>mode</c> goes last, one that is tried again goes before the newer ones. A text tried again was
-    /// the earliest text, so it goes first.
+    /// Puts an item in its lane's line (caller holds the gate). In the <c>web/</c> lane a new item goes before the first waiting
+    /// one of a later rank (see <see cref="Rank"/>), so it is last of its own kind; one that is tried again goes before the
+    /// first of its own rank, ahead of the newer ones.
     /// </summary>
     private static void Place(Lane lane, Item item, bool retry)
     {
-        if (!lane.Web || (item.Kind == OutboundKind.WebText && retry)) { if (retry) lane.Queue.AddFirst(item); else lane.Queue.AddLast(item); return; }
-        if (item.Kind == OutboundKind.WebMode && !retry) { lane.Queue.AddLast(item); return; }
+        if (!lane.Web) { if (retry) lane.Queue.AddFirst(item); else lane.Queue.AddLast(item); return; }
+        var rank = Rank(item.Kind);
         for (var n = lane.Queue.First; n is not null; n = n.Next)
         {
-            if (n.Value.Kind != OutboundKind.WebMode) continue;
+            var other = Rank(n.Value.Kind);
+            if (retry ? other < rank : other <= rank) continue;
             lane.Queue.AddBefore(n, item);
             return;
         }

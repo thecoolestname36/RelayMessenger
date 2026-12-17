@@ -64,6 +64,48 @@ public class OutboundQueueWebTests
     }
 
     [Fact]
+    public async Task AWaitingText_ThenMode_ThenAck_GoOutInThatOrder_WhateverOrderTheyWereQueued()
+    {
+        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.FromMilliseconds(200));
+
+        queue.EnqueueWeb(Web(1, WebTopic.Mode), OutboundKind.WebMode); // goes at once
+        queue.EnqueueWeb(Web(2, WebTopic.Ack), OutboundKind.WebAck);
+        queue.EnqueueWeb(Web(3, WebTopic.Mode), OutboundKind.WebMode);
+        queue.EnqueueWeb(Web(4, WebTopic.Ack), OutboundKind.WebAck);
+        queue.EnqueueWeb(Web(5), OutboundKind.WebText);
+
+        await Until(() => SentWeb().Count == 5);
+        Assert.Equal<uint>([1, 5, 3, 2, 4], SentWeb());
+    }
+
+    [Fact]
+    public async Task AnAckNeverConfirmed_GoesSilently()
+    {
+        _mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PublishUnconfirmedException("no puback"));
+        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero) { ConnectedRetryDelay = TimeSpan.Zero };
+
+        queue.EnqueueWeb(Web(10, WebTopic.Ack), OutboundKind.WebAck);
+
+        await Until(() => queue.Count == 0);
+        Assert.False(queue.IsFailed(10));
+    }
+
+    [Fact]
+    public async Task AnAckThatWaits_CanBeReplacedByOneWithMoreIds_InItsPlace()
+    {
+        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.FromMilliseconds(200));
+        queue.EnqueueWeb(Web(1), OutboundKind.WebText); // goes at once
+        queue.EnqueueWeb(Web(2, WebTopic.Ack), OutboundKind.WebAck);
+        queue.EnqueueWeb(Web(3, WebTopic.Ack), OutboundKind.WebAck);
+
+        Assert.True(queue.ReplaceWaiting(2, Web(4, WebTopic.Ack)));
+
+        await Until(() => SentWeb().Count == 3);
+        Assert.Equal<uint>([1, 4, 3], SentWeb());
+    }
+
+    [Fact]
     public async Task TheLanes_DoNotWaitForEachOthersPacing()
     {
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.FromSeconds(30));

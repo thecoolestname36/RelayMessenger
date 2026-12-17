@@ -18,21 +18,21 @@
         @{ var row = DeliveryRow.For(Delivery, Mqtt.WebDm, peer, Conversations.TitleFor(peer)); }
         <PrefSection Title="Delivery">
             <ChildContent>
-                @* The clouds are decoration (the words carry the meaning): the Broadcast one on the off side of the switch, the Direct one on the on side. *@
+                @* The icons are decoration (the words carry the meaning): the Broadcast one on the off side of the switch, the Direct one on the on side. *@
                 <div>
                 <div class="pref-row">
                     <span class="pref-text"><span class="pref-title">Direct delivery</span></span>
                     <span class="delivery-ctl">
-                        <span class="delivery-cloud notify-color-@(row.IsGreen(DeliveryMode.Broadcast) ? "green" : "grey")"><ModeCloud Mode="DeliveryMode.Broadcast" Size="24" /></span>
+                        <span class="delivery-icon notify-color-@(row.IsGreen(DeliveryMode.Broadcast) ? "green" : "grey")"><ModeIcon Mode="DeliveryMode.Broadcast" Size="20" /></span>
                         <span class="form-check form-switch pref-switch">
                             <input class="form-check-input" type="checkbox" role="switch" aria-label="Direct delivery" data-testid="direct-switch" aria-describedby="direct-mode"
                                    checked="@row.SwitchOn" disabled="@row.SwitchDisabled" @onchange="e => SetAsync(peer, e.Value is true)" />
                         </span>
-                        <span class="delivery-cloud notify-color-@(row.IsGreen(DeliveryMode.Direct) ? "green" : "grey")"><ModeCloud Mode="DeliveryMode.Direct" Size="24" /></span>
+                        <span class="delivery-icon notify-color-@(row.IsGreen(DeliveryMode.Direct) ? "green" : "grey")"><ModeIcon Mode="DeliveryMode.Direct" Size="20" /></span>
                     </span>
                 </div>
                 <div class="pref-summary delivery-mode" id="direct-mode" data-testid="direct-mode" data-mode="@(row.Mode == DeliveryMode.Direct ? "direct" : "broadcast")">
-                    <span class="notify-color-green"><ModeCloud Mode="row.Mode" Size="17" /></span>
+                    <span class="notify-color-green"><ModeIcon Mode="row.Mode" Size="15" /></span>
                     <span>@row.Text</span>
                 </div>
                 @if (row.ShowUnproven)

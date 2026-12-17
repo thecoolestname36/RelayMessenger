@@ -11,8 +11,9 @@ public class UpdateCheckServiceTests
     {
         public string Body = "";
         public HttpStatusCode Status = HttpStatusCode.OK;
+        public bool Offline;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-            => Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(Body) });
+            => Offline ? Task.FromException<HttpResponseMessage>(new HttpRequestException("offline")) : Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(Body) });
     }
 
     private static string Page(string v) => $"<html><link rel=\"stylesheet\" href=\"css/app.css?v={v}\" /></html>";
@@ -63,7 +64,7 @@ public class UpdateCheckServiceTests
     }
 
     [Fact]
-    public async Task Foreground_FindsANewRelease_AtMostOncePerGap()
+    public async Task CheckAgain_FindsANewRelease_AtMostOncePerGap()
     {
         var h = new Handler { Body = Page("1") };
         var clock = new Clock();
@@ -72,24 +73,39 @@ public class UpdateCheckServiceTests
 
         h.Body = Page("2");
         clock.Now += TimeSpan.FromSeconds(5);
-        await svc.CheckOnVisibleAsync();
+        await svc.CheckAgainAsync();
         Assert.False(svc.UpdateAvailable); // too soon after the last check: skipped
 
         clock.Now += UpdateCheckService.MinGap;
-        await svc.CheckOnVisibleAsync();
+        await svc.CheckAgainAsync();
         Assert.True(svc.UpdateAvailable);
     }
 
     [Fact]
-    public async Task Foreground_WithNoNewRelease_ReportsNothing()
+    public async Task CheckAgain_WithNoNewRelease_ReportsNothing()
     {
         var h = new Handler { Body = Page("1") };
         var clock = new Clock();
         var svc = new UpdateCheckService(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, NullLogger<UpdateCheckService>.Instance, clock, "1");
         await svc.CheckAsync();
         clock.Now += TimeSpan.FromMinutes(5);
-        await svc.CheckOnVisibleAsync();
+        await svc.CheckAgainAsync();
         Assert.False(svc.UpdateAvailable);
+    }
+
+    [Fact]
+    public async Task ACheckWithoutANetwork_DoesNotHoldBackTheNextOne()
+    {
+        var h = new Handler { Body = Page("2"), Offline = true };
+        var clock = new Clock();
+        var svc = new UpdateCheckService(new HttpClient(h) { BaseAddress = new Uri("http://x/") }, NullLogger<UpdateCheckService>.Instance, clock, "1");
+        await svc.CheckAgainAsync(); // brought to the front while offline
+        Assert.False(svc.UpdateAvailable);
+
+        h.Offline = false;
+        clock.Now += TimeSpan.FromSeconds(5);
+        await svc.CheckAgainAsync(); // reconnected
+        Assert.True(svc.UpdateAvailable);
     }
 
     [Fact]

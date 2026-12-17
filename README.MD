@@ -10,6 +10,7 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
 - A browser-based Meshtastic client that talks to real nodes through an embedded MQTT broker:
   - Channel chat (PSK, AES-CTR) and PKI direct messages.
   - Direct messages between two web apps: a DM switches to Direct by itself once the other person is on the web app, travels on its own `web/` topics, sealed between the two keys, and reaches only those two apps, never a radio. A switch per DM turns it off (back to a Meshtastic message, radios included). "Share my contact" in Settings, User gives a link and QR code that starts a Direct DM with no approval; a first message from someone new is a request you approve or deny.
+  - A DM says whether it arrived, to a radio and to a web app alike: "Delivered to recipient" once the other device has it, "Relayed, not confirmed by recipient" until then. It never says that anyone read it. When the other device cannot take it (a radio that lacks your key or cannot read the message, a web app that is on Direct while the message went as Broadcast) it says "Not received" with the reason, and Resend sends it again. Channel messages have no such status.
   - Node map from POSITION packets.
   - Sharing the browser's location as a Meshtastic position.
 - Optional services beside the chat: message history that someone chose to keep, and push notifications.
@@ -56,7 +57,10 @@ orange. An orange dashed outline marks traffic from the web to the air: the one 
 packet it sends, relayed live like any MQTT downlink. A black dashed outline marks traffic from the air to the web: a radio's
 packet reaching the web clients, whether the radio is online through the phone app or by itself. Red pills end in a cross: those paths do not exist.
 
-![Traffic between web clients, the relay, Relay Services and radios: the web client connects to the relay, proves its key, subscribes to msh/{region}/2/e/# and publishes packets it builds, which the broker relays live and a gateway radio transmits; radios uplink what they hear and the broker relays it live to the web clients; Relay Services subscribes with a read-only account and stores the packets of kept conversations; two web clients send each other Direct messages on web/ topics, which the broker hands only to the recipient and to the sender's other devices, and which no radio can subscribe to or publish on; the web client asks Relay Services for history over HTTPS and gets it in the response; a SignalR connection tells it when a chat's status changed and never carries packets; Relay Services sends notifications through the browser's push service; Relay Services can never publish, and nothing stored reaches a radio](docs/images/mqtt-flows.svg)
+On `web/` there are three kinds of message, all sealed the same way: a `text`, a `mode` (a text was dropped because the app is on Direct)
+and an `ack` (these texts arrived). A DM to a radio asks for an acknowledgment; the radio's answer comes back as any other live packet.
+
+![Traffic between web clients, the relay, Relay Services and radios: the web client connects to the relay, proves its key, subscribes to msh/{region}/2/e/# and publishes packets it builds, which the broker relays live and a gateway radio transmits; radios uplink what they hear and the broker relays it live to the web clients; Relay Services subscribes with a read-only account and stores the packets of kept conversations; two web clients send each other Direct messages and their confirmations on web/ topics, which the broker hands only to the recipient and to the sender's other devices, and which no radio can subscribe to or publish on; the web client asks Relay Services for history over HTTPS and gets it in the response; a SignalR connection tells it when a chat's status changed and never carries packets; Relay Services sends notifications through the browser's push service; Relay Services can never publish, and nothing stored reaches a radio](docs/images/mqtt-flows.svg)
 
 **Radio safety: old packets never reach a radio.** A gateway radio puts what it receives over MQTT on the air, so stored
 history must never be delivered to one. The split guarantees it, without trusting the web client:
@@ -68,8 +72,11 @@ history must never be delivered to one. The split guarantees it, without trustin
 - **Radios cannot ask.** History is behind an HTTPS API and a key proof; MQTT has no request for it.
 - **The web client never republishes.** It publishes only packets it builds itself. Stored packets are decoded and shown,
   never sent back, and never answered on `msh/` (no acknowledgments, position or NodeInfo replies to history). The one thing it
-  may answer a stored Direct message with is a notice on `web/`, a topic no radio can subscribe to: the relay's ACL gives a
+  may answer a stored Direct message with is a notice or a confirmation on `web/`, a topic no radio can subscribe to: the relay's ACL gives a
   radio no access to it.
+- **A confirmation puts nothing old on the air.** When a radio answers a DM, the web client may send it two things: an acknowledgment, if
+  the radio asks for one, and its own NodeInfo, if the radio said that it lacks the key. Only a live answer gets either, never a stored
+  or an old one.
 - **Covered by tests.** `RadioSafety_*` (among them `RadioSafety_AWebTopic_NeverReachesARadio`: a radio's `web/` subscription and publish are refused and it gets none) and `ServiceAccount_CannotPublish` in `RelayMessenger.Server.Relay.UnitTests`,
   `ServicesNeverPublish_NotInCode_AndNotWhileServingHistory` in `RelayMessenger.Server.Services.UnitTests`, and
   `PagedPacket_NeverTriggersAckPositionOrNodeInfoReply` in the client's tests. They must keep passing.
@@ -83,7 +90,8 @@ Chat is stored in two separate places, and neither is automatic for everyone.
   exists to restore. Packets are held in memory, so a restart of Relay Services empties the history (unless the optional
   [store](#store-relaymessengerserverstore) holds them); what is kept, and for
   whom, is saved. A channel without a key is never stored. A Direct message is kept, sealed, with the DM it belongs to, and only
-  a device with one of its two keys gets it.
+  a device with one of its two keys gets it. Its confirmations are kept with it (a sender who was away learns that it arrived when
+  its history syncs), and each counts as a packet in `History:MaxPackets`.
 - **On each device, the newest 5,000 messages per conversation** (10,000 in all), in that browser's own storage. It is not shared: another
   user, or your own other browser, never sees it.
 

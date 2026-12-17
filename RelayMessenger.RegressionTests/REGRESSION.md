@@ -383,7 +383,7 @@ the stream brought.
 | HS.17–HS.17b | B opens an invite with another key for the same name | The channel page says B has the name with a different key, the button reads "Replace key", and the same release warning (`invite-release`); replacing releases B's lease |
 | HS.18a–HS.18 | A removes a kept channel | Its Remove confirm carries the release warning (`channel-remove-release`); the lease is gone |
 | HS.19a–HS.19d | A renames a kept channel whose load switch is off and has a starting point | The editor warns (`channel-release-note`) and disables the History section; saving releases the keep on the old name; the new name has no starting point, the switch keeps its position (off); its page says not stored |
-| HS.20 | A DM thread header (after the radio's first DM, a request, is approved) | One settings pill with cloud and gear (no location pin), no encryption lock (the mode is on the settings page), no cloud button |
+| HS.20 | A DM thread header (after the radio's first DM, a request, is approved) | One settings pill with cloud, the mode's icon and gear (no location pin), no encryption lock (the mode is on the settings page), no cloud button |
 | HS.21 | The pill | Opens the DM settings page: the other person's name as title, Back, no Save or other actions, the same History section |
 | HS.22–HS.22d | Back; keeping the DM; its load switch | Back returns to the thread in Conversations; the keeper turns green; turning loading off is saved (`history_dm_choice`) and shows muted |
 | HS.23–HS.23c | The same from the chat docked on the Map tab | The page opens; Back and the browser's Back return to the Map tab with the thread open in the docked chat |
@@ -550,7 +550,7 @@ where possible: `page.waitFor(expr)` instead of long sleeps.
 
 The stack's client is built as release `20000101000000` (`start-stack.sh`; a `dev` build never offers an update). The script
 answers the app's `index.html?t=…` fetches itself, so the "served" release stamp (`?v=`) can change. Takes about two
-minutes: the app checks at most once per 30 s, and each foreground event is tried after that gap.
+minutes: the app checks at most once per 30 s, and each event is tried after that gap. At the end it restarts the relay.
 
 | ID | Check | Expect |
 |---|---|---|
@@ -560,6 +560,7 @@ minutes: the app checks at most once per 30 s, and each foreground event is trie
 | UP.3–UP.3b | `pageshow` | A normal one does nothing; one restored from the back/forward cache (`persisted`) checks |
 | UP.4 | `resume` (frozen page thawed) | One check |
 | UP.5–UP.5c | Newer release served, window focused | The banner "A new version is available. Tap to reload." appears; `focus` and `visibilitychange` together made one request |
+| UP.6–UP.6c | Reloaded, newer release served, the relay stopped and started, no foreground event | No check while it is away; once the app has reconnected by itself, one check and the banner |
 
 ## 17-announce: NodeInfo only once the user commits (`browser/17-announce.mjs`)
 B starts from an empty storage (the app's own first-run channel, no saved identity or flags); A is the admin listening.
@@ -915,19 +916,19 @@ Bob (A, the relay admin, localhost), Alice (B, 127.0.0.1), a third web client Sa
 
 | ID | Step | Expect |
 |---|---|---|
-| DD.1 | Bob and Alice have each sent a channel text (so each is heard live from a proven web app); Bob opens a DM with Alice from her node card | Composer "Type a message (Direct)", the header pill says Direct, the settings page's switch is on, mode `direct`, and its note says "Radios are left out" |
+| DD.1 | Bob and Alice have each sent a channel text (so each is heard live from a proven web app); Bob opens a DM with Alice from her node card | The header pill shows two arrows and says Direct (`direct-settings-button`, `data-mode=direct`), the placeholder is only "Type a message", the settings page's switch is on, mode `direct`, and its note says "Radios are left out" |
 | DD.2 | Bob writes; Alice opens the card | A request (Deny and Approve, no composer) holding the text |
 | DD.3 | Alice approves | A DM, Direct on her side too, nobody switched anything |
-| DD.4–DD.4b | Both write | Every own message has the Direct cloud (`Sent Direct`, `data-mode=direct`); Bob's DM card keeps Alice's name as its title |
+| DD.4–DD.4b | Both write | Every own message is a Direct one (`data-mode=direct` on its status line; the line itself says what happened to it, not how it went: v3.2); Bob's DM card keeps Alice's name as its title |
 | DD.5 | **Window**: all of the above | The fake radio and the third web client received no packet on a `PKI` topic and nothing on `web/` |
 | DD.6 | **Control**: a radio sends Bob a DM | The same two counters each read 1, so DD.5 could have moved |
-| DD.7–DD.7b | A fresh browser with Bob's key (the other device) syncs (History keeps the DM: Bob is the admin and kept it) | Both texts and his own messages with the Direct icon; the card is titled with Alice's name, not Bob's |
+| DD.7–DD.7b | A fresh browser with Bob's key (the other device) syncs (History keeps the DM: Bob is the admin and kept it) | Both texts and his own messages as Direct ones (`data-mode=direct`); the card is titled with Alice's name, not Bob's |
 | DD.8 | A radio that holds Alice's key (`--keyfile`) sends Bob a DM while the DM is Direct | Not shown; still Direct |
 | DD.9 | Bob opens the settings page, turns Direct off | The page names the mode the next message gets (`data-mode`) and shows the radio note only while the switch is on |
 | DD.10 | The radio sends another DM | Shown (off is Broadcast) |
 | DD.11 | Bob writes with Direct off | It goes out as Broadcast, the way every DM did before Direct: the radio and the third web client each get the packet; Alice's app does not show it; Bob's bubble says "Not received" and is a Broadcast |
 | DD.12 | | The switch is still off |
-| DD.13 | Bob turns it on and taps Resend in the status dialog ("... dropped this message") | Alice shows the text once, Bob's bubble is the same one, now with the Direct icon |
+| DD.13 | Bob turns it on and taps Resend in the status dialog ("... dropped this message") | Alice shows the text once, Bob's bubble is the same one, now a Direct one |
 
 ## 43-direct-link-requests: a link starts a Direct DM, a stranger's text is a request (`browser/43-direct-link-requests.mjs`)
 
@@ -936,7 +937,7 @@ Bob (A), Sam (C, own context, the observer), Alice (B, opened only after Bob and
 | ID | Step | Expect |
 |---|---|---|
 | DL.1 | Bob: Settings, User, "Share my contact" | A link `…/#dm=…&t=…` |
-| DL.2 | Alice opens it | The DM is open with "Type a message (Direct)" and nothing sent |
+| DL.2 | Alice opens it | The DM is open, the icon in its settings pill says Direct, and nothing is sent |
 | DL.3 | She writes | Bob gets it with no request (a composer and the text), Alice's bubble is Direct |
 | DL.4 | Bob answers | Alice shows it, Bob's bubble and switch are Direct: no one approved or heard anything first |
 | DL.5 | **Window**: link to answer | The fake radio and Sam received **nothing at all** (no packet of any topic) |
@@ -949,8 +950,34 @@ Bob (A), Sam (C, own context, the observer), Alice (B, opened only after Bob and
 
 | ID | Step | Expect |
 |---|---|---|
-| DO.1–DO.2 | Bob opens a DM with Dana (who has heard each other) and turns Direct off before writing anything | Switch off, mode `broadcast`, composer "(Broadcast)" |
-| DO.3 | Dana writes (Direct, she has heard Bob) | Her status is Direct |
+| DO.1–DO.2 | Bob opens a DM with Dana (who has heard each other) and turns Direct off before writing anything | Switch off, mode `broadcast`, the icon in the settings pill says Broadcast (`data-mode=broadcast`) |
+| DO.3 | Dana writes (Direct, she has heard Bob) | Her status line and the icon in her settings pill are Direct |
 | DO.4 | Bob opens it (approving the request if there is one) and Dana writes again | Both texts shown; his switch is off and the page says Broadcast |
 | DO.5 | Reload | Still off |
 | DO.6 | A node only ever seen as a radio sends a DM, Bob approves | The switch is off **and locked**, and the page says "Ridge Runner has not been seen on the web app" |
+
+## 45-dm-confirm: a DM says whether the other device has it (`browser/45-dm-confirm.mjs`)
+
+Bob (the relay admin) and Alice are two web apps whose DM is Direct, each in the shared profile of its origin so that a tab opened again is the same person; Sam is a third (a browser context of its own). A fake radio listening as a gateway does (`watch`) is counted over the web-app half, and a channel text sent after it must be seen to arrive. The radio half uses the tool's `dmwait` radio (`radioListen` in `lib.mjs`): it holds a key, answers the DMs sent to it as firmware does (`ack`, `nokey`, `silent`, one answer for each DM in turn) and prints what it got: whether the DM asked for an acknowledgment, its hop limit, the app's acknowledgment of the radio's own answer, and every NodeInfo sent to it.
+
+| ID | Step | Expect |
+|---|---|---|
+| DC.1 | Bob writes to Alice, who has never heard of him | A request on her side (no text field); Bob's line stays "Relayed, not confirmed by recipient" (cloud with a check mark) |
+| DC.2 | Alice approves | "Delivered to recipient", the person icon with a check mark |
+| DC.3 | Sam writes to Bob; Bob denies | Not confirmed while the request waits and still not after Deny (a stranger never learns that the app got a text) |
+| DC.4 | Bob keeps the DM's history; a Direct text between the two open apps; Bob reloads | "Delivered to recipient" with the person icon, and the same after the reload (the status is saved with the message) |
+| DC.5 | Alice's app is closed; Bob writes | "Relayed, not confirmed by recipient" |
+| DC.6 | Alice opens her app (history is kept) | She gets the text from history; Bob's line turns "Delivered to recipient" |
+| DC.7 | Alice's app is closed again, Bob writes and closes his app; Alice opens hers (her confirmation is stored); Bob opens his | The confirmation comes with Bob's history sync: "Delivered to recipient" |
+| DC.8 | The DM's header and text field | The settings pill shows the mode's icon (two arrows, `data-mode=direct`) and its label says Direct; the text field has no icon and the placeholder is "Type a message" |
+| DC.9 | A text is half written; a tap on the icon opens the DM's settings; Direct is switched off; back | The settings page (the switch) opened; the icon (radio waves) says "Sends as Broadcast" at once and the half-written text is still in the field |
+| DC.10 | Direct switched on again | The icon is Direct again, the text still there |
+| DC.11 | A channel's thread; a request's thread | No such icon in the channel; a request has no text field |
+| DC.12 | **Window**: DC.1 to DC.11, then **control**: a channel text | The fake radio received nothing at all in the window (no confirmation, no history ack, no NodeInfo); the control reads 1 |
+| DC.13 | A radio holding a key (`dmwait ... ack`); Bob writes to it | The DM asks for an acknowledgment (`want_ack true`); "Delivered to recipient"; the radio's own acknowledgment is answered once, at hop limit 0 |
+| DC.14 | The radio stays silent (`silent`) | The radio got the DM with `want_ack`; Bob's line stays "Relayed, not confirmed by recipient" |
+| DC.15 | The radio says it has no key for Bob (`nokey`) | "Not received" with the exclamation mark; the dialog says "{name} does not have your key yet." |
+| DC.16 | Resend (the radio now acknowledges) | The same bubble says "Delivered to recipient" (one bubble with that text) |
+| DC.17 | What the radio got | Two DMs, both with `want_ack`, two different ids (the resend has a new one), exactly one NodeInfo to the radio, and one acknowledgment at hop limit 0: of the radio's acknowledgment, which asks for one, not of its error |
+
+How each row fails on v3.1 (from its code, not run on it): v3.1 drops an `ack` and sends none, so DC.2, DC.4, DC.6 and DC.7 stay at "Relayed, not confirmed by recipient"; it sets no `want_ack` on a DM, so the `dmwait` radio of DC.13 to DC.17 never answers (DC.13 reads `want_ack false` and no acknowledgment, DC.15 never says "Not received", DC.16 never delivers, DC.17 sees one DM without `want_ack` and no NodeInfo); the settings pill has no mode icon and the placeholder names the mode, so DC.8 to DC.10 fail. DC.1, DC.3, DC.5, DC.12 and DC.14 are the negative rows: nothing confirmed what nobody could confirm, and nothing reached a radio; they also hold on v3.1 and would fail only if a confirmation were wrong or leaked (DC.12's control guards the count).

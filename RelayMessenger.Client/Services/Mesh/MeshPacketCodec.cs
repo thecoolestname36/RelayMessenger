@@ -104,8 +104,11 @@ public static class MeshPacketCodec
         return Wrap(EnvelopeTopic(region, channel.Name, me.NodeNum), packet, channel.Name, me.NodeNum);
     }
 
-    /// <summary>Builds a PKI (X25519/AES-CCM) direct message to <paramref name="to"/>.</summary>
-    public static MeshPublish BuildPkiPacket(string region, MeshIdentity me, uint to, byte[] recipientPublicKey, Data data, uint? packetId = null, uint hopLimit = DefaultHopLimit)
+    /// <summary>
+    /// Builds a PKI (X25519/AES-CCM) direct message to <paramref name="to"/>.
+    /// <paramref name="wantAck"/> asks the recipient's radio for an acknowledgment: set on our texts only, never on an answer.
+    /// </summary>
+    public static MeshPublish BuildPkiPacket(string region, MeshIdentity me, uint to, byte[] recipientPublicKey, Data data, uint? packetId = null, uint hopLimit = DefaultHopLimit, bool wantAck = false)
     {
         ArgumentNullException.ThrowIfNull(me);
         ArgumentNullException.ThrowIfNull(recipientPublicKey);
@@ -115,6 +118,7 @@ public static class MeshPacketCodec
         var id = packetId ?? MeshCrypto.NewPacketId();
         var packet = NewPacket(me.NodeNum, to, id, hopLimit);
         packet.Channel = 0;
+        packet.WantAck = wantAck;
         packet.PkiEncrypted = true;
         packet.PublicKey = ByteString.CopyFrom(me.PublicKey);
 

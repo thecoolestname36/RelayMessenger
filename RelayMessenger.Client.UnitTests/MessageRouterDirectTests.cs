@@ -89,7 +89,8 @@ public class MessageRouterDirectTests
         Assert.Single(b.Thread(a));
         Assert.NotNull(b.Nodes.GetWebSinceMs(a.Me.NodeNum));
         Assert.Equal(DeliveryMode.Direct, b.Delivery.ModeOf(a.Me.NodeNum));
-        Assert.Empty(b.WebPublished); // a DM that becomes Direct by itself sends nothing for it
+        Assert.Empty(b.Sent(WebTopic.Mode)); // a DM that becomes Direct by itself sends no mode for it
+        Assert.Equal([[id]], b.AcksSent()); // only the text's ack
     }
 
     [Fact]
@@ -149,7 +150,8 @@ public class MessageRouterDirectTests
         var m = Assert.Single(b.Thread(a));
         Assert.Equal(("old news", DeliveryMode.Direct), (m.Text, m.Mode));
         Assert.Equal(at, m.TimestampUtc);
-        Assert.Empty(b.WebPublished);
+        Assert.Single(b.WebPublished); // one ack, the second page is nothing new
+        Assert.Empty(b.MeshPublished);
     }
 
     [Fact]
@@ -395,7 +397,7 @@ public class MessageRouterDirectTests
 
         var dropped = a.Thread(b).Single();
         Assert.Equal((DeliveryMode.Broadcast, true), (dropped.Mode, dropped.NotReceived));
-        Assert.True(a.Store.Rows[new MessageKey(dropped.From, dropped.PacketId)].NotReceived); // saved with the message
+        Assert.Equal(Receipt.Ignored, a.Store.Rows[new MessageKey(dropped.From, dropped.PacketId)].Receipt); // saved with the message
         Assert.Empty(a.WebPublished); // nothing is published for it
         Assert.Empty(b.Thread(a));
         Assert.Equal(DeliveryMode.Direct, a.Delivery.ModeOf(b.Me.NodeNum)); // the notice showed them on the web app

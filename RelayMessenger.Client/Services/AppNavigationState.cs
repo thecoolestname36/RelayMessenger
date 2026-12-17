@@ -61,6 +61,19 @@ public sealed class AppNavigationState
     /// <summary>The open conversation thread in the Conversations view; null shows the conversation list.</summary>
     public ConversationKey? OpenThread { get; private set; }
 
+    private (ConversationKey Thread, string Text)? _unsent;
+
+    /// <summary>The thread's view goes away (another tab, the chat's settings): what was typed but not sent waits for it.</summary>
+    public void KeepUnsentText(ConversationKey thread, string text) => _unsent = string.IsNullOrEmpty(text) ? null : (thread, text);
+
+    /// <summary>The text that waited for <paramref name="thread"/>, else an empty one. Handed out once; another thread's is dropped.</summary>
+    public string TakeUnsentText(ConversationKey? thread)
+    {
+        var text = _unsent is { } kept && kept.Thread.Equals(thread) ? kept.Text : string.Empty;
+        _unsent = null;
+        return text;
+    }
+
     /// <summary>
     /// Settings groups whose accordion is expanded. None at first, so Settings opens as a tidy list; the header's profile and
     /// location buttons expand one (<see cref="OpenSettingsGroup"/>). Kept across tab switches; tapping the active Settings

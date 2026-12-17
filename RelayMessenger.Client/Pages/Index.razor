@@ -174,7 +174,6 @@
 <LocationAsk />
 <NotificationAsk />
 <ConnLightDefs />
-<ModeCloudDefs />
 
 @code {
     /// <summary>From <see cref="ActiveTabGate"/>: <see cref="TabState.Unsupported"/> shows the HTTP warning.</summary>
@@ -382,7 +381,7 @@
     private DotNetObjectReference<Index>? _self;
 
     [JSInvokable]
-    public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckOnVisibleAsync(), Location.CheckNowAsync(), Notifications.RefreshAsync());
+    public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckAgainAsync(), Location.CheckNowAsync(), Notifications.RefreshAsync());
 
     /// <summary>
     /// Opened with a channel invite (<c>#channel=...</c> or <c>?channel=...</c>, Services/ChannelLink) or a contact link
@@ -449,7 +448,11 @@
 
     private RefreshThrottle? _throttle;
 
-    private void HandleConnection(bool _) => Refresh();
+    private void HandleConnection(bool connected)
+    {
+        Refresh();
+        if (connected) _ = Updates.CheckAgainAsync(); // a page that is never sent to the background learns of a new release here
+    }
 
     public void Dispose()
     {

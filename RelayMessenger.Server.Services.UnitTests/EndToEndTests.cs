@@ -289,6 +289,24 @@ public sealed class EndToEndTests
     }
 
     [Fact]
+    public async Task AnAck_FromAProvenWebClient_OfAKeptDm_IsPagedToItsRecipient()
+    {
+        await using var stack = await ServicesStack.StartAsync();
+        var (me, peer) = (stack.Admin, TestIdentity.Create());
+        var direct = KeyedConversationId.Direct(me.Node, peer.Node).ToString();
+        Assert.Equal(HttpStatusCode.OK, (await stack.CallAsync<HistoryStatus>(me, HttpMethod.Post, ServicesRoutes.HistoryLeases, new LeaseBody(direct))).Status);
+
+        var session = await stack.Relay.WebAsync(peer);
+        var topic = WebTopic.Build(WebTopic.Ack, me.PublicKey, peer.PublicKey);
+        var content = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new WebAck([5]), ServicesJson.Options);
+        await session.Client.PublishBinaryAsync(topic.Topic, WebMessage.Seal(peer.PrivateKey, topic, 9, content), MqttQualityOfServiceLevel.AtLeastOnce);
+
+        var page = await stack.WaitStoredAsync(me, direct, 1);
+        Assert.Equal(topic.Topic, Assert.Single(page.Packets).Topic);
+        Assert.Equal(topic.Topic, Assert.Single((await stack.PageAsync(peer, direct)).Packets).Topic);
+    }
+
+    [Fact]
     public async Task AFullPageOf16KilobyteDirectMessages_PassesTheStoreAndServices_Whole()
     {
         var url = $"http://127.0.0.1:{TestRelay.FreePort()}";

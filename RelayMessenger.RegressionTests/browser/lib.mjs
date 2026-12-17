@@ -2,7 +2,7 @@
 // and record PASS/FAIL lines. Configuration (all optional): CDP_PORT (9333), A_URL (http://localhost:5001/, the admin
 // browser), B_URL (http://127.0.0.1:5001/, a second user: another origin, so its own identity), REG_RUN (../run),
 // RELAY_PORT (5000), SERVICES_PORT (5100); RADIO_HOST and RELAY_WS (Program.cs) must then name the same relay.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -207,6 +207,20 @@ export function radioTry(...args) {
 }
 /** Like radio(), without waiting: resolves to all output lines (also when it exits 3), so the page can be driven meanwhile. */
 export const radioAsync = (...args) => new Promise(resolve => execFile('dotnet', [RADIO, ...args], { encoding: 'utf8' }, (e, out) => resolve(String(out).trim().split('\n'))));
+/**
+ * Starts the tool's answering radio (`dmwait <from> <seed> <peerPubKey> <ack|nokey|silent>[,...] --await <s>`, Program.cs) and returns { ready, done }:
+ * `ready` resolves once it is subscribed (a DM sent before would not be heard), `done` to every line it printed when its time is up (the last one is
+ * "N dms, N acks, N nodeinfos").
+ */
+export function radioListen(...args) {
+  const child = spawn('dotnet', [RADIO, 'dmwait', ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '', listening;
+  const ready = new Promise(r => { listening = r; });
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', d => { out += d; if (out.includes('listening')) listening(); });
+  const done = new Promise(r => child.on('close', () => { listening(); r(out.trim().split('\n')); }));
+  return { ready, done };
+}
 export const radioKey = seed => { const [pub, node] = radio('key', seed).split(' '); return { pub, node }; };
 
 /** The tab's own identity: Node ID and public key as Settings shows them, and the saved form. */
@@ -476,14 +490,23 @@ export async function say(p, text) {
   await sleep(1500);
 }
 
-/** The open thread: the composer's placeholder, the own messages' status (mode and words), the texts, the header pill's label and the request's buttons. */
-export const thread = p => p.ev(`(() => ({
-  placeholder: document.querySelector('.conv-composer textarea')?.placeholder ?? null,
-  status: [...document.querySelectorAll('[data-testid=conv-status]')].map(b => ({ mode: b.dataset.mode, icon: b.querySelector('[data-testid=conv-status-mode]')?.getAttribute('aria-label') ?? null, words: b.innerText.trim() })),
-  texts: [...document.querySelectorAll('.conv-text')].map(x => x.innerText),
-  pill: document.querySelector('[data-testid=direct-settings-button]')?.getAttribute('aria-label') ?? null,
-  request: !!document.querySelector('[data-testid=request-approve]'),
-}))()`);
+/**
+ * The open thread: the composer's placeholder, the mode's icon in a DM's settings pill (`modeIcon`: the mode and the icon's
+ * classes; null in a channel and when a request waits), whether the text field holds an icon besides Send (`fieldIcon`), the own messages' status (the line's mode, the icon's classes and the words), the texts, the
+ * header pill's label and the request's buttons.
+ */
+export const thread = p => p.ev(`(() => {
+  const pill = document.querySelector('[data-testid=direct-settings-button]'), mode = pill?.querySelector('.mode-icon');
+  return {
+    placeholder: document.querySelector('.conv-composer textarea')?.placeholder ?? null,
+    modeIcon: mode ? { mode: pill.dataset.mode, icon: mode.className } : null,
+    fieldIcon: !!document.querySelector('.conv-composer .mode-icon'),
+    status: [...document.querySelectorAll('[data-testid=conv-status]')].map(b => ({ mode: b.dataset.mode, icon: b.querySelector('i')?.className ?? '', words: b.innerText.trim() })),
+    texts: [...document.querySelectorAll('.conv-text')].map(x => x.innerText),
+    pill: pill?.getAttribute('aria-label') ?? null,
+    request: !!document.querySelector('[data-testid=request-approve]'),
+  };
+})()`);
 
 /** Opens the conversation card whose text includes t, from the list (goes back from an open thread first). Returns whether there was one. */
 export async function openCard(p, t) {

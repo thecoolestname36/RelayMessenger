@@ -118,7 +118,7 @@ export async function connect() {
     }
   });
   const flagsByte = 0xc2; // user name, password, clean session
-  socket.write(packet(0x10, Buffer.concat([str('MQTT'), Buffer.from([4, flagsByte, 0, 60]), str('regression-keyless-' + Math.random().toString(16).slice(2, 10)), str(user), str(pass)])));
+  socket.write(packet(0x10, Buffer.concat([str('MQTT'), Buffer.from([4, flagsByte, 0, 0]), str('regression-keyless-' + Math.random().toString(16).slice(2, 10)), str(user), str(pass)])));
   await acked;
   return {
     messages,

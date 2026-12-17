@@ -155,6 +155,9 @@ internal sealed class DirectPeer
 
     public List<uint[]> ModesSent() => Sent(WebTopic.Mode).Select(m => WebMessage.ReadMode(m.Content)!.Ignored).ToList();
 
+    /// <summary>The ids of each <c>ack</c> this device published, in order.</summary>
+    public List<uint[]> AcksSent() => Sent(WebTopic.Ack).Select(m => WebMessage.ReadAck(m.Content)!.Ids).ToList();
+
     /// <summary>A sealed message to this device, as <paramref name="from"/> would send it, handed in as the relay would.</summary>
     public (WebTopic Topic, byte[] Payload, uint Id) Seal(MeshIdentity from, string kind, byte[] content, uint? id = null)
     {
@@ -188,4 +191,6 @@ internal static class DirectTexts
         => ServicesJson.Serialize(new WebText(text, 1, name, invite));
 
     public static byte[] Mode(params uint[] ignored) => ServicesJson.Serialize(new WebMode(ignored));
+
+    public static byte[] Ack(params uint[] ids) => ServicesJson.Serialize(new WebAck(ids));
 }

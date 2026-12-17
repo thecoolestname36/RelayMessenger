@@ -24,8 +24,6 @@
 /* The status line under your own message; tapping it opens the status dialog. */
 .conv-status-btn, ::deep .conv-status-btn { display: flex; align-items: center; gap: 4px; padding: 2px 0; margin: 0; border: 0; background: none; color: rgba(0,0,0,.75); font-size: .75rem; line-height: 1.2; text-align: left; cursor: pointer; }
 .conv-status-btn.failed, ::deep .conv-status-btn.failed { color: #8f0019; font-weight: 700; }
-/* The mode's cloud in place of the check: the same size as the font icon it stands for. */
-.conv-status-mode, ::deep .conv-status-mode { display: inline-flex; align-items: center; }
 .conv-status-queued, ::deep .conv-status-queued { color: #e6b84d; }
 .conv-composer, ::deep .conv-composer { flex: 0 0 auto; padding: 4px 8px 8px; background: var(--app-bg); }
 /* The message field, as in the Meshtastic Android app: an outlined pill, green while typing, red over the limit, Send inside. */
@@ -136,6 +134,7 @@
 /* The settings pill: one button with two or three icons (cloud, location pin, gear), so it is as wide as its icons. */
 .conv-pill, ::deep .conv-pill { width: auto; min-width: 56px; padding: 0 12px; border-radius: 18px; gap: 8px; border: 1px solid var(--line); background: var(--surface); }
 .conv-pill .bi, ::deep .conv-pill .bi { font-size: 1rem; }
+.conv-pill .mode-icon, ::deep .conv-pill .mode-icon { color: var(--accent); }
 /* The notification bell: filled green = on, outline amber = something needed, crossed out grey = off or blocked. */
 .conv-bell.bell-on { color: var(--accent); }
 .conv-bell.bell-pending, .conv-bell.bell-ask { color: #e0b341; }

@@ -2,7 +2,7 @@ namespace RelayMessenger.Client.Services.Direct;
 
 /// <summary>
 /// What the "Delivery" section of a DM's settings page shows, decided in one place (the page only draws it): the mode in use
-/// with its sentence, whether the switch is on and usable, which cloud is green, and the line for a connection whose key the
+/// with its sentence, whether the switch is on and usable, which icon is green, and the line for a connection whose key the
 /// relay could not confirm. The sentences are the plan's, kept here so a view cannot drift from them.
 /// </summary>
 public sealed record DeliveryRow(DeliveryMode Mode, bool Locked, string Text, bool SwitchOn, bool SwitchDisabled, bool ShowUnproven)
@@ -15,8 +15,8 @@ public sealed record DeliveryRow(DeliveryMode Mode, bool Locked, string Text, bo
 
     public static string LockedText(string name) => $"Broadcast: {name} has not been seen on the web app.";
 
-    /// <summary>The cloud in use is green (<c>--accent</c>), the other grey (<c>--text-2</c>): the page shows which icon the next message gets.</summary>
-    public bool IsGreen(DeliveryMode cloud) => cloud == Mode;
+    /// <summary>The icon in use is green (<c>--accent</c>), the other grey (<c>--text-2</c>): the page shows which icon the next message gets.</summary>
+    public bool IsGreen(DeliveryMode icon) => icon == Mode;
 
     public static DeliveryRow For(DeliveryModeService delivery, WebDmStatus connection, uint peer, string name)
         => From(delivery.ModeOf(peer), delivery.IsLocked(peer), connection, name);

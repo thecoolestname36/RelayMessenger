@@ -12,13 +12,15 @@ public sealed record WebTopic
 
     public const string Text = "text";
     public const string Mode = "mode";
-    /// <summary>Kept for delivery receipts (shelved): the relay carries it, the app drops it.</summary>
+    /// <summary>"These texts of yours are here" (docs/dm-confirmation-plan.md).</summary>
     public const string Ack = "ack";
 
     /// <summary>The filter a history or push service account subscribes to for texts.</summary>
     public const string ServiceTextFilter = Version + Text + "/#";
     /// <summary>The filter a history service account subscribes to for modes.</summary>
     public const string ServiceModeFilter = Version + Mode + "/#";
+    /// <summary>The filter a history service account subscribes to for confirmations.</summary>
+    public const string ServiceAckFilter = Version + Ack + "/#";
 
     private const int KeyHexLength = 64;
 

@@ -19,11 +19,12 @@ public sealed partial class MessageRouterService
     private readonly DeliveryModeService _delivery;
     private readonly ContactLinks _contactLinks;
     private readonly HashSet<uint> _openedThreads = new();                  // DM threads the user opened or a link made (guarded by _gate)
-    private readonly Remembered<(uint Peer, uint Id)> _reported = new();     // texts of the peer a <c>mode</c> reported (ours or an own device's)
+    private readonly Remembered<(uint Peer, uint Id)> _reported = new();     // texts of the peer a <c>mode</c> reported or an <c>ack</c> confirmed (ours or an own device's)
     private readonly Remembered<(uint From, uint Id)> _ignored = new();      // direct texts on msh/ that were ignored: a repeat is not acknowledged either
-    private readonly Dictionary<uint, WaitingMode> _waitingModes = new();   // the <c>mode</c> that still waits in the queue, per peer (guarded by _gate)
+    private readonly Dictionary<uint, WaitingIds> _waitingModes = new();    // the <c>mode</c> that still waits in the queue, per peer (guarded by _gate)
+    private readonly Dictionary<uint, WaitingIds> _waitingAcks = new();     // the <c>ack</c> that still waits in the queue, per peer (guarded by _gate)
 
-    private sealed record WaitingMode(uint MessageId, List<uint> Ids);
+    private sealed record WaitingIds(uint MessageId, List<uint> Ids);
 
     /// <summary>A set that forgets its oldest entries.</summary>
     private sealed class Remembered<T> where T : notnull
@@ -88,13 +89,11 @@ public sealed partial class MessageRouterService
     /// <summary>
     /// A Direct message, live or from a history page (the same handler; <paramref name="replayed"/> only keeps it from being
     /// reported when it is old, and the caps from running mid-stream). Nothing here enters the mesh decoder or the packet stream.
-    /// Dropped unopened: another kind than <c>text</c> and <c>mode</c> (<c>ack</c> included), a topic without our key. Dropped:
-    /// what does not open, bad content, another key than the one on record.
+    /// Dropped unopened: a topic without our key. Dropped: what does not open, bad content, another key than the one on record.
     /// </summary>
     private async Task HandleWebAsync(string topic, byte[] payload, DateTime? relayTimeUtc, bool replayed)
     {
         if (_identity.Current is not { } me || !WebTopic.TryParse(topic, out var t)) return;
-        if (t.Kind is not (WebTopic.Text or WebTopic.Mode)) return;
         var fromOwn = t.FromKey.AsSpan().SequenceEqual(me.PublicKey);
         if (!fromOwn && !t.ToKey.AsSpan().SequenceEqual(me.PublicKey)) return;
         if (WebMessage.Open(me.PrivateKey, t, payload) is not { } content || !WebMessage.TryReadId(payload, out var id)) return;
@@ -111,6 +110,11 @@ public sealed partial class MessageRouterService
             if (WebMessage.ReadMode(content) is { } mode && MarkSeen(from, id)) await HandleModeAsync(me, peer, peerKey, fromOwn, mode, relayMs).ConfigureAwait(false);
             return;
         }
+        if (t.Kind == WebTopic.Ack)
+        {
+            if (WebMessage.ReadAck(content) is { } ack && MarkSeen(from, id)) await HandleAckAsync(me, peer, peerKey, fromOwn, ack, relayMs).ConfigureAwait(false);
+            return;
+        }
         if (WebMessage.ReadText(content) is not { } text) return;
         // Our own copy comes back (live echo, or history after a reload): AddMessage tells whether it is news.
         if (!fromOwn && !MarkSeen(from, id)) return;
@@ -120,12 +124,40 @@ public sealed partial class MessageRouterService
         var msg = new ChatMessage(id, from, fromOwn ? peer : me.NodeNum,
             fromOwn ? me.LongName : NameOf(peer, sentName), text.Text, null, true, fromOwn, at, relayMs, DeliveryMode.Direct);
         if (_archive?.Tombstones.IsHidden(msg, replayed) == true) return;
-        if (fromOwn && KnownMessage(from, id)) { AddMessage(msg, replayed); return; }
+        var held = KnownMessage(from, id);
+        if (fromOwn && held) { AddMessage(msg, replayed); return; }
 
         var arrival = new TextArrival(peer, from, !fromOwn, ArrivalPath.Web, id, relayMs, replayed, peerKey, text.Invite, sentName, Pki: true, WebProven: false);
         if (await DecideTextAsync(arrival).ConfigureAwait(false) is not { Show: true }) return;
         AddMessage(msg, replayed);
         await AfterTextShownAsync(peer, !fromOwn).ConfigureAwait(false);
+        // Nothing while a request waits (a stranger must not learn that the app got a text), nothing for a text this device had.
+        if (!fromOwn && !held && !_delivery.IsWaiting(peer) && IsConfirmable(relayMs)) await OweAckAsync(peer, id).ConfigureAwait(false);
+    }
+
+    /// <summary>A text is confirmed only while it is not old: history may bring very old ones (the window of <c>mode</c>).</summary>
+    private bool IsConfirmable(long relayMs) => RelayNowMs - relayMs <= DeliveryRules.ReportWindow.TotalMilliseconds;
+
+    /// <summary>
+    /// An <c>ack</c>. From the peer it marks our Direct texts "delivered", only when its key is the one on record; with none on
+    /// record (history comes newest first, so it can come before our own text) <see cref="MarkReceipts"/> keeps the key and checks
+    /// it when the text arrives. From an own device it marks nothing: its ids are confirmed already. Like a <c>mode</c> it shows
+    /// their web app, in a conversation the user started or approved.
+    /// </summary>
+    private async Task HandleAckAsync(MeshIdentity me, uint peer, byte[] peerKey, bool fromOwn, WebAck ack, long relayMs)
+    {
+        var recorded = _nodes.GetPublicKey(peer);
+        if (recorded is not null && !recorded.AsSpan().SequenceEqual(peerKey))
+        {
+            _nodes.NoteOfferedKey(peer, peerKey, relayMs);
+            return;
+        }
+        if (fromOwn) foreach (var id in ack.Ids) lock (_gate) { _reported.Add((peer, id)); }
+        else MarkReceipts(peer, ack.Ids, Receipt.Delivered, DeliveryMode.Direct, peerKey);
+
+        var dm = _delivery.StateOf(peer, HasConversation(peer) || _delivery.LinkOpened(peer));
+        var arrival = new Arrival(ArrivalKind.Mode, ArrivalPath.Web, relayMs, fromOwn ? ArrivalFrom.OwnDevice : ArrivalFrom.Peer, 0);
+        if (DeliveryRules.Decide(arrival, dm, RelayNowMs) is { Show: true, NowSeen: true }) NoteSeen(peer, peerKey, relayMs, null);
     }
 
     private async Task HandleModeAsync(MeshIdentity me, uint peer, byte[] peerKey, bool fromOwn, WebMode mode, long relayMs)
@@ -144,7 +176,7 @@ public sealed partial class MessageRouterService
         if (decision.NowSeen) NoteSeen(peer, peerKey, relayMs, null);
         // Reported by one device: the others need not report it again. An own device's mode marks nothing.
         if (fromOwn) foreach (var id in mode.Ignored) lock (_gate) { _reported.Add((peer, id)); }
-        if (decision.Marks) MarkNotReceived(peer, mode.Ignored);
+        if (decision.Marks) MarkReceipts(peer, mode.Ignored, Receipt.Ignored, DeliveryMode.Broadcast);
     }
 
     private bool KnownMessage(uint from, uint id)
@@ -312,27 +344,37 @@ public sealed partial class MessageRouterService
     /// else another goes; an id that was reported already (also by an own device) is not reported again. Goes on <c>web/</c> only,
     /// also for a text from history: a radio never gets an answer.
     /// </summary>
-    private async Task OweModeAsync(uint peer, uint? ignoredId)
+    private Task OweModeAsync(uint peer, uint? ignoredId)
+        => OweIdsAsync(peer, ignoredId, WebTopic.Mode, OutboundKind.WebMode, _waitingModes, WebMessage.MaxIgnoredIds, ids => ServicesJson.Serialize(new WebMode(ids)));
+
+    /// <summary>
+    /// An <c>ack</c> is owed to <paramref name="peer"/> for their Direct text <paramref name="id"/>: it joins the <c>ack</c> that
+    /// still waits, up to <see cref="WebMessage.MaxAckIds"/>, else another goes. Not when it was confirmed already (also by an own
+    /// device). The caller has checked everything else (no request waits, the text is new and not old); web/ only.
+    /// </summary>
+    private Task OweAckAsync(uint peer, uint id)
+        => OweIdsAsync(peer, id, WebTopic.Ack, OutboundKind.WebAck, _waitingAcks, WebMessage.MaxAckIds, ids => ServicesJson.Serialize(new WebAck(ids)));
+
+    private async Task OweIdsAsync(uint peer, uint? newId, string kind, OutboundKind outKind, Dictionary<uint, WaitingIds> waitingByPeer, int max, Func<uint[], byte[]> content)
     {
         if (_nodes.GetPublicKey(peer) is not { } peerKey) return;
         var me = await _identity.GetAsync().ConfigureAwait(false);
         var id = MeshCrypto.NewPacketId();
-        WebPublish publish;
-        WaitingMode? replace = null;
+        WaitingIds? replace = null;
         List<uint> ids;
         lock (_gate)
         {
-            if (ignoredId is { } reported && !_reported.Add((peer, reported))) return;
-            _waitingModes.TryGetValue(peer, out var waiting);
+            if (newId is { } reported && !_reported.Add((peer, reported))) return;
+            waitingByPeer.TryGetValue(peer, out var waiting);
             if (waiting is not null && !_outbound.IsQueued(waiting.MessageId)) waiting = null;
-            if (ignoredId is null) { if (waiting is not null) return; ids = []; }
-            else if (waiting is not null && waiting.Ids.Count < WebMessage.MaxIgnoredIds) { replace = waiting; ids = [.. waiting.Ids, ignoredId.Value]; }
-            else ids = [ignoredId.Value];
+            if (newId is null) { if (waiting is not null) return; ids = []; }
+            else if (waiting is not null && waiting.Ids.Count < max) { replace = waiting; ids = [.. waiting.Ids, newId.Value]; }
+            else ids = [newId.Value];
         }
-        var topic = WebTopic.Build(WebTopic.Mode, peerKey, me.PublicKey);
-        publish = new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, ServicesJson.Serialize(new WebMode([.. ids]))), id);
-        if (replace is null || !_outbound.ReplaceWaiting(replace.MessageId, publish)) _outbound.EnqueueWeb(publish, OutboundKind.WebMode);
-        lock (_gate) { _waitingModes[peer] = new WaitingMode(id, ids); }
+        var topic = WebTopic.Build(kind, peerKey, me.PublicKey);
+        var publish = new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, content([.. ids])), id);
+        if (replace is null || !_outbound.ReplaceWaiting(replace.MessageId, publish)) _outbound.EnqueueWeb(publish, outKind);
+        lock (_gate) { waitingByPeer[peer] = new WaitingIds(id, ids); }
     }
 
     private WebPublish BuildWebText(MeshIdentity me, uint to, byte[] key, string text, uint id)
@@ -353,31 +395,6 @@ public sealed partial class MessageRouterService
         await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
         if (!direct) { await _delivery.TurnOffAsync(peer).ConfigureAwait(false); return; }
         if (await _delivery.TurnOnAsync(peer, RelayNowMs).ConfigureAwait(false)) await OweModeAsync(peer, null).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Marks the texts a <c>mode</c> of the peer lists that this device sent to that peer as Broadcast "not received" (saved with
-    /// them). Nothing is sent: the user's Resend does that.
-    /// </summary>
-    private void MarkNotReceived(uint peer, IReadOnlyCollection<uint> ids)
-    {
-        if (ids.Count == 0) return;
-        var wanted = ids.ToHashSet();
-        var changed = new List<(ChatMessage Message, bool Pending)>();
-        lock (_gate)
-        {
-            if (!_threads.TryGetValue($"d:{peer}", out var thread)) return;
-            for (var i = 0; i < thread.Count; i++)
-            {
-                if (thread[i].Message is not { IsOutgoing: true, Mode: DeliveryMode.Broadcast, NotReceived: false } m || !wanted.Contains(m.PacketId)) continue;
-                var marked = m with { NotReceived = true };
-                thread[i] = thread[i] with { Message = marked };
-                changed.Add((marked, _pendingIds.Contains(m.PacketId)));
-            }
-            if (changed.Count > 0) StaleLocked($"d:{peer}");
-        }
-        foreach (var (m, pending) in changed) _archive?.Save(m, pending);
-        if (changed.Count > 0) OnSendQueueChanged?.Invoke(); // the bubble now says "Not received"
     }
 
     // ---- Requests ----
@@ -403,7 +420,8 @@ public sealed partial class MessageRouterService
     /// <summary>
     /// Approve: the request is a DM as any other. Records the key it held and the newest name, marks the person seen on the web app
     /// from the earliest Direct text held, ends the waiting, and sends the empty <c>mode</c> when the DM is Direct and the request
-    /// holds Broadcast texts of theirs (their app learns that this one is Direct). Nothing when no request waits.
+    /// holds Broadcast texts of theirs (their app learns that this one is Direct), and confirms the Direct texts it holds with an
+    /// <c>ack</c> (not those over 7 days old). Nothing when no request waits.
     /// </summary>
     public async Task ApproveRequestAsync(uint peer)
     {
@@ -420,6 +438,10 @@ public sealed partial class MessageRouterService
         if (approval.SeenFromMs is { } seenFrom && (key ?? _nodes.GetPublicKey(peer)) is { } seenKey) _nodes.NoteSeenOnWeb(peer, seenKey, seenFrom);
         await _delivery.ClearWaitingAsync(peer).ConfigureAwait(false);
         if (approval.OwesEmptyMode) await OweModeAsync(peer, null).ConfigureAwait(false);
+        // The Direct texts the request held were not confirmed while it waited.
+        foreach (var m in held)
+            if (m is { IsOutgoing: false, Mode: DeliveryMode.Direct } && IsConfirmable(m.RelayMs ?? new DateTimeOffset(DateTime.SpecifyKind(m.TimestampUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds()))
+                await OweAckAsync(peer, m.PacketId).ConfigureAwait(false);
     }
 
     /// <summary>

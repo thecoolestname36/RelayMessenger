@@ -157,6 +157,6 @@
 .delivery-ctl { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; }
 /* Bootstrap's .form-switch keeps 2.5em of left padding for its own layout: here the clouds stand close on both sides. */
 .delivery-ctl .pref-switch { padding: 0; min-height: 0; display: inline-flex; align-items: center; }
-.delivery-cloud { display: inline-flex; align-items: center; }
+.delivery-icon { display: inline-flex; align-items: center; }
 .delivery-mode { display: flex; align-items: flex-start; gap: 8px; padding: 0 16px 12px; }
 .delivery-mode > :first-child { flex: 0 0 auto; display: inline-flex; padding-top: 1px; }

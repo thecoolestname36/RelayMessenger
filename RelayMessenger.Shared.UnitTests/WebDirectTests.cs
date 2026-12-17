@@ -49,6 +49,7 @@ public class WebTopicTests
         Assert.Equal($"web/1/+/+/{KeyA}", WebTopic.FromMeFilter(a));
         Assert.Equal("web/1/text/#", WebTopic.ServiceTextFilter);
         Assert.Equal("web/1/mode/#", WebTopic.ServiceModeFilter);
+        Assert.Equal("web/1/ack/#", WebTopic.ServiceAckFilter);
     }
 
     [Theory]
@@ -308,6 +309,20 @@ public class WebMessageTests
         byte[] Ids(int n) => ServicesJson.Serialize(new WebMode(Enumerable.Range(1, n).Select(i => (uint)i).ToArray()));
         Assert.NotNull(WebMessage.ReadMode(Ids(WebMessage.MaxIgnoredIds)));
         Assert.Null(WebMessage.ReadMode(Ids(WebMessage.MaxIgnoredIds + 1)));
+    }
+
+    [Fact]
+    public void ReadAck_ReadsOneToFiftyIds_IgnoresUnknownFields_AndRefusesTheRest()
+    {
+        static byte[] Ids(int n) => ServicesJson.Serialize(new WebAck(Enumerable.Range(1, n).Select(i => (uint)i).ToArray()));
+        Assert.Equal("{\"ids\":[3]}", Encoding.UTF8.GetString(ServicesJson.Serialize(new WebAck([3]))));
+        Assert.Equal(new[] { 1u, 4294967295u }, WebMessage.ReadAck("{\"ids\":[1,4294967295],\"later\":true}"u8)!.Ids);
+        Assert.NotNull(WebMessage.ReadAck(Ids(WebMessage.MaxAckIds)));
+        Assert.Null(WebMessage.ReadAck(Ids(WebMessage.MaxAckIds + 1)));
+        Assert.Null(WebMessage.ReadAck(Ids(0)));
+        Assert.Null(WebMessage.ReadAck("{}"u8));
+        Assert.Null(WebMessage.ReadAck("{\"ids\":[-1]}"u8));
+        Assert.Null(WebMessage.ReadAck("not json"u8));
     }
 
     [Fact]

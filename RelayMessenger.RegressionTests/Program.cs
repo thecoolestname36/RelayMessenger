@@ -21,6 +21,13 @@ using RelayMessenger.Shared.Services;
 //   dm <from> <seed> <toHex> <toPublicKeyBase64> <text> PKI direct message sealed with the seed's key; with --await <seconds> it asks for an
 //                                                       acknowledgment (want_ack), as radios do, listens that long and prints every one:
 //                                                       "ack N of packet N" lines, then "N acks" (exit 3 when none came)
+//   dmwait <from> <seed> <peerPubKeyBase64> <answers> --await <seconds>
+//                                                       a radio that holds the seed's key (--keyfile: a web app's) and answers DMs to it as firmware does, for
+//                                                       <seconds>. <answers> is a comma list, one for each DM in turn (the last repeats): ack (a DM it can read:
+//                                                       acknowledgment NONE on the channel, want_ack), nokey (PKI_UNKNOWN_PUBKEY on the channel), silent (nothing).
+//                                                       Prints "listening ..." when ready, "dm from ... id N want_ack B hop_limit H ..." for each DM, "answered ...",
+//                                                       "ack ..." for each acknowledgment of its own answer, "nodeinfo ..." for each NodeInfo sent to it, then
+//                                                       "N dms, N acks, N nodeinfos"
 //   position <from> <seed> <lat> <lon>                  a position (decimal degrees) on LongFast
 //   neighbors <from> <seed> <nodeHex:snr>...            Neighbor Info: the nodes this radio hears, each with its SNR (dB)
 //   posreq <from> <seed> <toHex>                        a position request (POSITION_APP, want_response) addressed to one node
@@ -83,6 +90,7 @@ try
                 return 0;
             }
         case "nodeinfo" or "text" or "dm" or "position" or "neighbors" or "posreq" or "inforeq": return await PublishAsync(args, options);
+        case "dmwait": return await AnswerAsync(args, options);
         case "crowd" or "fill": return await PublishManyAsync(args, options);
         case "webstream":
             {
@@ -108,7 +116,7 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] | weblease [--keyfile <file>] <conversation>... | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--keyfile <file>] [--seconds N]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
+    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> | dmwait <from> <seed> <peerPubKeyBase64> <ack|nokey|silent>[,...] --await <seconds> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] | weblease [--keyfile <file>] <conversation>... | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--keyfile <file>] [--seconds N]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
     return 2;
 }
 
@@ -321,6 +329,96 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
     }
     await client.DisconnectAsync();
     return code;
+}
+
+// dmwait: a radio that answers the DMs sent to it as firmware does (ReliableRouter::sniffReceived), for --await seconds. The answer is a routing
+// packet on the channel (not sealed for the sender), addressed to the sender, naming the DM's id; an acknowledgment asks for one in turn, an error does not. What reaches the radio is printed
+// so a script can check both sides: whether the DM asked for an acknowledgment and with which hop limit, the app's acknowledgment of the radio's
+// own answer, and the NodeInfo the app sends after PKI_UNKNOWN_PUBKEY.
+static async Task<int> AnswerAsync(string[] args, Dictionary<string, string> options)
+{
+    var (priv, pub) = options.ContainsKey("keyfile") ? KeyOfFile(options["keyfile"]) : SeededKey(Arg(args, 2));
+    var from = Arg(args, 1) == "canon" ? MeshNodeNumber.FromPublicKey(pub) : Convert.ToUInt32(Arg(args, 1).TrimStart('!'), 16);
+    if (!MeshNodeNumber.IsUsable(from)) throw new ArgumentException("Not a usable node number.");
+    var peerKey = Convert.FromBase64String(Arg(args, 3));
+    var answers = Arg(args, 4).Split(',');
+    if (answers.Any(a => a is not ("ack" or "nokey" or "silent"))) throw new ArgumentException("The answers are ack, nokey or silent.");
+    var seconds = int.Parse(options.TryGetValue("await", out var awaited) ? awaited : "10", System.Globalization.CultureInfo.InvariantCulture);
+    var (channelName, channelKey) = Channel(options);
+    var channelHash = ChannelHash(channelName, channelKey);
+
+    var (host, port) = RadioEndpoint();
+    var (user, pass) = RadioLogin();
+    using var client = new MqttClientFactory().CreateMqttClient();
+    await client.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer(host, port).WithCredentials(user, pass)
+        .WithClientId("regression-radio-" + Guid.NewGuid().ToString("N")[..8]).Build());
+    var lines = new List<string>();
+    var ours = new HashSet<uint>(); // the ids of this radio's own answers
+    var seen = new HashSet<uint>(); // the DMs already answered: the relay hands a packet over once, a resend has a new id
+    int dms = 0, acks = 0, infos = 0;
+    client.ApplicationMessageReceivedAsync += async e =>
+    {
+        try
+        {
+            var heard = ServiceEnvelope.Parser.ParseFrom(e.ApplicationMessage.Payload.ToArray());
+            var p = heard.Packet;
+            if (p is null || p.From == from || p.To != from || p.Encrypted.IsEmpty) return;
+            if (heard.ChannelId == "PKI")
+            {
+                int n;
+                lock (lines) { if (!seen.Add(p.Id)) return; n = dms++; }
+                var answer = answers[Math.Min(n, answers.Length - 1)];
+                var text = "";
+                if (answer == "ack")
+                {
+                    var read = Data.Parser.ParseFrom(PKIEncryption.Decrypt(priv, peerKey, p.Encrypted.ToByteArray(), p.Id, p.From));
+                    text = $" text {read.Payload.ToStringUtf8()}";
+                }
+                lock (lines) lines.Add($"dm from {Hex(p.From)} id {p.Id} want_ack {(p.WantAck ? "true" : "false")} hop_limit {p.HopLimit} hop_start {p.HopStart}{text}");
+                if (answer == "silent" || !p.WantAck) return;
+                var routing = new Routing { ErrorReason = answer == "ack" ? Routing.Types.Error.None : Routing.Types.Error.PkiUnknownPubkey };
+                var data = new Data { Portnum = PortNum.RoutingApp, Bitfield = 1, RequestId = p.Id, Payload = routing.ToByteString() };
+                var id = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
+                lock (lines) { ours.Add(id); lines.Add($"answered {(answer == "ack" ? "ack" : "nokey")} of packet {p.Id}"); }
+                var reply = new MeshPacket
+                {
+                    From = from, To = p.From, Channel = channelHash, Id = id, HopLimit = 3, HopStart = 3, WantAck = answer == "ack",
+                    RxTime = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Encrypted = ByteString.CopyFrom(AesCtr(channelKey, data.ToByteArray(), id, from)),
+                };
+                await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic($"msh/US/2/e/{channelName}/{Hex(from)}")
+                    .WithPayload(new ServiceEnvelope { Packet = reply, ChannelId = channelName, GatewayId = Hex(from) }.ToByteArray()).Build());
+            }
+            else if (p.Channel == channelHash)
+            {
+                var d = Data.Parser.ParseFrom(AesCtr(channelKey, p.Encrypted.ToByteArray(), p.Id, p.From));
+                lock (lines)
+                {
+                    if (d.Portnum == PortNum.RoutingApp && ours.Contains(d.RequestId))
+                    {
+                        acks++;
+                        lines.Add($"ack {Routing.Parser.ParseFrom(d.Payload).ErrorReason} of packet {d.RequestId} hops {p.HopLimit}");
+                    }
+                    else if (d.Portnum == PortNum.NodeinfoApp)
+                    {
+                        infos++;
+                        lines.Add($"nodeinfo from {Hex(p.From)} to {Hex(p.To)} name {User.Parser.ParseFrom(d.Payload).LongName}");
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is InvalidProtocolBufferException or ArgumentException or CryptographicException or InvalidOperationException) { } // not ours to read
+    };
+    await client.SubscribeAsync(new MqttTopicFilterBuilder().WithTopic("msh/US/2/e/#").Build());
+    Console.WriteLine($"listening as {Hex(from)} (key {Hex(MeshNodeNumber.FromPublicKey(pub))}) answers {string.Join(',', answers)}");
+    Console.Out.Flush();
+    await Task.Delay(TimeSpan.FromSeconds(seconds));
+    lock (lines)
+    {
+        foreach (var l in lines) Console.WriteLine(l);
+        Console.WriteLine($"{dms} dms, {acks} acks, {infos} nodeinfos");
+    }
+    await client.DisconnectAsync();
+    return 0;
 }
 
 // crowd / fill: many packets on one connection (a test that needs dozens of senders or thousands of texts).

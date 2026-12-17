@@ -457,4 +457,23 @@ public class AppNavigationStateTests
         Assert.Equal(2, changed);
         Assert.False(nav.MapChatDocked);
     }
+
+    [Fact]
+    public void AnUnsentText_WaitsForItsThread_IsHandedOutOnce_AndNeverLandsInAnotherThread()
+    {
+        var nav = new AppNavigationState();
+        var (ann, bob) = (ConversationKey.ForDirect(0x11), ConversationKey.ForDirect(0x22));
+
+        nav.KeepUnsentText(ann, "half a");
+        Assert.Equal("half a", nav.TakeUnsentText(ann));
+        Assert.Equal("", nav.TakeUnsentText(ann));
+
+        nav.KeepUnsentText(ann, "half a");
+        Assert.Equal("", nav.TakeUnsentText(bob));
+        Assert.Equal("", nav.TakeUnsentText(ann));
+
+        nav.KeepUnsentText(ann, "half a");
+        nav.KeepUnsentText(ann, ""); // sent meanwhile
+        Assert.Equal("", nav.TakeUnsentText(ann));
+    }
 }

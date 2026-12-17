@@ -82,6 +82,49 @@ public sealed class DirectMessageTests
     }
 
     [Fact]
+    public async Task AnAck_OfAKeptDm_IsStoredOnce_AndPagedToBothKeysOnly()
+    {
+        var f = await LeasedAsync(Alice, Bob);
+        await FeedAsync(f, WebTopic.Ack, Alice, Bob, id: 21, at: 100);
+        await FeedAsync(f, WebTopic.Ack, Alice, Bob, id: 21, at: 101);
+        Assert.Single(await StoredAsync(f, Alice, Bob));
+
+        var ackTopic = "web/1/ack/" + Convert.ToHexStringLower(Alice.PublicKey) + "/" + Convert.ToHexStringLower(Bob.PublicKey);
+        foreach (var member in new[] { Alice, Bob })
+            Assert.Equal([ackTopic], (await PageAsync(f, member, Alice, Bob)).Packets.Select(p => p.Topic));
+        var third = await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(KeyedConversationId.Direct(Alice.Node, Bob.Node).ToString())], 0, null, 500));
+        Assert.False(third.IsOk);
+    }
+
+    [Fact]
+    public async Task AnAck_ToAKeyWithTheSameNodeNumberAsAMember_IsNotPagedToIt()
+    {
+        var f = await LeasedAsync(SameNodeOne, Bob);
+        await FeedAsync(f, WebTopic.Ack, SameNodeOne, Bob, id: 1, at: 100);
+        Assert.True((await f.Service.AddLeaseAsync(SameNodeTwo.Caller, KeyedConversationId.Direct(SameNodeTwo.Node, Bob.Node).ToString())).IsOk);
+
+        Assert.Single((await PageAsync(f, SameNodeOne, SameNodeOne, Bob)).Packets);
+        Assert.Empty((await PageAsync(f, SameNodeTwo, SameNodeTwo, Bob)).Packets);
+    }
+
+    [Fact]
+    public async Task AnAck_OfADmNobodyLeased_IsNotStored()
+    {
+        var f = new HistoryFixture();
+        await FeedAsync(f, WebTopic.Ack, Alice, Bob, id: 1, at: 100);
+        Assert.Empty(await StoredAsync(f, Alice, Bob));
+    }
+
+    [Fact]
+    public async Task AnAck_ThatIsNotFromAProvenSessionUnderItsOwnKey_IsNotStored()
+    {
+        var f = await LeasedAsync(Alice, Bob);
+        await FeedAsync(f, WebTopic.Ack, Alice, Bob, id: 1, at: 100, source: RelayProperties.SourceWeb);
+        await FeedAsync(f, WebTopic.Ack, Alice, Bob, id: 2, at: 101, key: Carol.Key);
+        Assert.Empty(await StoredAsync(f, Alice, Bob));
+    }
+
+    [Fact]
     public async Task ADirectMessage_OfADmNobodyLeased_IsNotStored()
     {
         var f = new HistoryFixture();
@@ -108,7 +151,6 @@ public sealed class DirectMessageTests
         var f = await LeasedAsync(Alice, Bob);
         await FeedAsync(f, WebTopic.Text, Bob, Alice, id: 1, at: 100, payload: [WebMessage.Version, 1, 2]);       // too short to hold an id
         await FeedAsync(f, WebTopic.Text, Bob, Alice, id: 2, at: 101, payload: Payload(2).Select((b, i) => i == 0 ? (byte)9 : b).ToArray()); // unknown version
-        await FeedAsync(f, WebTopic.Ack, Bob, Alice, id: 3, at: 102);                                                 // an ack is not kept
         await f.FeedAsync($"web/1/text/{Convert.ToHexStringLower(Bob.PublicKey)}/#", Payload(4), HistoryFixture.Props(RelayProperties.SourceWebProven, 103, Alice.Key));
         await f.FeedAsync($"web/2/text/{Convert.ToHexStringLower(Bob.PublicKey)}/{Convert.ToHexStringLower(Alice.PublicKey)}", Payload(5), HistoryFixture.Props(RelayProperties.SourceWebProven, 104, Alice.Key));
         Assert.Empty(await StoredAsync(f, Alice, Bob));
