@@ -1,12 +1,14 @@
 # Sharing your location in a DM
 
-Status: planned, not built. Decided 2026-12-18; the open questions were answered the same day. The mock is a claude.ai artifact (Design canvas "Location and pins in DMs").
+Status: planned, not built. Decided 2026-12-18 and reviewed the same day against the code and the Meshtastic sources (what the
+review changed is at the end). The mock is a claude.ai artifact (Design canvas "Location and pins in DMs").
+[location-share-build.md](location-share-build.md) splits the work into packages for one orchestrator and its workers.
 
 ## Goal
 
-In a DM, a person can send their current location once. It behaves as every position the app already sends: it moves their
-marker on the other person's map. In the chat it is a message like any text. A radio and the Meshtastic Android app get what
-Meshtastic itself sends, plus a short text that names the sender, so their chat shows it too.
+In a DM, a person can send their current location once. It moves their marker on the other person's map, as every position
+the app sends does. In the chat it is a message like any text. A radio and the Meshtastic Android app get a position report
+they can read, plus a short text that names the sender, so their chat shows it too.
 
 Scope: location only. Dropping a pin (a waypoint) in a DM is set aside for a later iteration (see the end). No live sharing:
 one position per share.
@@ -16,47 +18,83 @@ one position per share.
 **Broadcast DM** (to a radio, or a web app reached through the mesh): two PKI packets to the peer, the position first.
 
 1. A position report: `POSITION_APP` to the peer, at the chosen precision (below), with no `want_response` and no `want_ack`,
-   as positions go. A radio records it on our node as it does any position, so its map moves our marker. Nothing else changes
-   for it. The text's acknowledgment is the share's delivery status.
+   as positions go.
+   - Firmware never sends a position this way itself: its send path keeps `POSITION_APP` off PKC (`Router.cpp`,
+     `perhapsEncode`). It reads one, though: PKI decryption has no port filter (`perhapsDecode`), and
+     `PositionModule::handleReceivedProtobuf` records every position it is given (`nodeDB->updatePosition`).
+   - Meshtastic-Android takes other nodes' positions from its radio's node database (`NodeManagerImpl.applyNodeInfo`; its own
+     `handlePosition` only feeds geofencing), so its map follows the radio.
+   - PKI, not a channel, because a channel packet is readable by everyone who holds that channel's key, and this is for one
+     person.
+   - This was read from the sources, not seen on a radio: it is checked on a real radio with the Android app before the
+     release (Release).
 2. A text: `TEXT_MESSAGE_APP`, `want_ack` like every DM text, whose payload mentions the sender: `@!<our node id> shared their
-   location`. There is no emoji, no link and no coordinate in it. Meshtastic-Android shows a mention as
-   the node's current name (`@Ann shared their location`, `Mention.kt`), and a tap on it opens that node's details, with its
-   position and map. Another client shows the text as it is.
+   location` (the id as `MeshPacketCodec.FormatNodeId` writes it: `!` and 8 lower-case hex digits). No emoji, no link, no
+   coordinate. Meshtastic-Android (since v2.8.0, its #6098) and the Meshtastic web client show a mention as the node's current
+   name (`@Ann shared their location`), and a tap on it opens that node's details, with its position and map. A client without
+   mentions shows the text as it is. The text's acknowledgment is the share's delivery status.
 
 **Direct DM** (web app to web app): one sealed `web/1/text`. Its `WebText` carries the same words and a new optional
-`Position`: latitude and longitude (`*_i`, 1e-7 degrees), the precision bits and the time. Left out when absent, so a plain text
-is unchanged. Nothing reaches a radio, and no server changes: Push alerts on it as on any Direct text and History keeps it as one.
-An older web app shows the words alone.
+`Position` (`WebPosition`: `LatitudeI`, `LongitudeI` in 1e-7 degrees, already rounded to the precision as
+`MeshPacketCodec.PositionData` rounds; `PrecisionBits`; `Time` in Unix seconds). Left out of the JSON when absent, so a plain
+text is unchanged. Nothing reaches a radio, and no server changes: Push alerts on it as on any Direct text and History keeps
+it as one. An older web app shows the words alone.
+
+## Sending
+
+- **The fix** is one position asked of the browser for this share (`GeolocationInterop.GetCurrentPositionAsync`; the browser's
+  own permission prompt appears the first time). It is asked inside the tap, before anything is awaited: iOS Safari and
+  installed PWAs raise the prompt only inside a user gesture. When location sharing is on and its fix is at most a minute old
+  (`LocationSharingService.MaxFixAge`), that fix is used. The app's location switch is not touched, and nothing goes out on a
+  channel: "Turn on location?" (`LocationAsk`) is not used here, because it starts continuous sharing
+  (`StartSharingAsync`), which broadcasts on a channel set to broadcast.
+- **The queue.** The position has its own kind (`OutboundKind.PositionShare`, its slot the peer), so a waiting channel
+  broadcast never replaces it and it never replaces one (`OutboundKind.Position` is replaceable). The text follows as any DM
+  text. Like every first DM, a share makes the app take part (`EnsureParticipatingAsync`: our NodeInfo goes first when it has
+  to). The queue paces them about a second apart.
+- A position is given up silently, as every position is. The text can then arrive alone: the chat says a location was shared
+  while the marker did not move. Rare, and accepted; the text's status is the share's.
+- A share is sent only by the user's tap. Nothing in history causes one (Radio safety).
 
 ## Receiving
 
-- The position: a Broadcast share's report is recorded on the sender's node as any position (LWW, `TryRecordPosition`). A Direct
-  share's position is recorded only from the key on record and not while a request waits, as Direct texts are. Both are
-  recorded as positions that came in a DM (see Map), so the map and the node page can use them.
-- The message: a text that is exactly the share text and mentions its own sender is shown as a share (next section); any other
-  text is a text. That one rule is all the matching there is: a Meshtastic user who sends the same words gets the same card, and
-  nothing more is done to recognise anything else. Its precision, for the icon, is the one of the position that came with it:
-  the sealed `Position` in a Direct DM, the sender's newest DM-sourced report in a Broadcast DM; with no position known for the
-  sender, the text is shown as a text.
-- Mentions: our app shows `@!xxxxxxxx` in any text as `@` and the node's current name, and a tap opens the node page, as
-  Android does. So a Meshtastic user's mention reads the same here.
-- History: a paged share is shown and its position recorded (LWW keeps the newer one), and nothing is ever answered or sent
-  again (radio safety, below).
+- **The position, Broadcast.** A PKI position is already decoded and recorded today (`HandlePositionAsync`,
+  `TryRecordPosition`, with no channel): the node page shows it, the map does not, because the map draws only what was heard
+  on its checked channels (`NodeService.GetNodesOnChannels`). It is now recorded as a position that came in a DM (Map).
+- **The position, Direct.** The sealed `Position` is recorded the same way, only from the peer (never from our own device's
+  copy), only from the key on record and not while a request waits, as Direct texts are. Its ranges are checked, (0, 0) is
+  dropped, and its time is never later than now, as for a position from the mesh.
+- **The message.** A text that is exactly `@!<id> shared their location`, with the id of its own sender, is shown as a share
+  (Screens). Any other text is a text. That one rule is all the matching there is, in both modes: a Meshtastic user who sends
+  those words gets the same message, and nothing else is recognised.
+- **Mentions.** Our app shows `@!xxxxxxxx` in any text as `@` and the node's current name (the token stays when the node is
+  unknown), and a tap opens the node page, as Android does (`Mention.kt`: `@`, `!`, 8 hex digits, no hex digit after).
+- **Our own devices.** Our share comes back as our own text (live, or history after a reload) and reads "You shared your
+  location". Our own position packets are not read on the way back, as today.
+- **History.** History keeps the two PKI packets of a kept DM like any other. A paged share is shown and its position recorded
+  (the newest report wins), and nothing is ever answered or sent again.
 
 ## Precision
 
 - One "Precise location" switch, on each time share mode opens, the same for Direct and Broadcast (both reach only that one
-  person).
-- The user chose to send their location to this person, so precise is the default, also when no channel of theirs shares a
-  position.
-- Off sends it approximate: at the precision our position channel uses (`PositionPrecision.WireBits(ChannelService.BroadcastChannel)`),
-  or, when no channel shares our position, at Meshtastic's default approximate precision (`PositionPrecision.DefaultBits`, 13).
-- Our own marker on our own map stays the browser's fix, as today.
+  person). The user chose to send their location to this person, so precise is the default, also when no channel of theirs
+  shares a position.
+- Precise is 32 bits. Off sends it approximate: at our position channel's precision when that is an approximate one
+  (`PositionPrecision.WireBits(ChannelService.BroadcastChannel)` above 0 and below `Precise`), else at Meshtastic's default
+  approximate precision (`PositionPrecision.DefaultBits`, 13). A position channel that is itself precise must not make "off"
+  precise.
+- The message in the chat does not say which it was. The share card shows it before sending; the receiver sees it where every
+  position shows it: the circle on the map and the node page.
+- Our own marker on our own map stays the browser's fix while location sharing is on, as today; a share does not add one.
 
 ## Screens
 
-**Composer.** The empty field reads "Type a message or send location". Send with nothing typed opens share mode; holding Send
-(right-click with a mouse) does the same. With text typed, Send sends the text as today.
+**Where.** In a DM the user may write to: not in a channel, not in a request that waits, not while the peer's key is missing.
+A channel's composer does not change.
+
+**Composer.** The empty field reads "Type a message or send location", and Send is enabled while it is empty. Send with
+nothing typed opens share mode; holding Send (right-click with a mouse) does the same and keeps what was typed. With text
+typed, Send sends the text as today.
 
 **Share mode: the composer turns into it.** The field shrinks to half the row and becomes **Cancel**; Send grows to the other
 half and becomes **Send location** with the location icon. Above them, out of the same box (it turns green, with a border and
@@ -67,24 +105,32 @@ rounded corners), grow:
   node"; Direct: "One sealed message with your position; nothing reaches a radio");
 - the switch row: `[switch] Precise location` ("Approximate location" when off), the switch next to its label.
 
-It animates (about 0.3 s: sizes, colours and the details' height), with no motion when reduced motion is on. Cancel turns it
-back, with what was typed kept. Send location sends it and turns it back.
+It animates (about 0.3 s: sizes, colours and the details' height), with no motion when reduced motion is on. Cancel, or
+Escape, turns it back, with what was typed kept. The focus goes to Send location when it opens and back to the field when it
+closes.
 
-**No location yet.** Send location uses the app's existing location flow (`LocationSharingService`, the `LocationAsk`
-"Turn on location?" popup; today it asks for a channel, here it asks for the DM): when location is off, the popup asks first.
-When the browser has no fix or refuses (permission denied, location off on the device, no GPS), Send location turns red and
-says why; each press tries again, and Cancel always leads back to the composer. Nothing is sent without a fix.
+**Send location.** While the browser is asked, the button is busy ("Getting your location…") and cannot be pressed twice.
+With a fix, the share is sent and the composer turns back. Without one (permission denied, location off on the device, no
+GPS, a timeout, an insecure page, no browser support) the button turns red and the reason shows under the details, in
+`LocationHelp`'s words; each press tries again, and Cancel always leads back to the composer. Nothing is sent without a fix.
 
-**The message.** One line with the icon on its left: "Robin shared their location" / "You shared your location", and under it
-"Tap to open Robin's node". The icon follows the precision that was sent (the same two icons). It is a message like any text:
+**The message.** One line with the plain location pin (`bi-geo-alt`) on its left: "Robin shared their location" / "You shared
+your location", and under it "Tap to open Robin's node". The icon is the same whatever the precision: the text and the
+position are two packets that nothing ties together, so a message cannot know it for certain. It is a message like any text:
 sender line, time, status line on ours ("Delivered to recipient", Resend), unread, notifications, reply and react.
 
-**A tap** opens the sender's node page (ours: our node), as the mention opens node details on Android: its small map and Show on
-map. Where the page names the channel a position came on, it says "Shared in your DM with Robin" and the precision.
+**The same words elsewhere.** The conversation card's line reads "Robin shared their location" (as "Robin reacted 👍" does,
+without the colon form), and a reply's quote and the "Replying to" bar show the message's words, not the raw `@!id`. Copy text
+copies the shown words.
 
-**Map.** A position that came in a DM is that node's marker like any other (the newest report wins, wherever it came from), and
-the node page's Show on map works for it. Today `NodesView.MapTargetOf` needs a position on one of our channels
-(`NodeService.GetPinChannel`), and a position recorded without a channel is in no channel list: both change.
+**A tap** on the message opens the sender's node page (ours: our node), as the mention opens node details on Android: its
+small map and Show on map. Where the page names the channel a position came on, it says "Shared in your DM with Robin".
+
+**Map.** A position that came in a DM is always on the map: it is not tied to a channel's checkbox. It is that node's marker
+like any other, and the newest report wins, wherever it came from. The node page's Show on map works for it. Today
+`NodesView.MapTargetOf` needs a position on one of our channels (`NodeService.GetPinChannel`), and a position recorded
+without a channel is in no channel list (`_channelNodes`): the DM positions become a source of their own, saved with the node
+database as the channel positions are.
 
 ## Also in this change: the date on a message
 
@@ -95,17 +141,17 @@ Android app shows it (its sender line reads `12/13/26 21:38`):
 - A message from any other day shows its short date and time, in the browser's locale and time zone (`ToString("g")`: in en-US
   `12/13/2026 9:38 PM`).
 - Both places that show a message's time follow it: the sender line above someone's message and the time above ours.
-- A new day also starts a new group, so the sender line (name, date and time) shows again on the first message of a day, even when
-  the same person wrote on.
+- A new day also starts a new group, so the sender line shows again on the first message of a day. `ThreadGroups.Continues`
+  already ends a group after ten minutes, so this matters only for messages a few minutes apart across midnight.
 - A pure helper (the text for a message's time against now, and whether two messages fall on different days) carries it, with unit
-  tests for midnight, the year boundary and a time zone; the regression script checks a thread holding yesterday's and today's
-  messages.
+  tests for midnight and the year boundary; the regression script checks a thread holding yesterday's and today's messages.
 
 ## Notifications
 
 - Direct: one alert, as for any Direct text.
-- Broadcast: Push cannot read a PKI packet, so it alerts on both packets of a share, as it does on every DM packet from a radio
-  (`Alerts.DirectAsync`). Two alerts for one share are accepted for now.
+- Broadcast: Push cannot read a PKI packet and alerts on every one of a kept DM that a radio or a proven web session sent
+  (`Alerts.DirectAsync`). So a web app that gets a share in a Broadcast DM gets two alerts for it. Accepted for now. (A radio
+  has no push.)
 
 ## Radio safety
 
@@ -115,34 +161,61 @@ paged position never triggers a reply (`PagedPacket_NeverTriggersAckPositionOrNo
 
 ## Code (planned)
 
-- `Shared`: `WebText` gains `Position` (a `WebPosition` record), left out of the JSON when null; `WebMessage.ReadText` checks its
-  ranges.
-- Client:
-  - `MessageRouterService.SendLocationAsync(peer, precise)`: Broadcast, the PKI position (`MeshPacketCodec.PositionData`) then the
-    text, both queued in order; Direct, `BuildWebText` with the position.
-  - A pure `LocationShare` helper: the share text for a node, whether a text is a share from its sender, the precision for the icon.
-  - `NodeService`: positions that came in a DM, used by the map and `GetPinChannel` (or a DM-aware successor).
-  - `ConversationsView`: the composer's share mode, the share message, mentions in any text (`MessageText`).
-  - `NodesView`: the "Shared in your DM" row and Show on map for such a position.
-  - `LocationSharingService` / `LocationAsk`: the ask for a DM as well as for a channel; the failure reason for the red button.
-  - The date on a message: `ConversationsView.MessageTime` through the new helper, and a day break in `ThreadGroups.Continues`.
-- Tests: unit tests for both wire forms, the share text rule, mentions, the precision switch and the DM-sourced position on the
-  map; a regression script (a share in a Broadcast DM reaches a fake radio as two PKI packets, a Direct one as one `web/1/text`
-  and nothing on `msh/`; the message, the node page and Show on map in the other app).
+[location-share-build.md](location-share-build.md) says who builds which part. In short:
 
-## Release order
+- `Shared`: `WebPosition`, `WebText.Position` (left out of the JSON when null), `WebMessage.ReadText` checks its ranges.
+- Client, pure helpers: `LocationShare` (the share text for a node, whether a text is its sender's share, the approximate
+  precision), `Mentions` (the `@!id` tokens of a text), `MessageTimeText` (the time of a message against now), and the day
+  break in `ThreadGroups`.
+- Client, state: `NodeService` keeps the positions that came in a DM as a source of their own; `LocationSharingService` gives
+  one fix without switching sharing on; `OutboundQueue` gains `PositionShare`.
+- Client, router: `MessageRouterService.SendLocationAsync`, and both receiving paths.
+- Client, UI: `ConversationsView` (share mode, the message, the date), `MessageText` (mentions), `ConversationService` (the
+  card's line), `MapView` and `NodesView` (the DM positions).
+- Tests: unit tests per package, and a regression script (a share in a Broadcast DM reaches a fake radio as two PKI packets it
+  can read, in order; a Direct one is one `web/1/text` and nothing on `msh/`; the message, the node page and the map in the
+  other app; no fix; the date on a message).
 
-The web app alone: no server changes, and an older web app shows a Direct share's words.
+## Release
+
+The web app alone (v3.7): no server changes, and an older web app shows a share's words.
+
+Before it: one check on a real radio with the Meshtastic Android app, which only the user can do. Share a location to it from
+the web app in a Broadcast DM. Expected: our marker moves on the radio's and the app's map to the shared place; the chat shows
+"@<our name> shared their location"; a tap on the name opens our node. If the radio does not take a PKI position, the
+Broadcast half is rethought before anything is released (the Direct half does not depend on it).
 
 ## Answered (2026-12-18)
 
 1. The words: `@!id shared their location`.
-2. Matching: only the rule above (the exact text, mentioning its own sender). A Meshtastic user's text in that form gets the card
-   because it matches; nothing else is matched.
-3. No fix: the existing location popup flow; Send location turns red with the reason, each press retries, Cancel leaves.
-4. Precision: precise by default; approximate uses the position channel's precision, else `DefaultBits`.
+2. Matching: only the rule above (the exact text, mentioning its own sender). A Meshtastic user's text in that form gets the
+   message because it matches; nothing else is matched.
+3. The fix: one position asked of the browser for the share; the location switch stays as it is. Send location turns red with
+   the reason, each press retries, Cancel leaves.
+4. Precision: precise by default; approximate uses the position channel's approximate precision, else `DefaultBits`.
 5. Two alerts for a Broadcast share: accepted for now.
 6. No `want_ack` on the position report: the text's acknowledgment is enough.
+7. The message's icon: one plain pin, whatever the precision.
+8. The map: a position shared in a DM is always shown.
+
+## What the review changed (2026-12-18)
+
+- "What Meshtastic itself sends" was wrong for the position: firmware never sends one with PKI, it only reads one. The plan now
+  says so, and the release has a real-radio check.
+- The fix came from "Turn on location?", which starts continuous sharing and channel broadcasts. It is now one position asked
+  for the share (answer 3).
+- The message's icon was to follow the precision sent. Nothing ties the text to its position (two packets; history brings the
+  text first; our own position does not come back), so it is one icon (answer 7).
+- "Approximate" could come out precise when the position channel is precise. The rule now excludes that.
+- The share's position was queued as an ordinary position, which a channel broadcast replaces while it waits. It has its own
+  kind.
+- The map draws only channel positions, so "the newest report wins" needed a decision on DM positions: always shown (answer 8),
+  as a source of their own.
+- Added: where share mode is offered; the busy state; Escape and focus; the same words on the conversation card, in quotes and
+  in Copy; what Direct receiving checks; that only a web app recipient gets the two alerts.
+- Checked and kept: mentions (Android since v2.8.0, and the Meshtastic web client); the PKI position is already decoded and
+  recorded by our client; `ToString("g")` gives a locale's short date and time (the app loads culture data); no server reads
+  `WebText`; History keeps the PKI position like any DM packet.
 
 ## Set aside: a pin in a DM
 
