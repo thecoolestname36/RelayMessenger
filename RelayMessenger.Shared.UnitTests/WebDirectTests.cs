@@ -263,6 +263,15 @@ public class WebMessageTests
     }
 
     [Fact]
+    public void AReply_CarriesTheIdItAnswers_AndATextThatAnswersNothingLeavesItOut()
+    {
+        var json = Encoding.UTF8.GetString(ServicesJson.Serialize(new WebText("yes", 5, "Ann", ReplyId: 4000000001)));
+        Assert.Equal("{\"text\":\"yes\",\"sentMs\":5,\"name\":\"Ann\",\"replyId\":4000000001}", json);
+        Assert.Equal(4000000001u, WebMessage.ReadText(Encoding.UTF8.GetBytes(json))!.ReplyId);
+        Assert.Equal(0u, WebMessage.ReadText("{\"text\":\"hi\",\"sentMs\":5,\"name\":\"Ann\"}"u8)!.ReplyId);
+    }
+
+    [Fact]
     public void WriteText_UsesCamelCaseAndLeavesAnAbsentInviteOut()
         => Assert.Equal("{\"text\":\"hi\",\"sentMs\":5,\"name\":\"Ann\"}", Encoding.UTF8.GetString(ServicesJson.Serialize(new WebText("hi", 5, "Ann"))));
 

@@ -184,3 +184,11 @@
 @keyframes conv-emoji-shake-a { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
 @keyframes conv-emoji-shake-b { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
 @media (prefers-reduced-motion: reduce) { .conv-emoji-slot, ::deep .conv-emoji-slot, .conv-emoji-slot.shake-a, ::deep .conv-emoji-slot.shake-a, .conv-emoji-slot.shake-b, ::deep .conv-emoji-slot.shake-b { animation: none; } }
+/* Swipe to reply (js/gestures.js): the message follows the finger to the right and a reply icon fills in behind it (--reply-p, 0 to 1). */
+.conv-bubble[data-reply], ::deep .conv-bubble[data-reply] { position: relative; }
+.conv-bubble[data-reply]::before, ::deep .conv-bubble[data-reply]::before { content: "\f520"; font-family: bootstrap-icons; position: absolute; left: -36px; top: 50%; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--surface); color: var(--text-2); font-size: 1rem; opacity: var(--reply-p, 0); transform: scale(calc(.5 + var(--reply-p, 0) * .5)); pointer-events: none; }
+/* The bar above the field while the next message is a reply (as Android's ReplySnippet). */
+.conv-replying, ::deep .conv-replying { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; padding: 2px 4px 2px 12px; border-radius: 20px; background: var(--surface); border-left: 3px solid var(--accent); font-size: .85rem; min-width: 0; }
+.conv-replying-to, ::deep .conv-replying-to { font-weight: 600; white-space: nowrap; }
+.conv-replying-text, ::deep .conv-replying-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.conv-replying-cancel, ::deep .conv-replying-cancel { flex: none; }

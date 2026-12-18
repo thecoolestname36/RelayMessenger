@@ -1285,9 +1285,10 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
 
     /// <summary>
     /// Shows the text in its channel and queues it (see <see cref="OutboundQueue"/>): this returns once it is queued,
-    /// not when it is sent. <see cref="IsQueued"/> tells whether it is still waiting.
+    /// not when it is sent. <see cref="IsQueued"/> tells whether it is still waiting. <paramref name="replyId"/>: the id of the
+    /// channel's message it answers (Meshtastic's <c>reply_id</c>), 0 for none.
     /// </summary>
-    public async Task SendTextAsync(string text, string? channelName = null, CancellationToken ct = default)
+    public async Task SendTextAsync(string text, string? channelName = null, uint replyId = 0, CancellationToken ct = default)
     {
         ValidateText(text);
         var me = await _identity.GetAsync(ct).ConfigureAwait(false);
@@ -1295,20 +1296,21 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         await EnsureParticipatingAsync(ct).ConfigureAwait(false);
         await AnnounceNamesOnAsync(channel, me).ConfigureAwait(false);
 
-        var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel, MeshPacketCodec.TextData(text));
+        var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel, MeshPacketCodec.TextData(text, replyId));
         // Shown first, then queued: the bubble is marked pending until the packet is handed to the relay.
         var stamp = RelayNowUtc;
         AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, MeshPacketCodec.BroadcastAddress, me.LongName, text,
-            channel.Name, false, true, stamp, RelayMsOf(stamp)), pending: true);
+            channel.Name, false, true, stamp, RelayMsOf(stamp), ReplyId: replyId), pending: true);
         _outbound.Enqueue(publish, OutboundKind.Text);
     }
 
     /// <summary>
     /// Sends a DM in the DM's mode (<see cref="DeliveryModeService.ModeOf"/>): Direct on <c>web/</c> (no NodeInfo first, nothing
     /// reaches the mesh, up to <see cref="WebMessage.MaxTextBytes"/>), else Broadcast as a PKI packet (<see cref="MaxTextBytes"/>).
-    /// Throws <see cref="ArgumentException"/> for a text over the mode's limit (<see cref="TextLimit"/>).
+    /// Throws <see cref="ArgumentException"/> for a text over the mode's limit (<see cref="TextLimit"/>). <paramref name="replyId"/>:
+    /// the id of the DM's message it answers, 0 for none (in either mode, as Meshtastic's <c>reply_id</c>).
     /// </summary>
-    public async Task SendDirectTextAsync(uint to, string text, CancellationToken ct = default)
+    public async Task SendDirectTextAsync(uint to, string text, uint replyId = 0, CancellationToken ct = default)
     {
         await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
         // The user writing to a request makes it a DM.
@@ -1321,17 +1323,17 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         if (mode == DeliveryMode.Direct)
         {
             var id = MeshCrypto.NewPacketId();
-            var web = BuildWebText(me, to, key, text, id);
+            var web = BuildWebText(me, to, key, text, id, replyId);
             var at = RelayNowUtc;
-            AddMessage(new ChatMessage(id, me.NodeNum, to, me.LongName, text, null, true, true, at, RelayMsOf(at), DeliveryMode.Direct), pending: true, sealedPacket: web.Payload);
+            AddMessage(new ChatMessage(id, me.NodeNum, to, me.LongName, text, null, true, true, at, RelayMsOf(at), DeliveryMode.Direct, ReplyId: replyId), pending: true, sealedPacket: web.Payload);
             _outbound.EnqueueWeb(web, OutboundKind.WebText);
             return;
         }
 
         await EnsureParticipatingAsync(ct).ConfigureAwait(false);
-        var publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, to, key, MeshPacketCodec.TextData(text), wantAck: true);
+        var publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, to, key, MeshPacketCodec.TextData(text, replyId), wantAck: true);
         var stamp = RelayNowUtc;
-        AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, to, me.LongName, text, null, true, true, stamp, RelayMsOf(stamp)), pending: true, sealedPacket: publish.Payload);
+        AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, to, me.LongName, text, null, true, true, stamp, RelayMsOf(stamp), ReplyId: replyId), pending: true, sealedPacket: publish.Payload);
         _outbound.Enqueue(publish, OutboundKind.Text);
     }
 
@@ -1424,11 +1426,11 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         if (message.IsDirect && mode == DeliveryMode.Direct)
         {
             newId = MeshCrypto.NewPacketId();
-            web = BuildWebText(me, message.To, PeerKey(message.To), message.Text, newId);
+            web = BuildWebText(me, message.To, PeerKey(message.To), message.Text, newId, message.ReplyId);
         }
         else
         {
-            var data = MeshPacketCodec.TextData(message.Text);
+            var data = MeshPacketCodec.TextData(message.Text, message.ReplyId);
             publish = message.IsDirect
                 ? MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, PeerKey(message.To), data, wantAck: true)
                 : MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), data);
@@ -1478,11 +1480,11 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
                 var topic = WebTopic.Build(WebTopic.Text, key, me.PublicKey);
                 sent = _outbound.UnconfirmedWeb(message.PacketId)?.Payload ?? sent;
                 if (sent is not null && WebMessage.Open(me.PrivateKey, topic, sent) is not null) web = new WebPublish(topic.Topic, sent, message.PacketId);
-                else resealed = (web = BuildWebText(me, message.To, key, message.Text, message.PacketId)).Payload;
+                else resealed = (web = BuildWebText(me, message.To, key, message.Text, message.PacketId, message.ReplyId)).Payload;
             }
             else
             {
-                var data = MeshPacketCodec.TextData(message.Text);
+                var data = MeshPacketCodec.TextData(message.Text, message.ReplyId);
                 sent = _outbound.Unconfirmed(message.PacketId)?.Payload ?? sent;
                 if (sent is not null && MeshPacketCodec.TryDecode(sent, [], me, _ => key) is { Data: not null } readable)
                     publish = new MeshPublish(MeshPacketCodec.EnvelopeTopic(_mqtt.Region, MeshPacketCodec.PkiChannelId, me.NodeNum), sent, readable.Packet);
@@ -1490,7 +1492,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
                     resealed = (publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, key, data, message.PacketId, wantAck: true)).Payload;
             }
         }
-        else publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), MeshPacketCodec.TextData(message.Text), packetId: message.PacketId);
+        else publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), MeshPacketCodec.TextData(message.Text, message.ReplyId), packetId: message.PacketId);
         ChatMessage? held;
         lock (_gate)
         {

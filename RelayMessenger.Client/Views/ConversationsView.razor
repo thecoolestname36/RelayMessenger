@@ -114,6 +114,8 @@
     else
     {
     var canSend = CanSend(key);
+    // Reacting and replying need a conversation the user may write to: not one waiting for its key, not a request.
+    var canReact = canSend && !(key.DirectNode is { } asking && Conversations.IsRequest(asking));
     <div class="conv-thread">
         @if (_selMsgs.Count > 0)
         {
@@ -121,6 +123,10 @@
             <div class="conv-selbar conv-selbar-thread" role="toolbar" aria-label="Selected messages" data-testid="msg-selbar">
                 <button type="button" class="conv-icon-btn" aria-label="Cancel" title="Cancel" @onclick="ClearMessageSelection"><i class="bi bi-x-lg"></i></button>
                 <span class="conv-selbar-count">@_selMsgs.Count selected</span>
+                @if (canReact)
+                {
+                    <button type="button" class="conv-icon-btn" aria-label="Reply" title="Reply" data-testid="msg-reply" disabled="@(_selMsgs.Count != 1)" @onclick="() => ReplyToSelected(key)"><i class="bi bi-reply"></i></button>
+                }
                 <CopyButton Text="@SelectedText(key)" Label="Copy text" Disabled="@(_selMsgs.Count != 1)" />
                 <button type="button" class="conv-icon-btn conv-selbar-delete" aria-label="Delete" title="Delete" data-testid="msg-delete" @onclick="AskDeleteMessages"><i class="bi bi-trash3"></i></button>
             </div>
@@ -193,7 +199,6 @@
                 // Reactions are drawn under their message, never as bubbles (docs/reactions-plan.md).
                 PrepareReactions(Conversations.GetMessages(key));
                 var drawn = HistoryNotice.NewestFirst(_visible, _shown).ToList();
-                var canReact = canSend && !(key.DirectNode is { } asking && Conversations.IsRequest(asking));
             }
             @for (var i = 0; i < drawn.Count; i++)
             {
@@ -216,7 +221,7 @@
                     </div>
                 }
                 <div @key="(m.From, m.PacketId)" class="conv-bubble @(m.IsOutgoing ? "out" : "in") @(continues ? "grouped" : "") @(Router.IsQueued(m) ? "queued" : "") @(_selMsgs.Contains((m.From, m.PacketId)) ? "selected" : "") @(_selMsgs.Count > 0 ? "selecting" : "")"
-                     data-g="@GestureId(m)" @onclick="() => BubbleClick(m)" @onclick:stopPropagation="true" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
+                     data-g="@GestureId(m)" data-reply="@(canReact && _selMsgs.Count == 0 ? "" : null)" @onclick="() => BubbleClick(m)" @onclick:stopPropagation="true" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
                     @if (m.ReplyId != 0 && _reactions.Target(m.ReplyId) is { } quoted)
                     {
                         @* A reply (Meshtastic's reply_id): the message it answers, as the Meshtastic Android app quotes it. *@
@@ -303,11 +308,21 @@
             {
                 <div class="conv-error">@sendError</div>
             }
+            @if (_replyTo is { } replying && canReact)
+            {
+                @* As in the Meshtastic Android app: what the next message answers, above the field, until it is sent or cancelled. *@
+                <div class="conv-replying" data-testid="conv-replying">
+                    <i class="bi bi-reply" aria-hidden="true"></i>
+                    <span class="conv-replying-to">Replying to @(replying.IsOutgoing ? "yourself" : SenderName(replying))</span>
+                    <span class="conv-replying-text">@replying.Text</span>
+                    <button type="button" class="conv-icon-btn conv-replying-cancel" aria-label="Cancel reply" title="Cancel reply" data-testid="conv-reply-cancel" @onclick="CancelReply"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                </div>
+            }
             @* As in the Meshtastic Android app: one rounded field with Send inside it, one to three lines high, the count only near the limit.
                conv-grow draws the text a second time, unseen, so the field is as high as its text. *@
             <div class="conv-field @(ByteCount > MaxBytes ? "over" : "")">
                 <div class="conv-grow" data-text="@(text + " ")">
-                <textarea rows="1" placeholder="@ThreadText.Placeholder" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput"
+                <textarea @ref="_field" rows="1" placeholder="@ThreadText.Placeholder" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput"
                           @onkeydown="OnKeyDown" @onkeydown:preventDefault="@enterPressed" disabled="@(!canSend)"></textarea>
                 </div>
                 <button type="button" class="conv-send" aria-label="Send" @onclick="SendAsync"
@@ -719,6 +734,12 @@
             catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
         }
         await WatchThreadTopAsync();
+        if (_focusField)
+        {
+            _focusField = false;
+            try { await _field.FocusAsync(); }
+            catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { } // the field is gone (the thread closed)
+        }
         if (_focusEmoji && _waitFor is not null && _self is not null)
         {
             _focusEmoji = false;
@@ -907,6 +928,7 @@
             lastOpen = Nav.OpenThread;
             _waitFor = null;
             _whoFor = null;
+            _replyTo = null;
             _shown = HistoryNotice.ThreadPage;
             _topVisible = false;
             _selMsgs.Clear();
@@ -957,6 +979,7 @@
 
     private async Task OnKeyDown(KeyboardEventArgs e)
     {
+        if (e.Key == "Escape" && _replyTo is not null) { CancelReply(); return; }
         enterPressed = e.Key == "Enter" && !e.ShiftKey;
         if (enterPressed) await SendAsync();
     }
@@ -968,9 +991,11 @@
         sendError = null;
         try
         {
-            if (key.DirectNode is { } n) await Router.SendDirectTextAsync(n, text);
-            else await Router.SendTextAsync(text, key.Channel);
+            var replyId = _replyTo?.PacketId ?? 0;
+            if (key.DirectNode is { } n) await Router.SendDirectTextAsync(n, text, replyId);
+            else await Router.SendTextAsync(text, key.Channel, replyId);
             text = "";
+            _replyTo = null;
         }
         catch (Exception ex)
         {
@@ -983,6 +1008,39 @@
     }
 
     private void OnPositionChannelChanged() => _ = InvokeAsync(StateHasChanged);
+
+    // ---- Replies (Meshtastic's reply_id, docs/reactions-plan.md): swipe a message to the right, or select it and tap Reply ----
+
+    private ChatMessage? _replyTo;   // what the next message answers
+    private ElementReference _field;
+    private bool _focusField;
+
+    /// <summary>The next message answers <paramref name="m"/>: the bar above the field shows it, and the field takes the focus (the phone's keyboard opens).</summary>
+    private void StartReply(ChatMessage m)
+    {
+        if (m.IsReaction) return;
+        _selConvs.Clear();
+        ClearMessageSelection();
+        _replyTo = m;
+        _focusField = true;
+    }
+
+    private void CancelReply() => _replyTo = null;
+
+    private void ReplyToSelected(ConversationKey key)
+    {
+        if (_selMsgs.Count == 1 && Conversations.GetMessages(key).FirstOrDefault(m => _selMsgs.Contains((m.From, m.PacketId))) is { } m) StartReply(m);
+    }
+
+    /// <summary>Touch swipe to the right on a message (gestures.js): reply to it.</summary>
+    [JSInvokable]
+    public Task OnReply(string id) => InvokeAsync(() =>
+    {
+        var parts = id.Split(':');
+        if (Nav.OpenThread is not { } key || parts.Length != 3 || !uint.TryParse(parts[1], out var from) || !uint.TryParse(parts[2], out var pid)) return;
+        if (Conversations.GetMessages(key).FirstOrDefault(m => m.From == from && m.PacketId == pid) is { } m) StartReply(m);
+        StateHasChanged();
+    });
 
     // ---- Reactions (docs/reactions-plan.md): Meshtastic's, one per person and emoji, none taken back ----
 

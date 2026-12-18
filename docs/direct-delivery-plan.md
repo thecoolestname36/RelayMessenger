@@ -137,7 +137,7 @@ The payload, the same for every kind:
 
 | Kind | Content |
 |---|---|
-| `text` | `text` (up to 2,000 bytes; `msh/` stays at 200), `sentMs`, `name` (the sender's long name), `invite` (optional, the token of a link) |
+| `text` | `text` (up to 2,000 bytes; `msh/` stays at 200), `sentMs`, `name` (the sender's long name), `invite` (optional, the token of a link), `replyId` (optional, the message it answers, as Meshtastic's `reply_id`; docs/reactions-plan.md) |
 | `mode` | `ignored` (ids, may be empty, at most 50) |
 | `ack` (v3.2) | `ids` (at most 50) |
 

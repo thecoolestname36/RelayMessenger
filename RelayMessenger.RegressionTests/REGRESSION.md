@@ -1016,3 +1016,18 @@ Ann and Ben are two web apps on LongFast, each in a browser context of its own (
 | RX.12 | Ben selects the DM's message and taps +; taps empty space in the thread; selects it again and taps the message field | Each time the selection bar, the quick row and the waiting slot all go (tapping another message still adds it to the selection) |
 
 How each row fails on v3.4 (from its code, not run on it): v3.4 has no quick row or chips, so RX.1 to RX.5 and RX.8 to RX.11 fail; it shows the radio's ❤️ and reply as plain bubbles (RX.6, RX.7); an older relay refuses the `react` publish (RX.11).
+
+## 48-replies: swipe to reply (`browser/48-replies.mjs`)
+
+Ann and Ben are two web apps on LongFast (docs/reactions-plan.md, Screens). Ben's page has touch emulation on and drags with DevTools touch events, as a finger moves. Then a Direct DM between the two apps, with a fake radio listening as a gateway does (`watch`).
+
+| ID | Step | Expect |
+|---|---|---|
+| RP.1 | Ben drags Ann's message 30 px to the right, then 120 px to the left | No reply starts (too short; the wrong way) |
+| RP.2 | Ben drags it 110 px to the right | "Replying to Ann …" with the message's text above the field, and the field has the focus (screenshot `rp-replying.png`) |
+| RP.3 | Ben sends a reply | The bar goes; his reply quotes Ann's message at once, and Ann's app shows it quoted ("You") |
+| RP.4 | Ann right-clicks Ben's reply and taps Reply in the selection bar; ✕; again, then Escape in the field | "Replying to Ben …" and the selection ends; ✕ and Escape each cancel it |
+| RP.5 | The fake radio replies to Ben's reply, by its id | Ann's app quotes Ben's reply above it: the id is one a radio can answer |
+| RP.6 | **Window**: Ben replies to Ann's Direct DM (selection bar Reply) | Ann shows it quoted; it went on `web/1/text/…`, and the radio received no PKI packet |
+
+How each row fails on v3.5.3 (from its code, not run on it): v3.5.3 has no swipe to reply, no Reply button and no bar, so RP.2 to RP.6 fail (RP.1 holds: nothing starts).

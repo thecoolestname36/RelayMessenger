@@ -140,7 +140,7 @@ public sealed partial class MessageRouterService
         var sentName = fromOwn ? string.Empty : CutName(text.Name); // our own text carries our name, which says nothing about them
         var at = relayTimeUtc is { } r && r < Clock() ? r : Clock();
         var msg = new ChatMessage(id, from, fromOwn ? peer : me.NodeNum,
-            fromOwn ? me.LongName : NameOf(peer, sentName), text.Text, null, true, fromOwn, at, relayMs, DeliveryMode.Direct);
+            fromOwn ? me.LongName : NameOf(peer, sentName), text.Text, null, true, fromOwn, at, relayMs, DeliveryMode.Direct, ReplyId: text.ReplyId);
         if (_archive?.Tombstones.IsHidden(msg, replayed) == true) return;
         var held = KnownMessage(from, id);
         if (fromOwn && held) { AddMessage(msg, replayed); return; }
@@ -411,11 +411,11 @@ public sealed partial class MessageRouterService
         lock (_gate) { waitingByPeer[peer] = new WaitingIds(id, ids); }
     }
 
-    private WebPublish BuildWebText(MeshIdentity me, uint to, byte[] key, string text, uint id)
+    private WebPublish BuildWebText(MeshIdentity me, uint to, byte[] key, string text, uint id, uint replyId)
     {
         var topic = WebTopic.Build(WebTopic.Text, key, me.PublicKey);
         var invite = _delivery.InviteFor(to) is { } token ? ContactLink.ToBase64Url(token) : null;
-        var content = ServicesJson.Serialize(new WebText(text, RelayNowMs, me.LongName ?? string.Empty, invite));
+        var content = ServicesJson.Serialize(new WebText(text, RelayNowMs, me.LongName ?? string.Empty, invite, replyId));
         return new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, content), id);
     }
 

@@ -13,8 +13,13 @@ using Org.BouncyCastle.Math.EC.Rfc7748;
 
 namespace RelayMessenger.Shared.Services;
 
-/// <summary>The content of a <see cref="WebTopic.Text"/> message. <paramref name="Invite"/>: the token of a contact link.</summary>
-public sealed record WebText(string Text, long SentMs, string Name, string? Invite = null);
+/// <summary>
+/// The content of a <see cref="WebTopic.Text"/> message. <paramref name="Invite"/>: the token of a contact link.
+/// <paramref name="ReplyId"/>: the conversation's message it answers, as Meshtastic's <c>Data.reply_id</c> (docs/reactions-plan.md);
+/// 0 for none, and then left out, so a plain text is what it always was.
+/// </summary>
+public sealed record WebText(string Text, long SentMs, string Name, string? Invite = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] uint ReplyId = 0);
 
 /// <summary>The content of a <see cref="WebTopic.Mode"/> message: "this conversation is Direct", with the ids of ignored texts.</summary>
 public sealed record WebMode(uint[] Ignored);
