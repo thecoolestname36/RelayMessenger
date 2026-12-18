@@ -198,12 +198,12 @@ const INIT12 = `try {
 } catch {}`;
 const openA = () => open(A_URL, { init: INIT12 });
 const reopenA = async p => { await sleep(1500); await p.close(); return openA(); };
-async function trimBusy(keep) { // the app must be closed: a plain page of the same origin edits its storage
+async function trimBusy(keep) { // texts only (the reactions addReactions leaves stay); the app must be closed: a plain page of the same origin edits its storage
   const p = await open(`${A_URL}favicon.png`, { app: false });
   const left = await p.ev(`(async () => {
     const db = await new Promise((r, j) => { const q = indexedDB.open('relay-messenger-messages', 1); q.onsuccess = () => r(q.result); q.onerror = () => j(q.error); });
     const t = db.transaction('messages', 'readwrite'), s = t.objectStore('messages');
-    const rows = (await new Promise(r => { const q = s.getAll(); q.onsuccess = () => r(q.result); })).filter(r => r.channel === ${JSON.stringify(BUSY)}).sort((a, b) => a.relayMs - b.relayMs);
+    const rows = (await new Promise(r => { const q = s.getAll(); q.onsuccess = () => r(q.result); })).filter(r => r.channel === ${JSON.stringify(BUSY)} && !r.reaction).sort((a, b) => a.relayMs - b.relayMs);
     for (const r of rows.slice(0, rows.length - ${keep})) s.delete([r.from, r.id]);
     await new Promise((r, j) => { t.oncomplete = r; t.onerror = () => j(t.error); }); db.close();
     const meta = JSON.parse(localStorage.getItem('mesh_messages_meta') || '{}');
@@ -212,6 +212,21 @@ async function trimBusy(keep) { // the app must be closed: a plain page of the s
     return Math.min(rows.length, ${keep}); })()`);
   await p.close();
   return left;
+}
+// Someone reacts to each of the newest `n` saved texts, saved as the archive saves a reaction: the thread then holds more than it
+// draws (a reaction is drawn under its message, not as a bubble). The app must be closed, as for trimBusy.
+async function addReactions(n) {
+  const p = await open(`${A_URL}favicon.png`, { app: false });
+  const added = await p.ev(`(async () => {
+    const db = await new Promise((r, j) => { const q = indexedDB.open('relay-messenger-messages', 1); q.onsuccess = () => r(q.result); q.onerror = () => j(q.error); });
+    const t = db.transaction('messages', 'readwrite'), s = t.objectStore('messages');
+    const texts = (await new Promise(r => { const q = s.getAll(); q.onsuccess = () => r(q.result); })).filter(r => r.channel === ${JSON.stringify(BUSY)} && !r.reaction).sort((a, b) => b.relayMs - a.relayMs).slice(0, ${n});
+    texts.forEach((m, i) => s.put({ from: 0x0bad1d12, id: 0x51000000 + i, to: 4294967295, fromName: 'Reactor', text: '👍', channel: m.channel, direct: false, out: false,
+      ts: m.ts + 1, pending: false, relayMs: m.relayMs + 1, replyId: m.id, reaction: true }));
+    await new Promise((r, j) => { t.oncomplete = r; t.onerror = () => j(t.error); }); db.close();
+    return texts.length; })()`);
+  await p.close();
+  return added;
 }
 const storedCount = (p, name) => idb(p, `rows.filter(r => r.channel === ${JSON.stringify(name)}).length`);
 const card = async (p, name) => (await cards(p)).split('\n').find(l => l.startsWith(`${name} |`)) ?? '';
@@ -251,6 +266,7 @@ ok('SM.32 the device saves all 600 (far below its limit)', storedBusy === 600, S
 
 await sleep(1500); await A2.close();
 await trimBusy(500);
+const reacted = await addReactions(40); // 540 held, 500 drawn: the top of the thread must still ask for what lies below (SM.34)
 A2 = await openA();
 await waitSynced(A2, 120000);
 await listTab(A2);
@@ -260,6 +276,8 @@ b = await bubbles(A2);
 const keptIdx = b.map(index), oldestKept = Math.min(...keptIdx);
 ok('SM.33 with the oldest trimmed, a reload holds 500: the newest, none of the first 60, and nothing streams the rest back by itself',
   b.length === 500 && Math.max(...keptIdx) >= 575 && oldestKept >= 60 && oldestKept <= 140 && / \| badge:$/.test(line), `${b.length} texts, oldest busy ${oldestKept}; ${line}`);
+const chips = await A2.ev(`document.querySelectorAll('.conv-messages [data-testid=conv-chip]').length`);
+ok('SM.33b setup: the thread also holds 40 reactions, drawn as chips under the newest texts, so it holds more than the 500 it draws', reacted === 40 && chips === 40, `${reacted} saved, ${chips} chips`);
 
 // Scrolling to the top of the thread asks for what lies below the oldest kept text; the older ones appear above, and what is read stays put.
 const probe = await A2.ev(`(() => {
