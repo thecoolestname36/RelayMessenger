@@ -71,6 +71,8 @@ public sealed class Alerts(IOptions<ServicesOptions> services, IPushLeaseReposit
         if (!await kept.IsKeptAsync(conversation, ct)) return;
         if (packet.Id != 0) _seen.Add(packet.From, packet.Id);
         if (data.Portnum != PortNum.TextMessageApp) return;
+        // A reaction (Meshtastic's: TEXT_MESSAGE_APP with emoji and reply_id) never alerts (docs/reactions-plan.md).
+        if (data.Emoji != 0 && data.ReplyId != 0) return;
 
         var everyone = packet.To is MeshNodeNumber.Broadcast or 0;
         var trustedOnly = MeshChannelKey.IsDefaultDerived(matched.Key);

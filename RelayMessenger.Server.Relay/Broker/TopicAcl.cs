@@ -7,7 +7,7 @@ namespace RelayMessenger.Server.Relay.Broker;
 /// Topic access control for the relay, the one place that decides it. <c>msh/</c> (the Meshtastic namespace) is open to
 /// every session for subscribing and to every session but a service account for publishing. <c>web/</c> (Direct messages,
 /// docs/direct-delivery-plan.md) is for web sessions that proved their key, and only where that key stands in the topic
-/// (<see cref="WebTopic"/> is the only parser); a service account takes exactly its two filters and never publishes; a radio
+/// (<see cref="WebTopic"/> is the only parser); a service account takes exactly its service filters and never publishes; a radio
 /// takes nothing there. Everything else (the old <c>relay/</c> request topics included) is refused.
 /// </summary>
 public sealed class TopicAcl
@@ -35,7 +35,7 @@ public sealed class TopicAcl
 
     /// <summary>
     /// Whether this session may subscribe with <paramref name="filter"/>. On <c>web/</c> exactly the filters of its own proven
-    /// key (to me, from my other devices), or for a service account the three service filters: no other filter, no wildcard
+    /// key (to me, from my other devices), or for a service account the four service filters: no other filter, no wildcard
     /// in a key's place.
     /// </summary>
     public static bool MaySubscribe(ClientKind kind, RelayIdentity? identity, string? filter)
@@ -45,7 +45,7 @@ public sealed class TopicAcl
         {
             ClientKind.Web => identity is { Proven: true } &&
                               (filter == WebTopic.ToMeFilter(identity.PublicKey) || filter == WebTopic.FromMeFilter(identity.PublicKey)),
-            ClientKind.Service => filter is WebTopic.ServiceTextFilter or WebTopic.ServiceModeFilter or WebTopic.ServiceAckFilter,
+            ClientKind.Service => filter is WebTopic.ServiceTextFilter or WebTopic.ServiceModeFilter or WebTopic.ServiceAckFilter or WebTopic.ServiceReactFilter,
             _ => false,
         };
     }

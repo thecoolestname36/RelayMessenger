@@ -237,7 +237,7 @@ A full controller-based ASP.NET Core Web API, not the POC's minimal API in one f
 - Copy `ConversationStore` and the kept/lease half of `RelayStateStore` (`history.json`); turn the history rules of
   `RelayRequestHandler` into a transport-free `HistoryService`. Drop `HistoryWiring`, `MqttSessionSink`,
   `HistoryStreamer`, the ack window.
-- Ingest: subscribe `msh/#`, keep `…/2/e/…` (v3.1: also `web/1/text/#` and `web/1/mode/#`, v3.2 `web/1/ack/#` too, the sealed Direct messages, stored only when `relay-src` is `web-proven` and `relay-key` is the topic's `from`); store with the received `relay-time-ms`; a packet without it is not
+- Ingest: subscribe `msh/#`, keep `…/2/e/…` (v3.1: also `web/1/text/#` and `web/1/mode/#`, v3.2 `web/1/ack/#` too, then `web/1/react/#` for reactions, the sealed Direct messages, stored only when `relay-src` is `web-proven` and `relay-key` is the topic's `from`); store with the received `relay-time-ms`; a packet without it is not
   stored (a second clock would break `HoleBook`'s unique relay times). A `decoded` (plaintext) packet is never stored (§0). History
   trusts a packet when `relay-src` is `radio`, or `web-proven` with a `relay-key` that `ITrustedUsers` accepts. It now
   outlives the relay, so after a relay restart with a clock step back it stores `max(relay-time-ms, newest + 1)`.

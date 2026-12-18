@@ -23,6 +23,12 @@ public sealed record WebMode(uint[] Ignored);
 public sealed record WebAck(uint[] Ids);
 
 /// <summary>
+/// The content of a <see cref="WebTopic.React"/> message: <paramref name="Emoji"/> on the conversation's message
+/// <paramref name="ReplyId"/>, as Meshtastic's <c>Data.emoji</c> and <c>Data.reply_id</c>.
+/// </summary>
+public sealed record WebReaction(uint ReplyId, string Emoji, long SentMs);
+
+/// <summary>
 /// The sealed payload of a Direct message (docs/direct-delivery-plan.md, Message format):
 /// <c>version (1) ‖ id (u32 LE) ‖ nonce (13) ‖ ciphertext ‖ tag (16)</c>. X25519 between the two identity keys, HKDF-SHA256
 /// (label <see cref="Info"/>, no salt), AES-256-CCM with the topic ‖ version ‖ id as associated data, so a message cannot be
@@ -48,6 +54,9 @@ public static class WebMessage
 
     /// <summary>The most ids one <c>ack</c> carries.</summary>
     public const int MaxAckIds = 50;
+
+    /// <summary>The longest reaction, in UTF-8 bytes: one emoji, however many code points it joins (a family, a flag, a skin tone).</summary>
+    public const int MaxReactionBytes = 64;
 
     /// <summary>
     /// Seals <paramref name="content"/> (the JSON of a <see cref="WebText"/> or <see cref="WebMode"/>) between the two keys of
@@ -131,6 +140,13 @@ public static class WebMessage
     {
         var ack = ServicesJson.Deserialize<WebAck>(content);
         return ack is { Ids.Length: > 0 and <= MaxAckIds } ? ack : null;
+    }
+
+    /// <summary>The content of a <see cref="WebTopic.React"/> message; null for bad JSON, no message named, or an empty or over-long emoji.</summary>
+    public static WebReaction? ReadReaction(ReadOnlySpan<byte> content)
+    {
+        var reaction = ServicesJson.Deserialize<WebReaction>(content);
+        return reaction is { ReplyId: not 0, Emoji: { Length: > 0 } e } && Encoding.UTF8.GetByteCount(e) <= MaxReactionBytes ? reaction : null;
     }
 
     /// <summary>The key of the topic's two parties, from our private key; null if we are neither or the other key is low-order.</summary>

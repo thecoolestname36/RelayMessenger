@@ -187,13 +187,39 @@
             {
                 <WaitingForNodeInfo PeerNode="@waitingPeer" />
             }
-            @{ var drawn = HistoryNotice.NewestFirst(Conversations.GetMessages(key), _shown).ToList(); }
+            @{
+                // Reactions are drawn under their message, never as bubbles (docs/reactions-plan.md).
+                PrepareReactions(Conversations.GetMessages(key));
+                var drawn = HistoryNotice.NewestFirst(_visible, _shown).ToList();
+                var canReact = canSend && !(key.DirectNode is { } asking && Conversations.IsRequest(asking));
+            }
             @for (var i = 0; i < drawn.Count; i++)
             {
                 var m = drawn[i];
                 var continues = ThreadGroups.Continues(i + 1 < drawn.Count ? drawn[i + 1] : null, m);
+                var chips = _reactions.ChipsOf(m);
+                @* Before its bubble in the markup = under it (column-reverse): one chip per emoji, with a count, as in the Meshtastic Android app. *@
+                @if (chips.Count > 0)
+                {
+                    <div @key="(m.From, m.PacketId, 2)" class="conv-reactions @(m.IsOutgoing ? "out" : "in")" data-testid="conv-reactions">
+                        @foreach (var c in chips)
+                        {
+                            <button type="button" class="conv-chip @(c.Mine ? "mine" : "")" aria-label="@ChipLabel(c)" title="@ChipLabel(c)" data-testid="conv-chip" aria-pressed="@(c.Mine ? "true" : "false")"
+                                    @onclick="() => ChipClick(m, c)" @oncontextmenu="() => OpenWho(m)" @oncontextmenu:preventDefault><span class="conv-chip-emoji">@c.Emoji</span>@if (c.Count > 1) { <span class="conv-chip-count">@c.Count</span> }</button>
+                        }
+                        @if (canReact)
+                        {
+                            <button type="button" class="conv-chip conv-chip-add" aria-label="Add a reaction" title="Add a reaction" data-testid="conv-chip-add" @onclick="() => OpenPicker(m)"><i class="bi bi-emoji-smile" aria-hidden="true"></i></button>
+                        }
+                    </div>
+                }
                 <div @key="(m.From, m.PacketId)" class="conv-bubble @(m.IsOutgoing ? "out" : "in") @(continues ? "grouped" : "") @(Router.IsQueued(m) ? "queued" : "") @(_selMsgs.Contains((m.From, m.PacketId)) ? "selected" : "") @(_selMsgs.Count > 0 ? "selecting" : "")"
                      data-g="@GestureId(m)" @onclick="() => BubbleClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
+                    @if (m.ReplyId != 0 && _reactions.Target(m.ReplyId) is { } quoted)
+                    {
+                        @* A reply (Meshtastic's reply_id): the message it answers, as the Meshtastic Android app quotes it. *@
+                        <div class="conv-quote" data-testid="conv-quote"><span class="conv-quote-name">@(quoted.IsOutgoing ? "You" : SenderName(quoted))</span><span class="conv-quote-text">@quoted.Text</span></div>
+                    }
                     <div class="conv-text">@* A component per bubble is felt in a long thread: only a text with a link gets one. *@@if (MessageLinks.MayContain(m.Text)) { <MessageText Text="@m.Text" Selecting="@(_selMsgs.Count > 0)" /> } else { @m.Text }</div>
                     @if (m.IsOutgoing)
                     {
@@ -205,6 +231,17 @@
                         </button>
                     }
                 </div>
+                @if (canReact && _selMsgs.Count == 1 && _selMsgs.Contains((m.From, m.PacketId)))
+                {
+                    @* After its bubble = above it: the quick reactions of the one selected message, and + for any other emoji. *@
+                    <div @key="(m.From, m.PacketId, 3)" class="conv-quick @(m.IsOutgoing ? "out" : "in")" role="toolbar" aria-label="React" data-testid="conv-quick">
+                        @foreach (var e in MessageReactions.Quick)
+                        {
+                            <button type="button" class="conv-quick-btn" aria-label="@($"React {e}")" @onclick="() => ReactAsync(m, e)">@e</button>
+                        }
+                        <button type="button" class="conv-quick-btn conv-quick-more" aria-label="Any other emoji" title="Any other emoji" data-testid="conv-quick-more" @onclick="() => OpenPicker(m)"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
+                    </div>
+                }
                 @* After its bubble in the markup = above it. As in the Meshtastic Android app, the time is here, once for messages in a row. *@
                 @if (!continues && m.IsOutgoing)
                 {
@@ -303,6 +340,51 @@
                 {
                     <button type="button" class="btn btn-sm btn-primary" disabled="@_resending" @onclick="() => ResendAsync(current)">Resend</button>
                 }
+            </div>
+        </div>
+    </div>
+}
+
+@if (_pickFor is { } pick)
+{
+    @* Any emoji: the phone's own emoji keyboard types it here, and the first one typed is sent. *@
+    <div class="app-modal-backdrop" @onclick="ClosePicker">
+        <div class="app-modal conv-react-sheet" role="dialog" aria-modal="true" aria-labelledby="react-title" @onclick:stopPropagation data-testid="react-sheet">
+            <h3 id="react-title">React</h3>
+            <div class="conv-quick in-sheet" role="toolbar" aria-label="Quick reactions">
+                @foreach (var e in MessageReactions.Quick)
+                {
+                    <button type="button" class="conv-quick-btn" aria-label="@($"React {e}")" @onclick="() => ReactAsync(pick, e)">@e</button>
+                }
+            </div>
+            <input @ref="_pickInput" class="form-control conv-react-input" type="text" aria-label="Any emoji" placeholder="Or type any emoji" autocomplete="off" data-testid="react-input" @oninput="OnPickInput" />
+            <p class="conv-react-hint @(_pickRefused ? "refused" : "")" role="status">@(_pickRefused ? "That is not an emoji." : "Use your keyboard's emoji key.")</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ClosePicker">Cancel</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_whoFor is { } whoMsg)
+{
+    var whoChips = _reactions.ChipsOf(whoMsg);
+    var meNode = Identity.Current?.NodeNum;
+    <div class="app-modal-backdrop" @onclick="CloseWho">
+        <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="who-title" @onclick:stopPropagation data-testid="who-sheet">
+            <h3 id="who-title">Reactions</h3>
+            <ul class="conv-who">
+                @foreach (var c in whoChips)
+                {
+                    foreach (var from in c.From)
+                    {
+                        <li><span class="conv-who-emoji">@c.Emoji</span><span>@(from == meNode ? "You" : Nodes.DisplayName(from))</span></li>
+                    }
+                }
+            </ul>
+            <p class="conv-who-note">Meshtastic has no way to take a reaction back.</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseWho">Close</button>
             </div>
         </div>
     </div>
@@ -635,6 +717,11 @@
             catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
         }
         await WatchThreadTopAsync();
+        if (_focusPick && _pickFor is not null)
+        {
+            _focusPick = false;
+            try { await _pickInput.FocusAsync(); } catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { } // no keyboard: the quick ones still work
+        }
     }
 
     // ---- The top of the thread: scrolling past the oldest message kept on the device (docs/history-sync-plan.md §6) ----
@@ -811,6 +898,8 @@
         if (!Equals(lastOpen, Nav.OpenThread))
         {
             lastOpen = Nav.OpenThread;
+            _pickFor = null;
+            _whoFor = null;
             _shown = HistoryNotice.ThreadPage;
             _topVisible = false;
             _selMsgs.Clear();
@@ -887,6 +976,67 @@
     }
 
     private void OnPositionChannelChanged() => _ = InvokeAsync(StateHasChanged);
+
+    // ---- Reactions (docs/reactions-plan.md): Meshtastic's, one per person and emoji, none taken back ----
+
+    private IReadOnlyList<ChatMessage>? _reactionsOf;
+    private ThreadReactions _reactions = ThreadReactions.None;
+    private IReadOnlyList<ChatMessage> _visible = [];
+    private ChatMessage? _pickFor;
+    private ChatMessage? _whoFor;
+    private ElementReference _pickInput;
+    private bool _focusPick;
+    private bool _pickRefused;
+
+    /// <summary>The open thread's chips and the messages drawn as bubbles; worked out again only when the thread changed (its list is then a new one).</summary>
+    private void PrepareReactions(IReadOnlyList<ChatMessage> thread)
+    {
+        if (ReferenceEquals(thread, _reactionsOf)) return;
+        _reactionsOf = thread;
+        _reactions = MessageReactions.Of(thread, Identity.Current?.NodeNum ?? 0);
+        _visible = thread.Any(m => m.IsReaction) ? thread.Where(m => !m.IsReaction).ToArray() : thread;
+    }
+
+    private string ChipLabel(ReactionChip c)
+        => $"{c.Emoji} {c.Count}{(c.Mine ? ", yours" : "")}: {string.Join(", ", c.From.Select(n => n == Identity.Current?.NodeNum ? "You" : Nodes.DisplayName(n)))}";
+
+    // Someone else's emoji: tapping it gives the same. One's own: shows who reacted (it cannot be taken back). While selecting, a tap picks the message.
+    private Task ChipClick(ChatMessage m, ReactionChip c)
+    {
+        if (_selMsgs.Count > 0) { ToggleMessage(m); return Task.CompletedTask; }
+        if (c.Mine) { OpenWho(m); return Task.CompletedTask; }
+        return ReactAsync(m, c.Emoji);
+    }
+
+    private void OpenWho(ChatMessage m) => _whoFor = m;
+
+    private void CloseWho() => _whoFor = null;
+
+    private void OpenPicker(ChatMessage m)
+    {
+        _pickFor = m;
+        _pickRefused = false;
+        _focusPick = true;
+    }
+
+    private void ClosePicker() => _pickFor = null;
+
+    private async Task OnPickInput(ChangeEventArgs e)
+    {
+        if (_pickFor is not { } target) return;
+        var typed = e.Value as string;
+        if (MessageReactions.Normalize(typed) is { } emoji) await ReactAsync(target, emoji);
+        else _pickRefused = !string.IsNullOrWhiteSpace(typed);
+    }
+
+    private async Task ReactAsync(ChatMessage target, string emoji)
+    {
+        _pickFor = null;
+        _selMsgs.Clear();
+        sendError = null;
+        try { await Router.SendReactionAsync(target, emoji); }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { sendError = ex.Message; }
+    }
 
     public void Dispose()
     {

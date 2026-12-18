@@ -82,6 +82,7 @@ public sealed class DirectMessageAlertTests : IAsyncLifetime
         Assert.True((await _host.SubscribeAsync(_anna, c => [], allDirects: true)).IsSuccessStatusCode);
         Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.Mode, to: _anna, from: _bert, id: 3)));  // a mode is no message
         Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.Ack, to: _anna, from: _bert, id: 4)));
+        Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.React, to: _anna, from: _bert, id: 6))); // a reaction never alerts
         Assert.Single(await _host.FeedAsync(Mesh.Web(WebTopic.Text, to: _anna, from: _bert, id: 5)));
     }
 

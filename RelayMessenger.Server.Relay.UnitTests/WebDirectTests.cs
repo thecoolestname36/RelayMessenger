@@ -30,6 +30,7 @@ public class WebDirectTests
         await service.SubscribeAsync(WebTopic.ServiceTextFilter);
         await service.SubscribeAsync(WebTopic.ServiceModeFilter);
         await service.SubscribeAsync(WebTopic.ServiceAckFilter);
+        await service.SubscribeAsync(WebTopic.ServiceReactFilter);
         await third.SubscribeAsync("msh/#");
 
         var topic = WebDirect.Topic(WebTopic.Text, bob, alice);
@@ -51,8 +52,8 @@ public class WebDirectTests
         Assert.Single(service.WebMessages());
     }
 
-    [Theory, InlineData(WebTopic.Text), InlineData(WebTopic.Mode), InlineData(WebTopic.Ack)]
-    public async Task ServiceAccounts_TakeTextModeAndAck_AndTheRecipientGetsEveryKind(string kind)
+    [Theory, InlineData(WebTopic.Text), InlineData(WebTopic.Mode), InlineData(WebTopic.Ack), InlineData(WebTopic.React)]
+    public async Task ServiceAccounts_TakeEveryKind_AndTheRecipientGetsEveryKind(string kind)
     {
         await using var relay = await TestRelay.StartAsync();
         var (alice, bob) = (TestIdentity.Create(), TestIdentity.Create());
@@ -62,6 +63,7 @@ public class WebDirectTests
         await watcher.SubscribeAsync(WebTopic.ServiceTextFilter);
         await watcher.SubscribeAsync(WebTopic.ServiceModeFilter);
         await watcher.SubscribeAsync(WebTopic.ServiceAckFilter);
+        await watcher.SubscribeAsync(WebTopic.ServiceReactFilter);
         await watcher.SubscribeAsync("msh/#");
 
         await sender.SendAsync(WebDirect.Topic(kind, bob, alice));
@@ -355,6 +357,7 @@ public class WebDirectTests
         yield return new object[] { "web/1/text/#" };            // a service filter, not a web session's
         yield return new object[] { "web/1/mode/#" };
         yield return new object[] { "web/1/ack/#" };
+        yield return new object[] { "web/1/react/#" };
         yield return new object[] { "web/1/+/{own}/#" };
         yield return new object[] { "web/1/+/+/{own}/#" };
         yield return new object[] { "web/1/text/{own}/+" };      // one kind only
@@ -418,6 +421,7 @@ public class WebDirectTests
         Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.ServiceTextFilter));
         Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.ServiceModeFilter));
         Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.ServiceAckFilter));
+        Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.ServiceReactFilter));
     }
 
     [Theory]
@@ -428,9 +432,10 @@ public class WebDirectTests
     [InlineData("web/1/ack/{key}/#")]
     [InlineData("web/1/+/#")]
     [InlineData("web/1/text/+")]
+    [InlineData("web/1/react/+")]
     [InlineData("web/1/+/{key}/+")]
     [InlineData("web/1/+/+/{key}")]
-    public async Task AServiceAccount_TakesExactlyTheThreeServiceFilters(string template)
+    public async Task AServiceAccount_TakesExactlyTheServiceFilters(string template)
     {
         await using var relay = await TestRelay.StartAsync();
         var service = await relay.ServiceAsync();
@@ -440,13 +445,14 @@ public class WebDirectTests
     }
 
     [Fact]
-    public async Task AServiceAccount_MayHoldTheThreeServiceFilters_AndMsh()
+    public async Task AServiceAccount_MayHoldTheFourServiceFilters_AndMsh()
     {
         await using var relay = await TestRelay.StartAsync();
         var service = await relay.ServiceAsync();
         await service.SubscribeAsync(WebTopic.ServiceTextFilter);
         await service.SubscribeAsync(WebTopic.ServiceModeFilter);
         await service.SubscribeAsync(WebTopic.ServiceAckFilter);
+        await service.SubscribeAsync(WebTopic.ServiceReactFilter);
         await service.SubscribeAsync("msh/#");
         Assert.True(service.Client.IsConnected);
     }

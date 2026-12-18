@@ -79,7 +79,14 @@ public sealed partial class MessageRouterService
 
     private bool HasConversation(uint peer)
     {
-        lock (_gate) { return _openedThreads.Contains(peer) || (_threads.TryGetValue($"d:{peer}", out var list) && list.Count > 0); }
+        lock (_gate) { return _openedThreads.Contains(peer) || (_threads.TryGetValue($"d:{peer}", out var list) && HasShownLocked(list)); }
+    }
+
+    /// <summary>A thread of reactions only is no conversation: a reaction never starts one. Call under <c>_gate</c>.</summary>
+    private static bool HasShownLocked(List<Entry> list)
+    {
+        foreach (var e in list) if (!e.Message.IsReaction) return true;
+        return false;
     }
 
     // ---- Receiving on web/ ----
@@ -113,6 +120,17 @@ public sealed partial class MessageRouterService
         if (t.Kind == WebTopic.Ack)
         {
             if (WebMessage.ReadAck(content) is { } ack && MarkSeen(from, id)) await HandleAckAsync(me, peer, peerKey, fromOwn, ack, relayMs).ConfigureAwait(false);
+            return;
+        }
+        if (t.Kind == WebTopic.React)
+        {
+            if (WebMessage.ReadReaction(content) is not { } reaction || !MessageReactions.IsEmoji(reaction.Emoji)) return;
+            // Theirs only under the key on record and in a conversation they may write to (no request waits); never answered.
+            if (!fromOwn && (_nodes.GetPublicKey(peer) is not { } recorded || !recorded.AsSpan().SequenceEqual(peerKey) || _delivery.IsWaiting(peer))) return;
+            if (!fromOwn && !MarkSeen(from, id)) return;
+            var when = relayTimeUtc is { } rt && rt < Clock() ? rt : Clock();
+            AddMessage(new ChatMessage(id, from, fromOwn ? peer : me.NodeNum, fromOwn ? me.LongName : NameOf(peer, string.Empty), reaction.Emoji, null, true, fromOwn,
+                when, relayMs, DeliveryMode.Direct, ReplyId: reaction.ReplyId, IsReaction: true), replayed);
             return;
         }
         if (WebMessage.ReadText(content) is not { } text) return;
@@ -292,17 +310,29 @@ public sealed partial class MessageRouterService
         var broadcast = packet.To == MeshPacketCodec.BroadcastAddress;
         if (!broadcast && (me is null || packet.To != me.NodeNum)) return true;
 
+        var data = decoded.Data!;
         var msg = new ChatMessage(
             packet.Id, packet.From, packet.To,
             _nodes.DisplayName(packet.From),
-            decoded.Data!.Payload.ToStringUtf8(),
+            data.Payload.ToStringUtf8(),
             broadcast ? decoded.ChannelName : null,
             IsDirect: !broadcast,
             IsOutgoing: false,
             PacketTime(decoded),
-            RelayMsOf(decoded.RelayTimeUtc));
+            RelayMsOf(decoded.RelayTimeUtc),
+            ReplyId: data.ReplyId,
+            IsReaction: MeshPacketCodec.IsReaction(data));
+        // A reaction that is not one emoji is not drawn anywhere; a radio that wants an acknowledgment still gets it.
+        if (msg.IsReaction && !MessageReactions.IsEmoji(msg.Text)) return true;
         if (broadcast) { AddMessage(msg, replayed); return true; }
         if (_archive?.Tombstones.IsHidden(msg, replayed) == true) return true;
+        if (msg.IsReaction)
+        {
+            // A reaction never starts a request or joins one, and is never reported in a mode (it is no text the user missed).
+            await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
+            if (_nodes.GetPublicKey(packet.From) is not null && !_delivery.IsWaiting(packet.From)) AddMessage(msg, replayed);
+            return true;
+        }
 
         var recorded = _nodes.GetPublicKey(packet.From);
         var webProven = !replayed && relaySource == RelayProperties.SourceWebProven && relayKey is not null && recorded is not null && recorded.AsSpan().SequenceEqual(relayKey);
@@ -319,15 +349,19 @@ public sealed partial class MessageRouterService
     {
         var packet = decoded.Packet;
         var broadcast = packet.To == MeshPacketCodec.BroadcastAddress;
+        var data = decoded.Data!;
         var msg = new ChatMessage(
             packet.Id, me.NodeNum, packet.To, me.LongName,
-            decoded.Data!.Payload.ToStringUtf8(),
+            data.Payload.ToStringUtf8(),
             broadcast ? decoded.ChannelName : null,
             IsDirect: !broadcast,
             IsOutgoing: true,
             PacketTime(decoded),
-            RelayMsOf(decoded.RelayTimeUtc));
-        if (!broadcast && !KnownMessage(me.NodeNum, packet.Id) && _archive?.Tombstones.IsHidden(msg, replayed) != true)
+            RelayMsOf(decoded.RelayTimeUtc),
+            ReplyId: data.ReplyId,
+            IsReaction: MeshPacketCodec.IsReaction(data));
+        if (msg.IsReaction && !MessageReactions.IsEmoji(msg.Text)) return;
+        if (!broadcast && !msg.IsReaction && !KnownMessage(me.NodeNum, packet.Id) && _archive?.Tombstones.IsHidden(msg, replayed) != true)
         {
             var arrival = new TextArrival(packet.To, me.NodeNum, false, ArrivalPath.Mesh, packet.Id, RelayMsOf(decoded.RelayTimeUtc) ?? RelayNowMs, replayed,
                 null, null, null, decoded.IsPki, false);

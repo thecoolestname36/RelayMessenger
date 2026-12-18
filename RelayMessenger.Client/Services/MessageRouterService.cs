@@ -17,6 +17,9 @@ namespace RelayMessenger.Client.Services;
 /// ours carry the relay-clock stamp they were sent with (they never come back to us live). Null when unknown.
 /// <paramref name="Mode"/>: how a DM travelled (<see cref="DeliveryMode.Direct"/> on <c>web/</c>); a message saved without one is Broadcast.
 /// <paramref name="Receipt"/>: what the other person's device said about our DM.
+/// <paramref name="ReplyId"/>: the id of the message of the same conversation it answers (Meshtastic's <c>reply_id</c>), 0 for none;
+/// with <paramref name="IsReaction"/> it is a reaction to that message and <paramref name="Text"/> is the emoji
+/// (docs/reactions-plan.md). A reaction is never drawn as a bubble: it shows under its message.
 /// </summary>
 public sealed record ChatMessage(
     uint PacketId,
@@ -30,7 +33,9 @@ public sealed record ChatMessage(
     DateTime TimestampUtc,
     long? RelayMs = null,
     DeliveryMode Mode = DeliveryMode.Broadcast,
-    Receipt Receipt = Receipt.None)
+    Receipt Receipt = Receipt.None,
+    uint ReplyId = 0,
+    bool IsReaction = false)
 {
     /// <summary>Their device said that it could not take it: it can be sent again.</summary>
     public bool NotReceived => Receipt.IsRefusal();
@@ -279,7 +284,8 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     /// <summary>The nodes we have direct messages with.</summary>
     public IReadOnlyList<uint> DirectPeers()
     {
-        lock (_gate) { return _threads.Values.Where(l => l.Count > 0 && l[0].Message.IsDirect).Select(l => l[0].Message.IsOutgoing ? l[0].Message.To : l[0].Message.From).ToList(); }
+        // A thread of reactions only is no conversation (HasShownLocked).
+        lock (_gate) { return _threads.Values.Where(l => l.Count > 0 && l[0].Message.IsDirect && HasShownLocked(l)).Select(l => l[0].Message.IsOutgoing ? l[0].Message.To : l[0].Message.From).ToList(); }
     }
 
     /// <summary>A conversation's list changed (null: any of them). Call under <c>_gate</c>.</summary>
@@ -1327,6 +1333,65 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         var stamp = RelayNowUtc;
         AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, to, me.LongName, text, null, true, true, stamp, RelayMsOf(stamp)), pending: true, sealedPacket: publish.Payload);
         _outbound.Enqueue(publish, OutboundKind.Text);
+    }
+
+    /// <summary>
+    /// Reacts to <paramref name="target"/> with <paramref name="emoji"/>, as the Meshtastic apps do (docs/reactions-plan.md): a text
+    /// with the emoji flag and the target's id, on its channel, or to the DM peer in the DM's mode (Direct: a sealed <c>react</c> on
+    /// <c>web/</c>; Broadcast: a PKI packet that asks for an acknowledgment). It shows at once. False, sending nothing, when we
+    /// already gave that emoji to that message, or the DM is a request that waits. Throws <see cref="ArgumentException"/> for what
+    /// is not one emoji, or a target that is a reaction; <see cref="InvalidOperationException"/> when no key is known for the peer,
+    /// <see cref="ArgumentException"/> when the channel was removed.
+    /// </summary>
+    public async Task<bool> SendReactionAsync(ChatMessage target, string emoji, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        if (target.IsReaction) throw new ArgumentException("A reaction cannot be reacted to.", nameof(target));
+        if (!MessageReactions.IsEmoji(emoji)) throw new ArgumentException("A reaction is one emoji.", nameof(emoji));
+        var me = await _identity.GetAsync(ct).ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (_threads.TryGetValue(MessageTombstones.ConversationId(target), out var thread) &&
+                thread.Exists(e => e.Message.IsReaction && e.Message.From == me.NodeNum && e.Message.ReplyId == target.PacketId && e.Message.Text == emoji)) return false;
+        }
+
+        if (!target.IsDirect)
+        {
+            var channel = ResolveChannel(target.Channel);
+            await EnsureParticipatingAsync(ct).ConfigureAwait(false);
+            await AnnounceNamesOnAsync(channel, me).ConfigureAwait(false);
+            var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel, MeshPacketCodec.TextData(emoji, target.PacketId, emoji: true));
+            var stamp = RelayNowUtc;
+            AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, MeshPacketCodec.BroadcastAddress, me.LongName, emoji, channel.Name, false, true, stamp, RelayMsOf(stamp),
+                ReplyId: target.PacketId, IsReaction: true));
+            _outbound.Enqueue(publish, OutboundKind.Text);
+            return true;
+        }
+
+        var peer = target.IsOutgoing ? target.To : target.From;
+        await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
+        if (_delivery.IsWaiting(peer)) return false; // a request is answered first
+        var key = PeerKey(peer);
+        if (_delivery.ModeOf(peer) == DeliveryMode.Direct)
+        {
+            var id = MeshCrypto.NewPacketId();
+            var topic = WebTopic.Build(WebTopic.React, key, me.PublicKey);
+            var content = ServicesJson.Serialize(new WebReaction(target.PacketId, emoji, RelayNowMs));
+            var web = new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, content), id);
+            var at = RelayNowUtc;
+            AddMessage(new ChatMessage(id, me.NodeNum, peer, me.LongName, emoji, null, true, true, at, RelayMsOf(at), DeliveryMode.Direct,
+                ReplyId: target.PacketId, IsReaction: true));
+            _outbound.EnqueueWeb(web, OutboundKind.WebText);
+            return true;
+        }
+
+        await EnsureParticipatingAsync(ct).ConfigureAwait(false);
+        var pki = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, peer, key, MeshPacketCodec.TextData(emoji, target.PacketId, emoji: true), wantAck: true);
+        var sent = RelayNowUtc;
+        AddMessage(new ChatMessage(pki.Packet.Id, me.NodeNum, peer, me.LongName, emoji, null, true, true, sent, RelayMsOf(sent),
+            ReplyId: target.PacketId, IsReaction: true));
+        _outbound.Enqueue(pki, OutboundKind.Text);
+        return true;
     }
 
     /// <summary>

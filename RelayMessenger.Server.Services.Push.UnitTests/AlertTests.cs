@@ -65,8 +65,21 @@ public sealed class AlertTests : IAsyncLifetime
         Assert.Equal(Both, await Alerted(Mesh.Text(Hiking, id: 2))); // what the sender writes to the channel still alerts
     }
 
+    /// <summary>Push reads channel packets, so it can tell a reaction (Meshtastic's: an emoji flag on a reply) and never alerts for one.</summary>
     [Fact]
-    public async Task AReaction_AlertsLikeAnyText() => Assert.Equal(Both, await Alerted(Mesh.Text(Hiking, emoji: 1)));
+    public async Task AReaction_NeverAlerts_ToTheChannel_NorToTheOneItIsAddressedTo()
+    {
+        Assert.Empty(await Alerted(Mesh.Text(Hiking, id: 1, text: "👍", emoji: 1, replyId: 7)));
+        Assert.Empty(await _host.FeedAsync(Mesh.Text(Hiking, id: 2, text: "👍", emoji: 1, replyId: 7, to: _bert.Node)));
+    }
+
+    /// <summary>As Meshtastic tells one: an emoji flag without a message named, or a reply, is a text like any other.</summary>
+    [Fact]
+    public async Task AReply_OrAnEmojiFlagOnNoMessage_AlertsLikeAnyText()
+    {
+        Assert.Equal(Both, await Alerted(Mesh.Text(Hiking, id: 1, replyId: 7)));
+        Assert.Equal(Both, await Alerted(Mesh.Text(Hiking, id: 2, emoji: 1)));
+    }
 
     /// <summary>Anyone who can publish to the topic can make one, without the channel's key (§0).</summary>
     [Fact]

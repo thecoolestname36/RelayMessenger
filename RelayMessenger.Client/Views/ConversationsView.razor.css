@@ -145,3 +145,32 @@
 
 /* The list's action row (Join link, Add) at the top, on the right; the selection bar replaces it while selecting. */
 .conv-toolbar, ::deep .conv-toolbar { flex: 0 0 auto; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px 4px; }
+
+/* Reactions (docs/reactions-plan.md): chips under a message, one per emoji with its count; yours have a green outline. */
+.conv-reactions, ::deep .conv-reactions { display: flex; flex-wrap: wrap; gap: 4px; max-width: 80%; margin-top: -2px; align-self: flex-start; }
+.conv-reactions.out, ::deep .conv-reactions.out { align-self: flex-end; justify-content: flex-end; }
+.conv-chip, ::deep .conv-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--text); font-size: .9rem; line-height: 1; }
+.conv-chip.mine, ::deep .conv-chip.mine { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.conv-chip-count, ::deep .conv-chip-count { font-size: .75rem; font-weight: 600; color: var(--text-2); }
+.conv-chip-add, ::deep .conv-chip-add { color: var(--text-2); }
+.conv-chip:focus-visible, ::deep .conv-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The quick row above the one selected message, and in the React dialog. */
+.conv-quick, ::deep .conv-quick { display: flex; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); align-self: flex-start; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+.conv-quick.out, ::deep .conv-quick.out { align-self: flex-end; }
+.conv-quick.in-sheet, ::deep .conv-quick.in-sheet { justify-content: space-between; box-shadow: none; margin-bottom: 12px; }
+.conv-quick-btn, ::deep .conv-quick-btn { width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: none; font-size: 1.4rem; line-height: 1; display: flex; align-items: center; justify-content: center; color: var(--text-2); }
+.conv-quick-btn:hover, ::deep .conv-quick-btn:hover { background: var(--hover); }
+.conv-quick-btn:focus-visible, ::deep .conv-quick-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.conv-quick-more, ::deep .conv-quick-more { font-size: 1.1rem; }
+.conv-react-input, ::deep .conv-react-input { font-size: 1.2rem; }
+.conv-react-hint, ::deep .conv-react-hint { margin: 6px 2px 0; font-size: .8rem; color: var(--text-2); }
+.conv-react-hint.refused, ::deep .conv-react-hint.refused { color: #ff6b6b; }
+.conv-who, ::deep .conv-who { list-style: none; margin: 0 0 8px; padding: 0; max-height: 50vh; overflow-y: auto; }
+.conv-who li, ::deep .conv-who li { display: flex; align-items: center; gap: 12px; padding: 6px 2px; }
+.conv-who-emoji, ::deep .conv-who-emoji { font-size: 1.3rem; width: 1.6em; text-align: center; }
+.conv-who-note, ::deep .conv-who-note { font-size: .8rem; color: var(--text-2); }
+/* A reply: the message it answers, quoted at the top of its bubble. */
+.conv-quote, ::deep .conv-quote { display: flex; flex-direction: column; margin: 0 0 4px; padding: 2px 8px; border-left: 3px solid var(--accent); border-radius: 4px; background: rgba(0,0,0,.18); font-size: .8rem; max-width: 100%; }
+.conv-bubble.out .conv-quote, ::deep .conv-bubble.out .conv-quote { border-left-color: #000; background: rgba(0,0,0,.12); }
+.conv-quote-name, ::deep .conv-quote-name { font-weight: 600; }
+.conv-quote-text, ::deep .conv-quote-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }

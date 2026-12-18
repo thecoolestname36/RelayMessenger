@@ -19,7 +19,7 @@ public sealed class HistoryIngestTests
 
     [Fact]
     public void SubscribesToTheWholeMeshNamespace_AndTheDirectTextsModesAndAcks()
-        => Assert.Equal(["msh/#", "web/1/text/#", "web/1/mode/#", "web/1/ack/#"], new HistoryFixture().Ingest.TopicFilters);
+        => Assert.Equal(["msh/#", "web/1/text/#", "web/1/mode/#", "web/1/ack/#", "web/1/react/#"], new HistoryFixture().Ingest.TopicFilters);
 
     [Fact]
     public async Task HistoryStoresRelayTime_NotItsOwn()

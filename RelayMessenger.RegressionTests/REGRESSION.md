@@ -995,3 +995,23 @@ Bob (the relay admin) and Alice are two web apps whose DM is Direct, each in the
 | DC.17 | What the radio got | Two DMs, both with `want_ack`, two different ids (the resend has a new one), exactly one NodeInfo to the radio, and one acknowledgment at hop limit 0: of the radio's acknowledgment, which asks for one, not of its error |
 
 How each row fails on v3.1 (from its code, not run on it): v3.1 drops an `ack` and sends none, so DC.2, DC.4, DC.6 and DC.7 stay at "Relayed, not confirmed by recipient"; it sets no `want_ack` on a DM, so the `dmwait` radio of DC.13 to DC.17 never answers (DC.13 reads `want_ack false` and no acknowledgment, DC.15 never says "Not received", DC.16 never delivers, DC.17 sees one DM without `want_ack` and no NodeInfo); the settings pill has no mode icon and the placeholder names the mode, so DC.8 to DC.10 fail. DC.1, DC.3, DC.5, DC.12 and DC.14 are the negative rows: nothing confirmed what nobody could confirm, and nothing reached a radio; they also hold on v3.1 and would fail only if a confirmation were wrong or leaked (DC.12's control guards the count).
+
+## 47-reactions: reactions as Meshtastic sends them (`browser/47-reactions.mjs`)
+
+Ann and Ben are two web apps on LongFast, each in a browser context of its own (docs/reactions-plan.md). A fake radio reacts and replies as Meshtastic-Android does: the tool's `text --reply <id> [--emoji]` sends a text with `reply_id` (and `emoji = 1`), the id read from the bubble's `data-g`. Then a Direct DM between the two apps, with a fake radio listening as a gateway does (`watch`).
+
+| ID | Step | Expect |
+|---|---|---|
+| RX.1 | Ben right-clicks Ann's channel message | The selection bar as before, and above the message the six quick reactions 👍 ❤️ 😂 😮 😢 🙏 and + |
+| RX.2 | Ben taps 👍 | His chip is under the message at once, outlined as his; the selection ends |
+| RX.3 | Ann's thread | The 👍 chip under her message, not hers, and no "👍" bubble |
+| RX.4 | Ann taps Ben's chip | The same emoji from her: 👍 2 in both apps, now hers too |
+| RX.5 | Ann taps her own chip | "Reactions" lists You and Ben, and says Meshtastic has no way to take a reaction back |
+| RX.6 | The radio reacts ❤️ to the message | A ❤️ chip in both apps, no bubble |
+| RX.7 | The radio replies to the message | The reply's bubble quotes the message and its sender |
+| RX.8 | Ben opens + from the chips, types "ok", then 😂 | "That is not an emoji." for the text; 😂 is sent and the dialog closes; Ann gets it |
+| RX.9 | Ann's conversation list | The LongFast card reads "… reacted 😂" (a reaction to her own message is the card's line) |
+| RX.10 | Ben reloads | The chips are back (saved with the messages) |
+| RX.11 | **Window**: Ben reacts 🙏 in their Direct DM | Ann gets it on `web/1/react/…` and shows the chip; no `web/1/text` was sent; the radio received no PKI packet |
+
+How each row fails on v3.4 (from its code, not run on it): v3.4 has no quick row or chips, so RX.1 to RX.5 and RX.8 to RX.11 fail; it shows the radio's ❤️ and reply as plain bubbles (RX.6, RX.7); an older relay refuses the `react` publish (RX.11).

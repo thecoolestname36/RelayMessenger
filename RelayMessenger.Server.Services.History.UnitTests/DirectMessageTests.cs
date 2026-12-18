@@ -97,6 +97,21 @@ public sealed class DirectMessageTests
     }
 
     [Fact]
+    public async Task AReaction_OfAKeptDm_IsStoredOnce_AndPagedToBothKeysOnly()
+    {
+        var f = await LeasedAsync(Alice, Bob);
+        await FeedAsync(f, WebTopic.React, Alice, Bob, id: 31, at: 100);
+        await FeedAsync(f, WebTopic.React, Alice, Bob, id: 31, at: 101);
+        Assert.Single(await StoredAsync(f, Alice, Bob));
+
+        var reactTopic = "web/1/react/" + Convert.ToHexStringLower(Alice.PublicKey) + "/" + Convert.ToHexStringLower(Bob.PublicKey);
+        foreach (var member in new[] { Alice, Bob })
+            Assert.Equal([reactTopic], (await PageAsync(f, member, Alice, Bob)).Packets.Select(p => p.Topic));
+        var third = await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(KeyedConversationId.Direct(Alice.Node, Bob.Node).ToString())], 0, null, 500));
+        Assert.False(third.IsOk);
+    }
+
+    [Fact]
     public async Task AnAck_ToAKeyWithTheSameNodeNumberAsAMember_IsNotPagedToIt()
     {
         var f = await LeasedAsync(SameNodeOne, Bob);

@@ -223,11 +223,20 @@ public static class MeshPacketCodec
         return new DecodedMeshPacket(envelope, packet, null, envelope.ChannelId, false);
     }
 
-    public static Data TextData(string text) => new()
+    /// <summary>
+    /// TEXT_MESSAGE_APP. <paramref name="replyId"/> names the message it answers; with <paramref name="emoji"/> it is a reaction to
+    /// it (the text is the emoji), as the Meshtastic apps send one (<c>Data.emoji = 1</c>, <c>Data.reply_id</c>).
+    /// </summary>
+    public static Data TextData(string text, uint replyId = 0, bool emoji = false) => new()
     {
         Portnum = PortNum.TextMessageApp,
         Payload = ByteString.CopyFromUtf8(text),
+        ReplyId = replyId,
+        Emoji = emoji ? 1u : 0u,
     };
+
+    /// <summary>Meshtastic's test for a reaction (Meshtastic-Android's <c>isReaction</c>): a text with the emoji flag that names a message.</summary>
+    public static bool IsReaction(Data data) => data.Portnum == PortNum.TextMessageApp && data.ReplyId != 0 && data.Emoji != 0;
 
     /// <summary>
     /// POSITION_APP payload from decimal degrees (stored as degrees * 1e7). With <paramref name="precisionBits"/> below 32

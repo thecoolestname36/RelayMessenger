@@ -127,10 +127,10 @@ internal static class Mesh
     public const uint Sender = 0x0BADCAFE;
 
     public static byte[] Envelope(TestChannel channel, uint id = 1, uint from = Sender, uint to = MeshNodeNumber.Broadcast, PortNum port = PortNum.TextMessageApp,
-        string text = "secret words", bool wantResponse = false, bool encrypted = true, uint emoji = 0, MeshChannelKey? key = null)
+        string text = "secret words", bool wantResponse = false, bool encrypted = true, uint emoji = 0, MeshChannelKey? key = null, uint replyId = 0)
     {
         key ??= channel.Key;
-        var data = new Data { Portnum = port, Payload = ByteString.CopyFromUtf8(text), WantResponse = wantResponse, Emoji = emoji };
+        var data = new Data { Portnum = port, Payload = ByteString.CopyFromUtf8(text), WantResponse = wantResponse, Emoji = emoji, ReplyId = replyId };
         var packet = new MeshPacket { From = from, To = to, Id = id, Channel = key.Hash };
         if (encrypted) packet.Encrypted = ByteString.CopyFrom(key.Transform(data.ToByteArray(), from, id));
         else packet.Decoded = data;
@@ -166,8 +166,8 @@ internal static class Mesh
     }
 
     public static RelayPacket Text(TestChannel channel, uint id = 1, uint from = Sender, uint to = MeshNodeNumber.Broadcast, string? topic = null, bool encrypted = true,
-        string text = "secret words", PortNum port = PortNum.TextMessageApp, MeshChannelKey? key = null, bool wantResponse = false, uint emoji = 0)
-        => Packet(topic ?? Topic(channel.Name), Envelope(channel, id, from, to, port, text, wantResponse, encrypted, emoji, key));
+        string text = "secret words", PortNum port = PortNum.TextMessageApp, MeshChannelKey? key = null, bool wantResponse = false, uint emoji = 0, uint replyId = 0)
+        => Packet(topic ?? Topic(channel.Name), Envelope(channel, id, from, to, port, text, wantResponse, encrypted, emoji, key, replyId));
 
     public static RelayPacket Dm(uint from, uint to, uint id = 1, string? source = RelayProperties.SourceRadio, string? key = null)
         => Packet(Topic("PKI"), Pki(from, to, id), source, key);

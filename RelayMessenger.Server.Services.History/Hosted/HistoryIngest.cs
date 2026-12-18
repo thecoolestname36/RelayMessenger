@@ -26,7 +26,7 @@ public sealed class HistoryIngest(
     private int _storeDown; // 1 while the repository cannot be reached, so an outage is logged once
     private long _lastStamp = -1; // the newest relay time handed out; -1 = not read from the repository yet
 
-    public IReadOnlyList<string> TopicFilters { get; } = ["msh/#", WebTopic.ServiceTextFilter, WebTopic.ServiceModeFilter, WebTopic.ServiceAckFilter];
+    public IReadOnlyList<string> TopicFilters { get; } = ["msh/#", WebTopic.ServiceTextFilter, WebTopic.ServiceModeFilter, WebTopic.ServiceAckFilter, WebTopic.ServiceReactFilter];
 
     public async Task OnPacketAsync(RelayPacket packet, CancellationToken ct)
     {
@@ -66,13 +66,13 @@ public sealed class HistoryIngest(
     }
 
     /// <summary>
-    /// A Direct text, mode or ack, from a proven session whose key is the topic's <c>from</c> (the relay stamps both, so a
+    /// A Direct text, mode, ack or reaction, from a proven session whose key is the topic's <c>from</c> (the relay stamps both, so a
     /// forged one never gets this far). Two keys with one node number, or a number no node has, name no DM.
     /// </summary>
     private static bool TryReadWeb(RelayPacket packet, out uint from, out uint id, out ConversationId conversation)
     {
         (from, id, conversation) = (0, 0, null!);
-        if (!WebTopic.TryParse(packet.Topic, out var topic) || topic.Kind is not (WebTopic.Text or WebTopic.Mode or WebTopic.Ack)) return false;
+        if (!WebTopic.TryParse(packet.Topic, out var topic) || topic.Kind is not (WebTopic.Text or WebTopic.Mode or WebTopic.Ack or WebTopic.React)) return false;
         if (!WebMessage.TryReadId(packet.Payload.Span, out id)) return false;
         if (packet.Source != RelayProperties.SourceWebProven || packet.Key != Convert.ToBase64String(topic.FromKey)) return false;
         (from, var to) = (topic.FromNode, topic.ToNode);

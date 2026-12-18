@@ -81,7 +81,7 @@ The order matters; decide it for each release and state it when asking for the g
 
 - Implementation is tracked in phase-based plan files: `docs/architecture.md` (current); archived phase plans, including `client-plan.md`, live under `docs/archive/`.
 - Phase order: Phase 0 -> Phase 1 -> Phase 2 -> Client-Side MQTT Connection Refactor (`docs/archive/client-plan.md`) -> Client-Side Crypto refactor (server packet processing removed) -> Client send/receive (managed crypto, identity, PKI DMs, positions; see `docs/architecture.md`).
-- Contract decisions: MQTT topic-based contract rooted at the Meshtastic `/msh/` namespace (`msh/{region}/2/e/{channel}/{!gateway}` `ServiceEnvelope`s for uplink and downlink; the client subscribes to `msh/{region}/2/e/#`); mesh publishes go through `IMqttService.PublishAsync` (`msh/` only); Direct messages use `web/1/{kind}/{to}/{from}` (kinds `text`, `mode`, `ack`) and `IMqttService.PublishWebAsync` (`web/` only).
+- Contract decisions: MQTT topic-based contract rooted at the Meshtastic `/msh/` namespace (`msh/{region}/2/e/{channel}/{!gateway}` `ServiceEnvelope`s for uplink and downlink; the client subscribes to `msh/{region}/2/e/#`); mesh publishes go through `IMqttService.PublishAsync` (`msh/` only); Direct messages use `web/1/{kind}/{to}/{from}` (kinds `text`, `mode`, `ack`, `react`) and `IMqttService.PublishWebAsync` (`web/` only).
 - Integration decision: in-process MQTT broker acceptable; server/client contract is the subject under test (not HTTP/MQTT itself).
 - Canonical UI decision: drop `Components/`, keep `Pages/` + `Shared/`.
 

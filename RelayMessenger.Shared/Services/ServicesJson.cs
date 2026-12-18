@@ -62,5 +62,6 @@ public static class ServicesJson
 [JsonSerializable(typeof(WebText))]
 [JsonSerializable(typeof(WebMode))]
 [JsonSerializable(typeof(WebAck))]
+[JsonSerializable(typeof(WebReaction))]
 [JsonSerializable(typeof(string[]))]
 public sealed partial class ServicesJsonContext : JsonSerializerContext;

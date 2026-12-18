@@ -50,16 +50,18 @@ public class WebTopicTests
         Assert.Equal("web/1/text/#", WebTopic.ServiceTextFilter);
         Assert.Equal("web/1/mode/#", WebTopic.ServiceModeFilter);
         Assert.Equal("web/1/ack/#", WebTopic.ServiceAckFilter);
+        Assert.Equal("web/1/react/#", WebTopic.ServiceReactFilter);
     }
 
     [Theory]
     [InlineData("text", true)]
     [InlineData("mode", true)]
     [InlineData("ack", true)]
+    [InlineData("react", true)]
     [InlineData("Text", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
-    public void IsKnownKind_IsTheThreeKinds(string? kind, bool expected) => Assert.Equal(expected, WebTopic.IsKnownKind(kind));
+    public void IsKnownKind_IsTheFourKinds(string? kind, bool expected) => Assert.Equal(expected, WebTopic.IsKnownKind(kind));
 
     public static TheoryData<string?, bool> Topics()
     {
@@ -323,6 +325,20 @@ public class WebMessageTests
         Assert.Null(WebMessage.ReadAck("{}"u8));
         Assert.Null(WebMessage.ReadAck("{\"ids\":[-1]}"u8));
         Assert.Null(WebMessage.ReadAck("not json"u8));
+    }
+
+    [Fact]
+    public void ReadReaction_ReadsOneEmojiOnAMessage_AndRefusesTheRest()
+    {
+        Assert.Equal("{\"replyId\":7,\"emoji\":\"\\uD83D\\uDC4D\",\"sentMs\":5}", Encoding.UTF8.GetString(ServicesJson.Serialize(new WebReaction(7, "👍", 5))));
+        Assert.Equal(new WebReaction(4294967295, "👍", 5), WebMessage.ReadReaction(ServicesJson.Serialize(new WebReaction(4294967295, "👍", 5))));
+        Assert.NotNull(WebMessage.ReadReaction("{\"replyId\":1,\"emoji\":\"👨‍👩‍👧‍👦\",\"later\":true}"u8)); // a family: one emoji, many code points
+        Assert.NotNull(WebMessage.ReadReaction(ServicesJson.Serialize(new WebReaction(1, new string('a', WebMessage.MaxReactionBytes), 0))));
+        Assert.Null(WebMessage.ReadReaction(ServicesJson.Serialize(new WebReaction(1, new string('a', WebMessage.MaxReactionBytes + 1), 0))));
+        Assert.Null(WebMessage.ReadReaction(ServicesJson.Serialize(new WebReaction(0, "👍", 0)))); // names no message
+        Assert.Null(WebMessage.ReadReaction(ServicesJson.Serialize(new WebReaction(1, "", 0))));
+        Assert.Null(WebMessage.ReadReaction("{\"replyId\":1}"u8));
+        Assert.Null(WebMessage.ReadReaction("not json"u8));
     }
 
     [Fact]

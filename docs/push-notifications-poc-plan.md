@@ -133,7 +133,7 @@ For every packet on a configured channel, after decrypting it:
 - **Position request** (`POSITION_APP` with `want_response`, `to` a node): alert the subscriber whose node is `to`, kind
   `position`.
 - Everything else (positions, NodeInfo, telemetry, undecryptable packets, DMs, other channels) never alerts. A reaction
-  (`TEXT_MESSAGE_APP` with `emoji` set) alerts like any text.
+  (`TEXT_MESSAGE_APP` with `emoji` set) alerts like any text. (Changed 2026-12-18: a reaction never alerts; docs/reactions-plan.md.)
 - Only a packet the service decrypts with the channel's PSK alerts (user, 2026-12-12). A plaintext (`Decoded`) one is ignored,
   since anyone who can publish to the topic can make it, so messages uploaded by a gateway with MQTT encryption off do not
   alert. An encrypted one is decrypted only when its channel hash matches; one that does not decrypt, or decrypts to a text
@@ -460,7 +460,7 @@ challenge store with the stateless challenge.
   the user reviews the import before Join (user, 2026-12-12). A key-only update never changes the switch.
 - Challenges are stateless (HMAC-signed `id`, one-time key derived from it), so there is no pending store to fill and no cap
   (user asked for a simple fix, 2026-12-12).
-- Reactions alert like text (user, 2026-12-12).
+- Reactions alert like text (user, 2026-12-12). Replaced 2026-12-18: they never alert (docs/reactions-plan.md).
 - The last switch off clears the browser's push subscription too; turning one on again subscribes anew (user, 2026-12-12).
 - No per-IP limit in the POC, written down as a known gap (user, 2026-12-12).
 

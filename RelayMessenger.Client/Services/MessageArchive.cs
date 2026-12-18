@@ -16,10 +16,11 @@ public sealed record MessageKey(uint From, uint Id);
 /// <paramref name="RelayMs"/>: the relay time it arrived with (ours: the relay-clock stamp it was sent with), the lower
 /// bound for streaming older history after a reload (docs/history-sync-plan.md §6); null when unknown.
 /// <paramref name="Mode"/> and <paramref name="Receipt"/>: how a DM travelled and what the other person's device said about ours; a
-/// message saved without them is Broadcast and nothing was heard.
+/// message saved without them is Broadcast and nothing was heard. <paramref name="ReplyId"/> and <paramref name="Reaction"/>: see
+/// <see cref="ChatMessage"/>.
 /// </summary>
 public sealed record StoredMessage(uint From, uint Id, uint To, string FromName, string Text, string? Channel, bool Direct, bool Out, long Ts, bool Pending,
-    long? RelayMs = null, string? Sealed = null, DeliveryMode Mode = DeliveryMode.Broadcast, Receipt Receipt = Receipt.None)
+    long? RelayMs = null, string? Sealed = null, DeliveryMode Mode = DeliveryMode.Broadcast, Receipt Receipt = Receipt.None, uint ReplyId = 0, bool Reaction = false)
 {
     public MessageKey Key => new(From, Id);
 
@@ -31,9 +32,9 @@ public sealed record StoredMessage(uint From, uint Id, uint To, string FromName,
 
     public static StoredMessage Of(ChatMessage m, bool pending, long? relayMs = null, byte[]? sealedPacket = null) => new(m.From, m.PacketId, m.To, m.FromName, m.Text, m.Channel, m.IsDirect, m.IsOutgoing,
         new DateTimeOffset(DateTime.SpecifyKind(m.TimestampUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds(), pending, relayMs ?? m.RelayMs,
-        sealedPacket is null ? null : Convert.ToBase64String(sealedPacket), m.Mode, m.Receipt);
+        sealedPacket is null ? null : Convert.ToBase64String(sealedPacket), m.Mode, m.Receipt, m.ReplyId, m.IsReaction);
 
-    public ChatMessage ToChat() => new(Id, From, To, FromName, Text, Channel, Direct, Out, DateTimeOffset.FromUnixTimeMilliseconds(Ts).UtcDateTime, RelayMs, Mode, Receipt);
+    public ChatMessage ToChat() => new(Id, From, To, FromName, Text, Channel, Direct, Out, DateTimeOffset.FromUnixTimeMilliseconds(Ts).UtcDateTime, RelayMs, Mode, Receipt, ReplyId, Reaction);
 }
 
 /// <summary>The saved messages (IndexedDB). Calls are few and small; nothing here is called per packet.</summary>

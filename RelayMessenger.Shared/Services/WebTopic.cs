@@ -14,6 +14,8 @@ public sealed record WebTopic
     public const string Mode = "mode";
     /// <summary>"These texts of yours are here" (docs/dm-confirmation-plan.md).</summary>
     public const string Ack = "ack";
+    /// <summary>An emoji reaction to a message of the conversation, as Meshtastic's (docs/reactions-plan.md). Never alerts.</summary>
+    public const string React = "react";
 
     /// <summary>The filter a history or push service account subscribes to for texts.</summary>
     public const string ServiceTextFilter = Version + Text + "/#";
@@ -21,6 +23,8 @@ public sealed record WebTopic
     public const string ServiceModeFilter = Version + Mode + "/#";
     /// <summary>The filter a history service account subscribes to for confirmations.</summary>
     public const string ServiceAckFilter = Version + Ack + "/#";
+    /// <summary>The filter a history service account subscribes to for reactions.</summary>
+    public const string ServiceReactFilter = Version + React + "/#";
 
     private const int KeyHexLength = 64;
 
@@ -40,7 +44,7 @@ public sealed record WebTopic
     /// <summary>The topic string, <c>web/1/{kind}/{to}/{from}</c>.</summary>
     public string Topic => $"{Version}{Kind}/{To}/{From}";
 
-    public static bool IsKnownKind(string? kind) => kind is Text or Mode or Ack;
+    public static bool IsKnownKind(string? kind) => kind is Text or Mode or Ack or React;
 
     /// <summary>The filter for what is sent to this key, <c>web/1/+/{key}/+</c>.</summary>
     public static string ToMeFilter(ReadOnlySpan<byte> key) => $"{Version}+/{Hex(key)}/+";

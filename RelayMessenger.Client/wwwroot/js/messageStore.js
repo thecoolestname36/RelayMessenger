@@ -1,7 +1,8 @@
 // IndexedDB store for the chat messages kept on this device (Services/MessageArchive). Its own database, so it never
 // shares a version number with layerStore.js; ui.reinstall deletes every database of the site.
-// Records: { from, id, to, fromName, text, channel, direct, out, ts, pending, relayMs, sealed, mode, receipt }, keyed by [from, id].
+// Records: { from, id, to, fromName, text, channel, direct, out, ts, pending, relayMs, sealed, mode, receipt, replyId, reaction }, keyed by [from, id].
 // mode: 0 Broadcast (msh/), 1 Direct (web/); receipt: what the other device said about our DM (Services/Receipt.cs). A record without them is Broadcast and unheard of.
+// replyId: the message it answers (0: none); reaction: it is an emoji reaction to that message (docs/reactions-plan.md).
 window.relayMessenger = window.relayMessenger || {};
 window.relayMessenger.messageStore = (function () {
     const DB = 'relay-messenger-messages', STORE = 'messages';

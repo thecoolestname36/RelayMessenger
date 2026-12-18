@@ -146,7 +146,7 @@ sequenceDiagram
 
     S->>Relay: CONNECT: its own user name and password
     Relay->>S: CONNACK: the relay's time
-    S->>Relay: SUBSCRIBE msh/..., web/1/text/#35;, web/1/mode/#35;, web/1/ack/#35;
+    S->>Relay: SUBSCRIBE msh/..., web/1/text/#35;, web/1/mode/#35;, web/1/ack/#35;, web/1/react/#35;
     Note over Relay,S: Read-only: the relay refuses anything it publishes,<br/>so stored messages can never reach a radio
 ```
 

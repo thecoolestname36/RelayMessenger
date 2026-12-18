@@ -261,16 +261,37 @@ public sealed class ConversationService : IDisposable
 
     private ConversationSummary Summarize(ConversationKey key, string title, IReadOnlyList<ChatMessage> msgs, bool canSend, bool isRequest = false)
     {
-        var last = msgs.Count > 0 ? msgs[^1] : null;
         DateTime marker;
         lock (_gate) { _readMarkers.TryGetValue(key, out marker); }
+        var (last, unread) = Count(msgs, marker);
+        string? subtitle = null;
+        if (last is not null)
+        {
+            var who = last.IsOutgoing ? "You" : _nodes.GetUser(last.From)?.LongName is { Length: > 0 } n ? n : last.FromName;
+            subtitle = last.IsReaction ? $"{who} reacted {last.Text}" : $"{who}: {last.Text}";
+        }
+        return new ConversationSummary(key, title, subtitle, last?.TimestampUtc, unread, canSend, isRequest);
+    }
+
+    /// <summary>
+    /// The message a card shows (the last one that counts) and how many received ones after <paramref name="marker"/> are unread.
+    /// A reaction counts only when it is someone's on one of our messages (docs/reactions-plan.md).
+    /// </summary>
+    internal static (ChatMessage? Last, int Unread) Count(IReadOnlyList<ChatMessage> msgs, DateTime marker)
+    {
+        ChatMessage? last = null;
+        for (var i = msgs.Count - 1; i >= 0 && last is null; i--)
+            if (Counts(msgs, msgs[i])) last = msgs[i];
         // Sorted by time: only what came after the marker is looked at.
         var unread = 0;
         for (var i = msgs.Count - 1; i >= 0 && msgs[i].TimestampUtc > marker; i--)
-            if (!msgs[i].IsOutgoing) unread++;
-        var subtitle = last is null ? null : $"{(last.IsOutgoing ? "You" : _nodes.GetUser(last.From)?.LongName is { Length: > 0 } n ? n : last.FromName)}: {last.Text}";
-        return new ConversationSummary(key, title, subtitle, last?.TimestampUtc, unread, canSend, isRequest);
+            if (!msgs[i].IsOutgoing && Counts(msgs, msgs[i])) unread++;
+        return (last, unread);
     }
+
+    /// <summary>Whether a message counts for the list (unread, preview, time): every text, and someone's reaction on one of ours.</summary>
+    private static bool Counts(IReadOnlyList<ChatMessage> thread, ChatMessage m)
+        => !m.IsReaction || (!m.IsOutgoing && MessageReactions.IsOnOurs(thread, m));
 
     private void HandleChat(ChatMessage _) => OnChanged?.Invoke();
 

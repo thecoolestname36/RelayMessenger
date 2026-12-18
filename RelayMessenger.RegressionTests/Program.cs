@@ -17,7 +17,7 @@ using RelayMessenger.Shared.Services;
 //   keygen <dir>                                        writes <dir>/admin.key (private, base64) and <dir>/admin.pub
 //   key <seed>                                          prints "<public key base64> !<crc32 node>" for a seeded radio key
 //   nodeinfo <from> <seed> <name>                       NodeInfo on LongFast (default key) announcing the seed's key
-//   text <from> <seed> <text>                           channel text on LongFast
+//   text <from> <seed> <text>                           channel text on LongFast; --reply <id> answers a message, --emoji makes it a reaction to it (dm too)
 //   dm <from> <seed> <toHex> <toPublicKeyBase64> <text> PKI direct message sealed with the seed's key; with --await <seconds> it asks for an
 //                                                       acknowledgment (want_ack), as radios do, listens that long and prints every one:
 //                                                       "ack N of packet N" lines, then "N acks" (exit 3 when none came)
@@ -73,7 +73,8 @@ var options = new Dictionary<string, string>();
     for (var i = 0; i < args.Length; i++)
     {
         if (args[i] == "--directs") options["directs"] = "1";
-        else if (args[i] is "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
+        else if (args[i] == "--emoji") options["emoji"] = "1";
+        else if (args[i] is "--reply" or "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
         else rest.Add(args[i]);
     }
     args = rest.ToArray();
@@ -116,11 +117,19 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> | dmwait <from> <seed> <peerPubKeyBase64> <ack|nokey|silent>[,...] --await <seconds> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] | weblease [--keyfile <file>] <conversation>... | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--keyfile <file>] [--seconds N]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
+    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> [--reply <id> [--emoji]] | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> [--reply <id> [--emoji]] | dmwait <from> <seed> <peerPubKeyBase64> <ack|nokey|silent>[,...] --await <seconds> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] | weblease [--keyfile <file>] <conversation>... | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--keyfile <file>] [--seconds N]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
     return 2;
 }
 
 static string FakePushFile() => Path.Combine(Environment.GetEnvironmentVariable("REG_RUN") ?? "run", "fakepush.jsonl");
+
+// A text as a radio sends it; --reply <id> answers that message, and with --emoji the text is a reaction to it (Meshtastic's Data.emoji = 1).
+static Data TextData(string text, Dictionary<string, string> options) => new()
+{
+    Portnum = PortNum.TextMessageApp, Bitfield = 1, Payload = ByteString.CopyFromUtf8(text),
+    ReplyId = options.TryGetValue("reply", out var reply) ? uint.Parse(reply) : 0,
+    Emoji = options.ContainsKey("emoji") ? 1u : 0u,
+};
 
 static string Arg(string[] args, int i) => args.Length > i ? args[i] : throw new ArgumentException($"Missing argument {i}.");
 
@@ -191,7 +200,7 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
     if (mode == "dm")
     {
         var to = Convert.ToUInt32(Arg(args, 3).TrimStart('!'), 16);
-        var data = new Data { Portnum = PortNum.TextMessageApp, Payload = ByteString.CopyFromUtf8(Arg(args, 5)), Bitfield = 1 };
+        var data = TextData(Arg(args, 5), options);
         packet = new MeshPacket
         {
             WantAck = options.ContainsKey("await"),
@@ -240,7 +249,7 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
                     HwModel = HardwareModel.HeltecV3, PublicKey = ByteString.CopyFrom(pub),
                 }.ToByteString(),
             },
-            _ => new Data { Portnum = PortNum.TextMessageApp, Bitfield = 1, Payload = ByteString.CopyFromUtf8(Arg(args, 3)) },
+            _ => TextData(Arg(args, 3), options),
         };
         var (channelName, key) = Channel(options);
         byte hash = 0;

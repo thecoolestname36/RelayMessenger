@@ -26,5 +26,5 @@ The Relay Services host (docs/relay-services-plan.md): one ASP.NET Core process 
 - Accepted limit: the pending/denied lists are memory only (a restart empties them; users ask again), as in the relay.
 
 ## Tests
-The service account subscribes to the Direct topics (`web/1/text/#`, and `mode` and `ack` for History) as well as `msh/`; the host tests keep a Direct text end to end (`ADirectText_FromAProvenWebClient_*`) and a full page of 16 KB Direct messages through the store (`AFullPageOf16KilobyteDirectMessages_*`); `TestRelay.cs` is a copy of the relay's.
+The service account subscribes to the Direct topics (`web/1/text/#`, and `mode`, `ack` and `react` for History) as well as `msh/`; the host tests keep a Direct text end to end (`ADirectText_FromAProvenWebClient_*`) and a full page of 16 KB Direct messages through the store (`AFullPageOf16KilobyteDirectMessages_*`); `TestRelay.cs` is a copy of the relay's.
 `RelayMessenger.Server.Services.Common.UnitTests` (in-process `MQTTnet.Server` broker for `RelayConnection`, an in-memory test server for auth/errors/origin/hub), `...Access.UnitTests` (Common + Access on a test server), `...Services.UnitTests` (`WebApplicationFactory<Program>`: composition, option validation, schema, end to end). Mock our own interfaces with Moq, never `MqttClient`. Always pass `--nologo -v normal` and explicit project paths.
