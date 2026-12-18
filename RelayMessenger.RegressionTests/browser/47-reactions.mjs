@@ -117,4 +117,24 @@ ok('RX.11 a reaction in a Direct DM reaches the other app on web/1/react, and no
   dmChip && seen.radio.filter(isPki).length === 0 && seen.web[0].some(t => t.startsWith('web/1/react/')) && !seen.web.flat().some(t => t.startsWith('web/1/text/')),
   JSON.stringify([dmChip, seen]));
 
+// ---- a tap away ends it ----
+const selState = p => p.ev(`({ bar: !!document.querySelector('[data-testid=msg-selbar]'), quick: !!document.querySelector('[data-testid=conv-quick]'), slot: !!document.querySelector('[data-testid=conv-emoji-slot]') })`);
+await rightClick(B, dm);
+await sleep(500);
+await B.ev(`document.querySelector('[data-testid=conv-quick-more]').click(); true`);
+await sleep(600);
+const before = await selState(B);
+await B.ev(`document.querySelector('.conv-messages').click(); true`); // empty space in the thread
+await sleep(600);
+const afterTap = await selState(B);
+await rightClick(B, dm);
+await sleep(500);
+const again = await selState(B);
+await B.ev(`document.querySelector('.conv-composer textarea').focus(); true`);
+await sleep(600);
+const afterField = await selState(B);
+const none = x => !x.bar && !x.quick && !x.slot;
+ok('RX.12 a tap on empty space in the thread, or going to the message field, ends the selection: the bar, the quick row and the waiting slot all go',
+  before.bar && before.slot && none(afterTap) && again.bar && again.quick && none(afterField), JSON.stringify([before, afterTap, again, afterField]));
+
 done();

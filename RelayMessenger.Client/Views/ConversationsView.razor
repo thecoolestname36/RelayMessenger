@@ -178,7 +178,9 @@
             }
         </div>
 
-        <div class="conv-messages" @ref="_messages">
+        @* A tap on empty space in the thread ends a selection of messages (and its quick row and emoji slot); taps on a message,
+           its chips, its quick row or its sender line stop here and keep their own meaning. *@
+        <div class="conv-messages" @ref="_messages" @onclick="ClearMessageSelection">
             @* column-reverse keeps the newest message in view without JS. It also anchors the reading position: the scroll
                offset is measured from the bottom, so messages added above (older ones, from a history stream) leave what
                you are reading where it is. @key keeps each bubble's element when a message lands between two others. *@
@@ -201,7 +203,7 @@
                 @* Before its bubble in the markup = under it (column-reverse): one chip per emoji, with a count, as in the Meshtastic Android app. *@
                 @if (chips.Count > 0)
                 {
-                    <div @key="(m.From, m.PacketId, 2)" class="conv-reactions @(m.IsOutgoing ? "out" : "in")" data-testid="conv-reactions">
+                    <div @key="(m.From, m.PacketId, 2)" class="conv-reactions @(m.IsOutgoing ? "out" : "in")" data-testid="conv-reactions" @onclick:stopPropagation="true">
                         @foreach (var c in chips)
                         {
                             <button type="button" class="conv-chip @(c.Mine ? "mine" : "")" aria-label="@ChipLabel(c)" title="@ChipLabel(c)" data-testid="conv-chip" aria-pressed="@(c.Mine ? "true" : "false")"
@@ -214,7 +216,7 @@
                     </div>
                 }
                 <div @key="(m.From, m.PacketId)" class="conv-bubble @(m.IsOutgoing ? "out" : "in") @(continues ? "grouped" : "") @(Router.IsQueued(m) ? "queued" : "") @(_selMsgs.Contains((m.From, m.PacketId)) ? "selected" : "") @(_selMsgs.Count > 0 ? "selecting" : "")"
-                     data-g="@GestureId(m)" @onclick="() => BubbleClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
+                     data-g="@GestureId(m)" @onclick="() => BubbleClick(m)" @onclick:stopPropagation="true" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
                     @if (m.ReplyId != 0 && _reactions.Target(m.ReplyId) is { } quoted)
                     {
                         @* A reply (Meshtastic's reply_id): the message it answers, as the Meshtastic Android app quotes it. *@
@@ -237,9 +239,9 @@
                     @* After its bubble = above it (column-reverse): the hint, then the quick row of the one selected message. *@
                     @if (waiting)
                     {
-                        <div @key="(m.From, m.PacketId, 4)" class="conv-emoji-hint @(m.IsOutgoing ? "out" : "in") @(_nudge > 0 ? "refused" : "")" role="status" data-testid="conv-emoji-hint">@(_nudge > 0 ? "Only an emoji can be a reaction" : "Pick an emoji on your keyboard")</div>
+                        <div @key="(m.From, m.PacketId, 4)" class="conv-emoji-hint @(m.IsOutgoing ? "out" : "in") @(_nudge > 0 ? "refused" : "")" role="status" data-testid="conv-emoji-hint" @onclick:stopPropagation="true">@(_nudge > 0 ? "Only an emoji can be a reaction" : "Pick an emoji on your keyboard")</div>
                     }
-                    <div @key="(m.From, m.PacketId, 3)" class="conv-quick @(m.IsOutgoing ? "out" : "in")" role="toolbar" aria-label="React" data-testid="conv-quick">
+                    <div @key="(m.From, m.PacketId, 3)" class="conv-quick @(m.IsOutgoing ? "out" : "in")" role="toolbar" aria-label="React" data-testid="conv-quick" @onclick:stopPropagation="true">
                         @foreach (var e in MessageReactions.Quick)
                         {
                             <button type="button" class="conv-quick-btn" aria-label="@($"React {e}")" @onpointerdown:preventDefault="waiting" @onclick="() => ReactAsync(m, e)">@e</button>
@@ -268,7 +270,7 @@
                     @* The name chip is the node's, as in the Nodes list and on the map. *@
                     var name = SenderName(m);
                     <button type="button" @key="(m.From, m.PacketId, true)" class="conv-sender" style="@NodeColors.Style(m.From)" data-testid="conv-sender"
-                            data-g="@GestureId(m)" aria-label="@($"Node details: {name}, {MessageTime(m)}")" title="Node details" @onclick="() => SenderClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
+                            data-g="@GestureId(m)" aria-label="@($"Node details: {name}, {MessageTime(m)}")" title="Node details" @onclick="() => SenderClick(m)" @onclick:stopPropagation="true" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
                         <span class="conv-sender-chip">@SenderShort(m)</span>
                         <span class="conv-sender-name">@name</span>
                         <span class="conv-sender-time">@MessageTime(m)</span>
@@ -291,7 +293,8 @@
         }
         else
         {
-        <div class="conv-composer">
+        @* Going to write ends a selection of messages, as a tap on empty space does. *@
+        <div class="conv-composer" @onfocusin="ClearMessageSelection">
             @if (!canSend)
             {
                 <div class="conv-note">Waiting for this node's NODEINFO (public key) before you can DM it</div>

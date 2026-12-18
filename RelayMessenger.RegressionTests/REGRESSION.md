@@ -1013,5 +1013,6 @@ Ann and Ben are two web apps on LongFast, each in a browser context of its own (
 | RX.9 | Ann's conversation list | The LongFast card reads "… reacted 😂" (a reaction to her own message is the card's line) |
 | RX.10 | Ben reloads | The chips are back (saved with the messages) |
 | RX.11 | **Window**: Ben reacts 🙏 in their Direct DM | Ann gets it on `web/1/react/…` and shows the chip; no `web/1/text` was sent; the radio received no PKI packet |
+| RX.12 | Ben selects the DM's message and taps +; taps empty space in the thread; selects it again and taps the message field | Each time the selection bar, the quick row and the waiting slot all go (tapping another message still adds it to the selection) |
 
 How each row fails on v3.4 (from its code, not run on it): v3.4 has no quick row or chips, so RX.1 to RX.5 and RX.8 to RX.11 fail; it shows the radio's ❤️ and reply as plain bubbles (RX.6, RX.7); an older relay refuses the `react` publish (RX.11).
