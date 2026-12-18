@@ -37,8 +37,8 @@ A reaction never sends a push notification (user, 2026-12-18; this replaces "rea
 
 The mock is a claude.ai artifact (Design canvas "Reactions in a thread").
 - A long press or right-click on a message selects it, as before (Copy and Delete). With one message selected, a row of six quick reactions (👍 ❤️ 😂 😮 😢 🙏) appears above it, plus a **+** button.
-- **+** opens a dialog with the same six and a text field. The phone's own emoji keyboard types any emoji there, and the first one typed is sent. The app includes no emoji picker or emoji list.
-- Under a message there is one chip per emoji with its count. Our chip has a green outline. Tapping someone else's chip adds the same emoji. Tapping our own chip, or right-clicking or long-pressing any chip, shows who reacted. The note there says that Meshtastic has no way to take a reaction back. A smiley button at the end of the chips opens the **+** dialog.
+- **+** turns into a pulsing slot and the phone's keyboard opens; a line under the row says "Pick an emoji on your keyboard". The first emoji the keyboard types is sent. There is no dialog and no visible field: an input no one sees takes the keyboard (`js/ui.js` `emojiCatch`), is emptied at once, and anything that is not an emoji only shakes the slot and says "Only an emoji can be a reaction" (user, 2026-12-18: a field that takes text felt wrong for one emoji; option 4b of the mock). Tapping the slot cancels. The app includes no emoji picker or emoji list.
+- Under a message there is one chip per emoji with its count. Our chip has a green outline. Tapping someone else's chip adds the same emoji. Tapping our own chip, or right-clicking or long-pressing any chip, shows who reacted. The note there says that Meshtastic has no way to take a reaction back. A smiley button at the end of the chips selects the message and starts the same slot.
 
 ## Code
 

@@ -1009,7 +1009,7 @@ Ann and Ben are two web apps on LongFast, each in a browser context of its own (
 | RX.5 | Ann taps her own chip | "Reactions" lists You and Ben, and says Meshtastic has no way to take a reaction back |
 | RX.6 | The radio reacts ❤️ to the message | A ❤️ chip in both apps, no bubble |
 | RX.7 | The radio replies to the message | The reply's bubble quotes the message and its sender |
-| RX.8 | Ben opens + from the chips, types "ok", then 😂 | "That is not an emoji." for the text; 😂 is sent and the dialog closes; Ann gets it |
+| RX.8 | Ben taps the smiley at the end of the chips, types "ok", then 😂 | The message is selected and its + is a pulsing slot holding the keyboard's focus (no dialog, no visible field); "ok" leaves the hidden input empty and the hint says "Only an emoji can be a reaction"; 😂 is sent, the slot and quick row close, Ann gets it |
 | RX.9 | Ann's conversation list | The LongFast card reads "… reacted 😂" (a reaction to her own message is the card's line) |
 | RX.10 | Ben reloads | The chips are back (saved with the messages) |
 | RX.11 | **Window**: Ben reacts 🙏 in their Direct DM | Ann gets it on `web/1/react/…` and shows the chip; no `web/1/text` was sent; the radio received no PKI packet |

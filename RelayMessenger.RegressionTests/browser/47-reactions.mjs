@@ -1,6 +1,7 @@
 // RX: reactions (docs/reactions-plan.md), as Meshtastic sends them. Ann and Ben are two web apps on LongFast; a fake radio reacts and replies as
 // Meshtastic-Android does (`text --reply <id> --emoji`). Then a Direct DM between them, with a fake radio listening as a gateway does.
-import { sleep, ok, done, closeAll, radio, openConversation, messageNode, approveRequest, say, A_URL, B_URL } from './lib.mjs';
+import { writeFileSync } from 'node:fs';
+import { sleep, ok, done, closeAll, radio, openConversation, messageNode, approveRequest, say, A_URL, B_URL, RUN } from './lib.mjs';
 import { person, watch, openDm, TAG, isPki } from './direct.mjs';
 
 /** The bubble whose text is `t` (an expression for the page). */
@@ -70,18 +71,22 @@ const quote = await B.ev(`${bubble(reply)}?.querySelector('[data-testid=conv-quo
 ok('RX.7 a radio\'s reply shows the message it answers, quoted', quote !== null && quote.includes(t1) && quote.includes(A.who.long), String(quote));
 
 await B.ev(`${bubble(t1)}.previousElementSibling.querySelector('[data-testid=conv-chip-add]').click(); true`);
-await sleep(600);
-const sheet = await B.ev(`!!document.querySelector('[data-testid=react-sheet]')`);
+await sleep(800);
+const waiting = await B.ev(`!!document.querySelector('[data-testid=conv-emoji-slot]') && document.activeElement?.dataset.testid === 'react-input' && !document.querySelector('.app-modal')`);
+const shot = async name => writeFileSync(`${RUN}/${name}.png`, Buffer.from((await B.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+await shot('rx-waiting');
 await typeEmoji(B, 'ok');
 await sleep(400);
-const refused = await B.ev(`document.querySelector('.conv-react-hint')?.innerText ?? ''`);
+await shot('rx-only-emoji');
+const refused = await B.ev(`document.querySelector('[data-testid=conv-emoji-hint]')?.innerText ?? ''`);
+const empty = await B.ev(`document.querySelector('[data-testid=react-input]')?.value === ''`);
 await typeEmoji(B, '😂');
 await sleep(800);
-const gone = await B.ev(`!document.querySelector('[data-testid=react-sheet]')`);
+const gone = await B.ev(`!document.querySelector('[data-testid=conv-emoji-slot]') && !document.querySelector('[data-testid=conv-quick]')`);
 const laughed = await waitChips(A, t1, '👍2 ❤️1 😂1');
 // Ann's channel card, with a reaction to her own message the newest thing in it, reads "<who> reacted".
-ok('RX.8 the + dialog takes any emoji from the keyboard, refuses text, and sends the first emoji typed',
-  sheet && refused.includes('not an emoji') && gone && laughed, JSON.stringify([sheet, refused, gone, await chipsOf(A, t1)]));
+ok('RX.8 + (here from the chips) turns into a slot the keyboard fills, with no dialog and no visible field: text is dropped at once ("Only an emoji can be a reaction"), the first emoji is sent',
+  waiting && refused.includes('Only an emoji') && empty && gone && laughed, JSON.stringify([waiting, refused, empty, gone, await chipsOf(A, t1)]));
 await A.ev(`document.querySelector('.conv-thread .conv-back')?.offsetParent && document.querySelector('.conv-thread .conv-back').click(); true`);
 await A.tab('Conversations');
 await sleep(800);

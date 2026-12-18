@@ -209,7 +209,7 @@
                         }
                         @if (canReact)
                         {
-                            <button type="button" class="conv-chip conv-chip-add" aria-label="Add a reaction" title="Add a reaction" data-testid="conv-chip-add" @onclick="() => OpenPicker(m)"><i class="bi bi-emoji-smile" aria-hidden="true"></i></button>
+                            <button type="button" class="conv-chip conv-chip-add" aria-label="Add a reaction" title="Add a reaction" data-testid="conv-chip-add" @onclick="() => StartWaiting(m)"><i class="bi bi-emoji-smile" aria-hidden="true"></i></button>
                         }
                     </div>
                 }
@@ -233,13 +233,29 @@
                 </div>
                 @if (canReact && _selMsgs.Count == 1 && _selMsgs.Contains((m.From, m.PacketId)))
                 {
-                    @* After its bubble = above it: the quick reactions of the one selected message, and + for any other emoji. *@
+                    var waiting = IsWaiting(m);
+                    @* After its bubble = above it (column-reverse): the hint, then the quick row of the one selected message. *@
+                    @if (waiting)
+                    {
+                        <div @key="(m.From, m.PacketId, 4)" class="conv-emoji-hint @(m.IsOutgoing ? "out" : "in") @(_nudge > 0 ? "refused" : "")" role="status" data-testid="conv-emoji-hint">@(_nudge > 0 ? "Only an emoji can be a reaction" : "Pick an emoji on your keyboard")</div>
+                    }
                     <div @key="(m.From, m.PacketId, 3)" class="conv-quick @(m.IsOutgoing ? "out" : "in")" role="toolbar" aria-label="React" data-testid="conv-quick">
                         @foreach (var e in MessageReactions.Quick)
                         {
-                            <button type="button" class="conv-quick-btn" aria-label="@($"React {e}")" @onclick="() => ReactAsync(m, e)">@e</button>
+                            <button type="button" class="conv-quick-btn" aria-label="@($"React {e}")" @onpointerdown:preventDefault="waiting" @onclick="() => ReactAsync(m, e)">@e</button>
                         }
-                        <button type="button" class="conv-quick-btn conv-quick-more" aria-label="Any other emoji" title="Any other emoji" data-testid="conv-quick-more" @onclick="() => OpenPicker(m)"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
+                        @if (waiting)
+                        {
+                            @* + becomes the slot the phone's keyboard fills: an emoji is sent, anything else is dropped (js/ui.js emojiCatch), so no text ever shows. Tapping it cancels. *@
+                            <span class="conv-emoji-wait">
+                                <button type="button" class="conv-quick-btn conv-emoji-slot @NudgeClass" aria-label="Waiting for an emoji from your keyboard. Tap to cancel." title="Cancel" data-testid="conv-emoji-slot" @onpointerdown:preventDefault="true" @onclick="EndWaiting">@(_nudge > 0 ? "!" : "?")</button>
+                                <input @ref="_emojiInput" class="conv-emoji-catch" type="text" aria-label="Emoji from your keyboard" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-testid="react-input" @onfocusout="EndWaiting" />
+                            </span>
+                        }
+                        else
+                        {
+                            <button type="button" class="conv-quick-btn conv-quick-more" aria-label="Any other emoji" title="Any other emoji" data-testid="conv-quick-more" @onclick="() => StartWaiting(m)"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
+                        }
                     </div>
                 }
                 @* After its bubble in the markup = above it. As in the Meshtastic Android app, the time is here, once for messages in a row. *@
@@ -340,27 +356,6 @@
                 {
                     <button type="button" class="btn btn-sm btn-primary" disabled="@_resending" @onclick="() => ResendAsync(current)">Resend</button>
                 }
-            </div>
-        </div>
-    </div>
-}
-
-@if (_pickFor is { } pick)
-{
-    @* Any emoji: the phone's own emoji keyboard types it here, and the first one typed is sent. *@
-    <div class="app-modal-backdrop" @onclick="ClosePicker">
-        <div class="app-modal conv-react-sheet" role="dialog" aria-modal="true" aria-labelledby="react-title" @onclick:stopPropagation data-testid="react-sheet">
-            <h3 id="react-title">React</h3>
-            <div class="conv-quick in-sheet" role="toolbar" aria-label="Quick reactions">
-                @foreach (var e in MessageReactions.Quick)
-                {
-                    <button type="button" class="conv-quick-btn" aria-label="@($"React {e}")" @onclick="() => ReactAsync(pick, e)">@e</button>
-                }
-            </div>
-            <input @ref="_pickInput" class="form-control conv-react-input" type="text" aria-label="Any emoji" placeholder="Or type any emoji" autocomplete="off" data-testid="react-input" @oninput="OnPickInput" />
-            <p class="conv-react-hint @(_pickRefused ? "refused" : "")" role="status">@(_pickRefused ? "That is not an emoji." : "Use your keyboard's emoji key.")</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ClosePicker">Cancel</button>
             </div>
         </div>
     </div>
@@ -621,7 +616,11 @@
         if (!_selMsgs.Remove((m.From, m.PacketId))) _selMsgs.Add((m.From, m.PacketId));
     }
 
-    private void ClearMessageSelection() => _selMsgs.Clear();
+    private void ClearMessageSelection()
+    {
+        _selMsgs.Clear();
+        _waitFor = null;
+    }
 
     /// <summary>What Copy takes: the selected message's text (enabled for one message only).</summary>
     private string SelectedText(ConversationKey key) =>
@@ -717,10 +716,15 @@
             catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
         }
         await WatchThreadTopAsync();
-        if (_focusPick && _pickFor is not null)
+        if (_focusEmoji && _waitFor is not null && _self is not null)
         {
-            _focusPick = false;
-            try { await _pickInput.FocusAsync(); } catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { } // no keyboard: the quick ones still work
+            _focusEmoji = false;
+            try
+            {
+                await JS.InvokeVoidAsync("relayMessenger.ui.emojiCatch", _emojiInput, _self);
+                await _emojiInput.FocusAsync();
+            }
+            catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { } // no keyboard: the quick ones still work
         }
     }
 
@@ -898,7 +902,7 @@
         if (!Equals(lastOpen, Nav.OpenThread))
         {
             lastOpen = Nav.OpenThread;
-            _pickFor = null;
+            _waitFor = null;
             _whoFor = null;
             _shown = HistoryNotice.ThreadPage;
             _topVisible = false;
@@ -982,11 +986,11 @@
     private IReadOnlyList<ChatMessage>? _reactionsOf;
     private ThreadReactions _reactions = ThreadReactions.None;
     private IReadOnlyList<ChatMessage> _visible = [];
-    private ChatMessage? _pickFor;
+    private ChatMessage? _waitFor;   // the message whose + waits for an emoji from the keyboard
     private ChatMessage? _whoFor;
-    private ElementReference _pickInput;
-    private bool _focusPick;
-    private bool _pickRefused;
+    private ElementReference _emojiInput;
+    private bool _focusEmoji;
+    private int _nudge;              // > 0 while "Only an emoji" shows; odd and even replay the shake
 
     /// <summary>The open thread's chips and the messages drawn as bubbles; worked out again only when the thread changed (its list is then a new one).</summary>
     private void PrepareReactions(IReadOnlyList<ChatMessage> thread)
@@ -1012,26 +1016,44 @@
 
     private void CloseWho() => _whoFor = null;
 
-    private void OpenPicker(ChatMessage m)
+    /// <summary>The message is selected and its + waits for an emoji: the phone's keyboard opens on an input no one sees.</summary>
+    private void StartWaiting(ChatMessage m)
     {
-        _pickFor = m;
-        _pickRefused = false;
-        _focusPick = true;
+        _selConvs.Clear();
+        _selMsgs.Clear();
+        _selMsgs.Add((m.From, m.PacketId));
+        _waitFor = m;
+        _nudge = 0;
+        _focusEmoji = true;
     }
 
-    private void ClosePicker() => _pickFor = null;
+    private bool IsWaiting(ChatMessage m) => _waitFor is { } w && w.From == m.From && w.PacketId == m.PacketId;
 
-    private async Task OnPickInput(ChangeEventArgs e)
+    private void EndWaiting()
     {
-        if (_pickFor is not { } target) return;
-        var typed = e.Value as string;
-        if (MessageReactions.Normalize(typed) is { } emoji) await ReactAsync(target, emoji);
-        else _pickRefused = !string.IsNullOrWhiteSpace(typed);
+        _waitFor = null;
+        _nudge = 0;
     }
+
+    private string NudgeClass => _nudge == 0 ? "" : _nudge % 2 == 1 ? "shake-a" : "shake-b";
+
+    /// <summary>What the keyboard typed (js/ui.js emojiCatch, which has already emptied the input): the first emoji is sent; anything else only says why not.</summary>
+    [JSInvokable]
+    public Task OnEmojiTyped(string typed) => InvokeAsync(async () =>
+    {
+        if (_waitFor is not { } target) return;
+        if (MessageReactions.Normalize(typed) is { } emoji) { await ReactAsync(target, emoji); StateHasChanged(); return; }
+        if (string.IsNullOrWhiteSpace(typed)) return;
+        var n = ++_nudge;
+        StateHasChanged();
+        await Task.Delay(1400);
+        if (_nudge == n) { _nudge = 0; StateHasChanged(); }
+    });
 
     private async Task ReactAsync(ChatMessage target, string emoji)
     {
-        _pickFor = null;
+        _waitFor = null;
+        _nudge = 0;
         _selMsgs.Clear();
         sendError = null;
         try { await Router.SendReactionAsync(target, emoji); }

@@ -154,17 +154,13 @@
 .conv-chip-count, ::deep .conv-chip-count { font-size: .75rem; font-weight: 600; color: var(--text-2); }
 .conv-chip-add, ::deep .conv-chip-add { color: var(--text-2); }
 .conv-chip:focus-visible, ::deep .conv-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* The quick row above the one selected message, and in the React dialog. */
+/* The quick row above the one selected message. */
 .conv-quick, ::deep .conv-quick { display: flex; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); align-self: flex-start; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
 .conv-quick.out, ::deep .conv-quick.out { align-self: flex-end; }
-.conv-quick.in-sheet, ::deep .conv-quick.in-sheet { justify-content: space-between; box-shadow: none; margin-bottom: 12px; }
 .conv-quick-btn, ::deep .conv-quick-btn { width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: none; font-size: 1.4rem; line-height: 1; display: flex; align-items: center; justify-content: center; color: var(--text-2); }
 .conv-quick-btn:hover, ::deep .conv-quick-btn:hover { background: var(--hover); }
 .conv-quick-btn:focus-visible, ::deep .conv-quick-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .conv-quick-more, ::deep .conv-quick-more { font-size: 1.1rem; }
-.conv-react-input, ::deep .conv-react-input { font-size: 1.2rem; }
-.conv-react-hint, ::deep .conv-react-hint { margin: 6px 2px 0; font-size: .8rem; color: var(--text-2); }
-.conv-react-hint.refused, ::deep .conv-react-hint.refused { color: #ff6b6b; }
 .conv-who, ::deep .conv-who { list-style: none; margin: 0 0 8px; padding: 0; max-height: 50vh; overflow-y: auto; }
 .conv-who li, ::deep .conv-who li { display: flex; align-items: center; gap: 12px; padding: 6px 2px; }
 .conv-who-emoji, ::deep .conv-who-emoji { font-size: 1.3rem; width: 1.6em; text-align: center; }
@@ -174,3 +170,17 @@
 .conv-bubble.out .conv-quote, ::deep .conv-bubble.out .conv-quote { border-left-color: #000; background: rgba(0,0,0,.12); }
 .conv-quote-name, ::deep .conv-quote-name { font-weight: 600; }
 .conv-quote-text, ::deep .conv-quote-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
+/* Any emoji (+): the + turns into a pulsing slot the phone's keyboard fills. The input that catches the keyboard is invisible
+   (not display:none, or it could not take focus; 16px so iOS does not zoom); nothing typed ever shows (js/ui.js emojiCatch). */
+.conv-emoji-wait, ::deep .conv-emoji-wait { position: relative; display: flex; }
+.conv-emoji-slot, ::deep .conv-emoji-slot { width: 40px; height: 40px; margin: 2px; box-sizing: border-box; border: 2px dashed var(--accent); background: #1f3a1f; color: var(--accent); font-size: 1.1rem; font-weight: 700; animation: conv-emoji-pulse 1.6s ease-in-out infinite; }
+.conv-emoji-slot.shake-a, ::deep .conv-emoji-slot.shake-a { animation: conv-emoji-shake-a .4s; border-color: #ffb347; color: #ffb347; }
+.conv-emoji-slot.shake-b, ::deep .conv-emoji-slot.shake-b { animation: conv-emoji-shake-b .4s; border-color: #ffb347; color: #ffb347; }
+.conv-emoji-catch, ::deep .conv-emoji-catch { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; padding: 0; font-size: 16px; color: transparent; caret-color: transparent; background: none; pointer-events: none; }
+.conv-emoji-hint, ::deep .conv-emoji-hint { align-self: flex-start; padding: 0 10px; font-size: .8rem; color: var(--text-2); }
+.conv-emoji-hint.out, ::deep .conv-emoji-hint.out { align-self: flex-end; }
+.conv-emoji-hint.refused, ::deep .conv-emoji-hint.refused { color: #ffb347; }
+@keyframes conv-emoji-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(75,224,75,.55); } 50% { box-shadow: 0 0 0 6px rgba(75,224,75,0); } }
+@keyframes conv-emoji-shake-a { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
+@keyframes conv-emoji-shake-b { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
+@media (prefers-reduced-motion: reduce) { .conv-emoji-slot, ::deep .conv-emoji-slot, .conv-emoji-slot.shake-a, ::deep .conv-emoji-slot.shake-a, .conv-emoji-slot.shake-b, ::deep .conv-emoji-slot.shake-b { animation: none; } }

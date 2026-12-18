@@ -12,6 +12,20 @@ window.relayMessenger.storage = (function () {
 })();
 
 window.relayMessenger.ui = {
+    // Any emoji as a reaction (ConversationsView): an input no one sees takes what the phone's keyboard types. Each input is
+    // handed to .NET (OnEmojiTyped), which sends the first emoji and ignores the rest, and the input is emptied at once, so no
+    // text ever builds up. While a keyboard composes (letters on Android) it is emptied when the composition ends, not during it.
+    emojiCatch: function (el, ref) {
+        if (!el || el.dataset.emojiCatch) return;
+        el.dataset.emojiCatch = '1';
+        const take = function (clear) {
+            const typed = el.value;
+            if (clear) el.value = '';
+            if (typed) ref.invokeMethodAsync('OnEmojiTyped', typed);
+        };
+        el.addEventListener('input', function (e) { take(!e.isComposing); });
+        el.addEventListener('compositionend', function () { el.value = ''; });
+    },
     // Scrolls the app content so `el` is at the top. The first block on a page scrolls all the way to the top.
     scrollToTop: function (el) {
         if (!el) return;
