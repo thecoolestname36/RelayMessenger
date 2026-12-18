@@ -95,6 +95,63 @@ public class MessageReactionsTests
     [InlineData(null, null)]
     public void Normalize_TakesTheFirstEmoji_AndNothingElse(string? typed, string? expected) => Assert.Equal(expected, MessageReactions.Normalize(typed));
 
+    [Theory]
+    [InlineData("👍")]
+    [InlineData("❤️")]
+    [InlineData("❤")]
+    [InlineData("👍🏽")]
+    [InlineData("👨‍👩‍👧‍👦")]
+    [InlineData("🇳🇿")]
+    [InlineData("1️⃣")]
+    [InlineData("#️⃣")]
+    [InlineData("☺")]
+    [InlineData("‼️")] // Meshtastic-Apple's tapbacks include it
+    [InlineData("⁉️")]
+    [InlineData("ℹ️")]
+    [InlineData("〰️")]
+    public void IsEmoji_TakesOneEmoji(string emoji) => Assert.True(MessageReactions.IsEmoji(emoji));
+
+    [Theory]
+    [InlineData("+")]
+    [InlineData("=")]
+    [InlineData("$")]
+    [InlineData("^")]
+    [InlineData("~")]
+    [InlineData("|")]
+    [InlineData("<")]
+    [InlineData("`")]
+    [InlineData("a")]
+    [InlineData("1")]
+    [InlineData("a\uFE0F")] // a letter asked to look like an emoji is still a letter
+    [InlineData("👍 click evil.example")]
+    [InlineData("$$$ cheap radios, call 555-0100")]
+    [InlineData("😂😂")]
+    [InlineData("👍 ")]
+    [InlineData("")]
+    public void IsEmoji_RefusesSignsTextAndMoreThanOne(string text)
+        => Assert.False(MessageReactions.IsEmoji(System.Text.RegularExpressions.Regex.Unescape(text)));
+
+    [Fact]
+    public void ARedHeart_WithOrWithoutTheEmojiSelector_IsOneChip_AndOnePersonsOneReaction()
+    {
+        // Clients differ in whether they send U+FE0F; the Meshtastic web client groups them as one, and so do we.
+        var target = Text(Sam, 10);
+        var thread = new[] { target, React(Ana, 10, "❤️"), React(Me, 10, "❤"), React(Ana, 10, "❤") };
+
+        var chip = Assert.Single(MessageReactions.Of(thread, Me).ChipsOf(target));
+
+        Assert.Equal(("❤️", 2), (chip.Emoji, chip.Count));
+        Assert.Equal([Ana, Me], chip.From);
+        Assert.Equal(thread[2], chip.Ours);
+    }
+
+    [Fact]
+    public void OursIn_NamesOurMessages_ButNotAnIdTwoShare()
+    {
+        var thread = new[] { Text(Me, 10), Text(Sam, 11), Text(Me, 12), Text(Ana, 12), React(Sam, 10, "👍") };
+        Assert.Equal([10u], MessageReactions.OursIn(thread).Order());
+    }
+
     [Fact]
     public void AReaction_IsMeshtastics_TheEmojiFlagAndAMessageNamed()
     {

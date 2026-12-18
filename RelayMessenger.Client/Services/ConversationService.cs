@@ -279,19 +279,20 @@ public sealed class ConversationService : IDisposable
     /// </summary>
     internal static (ChatMessage? Last, int Unread) Count(IReadOnlyList<ChatMessage> msgs, DateTime marker)
     {
+        // Whether a message counts for the list (unread, preview, time): every text, and someone's reaction on one of ours. Ours
+        // are looked up once, at the first reaction met, not once per reaction.
+        IReadOnlySet<uint>? ours = null;
+        bool Counts(ChatMessage m) => !m.IsReaction || (!m.IsOutgoing && (ours ??= MessageReactions.OursIn(msgs)).Contains(m.ReplyId));
+
         ChatMessage? last = null;
         for (var i = msgs.Count - 1; i >= 0 && last is null; i--)
-            if (Counts(msgs, msgs[i])) last = msgs[i];
+            if (Counts(msgs[i])) last = msgs[i];
         // Sorted by time: only what came after the marker is looked at.
         var unread = 0;
         for (var i = msgs.Count - 1; i >= 0 && msgs[i].TimestampUtc > marker; i--)
-            if (!msgs[i].IsOutgoing && Counts(msgs, msgs[i])) unread++;
+            if (!msgs[i].IsOutgoing && Counts(msgs[i])) unread++;
         return (last, unread);
     }
-
-    /// <summary>Whether a message counts for the list (unread, preview, time): every text, and someone's reaction on one of ours.</summary>
-    private static bool Counts(IReadOnlyList<ChatMessage> thread, ChatMessage m)
-        => !m.IsReaction || (!m.IsOutgoing && MessageReactions.IsOnOurs(thread, m));
 
     private void HandleChat(ChatMessage _) => OnChanged?.Invoke();
 

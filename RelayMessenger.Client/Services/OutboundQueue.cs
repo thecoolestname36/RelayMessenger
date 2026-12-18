@@ -18,7 +18,10 @@ public enum OutboundKind
     ChannelNodeInfo,
     /// <summary>A position request to one node; its slot is the node, so a second request to it replaces the first.</summary>
     PositionRequest,
-    /// <summary>The answer to a NodeInfo request, sent to the asker (not our broadcast announce, which is <see cref="NodeInfo"/>).</summary>
+    /// <summary>
+    /// Our NodeInfo to one node (the answer to its request, or for its missing key), not our broadcast announce, which is
+    /// <see cref="NodeInfo"/>; its slot is the node, so one to another node never replaces it.
+    /// </summary>
     NodeInfoReply,
     /// <summary>
     /// The answer to a position request, sent to the asker (not our broadcast, which is <see cref="Position"/>), so neither

@@ -105,7 +105,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     /// <summary>The app came back to the front: permission and state are read again, and the open thread's notifications are closed.</summary>
     public async Task RefreshAsync()
     {
-        if (_nav.CurrentView == AppView.Conversations && _nav.OpenThread is { } open) await CloseShownAsync(open).ConfigureAwait(false);
+        if (_nav.ShownThread is { } open) await CloseShownAsync(open).ConfigureAwait(false);
         if (!_services.IsAvailable || _start is not { } start) return;
         await start.ConfigureAwait(false);
         if (Apply(await _interop.ReadAsync().ConfigureAwait(false))) Raise();

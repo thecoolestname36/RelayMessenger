@@ -58,10 +58,12 @@ export function parseEnvelope(buf) {
   const env = readFields(buf), packet = readFields(pick(env, 1) ?? Buffer.alloc(0));
   const enc = pick(packet, 5), dec = pick(packet, 4);
   let d = []; try { d = readFields(enc ?? dec ?? Buffer.alloc(0)); } catch { /* encrypted: not a protobuf */ }
+  // Encrypted bytes can read as a protobuf by chance, with field 2 a number: only bytes are a text.
+  const body = pick(d, 2);
   return {
     channelId: pick(env, 2)?.toString('utf8'), gateway: pick(env, 3)?.toString('utf8'),
     from: pick(packet, 1), to: pick(packet, 2), channel: Number(pick(packet, 3) ?? 0n), id: pick(packet, 6),
-    raw: enc ?? dec ?? null, form: enc ? 'encrypted' : dec ? 'decoded' : 'none', portnum: Number(pick(d, 1) ?? 0n), text: pick(d, 2)?.toString('utf8'),
+    raw: enc ?? dec ?? null, form: enc ? 'encrypted' : dec ? 'decoded' : 'none', portnum: Number(pick(d, 1) ?? 0n), text: Buffer.isBuffer(body) ? body.toString('utf8') : undefined,
   };
 }
 

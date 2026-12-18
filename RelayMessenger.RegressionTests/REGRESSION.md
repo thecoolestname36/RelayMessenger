@@ -175,6 +175,7 @@ layers, Message from a popup) is `11-map`.
 | MC.4 | Map tab | Its accessible label says the conversations are docked; no visual mark on the nav |
 | MC.5 | Open a conversation in it | The thread opens inside the chat; the map stays |
 | MC.6 | Switch to Conversations | The same thread is open there |
+| MC.16 | Type in the thread on the Conversations tab, switch to the Map (docked), type more, switch back | The draft is in the docked chat's field, and the longer one back on the tab |
 | MC.7 | Back in the chat | Returns to the list |
 | MC.8 | Tap the active Map tab | The open thread closes |
 | MC.9 | 1280 px wide | The chat is left of the map (340–440 px), still one pane at a time |

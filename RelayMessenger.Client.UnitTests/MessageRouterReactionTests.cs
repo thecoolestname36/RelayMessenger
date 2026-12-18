@@ -1,5 +1,6 @@
 using Google.Protobuf;
 using Meshtastic.Protobufs;
+using Moq;
 using RelayMessenger.Client.Services;
 using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
@@ -215,7 +216,7 @@ public class MessageRouterReactionTests
     }
 
     [Fact]
-    public async Task AReaction_FromAKeyNotOnRecord_OrWhileARequestWaits_IsDropped()
+    public async Task AReaction_FromAKeyNotOnRecord_OrWhileARequestWaits_WaitsForTheApproval_AndADenialDropsIt()
     {
         var a = await DirectPeer.StartAsync(_relay, "Ann");
         var b = await DirectPeer.StartAsync(_relay, "Bob");
@@ -231,5 +232,147 @@ public class MessageRouterReactionTests
 
         Assert.DoesNotContain(b.Thread(a), m => m.IsReaction);
         Assert.False(await b.Router.SendReactionAsync(b.Thread(a).Single(), "👍")); // nor does one go out before the request is answered
+
+        await b.Router.ApproveRequestAsync(a.Me.NodeNum);
+
+        Assert.Equal([1u, text.Id], b.Thread(a).Where(m => m.IsReaction).Select(m => m.ReplyId).Order().ToArray());
+        Assert.Single(MessageReactions.Of(b.Thread(a), b.Me.NodeNum).ChipsOf(b.Thread(a).Single(m => !m.IsReaction)));
+    }
+
+    [Fact]
+    public async Task AFreshDevice_KeepsThePeersReaction_WhenHistoryBringsItBeforeTheirKeyAndOurOwnText()
+    {
+        var (a, b) = await PairAsync();
+        var fresh = await DirectPeer.StartAsync(_relay, "Ann2", Convert.ToBase64String(a.Me.PrivateKey));
+        var ours = MeshCrypto.NewPacketId();
+        var own = WebTopic.Build(WebTopic.Text, b.Me.PublicKey, a.Me.PublicKey);
+        var theirs = fresh.Seal(b.Me, WebTopic.Text, DirectTexts.Text("hey", "Bob"));
+        var reaction = fresh.Seal(b.Me, WebTopic.React, ServicesJson.Serialize(new WebReaction(ours, "👍", 1)));
+        var now = _relay.Next();
+
+        // Newest first, as a history page brings them: their reaction, their text, then ours, which shows it is no request.
+        fresh.Router.SetStreaming(true);
+        await fresh.ReplayWebAsync(reaction.Topic, reaction.Payload, At(now));
+        await fresh.ReplayWebAsync(theirs.Topic, theirs.Payload, At(now - 5_000));
+        await fresh.ReplayWebAsync(own, WebMessage.Seal(a.Me.PrivateKey, own, ours, DirectTexts.Text("hello", "Ann")), At(now - 10_000));
+        fresh.Router.SetStreaming(false);
+
+        Assert.False(fresh.Router.IsRequest(b.Me.NodeNum));
+        var target = fresh.Thread(b).Single(m => m.PacketId == ours);
+        Assert.Equal("👍", Assert.Single(MessageReactions.Of(fresh.Thread(b), fresh.Me.NodeNum).ChipsOf(target)).Emoji);
+    }
+
+    [Fact]
+    public async Task AReactionOnMsh_InADirectDm_IsIgnoredAndNotAcknowledged_AsATextWouldBe()
+    {
+        // Anyone with the channel key can send a packet "from" Bob to Ann: a Direct DM takes Bob's reactions on web/ only.
+        var (a, b) = await PairAsync();
+        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "hello");
+        var ours = a.Thread(b).Single();
+        await DirectPeer.QuietAsync();
+        var meshBefore = a.MeshPublished.Count;
+
+        FromRadio(a, Forged(b.Me, a.Me, ours.PacketId, "💩"));
+        await DirectPeer.QuietAsync();
+
+        Assert.DoesNotContain(a.Thread(b), m => m.IsReaction);
+        Assert.Equal(meshBefore, a.MeshPublished.Count); // no acknowledgment on msh/
+        Assert.Equal(0, a.Conversations.GetConversations().Single(c => c.Key == ConversationKey.ForDirect(b.Me.NodeNum)).UnreadCount);
+
+        // A Broadcast DM takes it, as it takes such a text (the radio may lack our key).
+        await a.Router.SetDirectDeliveryAsync(b.Me.NodeNum, false);
+        FromRadio(a, Forged(b.Me, a.Me, ours.PacketId, "👍"));
+        await DirectPeer.UntilAsync(() => a.Thread(b).Any(m => m.IsReaction));
+        await DirectPeer.UntilAsync(() => a.MeshPublished.Count > meshBefore);
+    }
+
+    /// <summary>A live reaction under the channel key, from <paramref name="from"/> to <paramref name="to"/>, that asks for an acknowledgment.</summary>
+    private static MeshPublish Forged(MeshIdentity from, MeshIdentity to, uint target, string emoji)
+    {
+        var publish = MeshPacketCodec.BuildChannelPacket("US", from, Chan, MeshPacketCodec.TextData(emoji, target, emoji: true), to.NodeNum);
+        var envelope = ServiceEnvelope.Parser.ParseFrom(publish.Payload);
+        envelope.Packet.WantAck = true;
+        envelope.Packet.RxTime = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(); // live: one that is not old would be acknowledged
+        return publish with { Payload = envelope.ToByteArray(), Packet = envelope.Packet };
+    }
+
+    private static DateTime At(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
+
+    // ---- Our reaction that did not go out ----
+
+    [Fact]
+    public async Task AReactionTheRelayRefused_ShowsAsNotSent_AndTheSameEmojiSendsItAgain()
+    {
+        var (a, b) = await PairAsync();
+        await a.Router.SendTextAsync("hi", "LongFast");
+        await DirectPeer.UntilAsync(() => Channel(b).Count == 1);
+        var target = Channel(b).Single();
+        var reject = true;
+        b.Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .Returns((string topic, byte[] payload, CancellationToken _) =>
+            {
+                if (reject) throw new ArgumentException("rejected"); // given up at once
+                b.MeshPublished.Add((topic, payload));
+                _relay.RouteMesh(b, topic, payload);
+                return Task.CompletedTask;
+            });
+
+        Assert.True(await b.Router.SendReactionAsync(target, "👍"));
+        var mine = Channel(b).Single(m => m.IsReaction);
+        await DirectPeer.UntilAsync(() => b.Router.IsFailed(mine));
+        var chip = Assert.Single(MessageReactions.Of(Channel(b), b.Me.NodeNum).ChipsOf(target));
+        Assert.Equal(mine, chip.Ours);
+
+        reject = false;
+        Assert.True(await b.Router.SendReactionAsync(target, "👍"));
+        await DirectPeer.UntilAsync(() => Channel(a).Any(m => m.IsReaction));
+
+        var again = Channel(b).Single(m => m.IsReaction);
+        Assert.False(b.Router.IsFailed(again));
+        Assert.Equal((target.PacketId, "👍"), (again.ReplyId, again.Text));
+        var wire = DataOf(b.MeshPublished.Last().Payload, a.Me, b.Me);
+        Assert.Equal((1u, target.PacketId), (wire.Emoji, wire.ReplyId)); // a reaction again, not a text
+    }
+
+    [Fact]
+    public async Task ADirectReactionStillQueuedAtClose_ComesBackAsNotSent_AndGoesWhenGivenAgain()
+    {
+        var (a, b) = await PairAsync();
+        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "hello");
+        await DirectPeer.UntilAsync(() => b.Thread(a).Count == 1);
+        var target = b.Thread(a).Single();
+        b.Mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("offline"));
+
+        Assert.True(await b.Router.SendReactionAsync(target, "❤️"));
+        Assert.True(b.Router.IsQueued(b.Thread(a).Single(m => m.IsReaction)));
+        await b.ReloadAsync();
+
+        var back = b.Thread(a).Single(m => m.IsReaction);
+        Assert.True(b.Router.IsFailed(back));
+        Assert.True(await b.Router.SendReactionAsync(b.Thread(a).Single(m => !m.IsReaction), "❤")); // the same emoji, without the selector
+        await DirectPeer.UntilAsync(() => a.Thread(b).Any(m => m.IsReaction));
+
+        var got = a.Thread(b).Single(m => m.IsReaction);
+        Assert.Equal((back.PacketId, "❤️", target.PacketId), (got.PacketId, got.Text, got.ReplyId)); // the same bytes again
+        Assert.Single(b.Sent(WebTopic.React));
+        Assert.DoesNotContain(b.Sent(WebTopic.Text), t => t.Id == back.PacketId);
+    }
+
+    [Fact]
+    public async Task TwoTapsAtOnce_OnTheFirstSendAfterALoad_SendOneReaction()
+    {
+        var (a, b) = await PairAsync();
+        await a.Router.SendTextAsync("hi", "LongFast");
+        await DirectPeer.UntilAsync(() => Channel(b).Count == 1);
+        var target = Channel(b).Single();
+        b.YieldingStorage = true; // the first channel send reads what names the channel has: that read waits a turn
+
+        var sent = await Task.WhenAll(b.Router.SendReactionAsync(target, "🙏"), b.Router.SendReactionAsync(target, "🙏"));
+        await DirectPeer.UntilAsync(() => Channel(a).Any(m => m.IsReaction));
+        await DirectPeer.QuietAsync();
+
+        Assert.Equal(1, sent.Count(s => s));
+        Assert.Single(Channel(b), m => m.IsReaction);
+        Assert.Single(Channel(a), m => m.IsReaction);
     }
 }

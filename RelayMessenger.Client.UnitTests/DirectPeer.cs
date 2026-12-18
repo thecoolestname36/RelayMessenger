@@ -57,6 +57,8 @@ internal sealed class DirectPeer
     public readonly List<(string Topic, byte[] Payload)> MeshPublished = new();
     public bool Online = true;
     public WebDmStatus WebDm = WebDmStatus.Ready;
+    /// <summary>Reads from this device's storage wait a turn, as the browser's do (the first send after a page load reads some).</summary>
+    public bool YieldingStorage;
 
     public Mock<IMqttService> Mqtt { get; private set; } = null!;
     public NodeService Nodes { get; private set; } = null!;
@@ -100,7 +102,11 @@ internal sealed class DirectPeer
     private async Task BuildAsync(string? privateKeyBase64, bool start = true)
     {
         var storage = new Mock<IStorageInterop>();
-        storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string k) => _storage.GetValueOrDefault(k));
+        storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).Returns(async (string k) =>
+        {
+            if (YieldingStorage) await Task.Yield();
+            return _storage.GetValueOrDefault(k);
+        });
         storage.Setup(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>())).Returns((string k, string v) => { _storage[k] = v; return Task.CompletedTask; });
         Identity = new MeshIdentityService(storage.Object, NullLogger<MeshIdentityService>.Instance);
         if (privateKeyBase64 is not null) await Identity.ImportPrivateKeyAsync(privateKeyBase64);

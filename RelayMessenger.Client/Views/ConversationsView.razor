@@ -211,7 +211,8 @@
                     <div @key="(m.From, m.PacketId, 2)" class="conv-reactions @(m.IsOutgoing ? "out" : "in")" data-testid="conv-reactions" @onclick:stopPropagation="true">
                         @foreach (var c in chips)
                         {
-                            <button type="button" class="conv-chip @(c.Mine ? "mine" : "")" aria-label="@ChipLabel(c)" title="@ChipLabel(c)" data-testid="conv-chip" aria-pressed="@(c.Mine ? "true" : "false")"
+                            var chipState = ChipState(c);
+                            <button type="button" class="conv-chip @(c.Mine ? "mine" : "") @chipState" aria-label="@ChipLabel(c)" title="@ChipLabel(c)" data-testid="conv-chip" aria-pressed="@(c.Mine ? "true" : "false")"
                                     @onclick="() => ChipClick(m, c)" @oncontextmenu="() => OpenWho(m)" @oncontextmenu:preventDefault><span class="conv-chip-emoji">@c.Emoji</span>@if (c.Count > 1) { <span class="conv-chip-count">@c.Count</span> }</button>
                         }
                         @if (canReact)
@@ -322,7 +323,7 @@
                conv-grow draws the text a second time, unseen, so the field is as high as its text. *@
             <div class="conv-field @(ByteCount > MaxBytes ? "over" : "")">
                 <div class="conv-grow" data-text="@(text + " ")">
-                <textarea @ref="_field" rows="1" placeholder="@ThreadText.Placeholder" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput"
+                <textarea @ref="_field" rows="1" placeholder="@ThreadText.Placeholder" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput" @bind:after="KeepDraft"
                           @onkeydown="OnKeyDown" @onkeydown:preventDefault="@enterPressed" disabled="@(!canSend)"></textarea>
                 </div>
                 <button type="button" class="conv-send" aria-label="Send" @onclick="SendAsync"
@@ -781,10 +782,15 @@
     private int _shown = HistoryNotice.ThreadPage; // how many of the open thread's newest messages are drawn
     private bool _topVisible;
 
-    /// <summary>At the top with more in memory (also what a stream just brought): draws another page, which pushes the top out of view.</summary>
+    /// <summary>
+    /// At the top with more in memory (also what a stream just brought): draws another page, which pushes the top out of view.
+    /// Only bubbles count: reactions are drawn under them, so a thread with reactions holds more than it draws.
+    /// </summary>
     private bool GrowAtTop()
     {
-        if (!_topVisible || lastOpen is not { } key || Conversations.GetMessages(key).Count <= _shown) return false;
+        if (!_topVisible || lastOpen is not { } key) return false;
+        PrepareReactions(Conversations.GetMessages(key));
+        if (_visible.Count <= _shown) return false;
         _shown += HistoryNotice.ThreadPage;
         _topVisible = false;
         return true;
@@ -995,6 +1001,7 @@
             if (key.DirectNode is { } n) await Router.SendDirectTextAsync(n, text, replyId);
             else await Router.SendTextAsync(text, key.Channel, replyId);
             text = "";
+            KeepDraft();
             _replyTo = null;
         }
         catch (Exception ex)
@@ -1063,13 +1070,18 @@
     }
 
     private string ChipLabel(ReactionChip c)
-        => $"{c.Emoji} {c.Count}{(c.Mine ? ", yours" : "")}: {string.Join(", ", c.From.Select(n => n == Identity.Current?.NodeNum ? "You" : Nodes.DisplayName(n)))}";
+        => $"{c.Emoji} {c.Count}{(c.Mine ? ", yours" : "")}{(ChipState(c) == "failed" ? ", not sent: tap to send again" : "")}: {string.Join(", ", c.From.Select(n => n == Identity.Current?.NodeNum ? "You" : Nodes.DisplayName(n)))}";
 
-    // Someone else's emoji: tapping it gives the same. One's own: shows who reacted (it cannot be taken back). While selecting, a tap picks the message.
+    /// <summary>Our own reaction in the chip, as a bubble shows a text: "queued" while it waits, "failed" when it was given up.</summary>
+    private string ChipState(ReactionChip c)
+        => c.Ours is not { } ours ? "" : Router.IsFailed(ours) ? "failed" : Router.IsQueued(ours) ? "queued" : "";
+
+    // Someone else's emoji: tapping it gives the same. One's own: shows who reacted (it cannot be taken back), or sends it again
+    // when it was given up. While selecting, a tap picks the message.
     private Task ChipClick(ChatMessage m, ReactionChip c)
     {
         if (_selMsgs.Count > 0) { ToggleMessage(m); return Task.CompletedTask; }
-        if (c.Mine) { OpenWho(m); return Task.CompletedTask; }
+        if (c.Mine && ChipState(c) != "failed") { OpenWho(m); return Task.CompletedTask; }
         return ReactAsync(m, c.Emoji);
     }
 
@@ -1119,6 +1131,15 @@
         sendError = null;
         try { await Router.SendReactionAsync(target, emoji); }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { sendError = ex.Message; }
+    }
+
+    /// <summary>
+    /// What is being written waits in <see cref="AppNavigationState"/> as it is typed, so the thread's next view takes it: another
+    /// tab, the chat's settings, or the map's docked chat, whose view starts before this one is disposed.
+    /// </summary>
+    private void KeepDraft()
+    {
+        if (lastOpen is { } open) Nav.KeepUnsentText(open, text);
     }
 
     public void Dispose()

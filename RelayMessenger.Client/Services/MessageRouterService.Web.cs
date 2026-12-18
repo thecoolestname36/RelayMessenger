@@ -23,8 +23,13 @@ public sealed partial class MessageRouterService
     private readonly Remembered<(uint From, uint Id)> _ignored = new();      // direct texts on msh/ that were ignored: a repeat is not acknowledged either
     private readonly Dictionary<uint, WaitingIds> _waitingModes = new();    // the <c>mode</c> that still waits in the queue, per peer (guarded by _gate)
     private readonly Dictionary<uint, WaitingIds> _waitingAcks = new();     // the <c>ack</c> that still waits in the queue, per peer (guarded by _gate)
+    private readonly HashSet<(string Conversation, uint Target, string Emoji)> _reacting = new(); // reactions of ours being sent (guarded by _gate)
+    private readonly List<HeldReaction> _heldReactions = new();              // the peer's reactions that wait for their key or the request's end (guarded by _gate)
 
     private sealed record WaitingIds(uint MessageId, List<uint> Ids);
+
+    /// <summary>A peer's reaction in a DM, held until <paramref name="Key"/> is the one on record and no request waits.</summary>
+    private sealed record HeldReaction(uint Peer, byte[] Key, ChatMessage Message, bool Replayed);
 
     /// <summary>A set that forgets its oldest entries.</summary>
     private sealed class Remembered<T> where T : notnull
@@ -125,12 +130,17 @@ public sealed partial class MessageRouterService
         if (t.Kind == WebTopic.React)
         {
             if (WebMessage.ReadReaction(content) is not { } reaction || !MessageReactions.IsEmoji(reaction.Emoji)) return;
-            // Theirs only under the key on record and in a conversation they may write to (no request waits); never answered.
-            if (!fromOwn && (_nodes.GetPublicKey(peer) is not { } recorded || !recorded.AsSpan().SequenceEqual(peerKey) || _delivery.IsWaiting(peer))) return;
+            // Theirs only under the key on record (another key is dropped) and in a conversation they may write to; never answered.
+            var recorded = fromOwn ? null : _nodes.GetPublicKey(peer);
+            if (recorded is not null && !recorded.AsSpan().SequenceEqual(peerKey)) return;
             if (!fromOwn && !MarkSeen(from, id)) return;
             var when = relayTimeUtc is { } rt && rt < Clock() ? rt : Clock();
-            AddMessage(new ChatMessage(id, from, fromOwn ? peer : me.NodeNum, fromOwn ? me.LongName : NameOf(peer, string.Empty), reaction.Emoji, null, true, fromOwn,
-                when, relayMs, DeliveryMode.Direct, ReplyId: reaction.ReplyId, IsReaction: true), replayed);
+            var given = new ChatMessage(id, from, fromOwn ? peer : me.NodeNum, fromOwn ? me.LongName : NameOf(peer, string.Empty), reaction.Emoji, null, true, fromOwn,
+                when, relayMs, DeliveryMode.Direct, ReplyId: reaction.ReplyId, IsReaction: true);
+            // History comes newest first: their reaction can come before their key is on record, or while the conversation still
+            // looks like a request (our own older text has not come yet). It waits for that, as their texts do.
+            if (!fromOwn && (recorded is null || _delivery.IsWaiting(peer))) HoldReaction(new HeldReaction(peer, peerKey, given, replayed));
+            else AddMessage(given, replayed);
             return;
         }
         if (WebMessage.ReadText(content) is not { } text) return;
@@ -221,6 +231,7 @@ public sealed partial class MessageRouterService
     {
         if (_nodes.GetPublicKey(peer) is null) _nodes.RecordContact(peer, key, sealedName, null, relayMs);
         _nodes.NoteSeenOnWeb(peer, key, relayMs);
+        ReleaseHeldReactions(peer);
     }
 
     // ---- The decision every direct text passes ----
@@ -296,11 +307,54 @@ public sealed partial class MessageRouterService
         lock (_gate) { return _ignored.Contains((from, id)); }
     }
 
-    /// <summary>A shown text of theirs: the token of their link is no longer needed, and a request keeps only what its caps allow.</summary>
+    /// <summary>
+    /// A shown text of theirs: the token of their link is no longer needed, and a request keeps only what its caps allow. A text
+    /// of either side may have recorded their key: their held reactions may show.
+    /// </summary>
     private async Task AfterTextShownAsync(uint peer, bool fromPeer)
     {
         if (fromPeer && _delivery.InviteFor(peer) is not null) await _delivery.ClearInviteAsync(peer).ConfigureAwait(false);
         if (_delivery.IsWaiting(peer)) EnforceRequestCaps(peer);
+        else ReleaseHeldReactions(peer);
+    }
+
+    // ---- Reactions that wait ----
+
+    /// <summary>The peers' reactions held at most, the oldest going first (a stranger's flood must not grow without end).</summary>
+    private const int MaxHeldReactions = 256;
+
+    private void HoldReaction(HeldReaction held)
+    {
+        lock (_gate)
+        {
+            _heldReactions.Add(held);
+            if (_heldReactions.Count > MaxHeldReactions) _heldReactions.RemoveAt(0);
+        }
+    }
+
+    /// <summary>
+    /// The held reactions of <paramref name="only"/> (null: of everyone) whose key is now the one on record, while no request of
+    /// theirs waits, are shown; those whose key differs from the record go. The others wait on.
+    /// </summary>
+    private void ReleaseHeldReactions(uint? only)
+    {
+        HeldReaction[] held;
+        lock (_gate)
+        {
+            if (_heldReactions.Count == 0) return;
+            held = _heldReactions.Where(h => only is null || h.Peer == only).ToArray();
+        }
+        var done = new List<HeldReaction>();
+        var shown = new List<HeldReaction>();
+        foreach (var h in held)
+        {
+            if (_delivery.IsWaiting(h.Peer) || _nodes.GetPublicKey(h.Peer) is not { } recorded) continue;
+            done.Add(h);
+            if (recorded.AsSpan().SequenceEqual(h.Key)) shown.Add(h);
+        }
+        if (done.Count == 0) return;
+        lock (_gate) { _heldReactions.RemoveAll(h => done.Exists(d => ReferenceEquals(d, h))); }
+        foreach (var h in shown) AddMessage(h.Message, h.Replayed);
     }
 
     /// <summary>A direct text on <c>msh/</c> from the peer. False when it is ignored (nothing is shown, saved or acknowledged).</summary>
@@ -330,7 +384,17 @@ public sealed partial class MessageRouterService
         {
             // A reaction never starts a request or joins one, and is never reported in a mode (it is no text the user missed).
             await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
-            if (_nodes.GetPublicKey(packet.From) is not null && !_delivery.IsWaiting(packet.From)) AddMessage(msg, replayed);
+            if (_nodes.GetPublicKey(packet.From) is not { } known) return true;
+            // A Direct conversation takes their reactions on web/ only, as their texts (DeliveryRules): one on msh/ since the switch
+            // is ignored and not acknowledged, like a text. Under a channel key anyone on the channel could have sent it.
+            var relayMs = RelayMsOf(decoded.RelayTimeUtc) ?? RelayNowMs;
+            if (_delivery.StateOf(packet.From, HasConversation(packet.From)) is { IsDirect: true, SinceMs: { } since } && relayMs > since)
+            {
+                lock (_gate) { _ignored.Add((packet.From, packet.Id)); }
+                return false;
+            }
+            if (_delivery.IsWaiting(packet.From)) HoldReaction(new HeldReaction(packet.From, known, msg, replayed));
+            else AddMessage(msg, replayed);
             return true;
         }
 
@@ -419,6 +483,20 @@ public sealed partial class MessageRouterService
         return new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, content), id);
     }
 
+    private WebPublish BuildWebReaction(MeshIdentity me, byte[] key, uint replyId, string emoji, uint id)
+    {
+        var topic = WebTopic.Build(WebTopic.React, key, me.PublicKey);
+        var content = ServicesJson.Serialize(new WebReaction(replyId, emoji, RelayNowMs));
+        return new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, content), id);
+    }
+
+    /// <summary>Our Direct text or reaction <paramref name="m"/>, sealed anew as <paramref name="id"/> (a resend).</summary>
+    private WebPublish BuildWebFor(MeshIdentity me, ChatMessage m, byte[] key, uint id)
+        => m.IsReaction ? BuildWebReaction(me, key, m.ReplyId, m.Text, id) : BuildWebText(me, m.To, key, m.Text, id, m.ReplyId);
+
+    /// <summary>Our text or reaction <paramref name="m"/> as Meshtastic carries it (a resend).</summary>
+    private static Meshtastic.Protobufs.Data DataFor(ChatMessage m) => MeshPacketCodec.TextData(m.Text, m.ReplyId, emoji: m.IsReaction);
+
     /// <summary>
     /// The user turns Direct on or off for a DM (<see cref="DeliveryModeService"/> keeps the choice). On: from the relay's
     /// current time, and one empty <c>mode</c> goes out so the other app knows at once (only when it went from off to on, and not
@@ -476,6 +554,7 @@ public sealed partial class MessageRouterService
         foreach (var m in held)
             if (m is { IsOutgoing: false, Mode: DeliveryMode.Direct } && IsConfirmable(m.RelayMs ?? new DateTimeOffset(DateTime.SpecifyKind(m.TimestampUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds()))
                 await OweAckAsync(peer, m.PacketId).ConfigureAwait(false);
+        ReleaseHeldReactions(peer); // their reactions that waited with the request
     }
 
     /// <summary>
@@ -506,13 +585,18 @@ public sealed partial class MessageRouterService
     /// <summary>A DM thread was deleted or a request denied: its delivery entry (switch, waiting mark, link token) goes.</summary>
     internal void ForgetDelivery(IEnumerable<uint> peers)
     {
-        foreach (var peer in peers) { CloseThread(peer); _ = _delivery.ForgetAsync(peer); }
+        foreach (var peer in peers)
+        {
+            CloseThread(peer);
+            lock (_gate) { _heldReactions.RemoveAll(h => h.Peer == peer); } // a denied request's reactions go with it
+            _ = _delivery.ForgetAsync(peer);
+        }
     }
 
     /// <summary>Every conversation was deleted.</summary>
     internal Task ForgetAllDeliveryAsync()
     {
-        lock (_gate) { _openedThreads.Clear(); }
+        lock (_gate) { _openedThreads.Clear(); _heldReactions.Clear(); }
         return _delivery.ForgetAllAsync();
     }
 
@@ -533,7 +617,11 @@ public sealed partial class MessageRouterService
             return new ContactOpenResult(ContactOutcome.KeyDiffers, contact.Node);
         var result = await _contactLinks.OpenAsync(link, RelayNowMs).ConfigureAwait(false);
         if (result.Outcome == ContactOutcome.KeyDiffers && contact is not null) return result with { Peer = contact.Node };
-        if (result is { Outcome: ContactOutcome.Opened, Peer: { } peer } && _delivery.IsWaiting(peer)) await ApproveRequestAsync(peer).ConfigureAwait(false);
+        if (result is { Outcome: ContactOutcome.Opened, Peer: { } peer })
+        {
+            if (_delivery.IsWaiting(peer)) await ApproveRequestAsync(peer).ConfigureAwait(false);
+            else ReleaseHeldReactions(peer); // the link recorded their key
+        }
         return result;
     }
 }

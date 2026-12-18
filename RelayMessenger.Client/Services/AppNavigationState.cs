@@ -61,6 +61,9 @@ public sealed class AppNavigationState
     /// <summary>The open conversation thread in the Conversations view; null shows the conversation list.</summary>
     public ConversationKey? OpenThread { get; private set; }
 
+    /// <summary>The open thread while it is on screen: in the Conversations tab, or in the map's docked chat while the Map tab shows.</summary>
+    public ConversationKey? ShownThread => CurrentView == AppView.Conversations || (CurrentView == AppView.Map && MapChatDocked) ? OpenThread : null;
+
     private (ConversationKey Thread, string Text)? _unsent;
 
     /// <summary>The thread's view goes away (another tab, the chat's settings): what was typed but not sent waits for it.</summary>

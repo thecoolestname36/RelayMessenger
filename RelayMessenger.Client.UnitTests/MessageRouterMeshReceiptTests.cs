@@ -300,6 +300,23 @@ public class MessageRouterMeshReceiptTests
     }
 
     [Fact]
+    public async Task TwoNodesMissingOurKey_EachGetOurNodeInfo_EvenWhileTheFirstStillWaitsInTheQueue()
+    {
+        var a = await DirectPeer.StartAsync(_relay, "Ann", interval: TimeSpan.FromMilliseconds(400));
+        var radio = KnownRadio(a);
+        var other = KnownRadio(a);
+        var first = await SendAsync(a, radio, "one");
+        var second = await SendAsync(a, other, "two");
+        await DirectPeer.UntilAsync(() => a.MeshPublished.Count == 2);
+        await SendAsync(a, radio, "three"); // goes now: what comes next waits its turn behind it
+
+        Raise(a, AnswerFrom(radio, a.Me, first.PacketId, Routing.Types.Error.PkiUnknownPubkey));
+        Raise(a, AnswerFrom(other, a.Me, second.PacketId, Routing.Types.Error.PkiUnknownPubkey));
+
+        await DirectPeer.UntilAsync(() => NodeInfosTo(a, radio).Count == 1 && NodeInfosTo(a, other).Count == 1);
+    }
+
+    [Fact]
     public async Task AMissingKey_NeverSendsAnythingForHistory_AnOldPacket_ASealedAnswer_ADeliveredText_OrAnUnknownId()
     {
         var (a, radio) = await StartAsync();

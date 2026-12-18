@@ -482,6 +482,17 @@ public class NotificationServiceTests
         Assert.Empty(_browser.Log);
     }
 
+    [Fact]
+    public async Task BackToTheFront_OnTheMapWithTheChatDocked_ClosesTheThreadItShows()
+    {
+        var service = Service(url: false);
+        _nav.OpenConversation(ConversationKey.ForDirect(7));
+        _nav.SetMapChatDocked(true);
+        _nav.Navigate(AppView.Map);
+        await service.RefreshAsync();
+        Assert.Equal(["close d:7"], _browser.Log);
+    }
+
     private sealed class Storage : IStorageInterop
     {
         public Dictionary<string, string> Items { get; } = [];

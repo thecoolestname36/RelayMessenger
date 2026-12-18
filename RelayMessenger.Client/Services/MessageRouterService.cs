@@ -626,7 +626,11 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             if (!streaming) while (_heldCount > MaxHeldForKey) DropOldestHeldLocked();
         }
         // History comes newest first, so a real conversation looks like a request until our own older text arrives.
-        if (!streaming) EnforceRequestCaps(null);
+        if (!streaming)
+        {
+            EnforceRequestCaps(null);
+            ReleaseHeldReactions(null); // a key may have come by other means meanwhile (a NodeInfo)
+        }
     }
 
     /// <summary>Drops the oldest held DM (lowest holding number). Call under <c>_gate</c>.</summary>
@@ -924,7 +928,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             _keyRepairs[to] = now;
         }
         var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(name), MeshPacketCodec.NodeInfoData(me), to);
-        _outbound.Enqueue(publish, OutboundKind.NodeInfoReply);
+        _outbound.Enqueue(publish, OutboundKind.NodeInfoReply, slot: to); // one per node: a reply to another node never takes its place
     }
 
     /// <summary>
@@ -1087,7 +1091,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     {
         var me = await _identity.GetAsync().ConfigureAwait(false);
         var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel, MeshPacketCodec.NodeInfoData(me, false, requestId), to);
-        _outbound.Enqueue(publish, OutboundKind.NodeInfoReply);
+        _outbound.Enqueue(publish, OutboundKind.NodeInfoReply, slot: to);
     }
 
     private void AddMessage(ChatMessage msg, bool replayed = false, bool pending = false, byte[]? sealedPacket = null)
@@ -1340,9 +1344,11 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     /// <summary>
     /// Reacts to <paramref name="target"/> with <paramref name="emoji"/>, as the Meshtastic apps do (docs/reactions-plan.md): a text
     /// with the emoji flag and the target's id, on its channel, or to the DM peer in the DM's mode (Direct: a sealed <c>react</c> on
-    /// <c>web/</c>; Broadcast: a PKI packet that asks for an acknowledgment). It shows at once. False, sending nothing, when we
-    /// already gave that emoji to that message, or the DM is a request that waits. Throws <see cref="ArgumentException"/> for what
-    /// is not one emoji, or a target that is a reaction; <see cref="InvalidOperationException"/> when no key is known for the peer,
+    /// <c>web/</c>; Broadcast: a PKI packet that asks for an acknowledgment). It shows at once and is queued as a text is
+    /// (<see cref="IsQueued"/>, <see cref="IsFailed"/>, and after a reload "not sent" when it never went out). The same emoji again
+    /// (<see cref="MessageReactions.KeyOf"/>) sends our reaction again when it was given up; otherwise false, sending nothing, as
+    /// while the same one is being sent or the DM is a request that waits. Throws <see cref="ArgumentException"/> for what is not
+    /// one emoji, or a target that is a reaction; <see cref="InvalidOperationException"/> when no key is known for the peer,
     /// <see cref="ArgumentException"/> when the channel was removed.
     /// </summary>
     public async Task<bool> SendReactionAsync(ChatMessage target, string emoji, CancellationToken ct = default)
@@ -1351,12 +1357,29 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         if (target.IsReaction) throw new ArgumentException("A reaction cannot be reacted to.", nameof(target));
         if (!MessageReactions.IsEmoji(emoji)) throw new ArgumentException("A reaction is one emoji.", nameof(emoji));
         var me = await _identity.GetAsync(ct).ConfigureAwait(false);
+        // Looked up and reserved at once: a second tap while this one still waits (storage, our names first) sends nothing.
+        var reserved = (MessageTombstones.ConversationId(target), target.PacketId, MessageReactions.KeyOf(emoji));
+        ChatMessage? ours;
         lock (_gate)
         {
-            if (_threads.TryGetValue(MessageTombstones.ConversationId(target), out var thread) &&
-                thread.Exists(e => e.Message.IsReaction && e.Message.From == me.NodeNum && e.Message.ReplyId == target.PacketId && e.Message.Text == emoji)) return false;
+            ours = _threads.TryGetValue(reserved.Item1, out var thread)
+                ? thread.Find(e => e.Message.IsReaction && e.Message.From == me.NodeNum && e.Message.ReplyId == target.PacketId && MessageReactions.KeyOf(e.Message.Text) == reserved.Item3).Message
+                : null;
+            if (ours is not null && !IsFailed(ours)) return false;
+            if (!_reacting.Add(reserved)) return false;
         }
+        try
+        {
+            return ours is not null ? await ResendAsync(ours, ct).ConfigureAwait(false) : await ReactAsync(me, target, emoji, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate) { _reacting.Remove(reserved); }
+        }
+    }
 
+    private async Task<bool> ReactAsync(MeshIdentity me, ChatMessage target, string emoji, CancellationToken ct)
+    {
         if (!target.IsDirect)
         {
             var channel = ResolveChannel(target.Channel);
@@ -1365,7 +1388,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             var publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, channel, MeshPacketCodec.TextData(emoji, target.PacketId, emoji: true));
             var stamp = RelayNowUtc;
             AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, MeshPacketCodec.BroadcastAddress, me.LongName, emoji, channel.Name, false, true, stamp, RelayMsOf(stamp),
-                ReplyId: target.PacketId, IsReaction: true));
+                ReplyId: target.PacketId, IsReaction: true), pending: true);
             _outbound.Enqueue(publish, OutboundKind.Text);
             return true;
         }
@@ -1376,13 +1399,10 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         var key = PeerKey(peer);
         if (_delivery.ModeOf(peer) == DeliveryMode.Direct)
         {
-            var id = MeshCrypto.NewPacketId();
-            var topic = WebTopic.Build(WebTopic.React, key, me.PublicKey);
-            var content = ServicesJson.Serialize(new WebReaction(target.PacketId, emoji, RelayNowMs));
-            var web = new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, content), id);
+            var web = BuildWebReaction(me, key, target.PacketId, emoji, MeshCrypto.NewPacketId());
             var at = RelayNowUtc;
-            AddMessage(new ChatMessage(id, me.NodeNum, peer, me.LongName, emoji, null, true, true, at, RelayMsOf(at), DeliveryMode.Direct,
-                ReplyId: target.PacketId, IsReaction: true));
+            AddMessage(new ChatMessage(web.Id, me.NodeNum, peer, me.LongName, emoji, null, true, true, at, RelayMsOf(at), DeliveryMode.Direct,
+                ReplyId: target.PacketId, IsReaction: true), pending: true, sealedPacket: web.Payload);
             _outbound.EnqueueWeb(web, OutboundKind.WebText);
             return true;
         }
@@ -1391,13 +1411,13 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         var pki = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, peer, key, MeshPacketCodec.TextData(emoji, target.PacketId, emoji: true), wantAck: true);
         var sent = RelayNowUtc;
         AddMessage(new ChatMessage(pki.Packet.Id, me.NodeNum, peer, me.LongName, emoji, null, true, true, sent, RelayMsOf(sent),
-            ReplyId: target.PacketId, IsReaction: true));
+            ReplyId: target.PacketId, IsReaction: true), pending: true, sealedPacket: pki.Payload);
         _outbound.Enqueue(pki, OutboundKind.Text);
         return true;
     }
 
     /// <summary>
-    /// Sends a text again that was given up (<see cref="IsFailed"/>) or that the other device could not take
+    /// Sends a text or a reaction of ours again that was given up (<see cref="IsFailed"/>) or that the other device could not take
     /// (<see cref="ChatMessage.NotReceived"/>), as the Meshtastic app's Resend does: the same bubble (same place, same time), back
     /// in the queue. While the DM is still in the message's mode and the relay may have it all the same (it was not confirmed, or
     /// the page closed first) it is the same bytes again, so the relay can drop a repeat and nobody sees it twice. Otherwise it
@@ -1426,11 +1446,11 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         if (message.IsDirect && mode == DeliveryMode.Direct)
         {
             newId = MeshCrypto.NewPacketId();
-            web = BuildWebText(me, message.To, PeerKey(message.To), message.Text, newId, message.ReplyId);
+            web = BuildWebFor(me, message, PeerKey(message.To), newId);
         }
         else
         {
-            var data = MeshPacketCodec.TextData(message.Text, message.ReplyId);
+            var data = DataFor(message);
             publish = message.IsDirect
                 ? MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, PeerKey(message.To), data, wantAck: true)
                 : MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), data);
@@ -1477,14 +1497,14 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             lock (_gate) { _unsentSealed.TryGetValue((message.From, message.PacketId), out sent); }
             if (message.Mode == DeliveryMode.Direct)
             {
-                var topic = WebTopic.Build(WebTopic.Text, key, me.PublicKey);
+                var topic = WebTopic.Build(message.IsReaction ? WebTopic.React : WebTopic.Text, key, me.PublicKey);
                 sent = _outbound.UnconfirmedWeb(message.PacketId)?.Payload ?? sent;
                 if (sent is not null && WebMessage.Open(me.PrivateKey, topic, sent) is not null) web = new WebPublish(topic.Topic, sent, message.PacketId);
-                else resealed = (web = BuildWebText(me, message.To, key, message.Text, message.PacketId, message.ReplyId)).Payload;
+                else resealed = (web = BuildWebFor(me, message, key, message.PacketId)).Payload;
             }
             else
             {
-                var data = MeshPacketCodec.TextData(message.Text, message.ReplyId);
+                var data = DataFor(message);
                 sent = _outbound.Unconfirmed(message.PacketId)?.Payload ?? sent;
                 if (sent is not null && MeshPacketCodec.TryDecode(sent, [], me, _ => key) is { Data: not null } readable)
                     publish = new MeshPublish(MeshPacketCodec.EnvelopeTopic(_mqtt.Region, MeshPacketCodec.PkiChannelId, me.NodeNum), sent, readable.Packet);
@@ -1492,7 +1512,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
                     resealed = (publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, message.To, key, data, message.PacketId, wantAck: true)).Payload;
             }
         }
-        else publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), MeshPacketCodec.TextData(message.Text, message.ReplyId), packetId: message.PacketId);
+        else publish = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(message.Channel), DataFor(message), packetId: message.PacketId);
         ChatMessage? held;
         lock (_gate)
         {

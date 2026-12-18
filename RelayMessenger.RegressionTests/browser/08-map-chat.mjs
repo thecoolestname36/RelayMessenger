@@ -29,6 +29,17 @@ await A.ev(`document.querySelector('.map-chat .conv-card')?.click()`); await sle
 const opened = await thread(A);
 ok('MC.5 a conversation opens inside the chat, the map stays', opened.length > 0 && await view(A) === 'Map' && !!(await rect(A, '.map-pane .map-view')), opened);
 ok('MC.6 the Conversations tab shows the same thread', await (async () => { await A.tab('Conversations'); const t = await A.ev(`document.querySelector('.conv-thread .conv-header-title')?.textContent?.trim() ?? ''`); await A.tab('Map'); return t === opened; })());
+// A draft follows the thread between the tab and the docked chat (the docked view starts before the tab's view is gone).
+const typeDraft = (text, scope) => A.ev(`(() => { const i = document.querySelector(${JSON.stringify(scope + ' .conv-composer textarea')}); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+const draftIn = scope => A.ev(`document.querySelector(${JSON.stringify(scope + ' .conv-composer textarea')})?.value ?? null`);
+await A.tab('Conversations'); await typeDraft('half a thought', '.app-page'); await sleep(300);
+await A.tab('Map'); await sleep(800);
+const docked = await draftIn('.map-chat');
+await typeDraft('half a thought, more', '.map-chat'); await sleep(300);
+await A.tab('Conversations'); await sleep(800);
+const back = await draftIn('.app-page');
+ok('MC.16 a draft follows the thread from the Conversations tab to the docked chat and back', docked === 'half a thought' && back === 'half a thought, more', JSON.stringify({ docked, back }));
+await typeDraft('', '.app-page'); await A.tab('Map'); await sleep(800);
 await A.ev(`document.querySelector('.map-chat .conv-back').click()`); await sleep(800);
 ok('MC.7 Back in the docked chat returns to the list', !(await thread(A)) && await view(A) === 'Map');
 await A.ev(`document.querySelector('.map-chat .conv-card')?.click()`); await sleep(1000);
