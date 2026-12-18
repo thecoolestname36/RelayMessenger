@@ -7,6 +7,10 @@
 #   scripts/release-client.sh --branch preview        deploy as a preview (any branch other than the production one)
 #   scripts/release-client.sh --yes                   do not ask before deploying
 #   scripts/release-client.sh --allow-dirty           allow uncommitted changes in the working tree
+#   scripts/release-client.sh --allow-untagged        deploy to production what is not a v* tag on main (a test build)
+#
+# Production (branch main) gets tags only, as the servers do (scripts/release-tag.sh): HEAD must be exactly a v* tag on
+# GitHub's main, with nothing uncommitted.
 #
 # Deploying needs, in your shell profile (never in the repo):
 #   CLOUDFLARE_API_TOKEN   an API token with only Account → Cloudflare Pages → Edit
@@ -21,7 +25,7 @@ OUT="$ROOT/publish/client"
 WWW="$OUT/wwwroot"
 CLIENT="$ROOT/RelayMessenger.Client"
 
-build=1 deploy=1 yes=0 allow_dirty=0
+build=1 deploy=1 yes=0 allow_dirty=0 allow_untagged=0
 branch="main"
 project="${CF_PAGES_PROJECT:-}"
 while [ $# -gt 0 ]; do
@@ -32,7 +36,8 @@ while [ $# -gt 0 ]; do
     --project) project="${2:?--project needs a name}"; shift ;;
     --yes) yes=1 ;;
     --allow-dirty) allow_dirty=1 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    --allow-untagged) allow_untagged=1 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -49,6 +54,15 @@ if [ -n "$(git status --porcelain)" ]; then
   dirty=1
 else
   dirty=0
+fi
+
+# Production gets a tag on main only (as the servers, scripts/release-tag.sh), unless --allow-untagged.
+tag="$(git describe --tags --exact-match --match 'v*' HEAD 2> /dev/null || true)"
+if [ "$deploy" -eq 1 ] && [ "$branch" = main ] && [ "$allow_untagged" -ne 1 ]; then
+  [ -n "$tag" ] || fail "HEAD ($commit) is not a v* tag: tag the release (or pass --allow-untagged for a test build)"
+  [ "$dirty" -eq 0 ] || fail "a tagged release is built from the tag alone: commit or stash the changes"
+  git fetch --quiet origin main || fail "could not fetch main from GitHub"
+  git merge-base --is-ancestor HEAD origin/main || fail "$tag is not on GitHub's main: push it first (git push origin main $tag)"
 fi
 
 if [ "$build" -eq 1 ]; then
@@ -83,7 +97,7 @@ case "$broker" in wss://*) ;; *) fail "BrokerUrl in appsettings.Production.json 
 [ -f "$WWW/_headers" ] || fail "_headers is missing (index.html and appsettings would be cached)"
 
 echo "   release  $stamp"
-echo "   commit   $commit on $git_branch$([ "$dirty" -eq 1 ] && echo ' (with uncommitted changes)')"
+echo "   commit   ${tag:+$tag }$commit on $git_branch$([ "$dirty" -eq 1 ] && echo ' (with uncommitted changes)')"
 echo "   relay    $broker"
 echo "   folder   $WWW"
 
@@ -104,7 +118,7 @@ npx --yes "$WRANGLER" pages deploy "$WWW" \
   --project-name "$project" \
   --branch "$branch" \
   --commit-hash "$(git rev-parse HEAD)" \
-  --commit-message "Release $stamp ($commit)" \
+  --commit-message "Release $stamp (${tag:+$tag }$commit)" \
   --commit-dirty="$([ "$dirty" -eq 1 ] && echo true || echo false)"
 
 echo "Deployed release $stamp."

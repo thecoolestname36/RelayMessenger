@@ -2,8 +2,8 @@
 # release-services.sh: installs (on its first run) and releases RelayMessenger Relay Services (Access, History, Push) on this
 # server. A personal utility, like release-relay.sh. Run it as yourself (it asks for sudo where it needs it):
 #
-#   ./release-services.sh              # git pull, build, ask (Y/n), switch, restart; rolls back if the service does not start
-#   ./release-services.sh --no-pull    # build what is checked out now
+#   ./release-services.sh              # the newest v* tag on main (scripts/release-tag.sh), build, ask (Y/n), switch, restart; rolls back if the service does not start
+#   ./release-services.sh --no-pull    # build what is checked out now, tag or not
 #   ./release-services.sh --rollback   # switch back to the previous release
 #   ./release-services.sh --list       # show the releases
 #
@@ -193,8 +193,10 @@ check_settings
 
 [ -f "$UNIT_FILE" ] || install_service
 
-if [ "$PULL" -eq 1 ]; then git -C "$REPO" pull --ff-only; fi
-COMMIT="$(git -C "$REPO" rev-parse --short HEAD)"
+# shellcheck source=release-tag.sh
+. "$REPO/scripts/release-tag.sh"
+if [ "$PULL" -eq 1 ]; then checkout_release_tag "$REPO"; fi
+COMMIT="$(release_label "$REPO")"   # "v3.5.1 833684b": in COMMIT, --list and the prompt
 V="$(date -u +%Y%m%d%H%M%S)"
 R="$RELEASES/$V"
 generate_keys

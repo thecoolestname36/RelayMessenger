@@ -2,8 +2,8 @@
 # relay-release.sh: installs (on its first run) and releases the RelayMessenger relay on this server.
 # A personal utility, run it as yourself (it asks for sudo where it needs it):
 #
-#   ./relay-release.sh              # git pull, build, ask (Y/n), switch, restart; rolls back if the relay does not start
-#   ./relay-release.sh --no-pull    # build what is checked out now
+#   ./relay-release.sh              # the newest v* tag on main (scripts/release-tag.sh), build, ask (Y/n), switch, restart; rolls back if the relay does not start
+#   ./relay-release.sh --no-pull    # build what is checked out now, tag or not
 #   ./relay-release.sh --rollback   # switch back to the previous release
 #   ./relay-release.sh --list       # show the releases
 #
@@ -134,8 +134,10 @@ fi
 
 [ -f "$UNIT_FILE" ] || install_service
 
-if [ "$PULL" -eq 1 ]; then git -C "$REPO" pull --ff-only; fi
-COMMIT="$(git -C "$REPO" rev-parse --short HEAD)"
+# shellcheck source=release-tag.sh
+. "$REPO/scripts/release-tag.sh"
+if [ "$PULL" -eq 1 ]; then checkout_release_tag "$REPO"; fi
+COMMIT="$(release_label "$REPO")"   # "v3.5.1 833684b": in COMMIT, --list and the prompt
 V="$(date -u +%Y%m%d%H%M%S)"
 R="$RELEASES/$V"
 say "building $COMMIT into $R"
