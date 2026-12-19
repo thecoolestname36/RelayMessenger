@@ -325,7 +325,7 @@
         }
         await Selection.LoadAsync();
         var target = Nav.TakeMapTarget();
-        if (target is not null) await Selection.EnsureCheckedAsync(target.Channel); // a hidden channel has no pin to show
+        if (target is { InDm: false, Channel: { } targetChannel }) await Selection.EnsureCheckedAsync(targetChannel); // a hidden channel has no pin to show; a DM pin and our own need none
         // Nothing is fetched here: the history stream fills NodeService (history-sync-plan.md), and pins follow it.
         if (_dirty) await SyncAsync();
         await MeshMap.RefreshAsync();
@@ -352,7 +352,8 @@
     private void OnUserMovedMap() => _ = StartView.MarkMovedAsync();
 
     private MapMarker ToMarker(ChannelPosition r) => MapMarker.From(r.Node, Nodes.GetUser(r.Node.Id)?.ShortName,
-        Nodes.GetPublicKey(r.Node.Id) is not null, r.Channel, Nodes.GetLastHeard(r.Node.Id));
+        Nodes.GetPublicKey(r.Node.Id) is not null, r.Channel, Nodes.GetLastHeard(r.Node.Id),
+        source: r.InDm ? PositionSourceText.SharedInDm(r.Node.Id, Nodes.GetUser(r.Node.Id)?.LongName, Nodes.GetUser(r.Node.Id)?.ShortName) : null);
 
     private async Task SyncAsync()
     {

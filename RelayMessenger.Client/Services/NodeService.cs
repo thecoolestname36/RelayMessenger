@@ -86,6 +86,8 @@ public sealed class NodeService
     // Newest position per node and channel. The map shows the primary channel only, and a newer report on another channel
     // must not hide the node's primary one (the single _nodes entry is the newest across all channels).
     private readonly ConcurrentDictionary<(uint Node, string Channel), NodeStateModel> _channelNodes = new();
+    // Newest position per node that came in a direct message: a source of its own, not a channel (a channel may be named anything).
+    private readonly ConcurrentDictionary<uint, NodeStateModel> _dmNodes = new();
     // The channel to send a node requests on (position, user info), as a radio keeps it: the one its latest NODEINFO arrived
     // on (_infoChannels, ordered by that NODEINFO's own time like the name), else the one we last heard it on (_heardChannels).
     private readonly ConcurrentDictionary<uint, ChannelStamp> _infoChannels = new();
@@ -241,6 +243,16 @@ public sealed class NodeService
     /// <param name="channel">The channel the position came from; null for a direct message or an unknown source (never on the map's primary channel).</param>
     /// <param name="relayTimeUtc">When the relay saw the packet; null = now.</param>
     public void UpdateLocalNodeList(NodeStateModel? updatedNode, string? channel = null, DateTime? relayTimeUtc = null)
+        => Record(updatedNode, channel, false, relayTimeUtc);
+
+    /// <summary>
+    /// Records a position that came in a direct message: the node's newest DM position (by its own time), kept as a source of
+    /// its own and saved with the database. The main map lists it whatever channels are checked.
+    /// </summary>
+    public void UpdateDmPosition(NodeStateModel? updatedNode, DateTime? relayTimeUtc = null)
+        => Record(updatedNode, null, true, relayTimeUtc);
+
+    private void Record(NodeStateModel? updatedNode, string? channel, bool dm, DateTime? relayTimeUtc)
     {
         if (updatedNode == null) return;
         if (updatedNode.Latitude == 0 && updatedNode.Longitude == 0) return;
@@ -254,7 +266,9 @@ public sealed class NodeService
 
         var node = updatedNode;
         _nodes.AddOrUpdate(node.Id, node, (_, existing) => node.Timestamp > existing.Timestamp ? node : existing);
-        if (channel is not null)
+        if (dm)
+            _dmNodes.AddOrUpdate(node.Id, node, (_, existing) => node.Timestamp > existing.Timestamp ? node : existing);
+        else if (channel is not null)
             _channelNodes.AddOrUpdate((node.Id, channel), node, (_, existing) => node.Timestamp > existing.Timestamp ? node : existing);
         Heard(node.Id, node.LastSeen);
         MarkDirty();
@@ -288,7 +302,8 @@ public sealed class NodeService
         var wanted = channels.ToHashSet(StringComparer.Ordinal);
         return MapNodeMerge.Newest(_channelNodes
             .Where(e => wanted.Contains(e.Key.Channel))
-            .Select(e => new ChannelPosition(WithKnownName(e.Value), e.Key.Channel)));
+            .Select(e => new ChannelPosition(WithKnownName(e.Value), e.Key.Channel))
+            .Concat(_dmNodes.Select(e => new ChannelPosition(WithKnownName(e.Value), null)))); // DM positions: whatever is checked
     }
 
     /// <summary>
@@ -303,6 +318,34 @@ public sealed class NodeService
         foreach (var ch in channels)
             if (_channelNodes.TryGetValue((nodeNum, ch), out var model) && (best is null || model.Timestamp > best.Timestamp)) (best, on) = (model, ch);
         return on;
+    }
+
+    /// <summary>
+    /// Like <see cref="GetPinChannel"/> but a DM position competes too (the map lists it whatever is checked): where the map
+    /// would show <paramref name="nodeNum"/> from, a channel or a DM. Null when it has no position to show.
+    /// </summary>
+    public PositionSource? GetPinSource(uint nodeNum, IEnumerable<string> channels)
+    {
+        ArgumentNullException.ThrowIfNull(channels);
+        var best = GetPinChannel(nodeNum, channels);
+        var chAt = best is null ? (DateTime?)null : _channelNodes[(nodeNum, best)].Timestamp;
+        if (_dmNodes.TryGetValue(nodeNum, out var dm) && (chAt is null || dm.Timestamp > chAt)) return new PositionSource(null);
+        return best is null ? null : new PositionSource(best);
+    }
+
+    /// <summary>Where the node's newest position came from (a channel or a DM), or null when it has none.</summary>
+    public PositionSource? GetPositionSource(uint nodeNum)
+        => GetPositionSources().TryGetValue(nodeNum, out var s) ? s : null;
+
+    /// <summary>Every node's <see cref="GetPositionSource"/> in one pass (for lists).</summary>
+    public IReadOnlyDictionary<uint, PositionSource> GetPositionSources()
+    {
+        var best = new Dictionary<uint, (string? Channel, DateTime At)>();
+        foreach (var ((node, ch), model) in _channelNodes)
+            if (!best.TryGetValue(node, out var cur) || model.Timestamp > cur.At) best[node] = (ch, model.Timestamp);
+        foreach (var (node, model) in _dmNodes)
+            if (!best.TryGetValue(node, out var cur) || model.Timestamp > cur.At) best[node] = (null, model.Timestamp);
+        return best.ToDictionary(e => e.Key, e => new PositionSource(e.Value.Channel));
     }
 
     /// <summary>The channel of the node's newest position (what the node cards and details show), or null when it has none.</summary>
@@ -771,6 +814,7 @@ public sealed class NodeService
     {
         var ids = new HashSet<uint>(_users.Keys);
         ids.UnionWith(_nodes.Keys);
+        ids.UnionWith(_dmNodes.Keys);
         ids.UnionWith(_channelNodes.Keys.Select(k => k.Node));
         lock (_db) { ids.UnionWith(_keys.Keys); }
         if (keep is { } me) ids.Remove(me);
@@ -807,6 +851,7 @@ public sealed class NodeService
         _users.TryRemove(n, out _);
         _nodes.TryRemove(n, out _);
         foreach (var k in _channelNodes.Keys.Where(k => k.Node == n).ToList()) _channelNodes.TryRemove(k, out _);
+        _dmNodes.TryRemove(n, out _);
         _telemetry.TryRemove(n, out _);
         _hops.TryRemove(n, out _);
         _links.TryRemove(n, out _);
@@ -854,6 +899,7 @@ public sealed class NodeService
     private sealed record DbPosition
     {
         public string? Channel { get; set; }
+        public bool Dm { get; set; }   // came in a DM (Channel is null too); absent in a v3.6 database
         public string? Name { get; set; }
         public double Lat { get; set; }
         public double Lon { get; set; }
@@ -958,7 +1004,12 @@ public sealed class NodeService
                 PrecisionBits = p.PrecisionBits, Snr = p.Snr, Rssi = p.Rssi, LastSeen = FromMs(p.SeenMs), Timestamp = FromMs(p.TimeMs),
                 Region = p.Region ?? "US", GatewayId = p.Gateway ?? "default-gw",
             };
-            if (p.Channel is null) _nodes.AddOrUpdate(n.Num, model, (_, cur) => model.Timestamp > cur.Timestamp ? model : cur);
+            if (p.Dm)
+            {
+                _dmNodes.AddOrUpdate(n.Num, model, (_, cur) => model.Timestamp > cur.Timestamp ? model : cur);
+                _nodes.AddOrUpdate(n.Num, model, (_, cur) => model.Timestamp > cur.Timestamp ? model : cur);
+            }
+            else if (p.Channel is null) _nodes.AddOrUpdate(n.Num, model, (_, cur) => model.Timestamp > cur.Timestamp ? model : cur);
             else _channelNodes.AddOrUpdate((n.Num, p.Channel), model, (_, cur) => model.Timestamp > cur.Timestamp ? model : cur);
         }
     }
@@ -1078,6 +1129,7 @@ public sealed class NodeService
     {
         var ids = new HashSet<uint>(_users.Keys);
         ids.UnionWith(_nodes.Keys);
+        ids.UnionWith(_dmNodes.Keys);
         ids.UnionWith(_channelNodes.Keys.Select(k => k.Node));
         ids.UnionWith(_keys.Keys);
         ids.UnionWith(_retiredKeys.Keys);
@@ -1120,6 +1172,7 @@ public sealed class NodeService
         if (_heardChannels.TryGetValue(id, out var hc)) { n.HeardChannel = hc.Channel; n.HeardChannelAtMs = ToMs(hc.AtUtc); }
         var positions = new List<DbPosition>();
         if (_nodes.TryGetValue(id, out var any)) positions.Add(ToDb(any, null));
+        if (_dmNodes.TryGetValue(id, out var dm)) positions.Add(ToDb(dm, null) with { Dm = true });
         foreach (var (channel, model) in channelPositions) positions.Add(ToDb(model, channel));
         if (positions.Count > 0) n.Positions = positions;
         return n;

@@ -122,6 +122,9 @@ public static class ThreadText
 {
     public const string Placeholder = "Type a message";
 
+    /// <summary>In a DM the user may write to, where an empty Send opens share mode.</summary>
+    public const string PlaceholderOrShare = "Type a message or send location";
+
     /// <summary>The longest text the composer takes, in bytes: Direct 2,000, Broadcast and channels 200.</summary>
     public static int Limit(bool dm, DeliveryMode mode) => MessageRouterService.TextLimit(dm ? mode : DeliveryMode.Broadcast);
 

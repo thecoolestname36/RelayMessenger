@@ -1,22 +1,35 @@
 @* A message's text with its web addresses as links (Services/MessageLinks). A channel invite link asks to join here: opened in
    a new tab it would take the node from this one (ActiveTabGate). While messages are selected a tap selects, so links lead
-   nowhere. No white space may be added around the parts: the bubble keeps it (pre-wrap). *@
+   nowhere. A mention is a button that opens the node. No white space may be added around the parts: the bubble keeps it (pre-wrap). *@
 @inject ChannelInvites Invites
 @inject RelayMessenger.Client.Services.Direct.ContactInvites Contacts
+@inject ConversationService Conversations
+@inject AppNavigationState Nav
 
-@foreach (var (segment, kind) in _parts)
+@foreach (var (part, node) in _mentions)
 {
-    if (segment.Href is null)
+    if (node is { } n)
     {
-        @segment.Text
-    }
-    else if (kind != LinkKind.Web)
-    {
-        <a class="msg-link" href="@segment.Href" data-link="@(kind == LinkKind.Contact ? "contact" : "channel")" @onclick="() => Offer(segment.Href, kind)" @onclick:preventDefault @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
+        var shown = MentionShown(n, part);
+        <button type="button" class="msg-mention" data-testid="conv-mention" aria-label="@($"Node details: {shown}")" @onclick="() => Open(n)" @onclick:stopPropagation="@(!Selecting)">@shown</button>
     }
     else
     {
-        <a class="msg-link" href="@segment.Href" target="_blank" rel="noopener noreferrer" @onclick:preventDefault="@Selecting" @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
+        foreach (var (segment, kind) in LinksOf(part))
+        {
+            if (segment.Href is null)
+            {
+                @segment.Text
+            }
+            else if (kind != LinkKind.Web)
+            {
+                <a class="msg-link" href="@segment.Href" data-link="@(kind == LinkKind.Contact ? "contact" : "channel")" @onclick="() => Offer(segment.Href, kind)" @onclick:preventDefault @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
+            }
+            else
+            {
+                <a class="msg-link" href="@segment.Href" target="_blank" rel="noopener noreferrer" @onclick:preventDefault="@Selecting" @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
+            }
+        }
     }
 }
 
@@ -26,14 +39,25 @@
     /// <summary>True while messages are selected: a tap on a link goes to the bubble.</summary>
     [Parameter] public bool Selecting { get; set; }
 
-    private List<(TextSegment Segment, LinkKind Kind)> _parts = [];
+    private IReadOnlyList<MentionPart> _mentions = [];
     private string? _split;
 
     protected override void OnParametersSet()
     {
         if (Text == _split) return;
         _split = Text;
-        _parts = MessageLinks.Split(Text).Select(s => (s, s.Href is null ? LinkKind.Web : MessageLinks.KindOf(s.Href))).ToList();
+        _mentions = Mentions.Parts(Text);
+    }
+
+    private static IEnumerable<(TextSegment Segment, LinkKind Kind)> LinksOf(string plain)
+        => MessageLinks.Split(plain).Select(s => (s, s.Href is null ? LinkKind.Web : MessageLinks.KindOf(s.Href)));
+
+    // "@" + the node's current name; the token stays while the node is unknown.
+    private string MentionShown(uint node, string token) => Conversations.MentionName(node) is { } name ? "@" + name : token;
+
+    private void Open(uint node)
+    {
+        if (!Selecting) Nav.OpenNodeFromThread(node);
     }
 
     private void Offer(string link, LinkKind kind)

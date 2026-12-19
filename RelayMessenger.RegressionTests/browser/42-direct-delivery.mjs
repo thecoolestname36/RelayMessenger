@@ -25,7 +25,7 @@ await messageNode(A, b.node);
 const t0 = await thread(A);
 const sw0 = await deliveryState(A);
 ok('DD.1 Bob has heard Alice on the web app: the new DM is Direct (the icon and the name in the header, switch on, its note says radios are left out)',
-  t0.modeIcon?.mode === 'direct' && t0.modeIcon.icon.includes('bi-arrow-left-right') && t0.placeholder === 'Type a message' && /Direct/.test(t0.pill ?? '') && sw0.checked === true && sw0.mode === 'direct' && /Radios are left out/.test(sw0.text), JSON.stringify([t0.modeIcon, t0.placeholder, t0.pill, sw0]));
+  t0.modeIcon?.mode === 'direct' && t0.modeIcon.icon.includes('bi-arrow-left-right') && t0.placeholder === 'Type a message or send location' && /Direct/.test(t0.pill ?? '') && sw0.checked === true && sw0.mode === 'direct' && /Radios are left out/.test(sw0.text), JSON.stringify([t0.modeIcon, t0.placeholder, t0.pill, sw0]));
 await backToThread(A);
 await keepHistory(A, 'Keep history'); // Bob is the admin: History keeps this conversation, for the device of the end
 

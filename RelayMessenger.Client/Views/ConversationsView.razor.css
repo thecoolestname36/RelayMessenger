@@ -195,3 +195,35 @@
 .conv-replying-to, ::deep .conv-replying-to { font-weight: 600; white-space: nowrap; }
 .conv-replying-text, ::deep .conv-replying-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .conv-replying-cancel, ::deep .conv-replying-cancel { flex: none; }
+
+/* Share mode (docs/location-share-plan.md) is the composer transforming: one box that turns green and grows the details above the
+   field row; the field's text gives way to Cancel and Send widens to half the row. Everything moves in .3 s, nothing under reduced motion. */
+.conv-morph, ::deep .conv-morph { margin: 0; padding: 0; border: 1px solid transparent; border-radius: 0; background: transparent; transition: margin .3s ease, padding .3s ease, border-radius .3s ease, background-color .3s ease, border-color .3s ease; }
+.conv-morph.open, ::deep .conv-morph.open { margin: 0 10px 14px; padding: 14px 12px 12px; border-radius: 18px; background: #1f2a1f; border-color: #2f4a2f; }
+.conv-share-details, ::deep .conv-share-details { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease, margin .3s ease; }
+.conv-morph.open .conv-share-details, ::deep .conv-morph.open .conv-share-details { grid-template-rows: 1fr; margin-bottom: 12px; }
+.conv-share-inner, ::deep .conv-share-inner { overflow: hidden; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.conv-share-head, ::deep .conv-share-head { display: flex; align-items: center; gap: 12px; }
+.conv-share-icon, ::deep .conv-share-icon { flex: 0 0 44px; height: 44px; border-radius: 50%; background: #0f1a12; color: var(--mesh-green); display: flex; align-items: center; justify-content: center; font-size: 1.4rem; }
+.conv-share-title, ::deep .conv-share-title { font-weight: 600; overflow-wrap: anywhere; }
+.conv-share-sub, ::deep .conv-share-sub { font-size: .8rem; color: var(--text-2); }
+.conv-share-switch, ::deep .conv-share-switch { display: flex; align-items: center; gap: 10px; margin: 0; }
+.conv-switch, ::deep .conv-switch { flex: 0 0 44px; height: 26px; padding: 2px; border: 0; border-radius: 13px; background: var(--text-2); display: flex; transition: background .3s ease; }
+.conv-switch.on, ::deep .conv-switch.on { background: var(--mesh-green); }
+.conv-switch-knob, ::deep .conv-switch-knob { width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .3s ease; }
+.conv-switch.on .conv-switch-knob, ::deep .conv-switch.on .conv-switch-knob { transform: translateX(18px); }
+.conv-share-error, ::deep .conv-share-error { font-size: .85rem; color: #ff6b6b; overflow-wrap: anywhere; }
+/* The field: its text and Cancel share the left half; Send is the right half. Idle, Cancel has no width. */
+.conv-field, ::deep .conv-field { gap: 0; transition: border-color .3s ease, padding .3s ease; }
+.conv-grow, ::deep .conv-grow { transition: flex-basis .3s ease, opacity .3s ease; }
+.conv-morph.open .conv-field, ::deep .conv-morph.open .conv-field { padding: 0; border-color: transparent; box-shadow: none; gap: 8px; }
+.conv-morph.open .conv-grow, ::deep .conv-morph.open .conv-grow { flex: 0 0 0; width: 0; opacity: 0; overflow: hidden; }
+.conv-share-cancel, ::deep .conv-share-cancel { flex: 0 0 0; width: 0; min-width: 0; height: 52px; padding: 0; border: 1px solid transparent; border-radius: 26px; overflow: hidden; white-space: nowrap; opacity: 0; background: none; color: var(--text); font-weight: 600; transition: flex-grow .3s ease, flex-basis .3s ease, opacity .3s ease, border-color .3s ease; }
+.conv-morph.open .conv-share-cancel, ::deep .conv-morph.open .conv-share-cancel { flex: 1 1 0; width: auto; opacity: 1; border-color: var(--text-2); }
+.conv-send, ::deep .conv-send { transition: flex-grow .3s ease, flex-basis .3s ease, background-color .3s ease, color .3s ease, border-color .3s ease; }
+.conv-send[data-g], ::deep .conv-send[data-g] { -webkit-touch-callout: none; user-select: none; }
+.conv-send-share, ::deep .conv-send-share { flex: 1 1 0; height: 52px; min-width: 0; border: 1px solid var(--mesh-green); border-radius: 26px; background: var(--mesh-green); color: #000; font-weight: 600; gap: 8px; white-space: nowrap; overflow: hidden; }
+.conv-send-share:disabled, ::deep .conv-send-share:disabled { color: #000; opacity: .7; }
+.conv-send-share.failed, ::deep .conv-send-share.failed { background: #ff6b6b; border-color: #ff6b6b; }
+.conv-send-share:focus-visible, ::deep .conv-send-share:focus-visible, .conv-share-cancel:focus-visible, ::deep .conv-share-cancel:focus-visible, .conv-switch:focus-visible, ::deep .conv-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .conv-morph, ::deep .conv-morph, .conv-share-details, ::deep .conv-share-details, .conv-field, ::deep .conv-field, .conv-grow, ::deep .conv-grow, .conv-share-cancel, ::deep .conv-share-cancel, .conv-send, ::deep .conv-send, .conv-switch, ::deep .conv-switch, .conv-switch-knob, ::deep .conv-switch-knob { transition: none; } }

@@ -272,6 +272,47 @@ public class WebMessageTests
     }
 
     [Fact]
+    public void AText_WithAPosition_WritesItAndATextWithoutOneIsUnchanged()
+    {
+        var json = Encoding.UTF8.GetString(ServicesJson.Serialize(new WebText("here", 5, "Ann", Position: new WebPosition(525000000, -134000000, 16, 1700000000))));
+        Assert.Equal("{\"text\":\"here\",\"sentMs\":5,\"name\":\"Ann\",\"position\":{\"latitudeI\":525000000,\"longitudeI\":-134000000,\"precisionBits\":16,\"time\":1700000000}}", json);
+        Assert.Equal(new WebPosition(525000000, -134000000, 16, 1700000000), WebMessage.ReadText(Encoding.UTF8.GetBytes(json))!.Position);
+        Assert.Equal("{\"text\":\"hi\",\"sentMs\":5,\"name\":\"Ann\",\"invite\":\"t\",\"replyId\":9}", Encoding.UTF8.GetString(ServicesJson.Serialize(new WebText("hi", 5, "Ann", "t", 9))));
+        Assert.Null(WebMessage.ReadText("{\"text\":\"hi\",\"sentMs\":5,\"name\":\"Ann\"}"u8)!.Position);
+    }
+
+    [Fact]
+    public void AText_WithAPosition_SurvivesSealAndOpen()
+    {
+        var sent = new WebText("here", 5, "Ann", Position: new WebPosition(-10, 20, 32, 7));
+        var payload = WebMessage.Seal(PrivA, AToB(), 7, ServicesJson.Serialize(sent));
+        Assert.Equal(sent, WebMessage.ReadText(WebMessage.Open(PrivB, AToB(), payload)!));
+    }
+
+    [Theory]
+    [InlineData(900_000_001, 0, 16, 1L)]
+    [InlineData(-900_000_001, 0, 16, 1L)]
+    [InlineData(0, 1_800_000_001, 16, 1L)]
+    [InlineData(0, -1_800_000_001, 16, 1L)]
+    [InlineData(1, 1, 0, 1L)]
+    [InlineData(1, 1, 33, 1L)]
+    [InlineData(1, 1, 16, 0L)]
+    [InlineData(1, 1, 16, -5L)]
+    public void ReadText_RefusesAPositionOutOfRange(int lat, int lon, int bits, long time)
+        => Assert.Null(WebMessage.ReadText(ServicesJson.Serialize(new WebText("x", 5, "Ann", Position: new WebPosition(lat, lon, bits, time)))));
+
+    [Theory]
+    [InlineData(900_000_000, 1_800_000_000, 1, 1L)]
+    [InlineData(-900_000_000, -1_800_000_000, 32, 1L)]
+    [InlineData(0, 0, 16, 1L)]
+    public void ReadText_AcceptsAPositionOnTheEdges(int lat, int lon, int bits, long time)
+        => Assert.NotNull(WebMessage.ReadText(ServicesJson.Serialize(new WebText("x", 5, "Ann", Position: new WebPosition(lat, lon, bits, time)))));
+
+    [Fact]
+    public void ReadText_IgnoresUnknownFieldsInsideAPosition()
+        => Assert.NotNull(WebMessage.ReadText("{\"text\":\"x\",\"sentMs\":5,\"name\":\"A\",\"position\":{\"latitudeI\":1,\"longitudeI\":1,\"precisionBits\":9,\"time\":3,\"alt\":4}}"u8));
+
+    [Fact]
     public void WriteText_UsesCamelCaseAndLeavesAnAbsentInviteOut()
         => Assert.Equal("{\"text\":\"hi\",\"sentMs\":5,\"name\":\"Ann\"}", Encoding.UTF8.GetString(ServicesJson.Serialize(new WebText("hi", 5, "Ann"))));
 

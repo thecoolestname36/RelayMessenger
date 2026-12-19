@@ -13,6 +13,7 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
   - A DM says whether it arrived, to a radio and to a web app alike: "Delivered to recipient" once the other device has it, "Relayed, not confirmed by recipient" until then. It never says that anyone read it. When the other device cannot take it (a radio that lacks your key or cannot read the message, a web app that is on Direct while the message went as Broadcast) it says "Not received" with the reason, and Resend sends it again. Channel messages have no such status.
   - Node map from POSITION packets.
   - Sharing the browser's location as a Meshtastic position.
+  - Sending your location once in a DM (empty Send, or hold Send): a position report plus a message naming you to a radio, one sealed message to a web app; it lands on the other person's map whatever channels are checked.
 - Optional services beside the chat: message history that someone chose to keep, and push notifications.
 
 ## Architecture

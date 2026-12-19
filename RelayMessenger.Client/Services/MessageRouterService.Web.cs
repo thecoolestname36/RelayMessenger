@@ -159,9 +159,16 @@ public sealed partial class MessageRouterService
         if (await DecideTextAsync(arrival).ConfigureAwait(false) is not { Show: true }) return;
         AddMessage(msg, replayed);
         await AfterTextShownAsync(peer, !fromOwn).ConfigureAwait(false);
+        if (text.Position is { } shared && !fromOwn && !_delivery.IsWaiting(peer)
+            && _nodes.GetPublicKey(peer) is { } onRecord && onRecord.AsSpan().SequenceEqual(peerKey))
+            RecordSharedPosition(peer, shared, at, relayTimeUtc);
         // Nothing while a request waits (a stranger must not learn that the app got a text), nothing for a text this device had.
         if (!fromOwn && !held && !_delivery.IsWaiting(peer) && IsConfirmable(relayMs)) await OweAckAsync(peer, id).ConfigureAwait(false);
     }
+
+    /// <summary>Records the location a Direct text carried as one that came in a DM; (0, 0) is dropped, a time after <paramref name="at"/> is clamped.</summary>
+    private void RecordSharedPosition(uint peer, WebPosition shared, DateTime at, DateTime? relayTimeUtc)
+        => _nodes.UpdateDmPosition(PositionNode(peer, shared.LatitudeI, shared.LongitudeI, 0, shared.PrecisionBits, shared.Time, at), relayTimeUtc);
 
     /// <summary>A text is confirmed only while it is not old: history may bring very old ones (the window of <c>mode</c>).</summary>
     private bool IsConfirmable(long relayMs) => RelayNowMs - relayMs <= DeliveryRules.ReportWindow.TotalMilliseconds;
@@ -475,11 +482,11 @@ public sealed partial class MessageRouterService
         lock (_gate) { waitingByPeer[peer] = new WaitingIds(id, ids); }
     }
 
-    private WebPublish BuildWebText(MeshIdentity me, uint to, byte[] key, string text, uint id, uint replyId)
+    private WebPublish BuildWebText(MeshIdentity me, uint to, byte[] key, string text, uint id, uint replyId, WebPosition? position = null)
     {
         var topic = WebTopic.Build(WebTopic.Text, key, me.PublicKey);
         var invite = _delivery.InviteFor(to) is { } token ? ContactLink.ToBase64Url(token) : null;
-        var content = ServicesJson.Serialize(new WebText(text, RelayNowMs, me.LongName ?? string.Empty, invite, replyId));
+        var content = ServicesJson.Serialize(new WebText(text, RelayNowMs, me.LongName ?? string.Empty, invite, replyId, position));
         return new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, content), id);
     }
 

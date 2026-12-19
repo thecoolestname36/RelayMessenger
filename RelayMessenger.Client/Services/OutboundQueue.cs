@@ -28,6 +28,12 @@ public enum OutboundKind
     /// replaces the other. At most one waits at a time: a request that comes in while one waits is ignored (reply throttle).
     /// </summary>
     PositionReply,
+    /// <summary>
+    /// The PKI position of a location share to one peer (not a channel broadcast, which is <see cref="Position"/>, so neither
+    /// replaces the other); its slot is the peer, so a second share to the same peer replaces the first while it waits. Given up
+    /// silently like every position: the share's text carries the failure.
+    /// </summary>
+    PositionShare,
     /// <summary>A waypoint made, changed or deleted; its slot is the waypoint, so only its latest state goes out.</summary>
     Waypoint,
     /// <summary>A request for one node's user info; its slot is the node.</summary>

@@ -44,8 +44,9 @@ public static partial class MessageLinks
     public static LinkKind KindOf(string href)
         => IsContactLink(href) ? LinkKind.Contact : ChannelLink.TryParse(href, out _, out _) ? LinkKind.ChannelInvite : LinkKind.Web;
 
-    /// <summary>A cheap look before <see cref="Split"/>: false means the text has no link.</summary>
-    public static bool MayContain(string text) => text.Contains("://", StringComparison.Ordinal);
+    /// <summary>A cheap look before <see cref="Split"/>: false means the text has no link and no mention.</summary>
+    public static bool MayContain(string text)
+        => text.Contains("://", StringComparison.Ordinal) || Mentions.MayContain(text);
 
     /// <summary><paramref name="text"/> as plain and link runs, in order; joined, they are the text again.</summary>
     public static IReadOnlyList<TextSegment> Split(string text)

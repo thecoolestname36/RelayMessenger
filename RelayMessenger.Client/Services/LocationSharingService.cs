@@ -25,6 +25,26 @@ public enum LocationStatus
     Blocked,
 }
 
+/// <summary>Why a share could not get a position.</summary>
+public enum ShareFixFailure
+{
+    Blocked,
+    Unavailable,
+    TimedOut,
+    Insecure,
+    NoBrowserSupport,
+    /// <summary>Anything else the browser said.</summary>
+    Other,
+}
+
+/// <summary>A position for a share, or the reason there is none (<see cref="Reason"/> is the sentence to show).</summary>
+public sealed record ShareFixResult(GeoPosition? Fix, ShareFixFailure? Failure, string? Reason)
+{
+    public bool Ok => Fix is not null;
+    public static ShareFixResult Success(GeoPosition fix) => new(fix, null, null);
+    public static ShareFixResult Failed(ShareFixFailure failure, string reason) => new(null, failure, reason);
+}
+
 /// <summary>Whether geolocation can work on this page at all.</summary>
 public enum LocationAvailability
 {
@@ -45,6 +65,13 @@ public static class LocationHelp
     /// <see cref="LocationSharingService.Status"/> recognises it by this text.
     /// </summary>
     public const string PositionUnavailableText = "Your position is not available right now (no GPS or network location). Check that location services are on.";
+
+    /// <summary>The error for geolocation code 3. Must match <c>_message</c> in <c>wwwroot/js/geolocation.js</c> exactly.</summary>
+    public const string TimedOutText = "Timed out waiting for a location fix. Try again, or move somewhere with a clearer view of the sky.";
+    /// <summary>The fixed error for a denial (code 1), as <c>_message</c> in <c>geolocation.js</c> words it.</summary>
+    public const string DeniedText = "Location permission denied.";
+    /// <summary>What to tell someone whose browser blocks location (<see cref="BlockedSteps"/> says how to allow it again).</summary>
+    public const string BlockedText = "Your browser blocks location for this site. Allow it in the browser's settings, then try again.";
 
     /// <summary>How to allow a blocked site again, for the device the page runs on (<c>relayMessenger.ui.device</c>: "ios", "android" or "desktop").</summary>
     public static string BlockedSteps(string? device) => device switch
@@ -386,6 +413,37 @@ public sealed class LocationSharingService : IAsyncDisposable
             SetError(ex);
             throw;
         }
+    }
+
+    /// <summary>
+    /// One position for a share in a DM. Reuses the sharing fix when sharing is on and it is at most <see cref="MaxFixAge"/> old;
+    /// otherwise asks the browser once. Changes nothing: sharing is not switched on, nothing is saved, <see cref="LatestFix"/>,
+    /// our own pin and the status are left alone, and nothing is sent. The browser call is the first await (no await precedes the
+    /// ask), so a permission prompt is raised inside the tap's user gesture. An expected failure comes back as the reason to show.
+    /// </summary>
+    public async Task<ShareFixResult> GetShareFixAsync(CancellationToken ct = default)
+    {
+        if (IsSharing && LatestFix is { } known && _time.GetUtcNow() - _fixAt <= MaxFixAge) return ShareFixResult.Success(known);
+        try
+        {
+            return ShareFixResult.Success(await _geo.GetCurrentPositionAsync(ct).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "No position for a share");
+            return ShareFailure(ex.Message);
+        }
+    }
+
+    private static ShareFixResult ShareFailure(string message)
+    {
+        if (message.Contains("denied", StringComparison.OrdinalIgnoreCase)) return ShareFixResult.Failed(ShareFixFailure.Blocked, LocationHelp.BlockedText);
+        if (message.Contains(LocationHelp.PositionUnavailableText, StringComparison.Ordinal)) return ShareFixResult.Failed(ShareFixFailure.Unavailable, LocationHelp.PositionUnavailableText);
+        if (message.Contains("Timed out", StringComparison.OrdinalIgnoreCase)) return ShareFixResult.Failed(ShareFixFailure.TimedOut, LocationHelp.TimedOutText);
+        if (message.Contains("secure connection", StringComparison.OrdinalIgnoreCase)) return ShareFixResult.Failed(ShareFixFailure.Insecure, LocationHelp.InsecureText);
+        if (message.Contains("no location support", StringComparison.OrdinalIgnoreCase)) return ShareFixResult.Failed(ShareFixFailure.NoBrowserSupport, LocationHelp.NoSupportText);
+        return ShareFixResult.Failed(ShareFixFailure.Other, message);
     }
 
     /// <summary>

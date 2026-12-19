@@ -16,6 +16,13 @@ public class MapOverlayBuilderTests
 
     private static readonly MapOverlaySettings AllOff = new(false, false, false, false);
 
+    [Fact]
+    public void ADmPin_KeepsItsPrecisionCircle_WithNoChannelChecked()
+    {
+        var p = MapOverlayBuilder.Build(new MapOverlaySettings(), [Node(1, 45, -93, 14)], [], [], id => $"n{id}", Now, null, []);
+        Assert.Single(p.Precision);
+    }
+
     [Theory]
     [InlineData(32)]
     [InlineData(0)]

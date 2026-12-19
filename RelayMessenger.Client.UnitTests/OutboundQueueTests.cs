@@ -88,6 +88,41 @@ public class OutboundQueueTests
     }
 
     [Fact]
+    public async Task ALocationSharesPosition_NeverReplacesAChannelPosition_NorTheOtherWayRound_ButASecondShareToThePeerDoes_AndGivingItUpIsSilent()
+    {
+        var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.FromMilliseconds(200));
+        var first = Text("first");
+        var channel = Pos(40.1); var share1 = Pos(41.1); var share2 = Pos(41.2); var other = Pos(42.1);
+
+        queue.Enqueue(first, OutboundKind.Text); // goes now; the rest wait
+        queue.Enqueue(channel, OutboundKind.Position);
+        queue.Enqueue(share1, OutboundKind.PositionShare, slot: 7);
+        queue.Enqueue(other, OutboundKind.PositionShare, slot: 8);
+        queue.Enqueue(share2, OutboundKind.PositionShare, slot: 7);
+
+        Assert.True(queue.IsQueued(channel.Packet.Id));
+        Assert.False(queue.IsQueued(share1.Packet.Id)); // replaced by the newer share to the same peer
+        await Until(() => Sent().Count == 4);
+        Assert.Equal([first.Packet.Id, channel.Packet.Id, share2.Packet.Id, other.Packet.Id], Sent());
+    }
+
+    [Fact]
+    public async Task APositionShareGivenUp_RaisesNoFailure_ButItsTextDoes()
+    {
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
+        var tries = new List<byte[]>();
+        using var queue = Unconfirmed(tries, _ => false);
+        var share = Pos(40.1); var text = Text("share text");
+
+        queue.Enqueue(share, OutboundKind.PositionShare, slot: 7);
+        queue.Enqueue(text, OutboundKind.Text);
+        await Until(() => queue.Count == 0);
+
+        Assert.False(queue.IsFailed(share.Packet.Id));
+        Assert.True(queue.IsFailed(text.Packet.Id));
+    }
+
+    [Fact]
     public async Task OnSent_NamesTheKindOfEachPacketOnceItWasHandedToTheRelay_NeverOneGivenUp()
     {
         var kinds = new List<OutboundKind>();

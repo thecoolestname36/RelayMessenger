@@ -21,6 +21,7 @@ using RelayMessenger.Shared.Services;
 //   dm <from> <seed> <toHex> <toPublicKeyBase64> <text> PKI direct message sealed with the seed's key; with --await <seconds> it asks for an
 //                                                       acknowledgment (want_ack), as radios do, listens that long and prints every one:
 //                                                       "ack N of packet N" lines, then "N acks" (exit 3 when none came)
+//                                                       --position <lat> <lon> [--precision <bits>]: first a PKI POSITION_APP to the node (no want_ack, no want_response; bits default 32), then the text
 //   dmwait <from> <seed> <peerPubKeyBase64> <answers> --await <seconds>
 //                                                       a radio that holds the seed's key (--keyfile: a web app's) and answers DMs to it as firmware does, for
 //                                                       <seconds>. <answers> is a comma list, one for each DM in turn (the last repeats): ack (a DM it can read:
@@ -74,6 +75,7 @@ var options = new Dictionary<string, string>();
     {
         if (args[i] == "--directs") options["directs"] = "1";
         else if (args[i] == "--emoji") options["emoji"] = "1";
+        else if (args[i] == "--position" && i + 2 < args.Length) { options["position"] = args[++i]; options["positionLon"] = args[++i]; }
         else if (args[i] is "--reply" or "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
         else rest.Add(args[i]);
     }
@@ -117,7 +119,7 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> [--reply <id> [--emoji]] | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> [--reply <id> [--emoji]] | dmwait <from> <seed> <peerPubKeyBase64> <ack|nokey|silent>[,...] --await <seconds> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] | weblease [--keyfile <file>] <conversation>... | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--keyfile <file>] [--seconds N]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
+    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> [--reply <id> [--emoji]] | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> [--reply <id> [--emoji]] [--position <lat> <lon> [--precision <bits>]] | dmwait <from> <seed> <peerPubKeyBase64> <ack|nokey|silent>[,...] --await <seconds> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] | weblease [--keyfile <file>] <conversation>... | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--keyfile <file>] [--seconds N]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
     return 2;
 }
 
@@ -130,6 +132,8 @@ static Data TextData(string text, Dictionary<string, string> options) => new()
     ReplyId = options.TryGetValue("reply", out var reply) ? uint.Parse(reply) : 0,
     Emoji = options.ContainsKey("emoji") ? 1u : 0u,
 };
+
+static string PortName(PortNum port) => port switch { PortNum.PositionApp => "POSITION_APP", PortNum.TextMessageApp => "TEXT_MESSAGE_APP", _ => port.ToString() };
 
 static string Arg(string[] args, int i) => args.Length > i ? args[i] : throw new ArgumentException($"Missing argument {i}.");
 
@@ -194,6 +198,7 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
     if (!MeshNodeNumber.IsUsable(from)) throw new ArgumentException("Not a usable node number.");
     var id = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
     MeshPacket packet;
+    MeshPacket? positionFirst = null;
     string channelId;
     byte[]? channelKey = null;
     byte channelHash = 0;
@@ -208,6 +213,27 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
             Encrypted = ByteString.CopyFrom(PKIEncryption.Encrypt(priv, Convert.FromBase64String(Arg(args, 4)), data.ToByteArray(), id, from)),
         };
         channelId = "PKI";
+        // --position <lat> <lon> [--precision <bits>]: a PKI position goes first (POSITION_APP to the node, no want_ack, no want_response), then the text.
+        if (options.TryGetValue("position", out var latText))
+        {
+            var posId = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
+            var posData = new Data
+            {
+                Portnum = PortNum.PositionApp, Bitfield = 1,
+                Payload = new Position
+                {
+                    LatitudeI = (int)Math.Round(double.Parse(latText, System.Globalization.CultureInfo.InvariantCulture) * 1e7),
+                    LongitudeI = (int)Math.Round(double.Parse(options["positionLon"], System.Globalization.CultureInfo.InvariantCulture) * 1e7),
+                    Time = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    PrecisionBits = options.TryGetValue("precision", out var posBits) ? uint.Parse(posBits) : 32,
+                }.ToByteString(),
+            };
+            positionFirst = new MeshPacket
+            {
+                From = from, To = to, Id = posId, HopLimit = 3, HopStart = 3, PkiEncrypted = true, PublicKey = ByteString.CopyFrom(pub),
+                Encrypted = ByteString.CopyFrom(PKIEncryption.Encrypt(priv, Convert.FromBase64String(Arg(args, 4)), posData.ToByteArray(), posId, from)),
+            };
+        }
     }
     else
     {
@@ -317,6 +343,12 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
         };
         await client.SubscribeAsync(new MqttTopicFilterBuilder().WithTopic("msh/US/2/e/PKI/#").Build());
     }
+    if (positionFirst is not null)
+    {
+        await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic($"msh/US/2/e/{channelId}/{Hex(from)}")
+            .WithPayload(new ServiceEnvelope { Packet = positionFirst, ChannelId = channelId, GatewayId = Hex(from) }.ToByteArray()).Build());
+        await Task.Delay(300);
+    }
     await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic($"msh/US/2/e/{channelId}/{Hex(from)}").WithPayload(envelope.ToByteArray()).Build());
     Console.WriteLine($"{mode} from {Hex(from)} (key {Hex(MeshNodeNumber.FromPublicKey(pub))}) id {id}");
     var code = 0;
@@ -364,7 +396,7 @@ static async Task<int> AnswerAsync(string[] args, Dictionary<string, string> opt
     var lines = new List<string>();
     var ours = new HashSet<uint>(); // the ids of this radio's own answers
     var seen = new HashSet<uint>(); // the DMs already answered: the relay hands a packet over once, a resend has a new id
-    int dms = 0, acks = 0, infos = 0;
+    int dms = 0, acks = 0, infos = 0, asked = 0;
     client.ApplicationMessageReceivedAsync += async e =>
     {
         try
@@ -374,16 +406,24 @@ static async Task<int> AnswerAsync(string[] args, Dictionary<string, string> opt
             if (p is null || p.From == from || p.To != from || p.Encrypted.IsEmpty) return;
             if (heard.ChannelId == "PKI")
             {
-                int n;
-                lock (lines) { if (!seen.Add(p.Id)) return; n = dms++; }
+                // Every DM is read and printed with its port; only a packet that asks (want_ack) is answered, as firmware does (a position goes unanswered).
+                int n = 0;
+                lock (lines) { if (!seen.Add(p.Id)) return; dms++; if (p.WantAck) n = asked++; }
                 var answer = answers[Math.Min(n, answers.Length - 1)];
-                var text = "";
-                if (answer == "ack")
+                var what = "";
+                try
                 {
                     var read = Data.Parser.ParseFrom(PKIEncryption.Decrypt(priv, peerKey, p.Encrypted.ToByteArray(), p.Id, p.From));
-                    text = $" text {read.Payload.ToStringUtf8()}";
+                    what = $" port {PortName(read.Portnum)}";
+                    if (read.Portnum == PortNum.PositionApp)
+                    {
+                        var pos = Position.Parser.ParseFrom(read.Payload);
+                        what += $" lat {pos.LatitudeI / 1e7:F5} lon {pos.LongitudeI / 1e7:F5} bits {pos.PrecisionBits}";
+                    }
+                    else if (read.Portnum == PortNum.TextMessageApp) what += $" text {read.Payload.ToStringUtf8()}";
                 }
-                lock (lines) lines.Add($"dm from {Hex(p.From)} id {p.Id} want_ack {(p.WantAck ? "true" : "false")} hop_limit {p.HopLimit} hop_start {p.HopStart}{text}");
+                catch (Exception ex) when (ex is CryptographicException or ArgumentException or InvalidProtocolBufferException or InvalidOperationException) { what = " port unreadable"; }
+                lock (lines) lines.Add($"dm from {Hex(p.From)} id {p.Id} want_ack {(p.WantAck ? "true" : "false")} hop_limit {p.HopLimit} hop_start {p.HopStart}{what}");
                 if (answer == "silent" || !p.WantAck) return;
                 var routing = new Routing { ErrorReason = answer == "ack" ? Routing.Types.Error.None : Routing.Types.Error.PkiUnknownPubkey };
                 var data = new Data { Portnum = PortNum.RoutingApp, Bitfield = 1, RequestId = p.Id, Payload = routing.ToByteString() };

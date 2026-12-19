@@ -742,6 +742,26 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             await AnswerPositionRequestAsync(decoded, me).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// The node state a received position makes. The sender's clock orders its reports, but never later than when the packet was
+    /// received (<paramref name="now"/>): one report stamped in the future (bad RTC, or spoofed) would otherwise freeze the node's
+    /// position for the session. (Whole seconds, like the reports themselves, so the clamp never outranks the sender's next real one.)
+    /// </summary>
+    private NodeStateModel PositionNode(uint id, int latitudeI, int longitudeI, int altitude, int precisionBits, long timeSeconds, DateTime now) => new()
+    {
+        Id = id,
+        Name = _nodes.GetUser(id)?.LongName ?? string.Empty,
+        Latitude = latitudeI / 1e7,
+        Longitude = longitudeI / 1e7,
+        AltitudeMeters = altitude,
+        PrecisionBits = precisionBits,
+        LastSeen = now,
+        Timestamp = timeSeconds is > 0 and <= 253402300799 && DateTimeOffset.FromUnixTimeSeconds(timeSeconds).UtcDateTime is var sent && sent < now
+            ? sent
+            : DateTime.UnixEpoch.AddSeconds(Math.Floor((now - DateTime.UnixEpoch).TotalSeconds)),
+        Region = _mqtt.Region,
+    };
+
     /// <summary>Records the position a packet carries on its node; false when it carried none worth keeping.</summary>
     private bool TryRecordPosition(DecodedMeshPacket decoded, Position pos)
     {
@@ -751,27 +771,15 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         if (lat == 0 && lon == 0) return false;
 
         var packet = decoded.Packet;
-        var now = PacketTime(decoded);
-        _nodes.UpdateLocalNodeList(new NodeStateModel
+        var node = PositionNode(packet.From, pos.LatitudeI, pos.LongitudeI, pos.Altitude, (int)pos.PrecisionBits, pos.Time, PacketTime(decoded)) with
         {
-            Id = packet.From,
-            Name = _nodes.GetUser(packet.From)?.LongName ?? string.Empty,
-            Latitude = lat,
-            Longitude = lon,
-            AltitudeMeters = pos.Altitude,
-            PrecisionBits = (int)pos.PrecisionBits,
             Snr = (int)packet.RxSnr,
             Rssi = packet.RxRssi,
-            LastSeen = now,
-            // The sender's clock orders its reports, but never later than when the packet was received: one report
-            // stamped in the future (bad RTC, or spoofed) would otherwise freeze the node's position for the session.
-            // (Whole seconds, like the reports themselves, so the clamp never outranks the sender's next real one.)
-            Timestamp = pos.Time != 0 && DateTimeOffset.FromUnixTimeSeconds(pos.Time).UtcDateTime is var sent && sent < now
-                ? sent
-                : DateTime.UnixEpoch.AddSeconds(Math.Floor((now - DateTime.UnixEpoch).TotalSeconds)),
             GatewayId = decoded.Envelope.GatewayId,
-            Region = _mqtt.Region,
-        }, SourceChannel(decoded), decoded.RelayTimeUtc);
+        };
+        // A position sealed to us (PKI) came in a DM: a source of its own, shown whatever channels are checked.
+        if (decoded.IsPki) _nodes.UpdateDmPosition(node, decoded.RelayTimeUtc);
+        else _nodes.UpdateLocalNodeList(node, SourceChannel(decoded), decoded.RelayTimeUtc);
         return true;
     }
 
@@ -1338,6 +1346,50 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         var publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, to, key, MeshPacketCodec.TextData(text, replyId), wantAck: true);
         var stamp = RelayNowUtc;
         AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, to, me.LongName, text, null, true, true, stamp, RelayMsOf(stamp), ReplyId: replyId), pending: true, sealedPacket: publish.Payload);
+        _outbound.Enqueue(publish, OutboundKind.Text);
+    }
+
+    /// <summary>
+    /// Shares our location with <paramref name="peer"/> in the DM's mode (docs/location-share-plan.md), as <see cref="SendDirectTextAsync"/>
+    /// decides it (writing to a request approves it). <paramref name="precise"/>: the exact fix (32 bits), else rounded to the
+    /// approximate precision (<see cref="LocationShare.ApproximateBits"/>). Broadcast: a PKI position (no ack, no response, as
+    /// <see cref="OutboundKind.PositionShare"/>), then a PKI text that asks for an acknowledgment. Direct: one sealed text with the
+    /// position inside. Our text shows at once, pending. Nothing on a channel, and nothing of location sharing, our own pin or the
+    /// channel broadcast is touched. Throws <see cref="InvalidOperationException"/> when no key is known for the peer.
+    /// </summary>
+    public async Task SendLocationAsync(uint peer, GeoPosition fix, bool precise, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(fix);
+        ValidatePoint(fix.Latitude, fix.Longitude);
+        await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
+        if (_delivery.IsWaiting(peer)) await ApproveRequestAsync(peer).ConfigureAwait(false);
+        var mode = _delivery.ModeOf(peer);
+        var me = await _identity.GetAsync(ct).ConfigureAwait(false);
+        var text = LocationShare.Text(me.NodeNum);
+        ValidateText(text, mode);
+        var key = PeerKey(peer);
+        var bits = precise ? PositionPrecision.Precise : LocationShare.ApproximateBits(_channels.BroadcastChannel);
+
+        if (mode == DeliveryMode.Direct)
+        {
+            // Rounded as PositionData rounds, so both modes give the same point.
+            var rounded = MeshPacketCodec.PositionData(fix.Latitude, fix.Longitude, null, null, bits);
+            var pos = Position.Parser.ParseFrom(rounded.Payload);
+            var id = MeshCrypto.NewPacketId();
+            var web = BuildWebText(me, peer, key, text, id, 0, new WebPosition(pos.LatitudeI, pos.LongitudeI, bits, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+            var at = RelayNowUtc;
+            AddMessage(new ChatMessage(id, me.NodeNum, peer, me.LongName, text, null, true, true, at, RelayMsOf(at), DeliveryMode.Direct), pending: true, sealedPacket: web.Payload);
+            _outbound.EnqueueWeb(web, OutboundKind.WebText);
+            return;
+        }
+
+        await EnsureParticipatingAsync(ct).ConfigureAwait(false);
+        var position = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, peer, key,
+            MeshPacketCodec.PositionData(fix.Latitude, fix.Longitude, null, DateTimeOffset.UtcNow, bits), wantAck: false);
+        _outbound.Enqueue(position, OutboundKind.PositionShare, slot: peer);
+        var publish = MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, peer, key, MeshPacketCodec.TextData(text), wantAck: true);
+        var stamp = RelayNowUtc;
+        AddMessage(new ChatMessage(publish.Packet.Id, me.NodeNum, peer, me.LongName, text, null, true, true, stamp, RelayMsOf(stamp)), pending: true, sealedPacket: publish.Payload);
         _outbound.Enqueue(publish, OutboundKind.Text);
     }
 

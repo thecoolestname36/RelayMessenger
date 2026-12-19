@@ -1,7 +1,8 @@
 # Sharing your location in a DM
 
-Status: planned, not built. Decided 2026-12-18 and reviewed the same day against the code and the Meshtastic sources (what the
-review changed is at the end). The mock is a claude.ai artifact (Design canvas "Location and pins in DMs").
+Status: built (on branch `location-share`, 2026-12-18); the real-radio check and the release (v3.7) are pending. Decided
+2026-12-18 and reviewed the same day against the code and the Meshtastic sources (what the review changed, and where the build
+differs, are at the end). The mock is a claude.ai artifact (Design canvas "Location and pins in DMs").
 [location-share-build.md](location-share-build.md) splits the work into packages for one orchestrator and its workers.
 
 ## Goal
@@ -159,12 +160,12 @@ A share is sent only by the user, live. Nothing in history causes a send: a page
 paged position never triggers a reply (`PagedPacket_NeverTriggersAckPositionOrNodeInfoReply`). The position report has no
 `want_response`.
 
-## Code (planned)
+## Code
 
-[location-share-build.md](location-share-build.md) says who builds which part. In short:
+[location-share-build.md](location-share-build.md) says who built which part. In short:
 
 - `Shared`: `WebPosition`, `WebText.Position` (left out of the JSON when null), `WebMessage.ReadText` checks its ranges.
-- Client, pure helpers: `LocationShare` (the share text for a node, whether a text is its sender's share, the approximate
+- Client, pure helpers (and `ShareComposer`, the composer's state): `LocationShare` (the share text for a node, whether a text is its sender's share, the approximate
   precision), `Mentions` (the `@!id` tokens of a text), `MessageTimeText` (the time of a message against now), and the day
   break in `ThreadGroups`.
 - Client, state: `NodeService` keeps the positions that came in a DM as a source of their own; `LocationSharingService` gives
@@ -216,6 +217,16 @@ Broadcast half is rethought before anything is released (the Direct half does no
 - Checked and kept: mentions (Android since v2.8.0, and the Meshtastic web client); the PKI position is already decoded and
   recorded by our client; `ToString("g")` gives a locale's short date and time (the app loads culture data); no server reads
   `WebText`; History keeps the PKI position like any DM packet.
+
+## Where the build differs or decided (2026-12-18)
+
+1. Our own share's hint reads "Tap to open your node" (the plan named only "Tap to open Robin's node"; the text is from the design mock).
+2. A renumbered node's DM position goes with its old number, as its channel positions do (not moved to the new number).
+3. A Direct share that arrives while a request waits is shown in the request, its position is not recorded, and not later on approval either.
+4. "Approximate" on a position channel with a default (one-byte) key sends that channel's capped precision (at most 15 bits), which the plan's rule counts as approximate; 13 when no channel shares the position.
+5. A text in a channel that reads like a share is a text (its mention shows as a name); the share message is drawn in DMs only.
+6. A mention of an unknown node keeps its `@!id` token and still opens that node's page (Android does nothing on such a tap).
+7. Enter on an empty field does nothing; only Send opens share mode. A share is not a reply: the reply bar stays for the typed text.
 
 ## Set aside: a pin in a DM
 

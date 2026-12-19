@@ -149,7 +149,8 @@
                             <InfoRow Icon="bi-compass" Title="From you" Value="@sel.DistanceText" Mono="false" />
                         }
                         <InfoRow Icon="bi-clock-history" Title="Reported" Value="@Absolute(p.LastSeen)" Mono="false" />
-                        @if (sel.PositionChannel is { } posChannel) { <InfoRow Icon="bi-broadcast" Title="Channel" Value="@posChannel" Mono="false" /> }
+                        @if (sel.DmPositionText is { } posDm) { <InfoRow Icon="bi-chat-dots" Title="Source" Value="@posDm" Mono="false" /> }
+                        else if (sel.PositionChannel is { } posChannel) { <InfoRow Icon="bi-broadcast" Title="Channel" Value="@posChannel" Mono="false" /> }
                     </div>
                 }
                 else
@@ -257,8 +258,8 @@
     /// <summary>Where "Show on map" goes; null (no button) when the node cannot have a pin: no position on a channel we have, or, for ours, location off.</summary>
     private MapTarget? MapTargetOf(Row r)
     {
-        if (r.IsMe) return Own.Current is null ? null : new MapTarget(r.NodeNum, null);
-        return Nodes.GetPinChannel(r.NodeNum, Channels.Configs.Select(c => c.Name)) is { } channel ? new MapTarget(r.NodeNum, channel) : null;
+        return PositionSourceText.TargetFor(r.NodeNum, r.IsMe, Own.Current is not null,
+            r.IsMe ? null : Nodes.GetPinSource(r.NodeNum, Channels.Configs.Select(c => c.Name)));
     }
 
     private string? _posError;
@@ -304,7 +305,7 @@
         uint NodeNum, string Short, string LongName, string HexId, string HwModel, byte[]? PublicKey,
         DateTime? LastHeard, string LastHeardText, NodeStateModel? Position, bool IsMe, string? DistanceText,
         string Role = "", NodeTelemetry? Telemetry = null, NodeHops? Hops = null, bool Mismatch = false, byte[]? Offered = null,
-        string? PositionChannel = null);
+        string? PositionChannel = null, string? DmPositionText = null);
 
     /// <summary>Heard within this long counts as online (as in the Meshtastic app).</summary>
     private static readonly TimeSpan OnlineWindow = TimeSpan.FromHours(2);
@@ -359,7 +360,7 @@
     {
         var active = sel?.NodeNum == r.NodeNum;
         var t = r.Telemetry;
-        var hasMetrics = t is not null || r.Hops is not null || r.DistanceText is not null || r.PositionChannel is not null || (r.Position is { } p0 && p0.AltitudeMeters != 0);
+        var hasMetrics = t is not null || r.Hops is not null || r.DistanceText is not null || r.PositionChannel is not null || r.DmPositionText is not null || (r.Position is { } p0 && p0.AltitudeMeters != 0);
         <li class="app-list-item node-card @(active ? "nodes-active" : "") @(r.IsMe ? "node-card-me" : "")" @key="r.NodeNum" role="button" tabindex="0"
             style="@NodeColors.Style(r.NodeNum)" aria-current="@(active ? "true" : null)" @onclick="() => Nav.OpenNode(r.NodeNum)" @onkeydown="e => OnKey(e, r.NodeNum)">
             <div class="node-card-top">
@@ -409,7 +410,11 @@
                     {
                         <span class="node-metric node-metric-dist"><i class="bi bi-compass"></i><b>@r.DistanceText</b></span>
                     }
-                    @if (r.PositionChannel is { } pch)
+                    @if (r.DmPositionText is { } pdm)
+                    {
+                        <span class="node-metric node-metric-channel" title="Its newest position came in a direct message" data-testid="node-position-channel"><i class="bi bi-geo-alt"></i><b>@pdm</b></span>
+                    }
+                    else if (r.PositionChannel is { } pch)
                     {
                         <span class="node-metric node-metric-channel" title="The channel its newest position came in on" data-testid="node-position-channel"><i class="bi bi-geo-alt"></i><span class="node-metric-label">Position on</span> <b>@pch</b></span>
                     }
@@ -504,7 +509,7 @@
         var me = Identity.Current;
         var users = Nodes.GetUsers().ToDictionary(u => u.NodeNum);
         var positions = Nodes.GetNodes().ToDictionary(n => n.Id);
-        var posChannels = Nodes.GetPositionChannels();
+        var posSources = Nodes.GetPositionSources();
         var ids = new HashSet<uint>(users.Keys);
         ids.UnionWith(positions.Keys);
         if (me is not null) ids.Add(me.NodeNum);
@@ -549,7 +554,9 @@
                 isMe ? "This device" : RelativeTime(heard, now), posOrNull, isMe, dist,
                 user?.Role ?? string.Empty, Nodes.GetTelemetry(id), isMe ? null : Nodes.GetHops(id),
                 !isMe && Nodes.HasKeyMismatch(id), isMe ? null : Nodes.GetOfferedKey(id),
-                posOrNull is not null && posChannels.TryGetValue(id, out var posChannel) ? posChannel : null);
+                posOrNull is not null && posSources.TryGetValue(id, out var posSource) ? posSource.Channel : null,
+                posOrNull is not null && posSources.TryGetValue(id, out var dmSource) && dmSource.InDm
+                    ? PositionSourceText.SharedInDm(id, user?.LongName, user?.ShortName) : null);
         }
 
         _all = rows.OrderByDescending(r => r.IsMe)

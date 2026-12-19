@@ -1,0 +1,6 @@
+.share-msg { all: unset; display: flex; align-items: flex-start; gap: .5rem; cursor: pointer; max-width: 100%; }
+.share-msg:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.share-msg-icon { font-size: 1.2rem; line-height: 1.3; }
+.share-msg-body { display: flex; flex-direction: column; min-width: 0; }
+.share-msg-words { font-weight: 600; overflow-wrap: anywhere; }
+.share-msg-hint { font-size: .8rem; opacity: .75; overflow-wrap: anywhere; }

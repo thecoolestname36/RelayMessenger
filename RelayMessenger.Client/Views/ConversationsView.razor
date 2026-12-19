@@ -15,6 +15,7 @@
 @inject RelayMessenger.Client.Services.Direct.DeliveryModeService Delivery
 @inject NavigationManager NavManager
 @inject IJSRuntime JS
+@inject LocationSharingService Sharing
 @inject RelayMessenger.Client.Services.Notifications.IChatNotifications ChatNotes
 @inject RelayMessenger.Client.Services.Notifications.INotificationAskService NotifyAsk
 @inject RelayMessenger.Client.Services.RelayServices.IRelayServicesClient RelayServices
@@ -226,9 +227,9 @@
                     @if (m.ReplyId != 0 && _reactions.Target(m.ReplyId) is { } quoted)
                     {
                         @* A reply (Meshtastic's reply_id): the message it answers, as the Meshtastic Android app quotes it. *@
-                        <div class="conv-quote" data-testid="conv-quote"><span class="conv-quote-name">@(quoted.IsOutgoing ? "You" : SenderName(quoted))</span><span class="conv-quote-text">@quoted.Text</span></div>
+                        <div class="conv-quote" data-testid="conv-quote"><span class="conv-quote-name">@(quoted.IsOutgoing ? "You" : SenderName(quoted))</span><span class="conv-quote-text">@Conversations.ShownText(quoted)</span></div>
                     }
-                    <div class="conv-text">@* A component per bubble is felt in a long thread: only a text with a link gets one. *@@if (MessageLinks.MayContain(m.Text)) { <MessageText Text="@m.Text" Selecting="@(_selMsgs.Count > 0)" /> } else { @m.Text }</div>
+                    <div class="conv-text">@* A component per bubble is felt in a long thread: only a text with a link gets one. *@@if (ConversationService.IsShare(m)) { <LocationShareMessage Name="@SenderName(m)" IsOurs="@m.IsOutgoing" Selecting="@(_selMsgs.Count > 0)" Open="() => OpenShare(m)" /> } else if (MessageLinks.MayContain(m.Text)) { <MessageText Text="@m.Text" Selecting="@(_selMsgs.Count > 0)" /> } else { @m.Text }</div>
                     @if (m.IsOutgoing)
                     {
                         @* As in the Meshtastic Android app: tapping the status opens the status dialog, with Resend when it failed. *@
@@ -300,7 +301,9 @@
         else
         {
         @* Going to write ends a selection of messages, as a tap on empty space does. *@
-        <div class="conv-composer" @onfocusin="ClearMessageSelection">
+        var shareOffered = ShareComposer.Offered(key.IsDirect, false, canSend);
+        var shareOpen = shareOffered && _share.IsOpen;
+        <div class="conv-composer" @onfocusin="ClearMessageSelection" @onkeydown="OnComposerKey">
             @if (!canSend)
             {
                 <div class="conv-note">Waiting for this node's NODEINFO (public key) before you can DM it</div>
@@ -315,23 +318,67 @@
                 <div class="conv-replying" data-testid="conv-replying">
                     <i class="bi bi-reply" aria-hidden="true"></i>
                     <span class="conv-replying-to">Replying to @(replying.IsOutgoing ? "yourself" : SenderName(replying))</span>
-                    <span class="conv-replying-text">@replying.Text</span>
+                    <span class="conv-replying-text">@Conversations.ShownText(replying)</span>
                     <button type="button" class="conv-icon-btn conv-replying-cancel" aria-label="Cancel reply" title="Cancel reply" data-testid="conv-reply-cancel" @onclick="CancelReply"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
                 </div>
             }
             @* As in the Meshtastic Android app: one rounded field with Send inside it, one to three lines high, the count only near the limit.
                conv-grow draws the text a second time, unseen, so the field is as high as its text. *@
-            <div class="conv-field @(ByteCount > MaxBytes ? "over" : "")">
-                <div class="conv-grow" data-text="@(text + " ")">
-                <textarea @ref="_field" rows="1" placeholder="@ThreadText.Placeholder" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput" @bind:after="KeepDraft"
-                          @onkeydown="OnKeyDown" @onkeydown:preventDefault="@enterPressed" disabled="@(!canSend)"></textarea>
+            @* Share mode (docs/location-share-plan.md) is this box transforming: the details grow out of it (grid rows 0fr to 1fr), the field's
+               text gives way to Cancel and Send widens to half the row. data-open says which. Collapsed details are inert. *@
+            <div class="conv-morph @(shareOpen ? "open" : "")" data-testid="@(shareOffered ? "conv-share-mode" : null)" data-open="@(shareOffered ? (shareOpen ? "true" : "false") : null)">
+                @if (shareOffered)
+                {
+                    <div class="conv-share-details" inert="@(!shareOpen)">
+                        <div class="conv-share-inner">
+                            <div class="conv-share-head">
+                                <span class="conv-share-icon" aria-hidden="true"><i class="@(_share.Precise ? "pos-precise" : "bi bi-geo-alt-fill")"></i></span>
+                                <div class="conv-share-words">
+                                    <div class="conv-share-title" data-testid="conv-share-title">@ShareComposer.Title(Conversations.TitleFor(key))</div>
+                                    <div class="conv-share-sub" data-testid="conv-share-sub">@ShareComposer.Sub(ModeOf(key))</div>
+                                </div>
+                            </div>
+                            <label class="conv-share-switch">
+                                <button type="button" role="switch" class="conv-switch @(_share.Precise ? "on" : "")" aria-checked="@(_share.Precise ? "true" : "false")" aria-label="Precise location"
+                                        data-testid="conv-share-precise" disabled="@_share.IsGetting" @onclick="TogglePrecise"><span class="conv-switch-knob"></span></button>
+                                <span>@_share.SwitchLabel</span>
+                            </label>
+                            <div aria-live="polite">
+                                @if (shareOpen && _share.Reason is { } why)
+                                {
+                                    <div class="conv-share-error" data-testid="conv-share-error">@why</div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                }
+                <div class="conv-field @(ByteCount > MaxBytes ? "over" : "")">
+                    <div class="conv-grow" data-text="@(text + " ")" inert="@shareOpen">
+                    <textarea @ref="_field" rows="1" placeholder="@ShareComposer.Placeholder(shareOffered)" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput" @bind:after="KeepDraft"
+                              @onkeydown="OnKeyDown" @onkeydown:preventDefault="@enterPressed" disabled="@(!canSend)"></textarea>
+                    </div>
+                    @if (shareOffered)
+                    {
+                        <button type="button" class="conv-share-cancel" data-testid="conv-share-cancel" inert="@(!shareOpen)" @onclick="CancelShare">@ShareComposer.CancelLabel</button>
+                    }
+                    @* The same Send button in both states, so its width can animate. *@
+                    <button type="button" @ref="_shareSend" class="conv-send @(shareOpen ? "conv-send-share" : "") @(shareOpen && _share.IsFailed ? "failed" : "")"
+                            data-testid="@(shareOpen ? "conv-share-send" : null)" aria-label="@(shareOpen ? _share.SendLabel : "Send")" aria-busy="@(shareOpen ? (_share.IsGetting ? "true" : "false") : null)"
+                            data-g="@(shareOffered && !shareOpen ? "send" : null)" @onclick="SendButtonClickAsync"
+                            @oncontextmenu="OpenShareMode" @oncontextmenu:preventDefault="@shareOffered"
+                            disabled="@(shareOpen ? _share.IsGetting : !ShareComposer.SendEnabled(canSend, shareOffered, sending, string.IsNullOrWhiteSpace(text), ByteCount > MaxBytes))">
+                        @if (shareOpen)
+                        {
+                            <i class="bi bi-geo-alt-fill" aria-hidden="true"></i><span>@_share.SendLabel</span>
+                        }
+                        else
+                        {
+                            <svg viewBox="0 0 960 960" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M176,777Q156,785 138,773.5Q120,762 120,740L120,560L440,480L120,400L120,220Q120,198 138,186.5Q156,175 176,183L792,443Q817,454 817,480Q817,506 792,517L176,777Z" /></svg>
+                        }
+                    </button>
                 </div>
-                <button type="button" class="conv-send" aria-label="Send" @onclick="SendAsync"
-                        disabled="@(!canSend || sending || string.IsNullOrWhiteSpace(text) || ByteCount > MaxBytes)">
-                    <svg viewBox="0 0 960 960" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M176,777Q156,785 138,773.5Q120,762 120,740L120,560L440,480L120,400L120,220Q120,198 138,186.5Q156,175 176,183L792,443Q817,454 817,480Q817,506 792,517L176,777Z" /></svg>
-                </button>
             </div>
-            @if (ByteCount >= MaxBytes - CounterWithin)
+            @if (!shareOpen && ByteCount >= MaxBytes - CounterWithin)
             {
                 <div class="conv-counter @(ByteCount > MaxBytes ? "over" : "")">@ByteCount/@MaxBytes</div>
             }
@@ -615,6 +662,8 @@
         if (_selMsgs.Count > 0) ToggleMessage(m);
     }
 
+    private void OpenShare(ChatMessage m) => Nav.OpenNodeFromThread(m.From);
+
     private void SenderClick(ChatMessage m)
     {
         if (_selMsgs.Count > 0) ToggleMessage(m);
@@ -643,12 +692,13 @@
 
     /// <summary>What Copy takes: the selected message's text (enabled for one message only).</summary>
     private string SelectedText(ConversationKey key) =>
-        Conversations.GetMessages(key).FirstOrDefault(m => _selMsgs.Contains((m.From, m.PacketId)))?.Text ?? "";
+        Conversations.GetMessages(key).FirstOrDefault(m => _selMsgs.Contains((m.From, m.PacketId))) is { } shown ? Conversations.ShownText(shown) : "";
 
     /// <summary>Touch long press (gestures.js): selects the card or the message.</summary>
     [JSInvokable]
     public Task OnLongPress(string id) => InvokeAsync(() =>
     {
+        if (id == "send") { OpenShareMode(); StateHasChanged(); return; }
         if (id.StartsWith("m:", StringComparison.Ordinal))
         {
             var parts = id.Split(':');
@@ -735,6 +785,12 @@
             catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
         }
         await WatchThreadTopAsync();
+        if (_focusShareSend)
+        {
+            _focusShareSend = false;
+            try { await _shareSend.FocusAsync(); }
+            catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
+        }
         if (_focusField)
         {
             _focusField = false;
@@ -935,6 +991,7 @@
             _waitFor = null;
             _whoFor = null;
             _replyTo = null;
+            ResetShare();
             _shown = HistoryNotice.ThreadPage;
             _topVisible = false;
             _selMsgs.Clear();
@@ -988,6 +1045,88 @@
         if (e.Key == "Escape" && _replyTo is not null) { CancelReply(); return; }
         enterPressed = e.Key == "Enter" && !e.ShiftKey;
         if (enterPressed) await SendAsync();
+    }
+
+    // ---- Share mode (ShareComposer): Send on an empty field, holding Send or right-clicking it ----
+
+    private ShareComposer _share = ShareComposer.Typing;
+    private CancellationTokenSource? _shareCts;
+    private ElementReference _shareSend;
+    private bool _focusShareSend;
+
+    private bool ShareOffered => Nav.OpenThread is { } k && ShareComposer.Offered(k.IsDirect, k.DirectNode is { } p && Conversations.IsRequest(p), CanSend(k));
+
+    private void OpenShareMode()
+    {
+        if (!ShareOffered || sending) return;
+        sendError = null;
+        _share = _share.OpenShare();
+        _focusShareSend = true;
+    }
+
+    private async Task SendButtonClickAsync()
+    {
+        if (_share.IsOpen) await SendLocationAsync();
+        else await SendClickAsync();
+    }
+
+    private async Task SendClickAsync()
+    {
+        switch (ShareComposer.OnSend(ShareOffered, string.IsNullOrWhiteSpace(text)))
+        {
+            case SendAction.OpenShare: OpenShareMode(); break;
+            case SendAction.SendText: await SendAsync(); break;
+        }
+    }
+
+    private void TogglePrecise() => _share = _share.SetPrecise(!_share.Precise);
+
+    private void CancelShare()
+    {
+        _shareCts?.Cancel();
+        if (!_share.IsOpen) return;
+        _share = _share.Cancel();
+        _focusField = true;
+    }
+
+    private void ResetShare()
+    {
+        _shareCts?.Cancel();
+        _share = ShareComposer.Typing;
+    }
+
+    private void OnComposerKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && _share.IsOpen) CancelShare();
+    }
+
+    private async Task SendLocationAsync()
+    {
+        if (Nav.OpenThread is not { DirectNode: { } peer } || _share.Stage is not (ShareStage.Share or ShareStage.Failed)) return;
+        var precise = _share.Precise;
+        _share = _share.StartGetting();
+        var attempt = _share.Attempt;
+        _shareCts?.Cancel();
+        var cts = _shareCts = new CancellationTokenSource();
+        try
+        {
+            // The browser is asked from the first await: nothing before it, or the click's user gesture is lost (iOS, installed PWAs).
+            var result = await Sharing.GetShareFixAsync(cts.Token);
+            if (!_share.Accepts(attempt) || cts.IsCancellationRequested) return;
+            if (result.Fix is not { } fix)
+            {
+                _share = _share.Failed(attempt, result.Reason ?? LocationHelp.PositionUnavailableText);
+                return;
+            }
+            await Router.SendLocationAsync(peer, fix, precise, cts.Token);
+            _share = _share.Sent(attempt);
+            if (!_share.IsOpen) _focusField = true;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _share = _share.Failed(attempt, ex.Message);
+        }
     }
 
     private async Task SendAsync()
@@ -1146,6 +1285,7 @@
     {
         // The settings pill leaves the thread: what is being written must survive that.
         if (lastOpen is { } left) Nav.KeepUnsentText(left, text);
+        _shareCts?.Cancel();
         Channels.OnChannelsChanged -= OnPositionChannelChanged;
         if (_throttle is { } t)
         {
@@ -1165,7 +1305,7 @@
         _ = _topModule?.DisposeAsync().AsTask().ContinueWith(_ => { }, TaskScheduler.Default); // the observer dies with the element
     }
 
-    private static string MessageTime(ChatMessage m) => m.TimestampUtc.ToLocalTime().ToString("t");
+    private static string MessageTime(ChatMessage m) => MessageTimeText.Text(m.TimestampUtc, DateTime.UtcNow);
 
     // The sender's current name (it may have changed since the message arrived); falls back to the name at the time.
     private string SenderName(ChatMessage m)

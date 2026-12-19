@@ -89,7 +89,7 @@ window.relayMessenger = window.relayMessenger || {};
     const titleOf = (m, isMe) => (m.longName || hexId(m.id)) + (isMe ? ' (you)' : '');
     const hasAltitude = (m) => m.altitude !== null && m.altitude !== undefined;
     const isStale = (m) => !!m.lastHeardMs && Date.now() - m.lastHeardMs > STALE_MS;
-    const dataKey = (m) => `${m.latitude},${m.longitude},${m.shortName},${m.longName},${m.lastHeardMs},${m.altitude},${m.positionMs},${m.channel},${m.broadcastMs}`;
+    const dataKey = (m) => `${m.latitude},${m.longitude},${m.shortName},${m.longName},${m.lastHeardMs},${m.altitude},${m.positionMs},${m.channel},${m.source},${m.broadcastMs}`;
 
     // The age of a position on a pin: now, 12m, 3h, 2d. Computed here from the report's time and refreshed each minute, so
     // .NET does not have to sync the map just because time passed.
@@ -410,7 +410,7 @@ window.relayMessenger = window.relayMessenger || {};
                     extra += ` · ${dAlt >= 0 ? '+' : ''}${Math.round(dAlt)} m`;
                 }
             }
-            const channel = m.channel ? `<br/>Channel: ${esc(m.channel)}` : '';
+            const channel = m.source ? `<br/>${esc(m.source)}` : m.channel ? `<br/>Channel: ${esc(m.channel)}` : '';
             const position = e.isMe
                 ? `<br/>Last broadcast: ${m.broadcastMs ? esc(ago(m.broadcastMs)) : 'not yet'}`
                 : m.positionMs ? `<br/>Position: ${esc(ago(m.positionMs))}` : '';

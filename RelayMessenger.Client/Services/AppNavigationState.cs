@@ -40,8 +40,8 @@ public sealed record ConversationKey(string? Channel, uint? DirectNode)
     public bool IsDirect => DirectNode.HasValue;
 }
 
-/// <summary>A node the Map tab should go to, and the channel its pin is on (null: our own node, whose pin needs no channel).</summary>
-public sealed record MapTarget(uint Node, string? Channel);
+/// <summary>A node the Map tab should go to, and the channel its pin is on (null: our own node, whose pin needs no channel, or, with InDm, a position that came in a DM: drawn whatever is checked).</summary>
+public sealed record MapTarget(uint Node, string? Channel, bool InDm = false);
 
 /// <summary>Where Back in a node's details goes when they were opened from a thread: that tab, and the node the Nodes tab showed before.</summary>
 public sealed record NodeReturn(AppView View, uint? Node);

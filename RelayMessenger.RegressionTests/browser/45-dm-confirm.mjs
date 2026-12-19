@@ -128,8 +128,8 @@ await tabA.waitFor(`!!document.querySelector('[data-testid=direct-switch]')`, 10
 await toggleDirect(tabA);
 await backToThread(tabA);
 const mode2 = await thread(tabA);
-ok('DC.8 the settings pill shows the DM\'s mode (two arrows for Direct) and its label names it; the text field has no icon and says only "Type a message"',
-  mode0.modeIcon?.mode === 'direct' && mode0.modeIcon.icon.includes('bi-arrow-left-right') && /· Direct/.test(mode0.pill ?? '') && !mode0.fieldIcon && mode0.placeholder === 'Type a message', JSON.stringify([mode0.modeIcon, mode0.pill, mode0.fieldIcon, mode0.placeholder]));
+ok('DC.8 the settings pill shows the DM\'s mode (two arrows for Direct) and its label names it; the text field has no icon and says "Type a message or send location" (v3.7)',
+  mode0.modeIcon?.mode === 'direct' && mode0.modeIcon.icon.includes('bi-arrow-left-right') && /· Direct/.test(mode0.pill ?? '') && !mode0.fieldIcon && mode0.placeholder === 'Type a message or send location', JSON.stringify([mode0.modeIcon, mode0.pill, mode0.fieldIcon, mode0.placeholder]));
 ok('DC.9 a tap on the pill opens the DM\'s settings, where the switch is; with Direct off the pill shows radio waves and says Broadcast, and the half-written text is still in the field',
   settings && mode1.modeIcon?.mode === 'broadcast' && mode1.modeIcon.icon.includes('bi-broadcast') && /· Broadcast/.test(mode1.pill ?? '') && kept === `dc half written ${TAG}`, JSON.stringify([settings, mode1.modeIcon, mode1.pill, kept]));
 ok('DC.10 with Direct on again the icon is Direct, and the text is still there', mode2.modeIcon?.mode === 'direct' && await draft(tabA) === `dc half written ${TAG}`, JSON.stringify([mode2.modeIcon, await draft(tabA)]));

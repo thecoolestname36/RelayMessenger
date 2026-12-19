@@ -41,6 +41,7 @@ public class MessageLinksTests
     [Theory]
     [InlineData("see https://example.org/a", true)]
     [InlineData("HTTP://EXAMPLE.ORG", true)]
+    [InlineData("hello @!1234abcd", true)]
     [InlineData("no link at www.example.org, ratio 1:2 // done", false)]
     public void MayContain_PassesEveryTextSplitCouldLinkify(string text, bool may)
     {

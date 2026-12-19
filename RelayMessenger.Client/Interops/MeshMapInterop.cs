@@ -21,13 +21,15 @@ public sealed record MapMarker(
     bool CanMessage = false,
     long PositionMs = 0,
     string? Channel = null,
-    long BroadcastMs = 0)
+    long BroadcastMs = 0,
+    string? Source = null)
 {
     // BroadcastMs: our own pin only, when we last broadcast our position (0 = not yet this visit); its age line counts from it.
     /// <param name="canMessage">We hold the node's public key, so a DM can be sent (the popup's "Message" button).</param>
+    /// <param name="source">The popup's source line for a position from a DM ("Shared in your DM with ..."), shown in place of the channel.</param>
     /// <param name="channel">The channel the position came on (shown in the popup).</param>
     /// <param name="lastHeard">When a packet of any kind last came from the node; defaults to the position's receipt time. The age shown on the pin is the position's own (<see cref="PositionMs"/>).</param>
-    public static MapMarker From(NodeStateModel node, string? shortName = null, bool canMessage = false, string? channel = null, DateTime? lastHeard = null)
+    public static MapMarker From(NodeStateModel node, string? shortName = null, bool canMessage = false, string? channel = null, DateTime? lastHeard = null, string? source = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         static long Ms(DateTime t) => t == default ? 0 : new DateTimeOffset(DateTime.SpecifyKind(t, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
@@ -42,7 +44,8 @@ public sealed record MapMarker(
             Ms(heard),
             canMessage,
             Ms(node.Timestamp),
-            channel);
+            channel,
+            Source: source);
     }
 }
 

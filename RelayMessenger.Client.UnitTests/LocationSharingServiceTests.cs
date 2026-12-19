@@ -1130,6 +1130,111 @@ public class LocationSharingServiceTests
         Assert.Contains("HTTPS", Bar(LocationSignal.Problem, LocationStatus.Off, false, LocationAvailability.Insecure));
     }
 
+    [Fact]
+    public async Task AShareFix_AsksTheBrowser_AndChangesNothing()
+    {
+        var result = await _service.GetShareFixAsync();
+
+        Assert.True(result.Ok);
+        Assert.Equal(Home, result.Fix);
+        Assert.Equal(1, _js.CurrentPositionCalls);
+        Assert.False(_js.WatchStarted);
+        Assert.False(_service.IsSharing);
+        Assert.False(_service.EverEnabled);
+        Assert.Null(_service.LatestFix);
+        Assert.Null(_service.LastSent);
+        Assert.Null(_service.LastError);
+        Assert.Equal(LocationStatus.Off, _service.Status);
+        Assert.Null(_own.Current);
+        _storage.Verify(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        _mqtt.Verify(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(0, _router.QueuedCount);
+    }
+
+    [Fact]
+    public async Task AFreshSharingFix_IsReusedForAShare_WithoutTheBrowser()
+    {
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.OnFixAsync(North111m);
+            _time.Advance(LocationSharingService.MaxFixAge);
+            var calls = _js.CurrentPositionCalls;
+
+            var result = await _service.GetShareFixAsync();
+
+            Assert.Equal(North111m, result.Fix);
+            Assert.Equal(calls, _js.CurrentPositionCalls);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task AStaleSharingFix_IsNotUsedForAShare_TheBrowserIsAsked_AndSharingKeepsItsFix()
+    {
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.OnFixAsync(North111m);
+            _time.Advance(LocationSharingService.MaxFixAge + TimeSpan.FromSeconds(1));
+            var calls = _js.CurrentPositionCalls;
+
+            var result = await _service.GetShareFixAsync();
+
+            Assert.Equal(Home, result.Fix);
+            Assert.Equal(calls + 1, _js.CurrentPositionCalls);
+            Assert.Equal(North111m, _service.LatestFix); // the share's fix is not sharing's
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task AShareFix_WithSharingOff_IgnoresAnOldKnownFix_AndAsksTheBrowser()
+    {
+        await _service.OnFixAsync(North111m); // a fix without sharing on
+        var result = await _service.GetShareFixAsync();
+
+        Assert.Equal(Home, result.Fix);
+        Assert.Equal(1, _js.CurrentPositionCalls);
+    }
+
+    [Fact]
+    public async Task AShareFix_AsksTheBrowserBeforeAnythingElseIsAwaited()
+    {
+        // The first thing the call touches is the browser: it is reached synchronously, before the returned task is even awaited.
+        var asked = false;
+        _js.OnInvoke = id => asked |= id == "relayMessenger.geolocation.getCurrentPosition";
+
+        var task = _service.GetShareFixAsync();
+
+        Assert.True(asked);
+        await task;
+        _storage.Verify(s => s.GetItemAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("Location permission denied.", ShareFixFailure.Blocked, LocationHelp.BlockedText)]
+    [InlineData(LocationHelp.PositionUnavailableText, ShareFixFailure.Unavailable, LocationHelp.PositionUnavailableText)]
+    [InlineData(LocationHelp.TimedOutText, ShareFixFailure.TimedOut, LocationHelp.TimedOutText)]
+    [InlineData("Location needs a secure connection (HTTPS or localhost), and this page is not secure.", ShareFixFailure.Insecure, LocationHelp.InsecureText)]
+    [InlineData("This browser has no location support.", ShareFixFailure.NoBrowserSupport, LocationHelp.NoSupportText)]
+    [InlineData("Something odd", ShareFixFailure.Other, "Something odd")]
+    public async Task AShareFix_ThatFails_SaysWhy_AndChangesNothing(string browserSays, ShareFixFailure failure, string reason)
+    {
+        _js.FailWith = browserSays;
+
+        var result = await _service.GetShareFixAsync();
+
+        Assert.False(result.Ok);
+        Assert.Equal(failure, result.Failure);
+        Assert.Equal(reason, result.Reason);
+        Assert.False(_service.IsBlocked);
+        Assert.Null(_service.LastError);
+        Assert.Equal(LocationStatus.Off, _service.Status);
+        Assert.False(_service.OptedOut);
+        _storage.Verify(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
     private sealed class LocationJsRuntime : IJSRuntime
     {
         private static void InvokeWatchError(object reference, string message)
@@ -1145,6 +1250,7 @@ public class LocationSharingServiceTests
         /// <summary>When set, starting the watch throws.</summary>
         public bool FailWatch { get; set; }
         public Action<string>? OnInvoke { get; set; }
+        public int CurrentPositionCalls { get; private set; }
         /// <summary>The watch's error callback as the app registered it.</summary>
         public Action<string>? WatchError { get; private set; }
 
@@ -1153,6 +1259,7 @@ public class LocationSharingServiceTests
         public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args)
         {
             OnInvoke?.Invoke(identifier);
+            if (identifier == "relayMessenger.geolocation.getCurrentPosition") CurrentPositionCalls++;
             if (identifier == "relayMessenger.geolocation.watchPosition")
             {
                 if (FailWatch) throw new JSException("watch failed");

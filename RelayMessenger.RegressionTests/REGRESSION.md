@@ -931,7 +931,7 @@ Bob (A, the relay admin, localhost), Alice (B, 127.0.0.1), a third web client Sa
 
 | ID | Step | Expect |
 |---|---|---|
-| DD.1 | Bob and Alice have each sent a channel text (so each is heard live from a proven web app); Bob opens a DM with Alice from her node card | The header pill shows two arrows and says Direct (`direct-settings-button`, `data-mode=direct`), the placeholder is only "Type a message", the settings page's switch is on, mode `direct`, and its note says "Radios are left out" |
+| DD.1 | Bob and Alice have each sent a channel text (so each is heard live from a proven web app); Bob opens a DM with Alice from her node card | The header pill shows two arrows and says Direct (`direct-settings-button`, `data-mode=direct`), the placeholder is only "Type a message or send location" (v3.7), the settings page's switch is on, mode `direct`, and its note says "Radios are left out" |
 | DD.2 | Bob writes; Alice opens the card | A request (Deny and Approve, no composer) holding the text |
 | DD.3 | Alice approves | A DM, Direct on her side too, nobody switched anything |
 | DD.4–DD.4b | Both write | Every own message is a Direct one (`data-mode=direct` on its status line; the line itself says what happened to it, not how it went: v3.2); Bob's DM card keeps Alice's name as its title |
@@ -984,7 +984,7 @@ Bob (the relay admin) and Alice are two web apps whose DM is Direct, each in the
 | DC.5 | Alice's app is closed; Bob writes | "Relayed, not confirmed by recipient" |
 | DC.6 | Alice opens her app (history is kept) | She gets the text from history; Bob's line turns "Delivered to recipient" |
 | DC.7 | Alice's app is closed again, Bob writes and closes his app; Alice opens hers (her confirmation is stored); Bob opens his | The confirmation comes with Bob's history sync: "Delivered to recipient" |
-| DC.8 | The DM's header and text field | The settings pill shows the mode's icon (two arrows, `data-mode=direct`) and its label says Direct; the text field has no icon and the placeholder is "Type a message" |
+| DC.8 | The DM's header and text field | The settings pill shows the mode's icon (two arrows, `data-mode=direct`) and its label says Direct; the text field has no icon and the placeholder is "Type a message or send location" (v3.7; "Type a message" before) |
 | DC.9 | A text is half written; a tap on the icon opens the DM's settings; Direct is switched off; back | The settings page (the switch) opened; the icon (radio waves) says "Sends as Broadcast" at once and the half-written text is still in the field |
 | DC.10 | Direct switched on again | The icon is Direct again, the text still there |
 | DC.11 | A channel's thread; a request's thread | No such icon in the channel; a request has no text field |
@@ -1032,3 +1032,31 @@ Ann and Ben are two web apps on LongFast (docs/reactions-plan.md, Screens). Ben'
 | RP.6 | **Window**: Ben replies to Ann's Direct DM (selection bar Reply) | Ann shows it quoted; it went on `web/1/text/…`, and the radio received no PKI packet |
 
 How each row fails on v3.5.3 (from its code, not run on it): v3.5.3 has no swipe to reply, no Reply button and no bar, so RP.2 to RP.6 fail (RP.1 holds: nothing starts).
+
+## 49-location-share: sharing your location in a DM (`browser/49-location-share.mjs`)
+
+Ann and Ben are two web apps whose DM is Direct (docs/location-share-plan.md). A fake radio listening as a gateway does (`watch`) counts what reaches a radio over the Direct share, and a fake radio that holds a key (`dmwait`, which prints the port, `want_ack`, and for a position its latitude, longitude and precision bits, of each PKI packet it reads) is the Broadcast peer. Location is allowed, denied or made unavailable in Ann's tab with DevTools (`Browser.setPermission`, `Emulation.setGeolocationOverride`; the app reads them at load, so the tab is loaded again after each change). The date rows move `Date.now` in the page (`window.__shift`), because our own messages are stamped with the page's clock. Screenshots at 412 and 1280 px go to the run folder as `ls-<name>-phone.png` and `ls-<name>-desktop.png`: `empty-composer`, `share-precise`, `share-approx`, `share-red`, `share-message-ann`, `share-message-ben`, `node-page`, `map`, `share-from-radio`.
+
+| ID | Step | Expect |
+|---|---|---|
+| LS.0 | Ann writes to Ben, Ben approves | A Direct DM, both ends can write (setup) |
+| LS.1 | The composer in the DM and in LongFast | DM: "Type a message or send location", Send enabled while empty, share mode offered. Channel: "Type a message", Send disabled, no share mode |
+| LS.2 | Send on an empty field; the switch | Share mode opens: "Share your location with Ben …", "One sealed message with your position; nothing reaches a radio", the switch on ("Precise location"), Cancel, Send location. Off it says "Approximate location" (LS.2b) |
+| LS.3 | Cancel, then open again | The composer is back; the switch is on again |
+| LS.4 | Type text, right-click Send; Escape; right-click and Cancel | Share mode opens with the text kept; both ways back leave the text in the field, unsent |
+| LS.5 | Location blocked in the browser, Send location | The button turns red with the blocked reason, "Send location" again; no share message (LS.5b: Cancel leads back; LS.5c: allowed but the device has no position: red with the unavailable or the timeout reason, pressable again) |
+| LS.6 | Location allowed with a fix, Send location | One share is sent, the composer turns back, Ann's thread says "You shared your location" |
+| LS.7 | **Window** around LS.6 | Ben received exactly one `web/1/text/…`, the radio nothing (a channel text sent after it is seen to arrive); Ben's thread shows "Ann … shared their location" with "Tap to open Ann …'s node" |
+| LS.8 | Ben taps the message | Ann's node page: Source "Shared in your DM with Ann …", Show on map (screenshot `node-page`) |
+| LS.9 | Show on map, every channel unchecked in the Layers panel | Ann's marker is on the map; its popup says "Shared in your DM with Ann …" (screenshot `map`); LS.9b the node card in the list says the same |
+| LS.10 | Ann shares to a fake radio, precise then approximate (Broadcast) | For each share the radio read a POSITION_APP then a TEXT_MESSAGE_APP, in that order, `want_ack` only on the text |
+| LS.11 | Same | Precise: the fix at 32 bits. Approximate: 13 bits (no channel of Ann's broadcasts, so Meshtastic's default) at a coarser point |
+| LS.12 | Same | The text is exactly `@!<Ann's node> shared their location` |
+| LS.13 | **Window** over LS.10 | The app published four packets, all on `…/e/PKI/…`, none on `…/e/LongFast/…` |
+| LS.14 | Ann's header pin and Position settings afterwards | The location switch is still off, the pin is not green, `location_sharing` not enabled |
+| LS.15 | A radio sends `dm --position` then the share text | Ann's thread says "<Radio> shared their location"; with no channel checked its marker is on the map (screenshot `share-from-radio`) |
+| LS.16 | A radio's channel text with `@!<Ben's node>` and an unknown `@!0badc0de` | "@Ben …" (accessible label "Node details: @Ben …") and the raw `@!0badc0de`; a tap on the first opens Ben's node |
+| LS.17 | Ann sends a text with the page clock 26 hours back, then one now | Her first shows date and time (`12/17/2026 3:04 PM`), the second the time alone |
+| LS.18 | Ben's sender line for Ann's message, then with Ben's page clock a day ahead | The time alone, then date and time |
+
+How each row fails on v3.6 (from its code, not run on it): v3.6 has no share mode, so LS.1 fails on the placeholder and the enabled Send (a DM says "Type a message", Send is disabled while empty) and LS.2 to LS.14 have nothing to open, press or read (no `conv-share-*` elements, no `conv-share` message, no position packet before the text); LS.15 fails because the text is shown as the raw `@!id shared their location` and the PKI position is recorded without a channel, so it is not on the map with no channel checked; LS.16 fails because `@!id` stays raw text with no button; LS.17 and LS.18 fail because v3.6 shows `ToString("t")` for every message, whatever its day. LS.0 holds.

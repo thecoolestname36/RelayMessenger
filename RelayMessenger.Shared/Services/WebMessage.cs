@@ -16,10 +16,19 @@ namespace RelayMessenger.Shared.Services;
 /// <summary>
 /// The content of a <see cref="WebTopic.Text"/> message. <paramref name="Invite"/>: the token of a contact link.
 /// <paramref name="ReplyId"/>: the conversation's message it answers, as Meshtastic's <c>Data.reply_id</c> (docs/reactions-plan.md);
-/// 0 for none, and then left out, so a plain text is what it always was.
+/// 0 for none, and then left out, so a plain text is what it always was. <paramref name="Position"/>: a shared location
+/// (docs/location-share-plan.md); null for none, and then left out.
 /// </summary>
 public sealed record WebText(string Text, long SentMs, string Name, string? Invite = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] uint ReplyId = 0);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] uint ReplyId = 0,
+    WebPosition? Position = null);
+
+/// <summary>
+/// A location inside a <see cref="WebText"/>. <paramref name="LatitudeI"/> and <paramref name="LongitudeI"/>: degrees times
+/// 1e-7 as Meshtastic's <c>Position</c>, already rounded by the sender to <paramref name="PrecisionBits"/> (1 to 32, the
+/// channel precision as in the firmware). <paramref name="Time"/>: when the position was taken, Unix seconds.
+/// </summary>
+public sealed record WebPosition(int LatitudeI, int LongitudeI, int PrecisionBits, long Time);
 
 /// <summary>The content of a <see cref="WebTopic.Mode"/> message: "this conversation is Direct", with the ids of ignored texts.</summary>
 public sealed record WebMode(uint[] Ignored);
@@ -126,12 +135,18 @@ public static class WebMessage
         return true;
     }
 
-    /// <summary>The content of a <see cref="WebTopic.Text"/> message; null for bad JSON, an empty text or one over <see cref="MaxTextBytes"/>, or no name.</summary>
+    /// <summary>The content of a <see cref="WebTopic.Text"/> message; null for bad JSON, an empty text or one over <see cref="MaxTextBytes"/>, no name, or a position out of range.</summary>
     public static WebText? ReadText(ReadOnlySpan<byte> content)
     {
         var text = ServicesJson.Deserialize<WebText>(content);
-        return text is { Text: { Length: > 0 } t, Name: not null } && Encoding.UTF8.GetByteCount(t) <= MaxTextBytes ? text : null;
+        return text is { Text: { Length: > 0 } t, Name: not null } && Encoding.UTF8.GetByteCount(t) <= MaxTextBytes
+            && (text.Position is not { } p || PositionInRange(p)) ? text : null;
     }
+
+    /// <summary>Latitude and longitude within the globe, precision 1 to 32, a time. (0, 0) passes: the client drops it.</summary>
+    private static bool PositionInRange(WebPosition p)
+        => Math.Abs((long)p.LatitudeI) <= 900_000_000 && Math.Abs((long)p.LongitudeI) <= 1_800_000_000
+        && p.PrecisionBits is >= 1 and <= 32 && p.Time > 0;
 
     /// <summary>The content of a <see cref="WebTopic.Mode"/> message; null for bad JSON or more than <see cref="MaxIgnoredIds"/> ids.</summary>
     public static WebMode? ReadMode(ReadOnlySpan<byte> content)

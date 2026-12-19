@@ -259,6 +259,27 @@ public sealed class ConversationService : IDisposable
 
     public string TitleFor(ConversationKey key) => key.DirectNode is { } n ? TitleFor(n) : key.Channel ?? "";
 
+    /// <summary>Whether a message is a location share: a DM text that is exactly the share text of its own sender.</summary>
+    public static bool IsShare(ChatMessage m) => m.IsDirect && !m.IsReaction && LocationShare.IsShareBy(m.Text, m.From);
+
+    /// <summary>
+    /// The words a message shows where it is not drawn as a bubble (a reply's quote, the "Replying to" bar, Copy): the share
+    /// words for a share, else the text with mentions as names. <paramref name="senderName"/> names the sender of a share.
+    /// </summary>
+    public static string ShownText(ChatMessage m, Func<uint, string?> mentionName, string senderName)
+    {
+        ArgumentNullException.ThrowIfNull(m);
+        return IsShare(m) ? LocationShare.Words(senderName, m.IsOutgoing) : Mentions.Replace(m.Text, mentionName);
+    }
+
+    /// <summary>A mentioned node's current name, as the Meshtastic Android app shows it: the long name, else the short name; null when unknown.</summary>
+    public string? MentionName(uint node)
+        => _nodes.GetUser(node) is { } u ? (!string.IsNullOrWhiteSpace(u.LongName) ? u.LongName : !string.IsNullOrWhiteSpace(u.ShortName) ? u.ShortName : null) : null;
+
+    /// <summary>The shown words of a message (see the static overload), the sender named as the thread names them.</summary>
+    public string ShownText(ChatMessage m)
+        => ShownText(m, MentionName, _nodes.GetUser(m.From)?.LongName is { Length: > 0 } n ? n : m.FromName);
+
     private ConversationSummary Summarize(ConversationKey key, string title, IReadOnlyList<ChatMessage> msgs, bool canSend, bool isRequest = false)
     {
         DateTime marker;
@@ -268,7 +289,9 @@ public sealed class ConversationService : IDisposable
         if (last is not null)
         {
             var who = last.IsOutgoing ? "You" : _nodes.GetUser(last.From)?.LongName is { Length: > 0 } n ? n : last.FromName;
-            subtitle = last.IsReaction ? $"{who} reacted {last.Text}" : $"{who}: {last.Text}";
+            subtitle = last.IsReaction ? $"{who} reacted {last.Text}"
+                : IsShare(last) ? LocationShare.Words(who, last.IsOutgoing)
+                : $"{who}: {Mentions.Replace(last.Text, MentionName)}";
         }
         return new ConversationSummary(key, title, subtitle, last?.TimestampUtc, unread, canSend, isRequest);
     }

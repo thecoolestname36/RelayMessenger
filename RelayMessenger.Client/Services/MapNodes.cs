@@ -4,8 +4,21 @@ using RelayMessenger.Shared;
 
 namespace RelayMessenger.Client.Services;
 
-/// <summary>A node's position as reported on one channel.</summary>
-public sealed record ChannelPosition(NodeStateModel Node, string Channel);
+/// <summary>
+/// A node's position and where it came from: the channel it was reported on, or a direct message (<see cref="Channel"/> is
+/// null, <see cref="InDm"/> true). A channel is never given a name to stand for "a DM": a user may name one anything.
+/// </summary>
+public sealed record ChannelPosition(NodeStateModel Node, string? Channel)
+{
+    /// <summary>The position came in a direct message, not on a channel.</summary>
+    public bool InDm => Channel is null;
+}
+
+/// <summary>Where a node's newest position came from: a channel, or a DM (<see cref="Channel"/> null).</summary>
+public readonly record struct PositionSource(string? Channel)
+{
+    public bool InDm => Channel is null;
+}
 
 /// <summary>Which position report the map draws for a node heard on several channels.</summary>
 public static class MapNodeMerge
