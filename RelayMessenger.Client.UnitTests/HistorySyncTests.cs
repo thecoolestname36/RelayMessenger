@@ -1,0 +1,640 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.History;
+using RelayMessenger.Client.Services.Mesh;
+using RelayMessenger.Client.Services.RelayServices;
+using RelayMessenger.Shared.Services;
+using Xunit;
+
+namespace RelayMessenger.Client.UnitTests;
+
+/// <summary>History sync over REST and the hub: the connect sequence, the page loop per hole, statuses, retries (the hole rules are HoleBookTests).</summary>
+public class HistorySyncTests
+{
+    private const string Broker = "wss://relay.test/msh";
+
+    private readonly Mock<IMqttService> _mqtt = new();
+    private readonly Mock<IStorageInterop> _storage = new();
+    private readonly Dictionary<string, string> _store = new();
+    private readonly NodeService _nodes = new(NullLogger<NodeService>.Instance);
+    private readonly MeshIdentityService _identity;
+    private readonly ConversationIds _ids;
+    private readonly ChannelService _channels;
+    private readonly MessageRouterService _router;
+    private readonly ConversationService _conversations;
+    private readonly HistoryChoiceService _choices;
+    private readonly FakeRelayServices _services = new();
+    private readonly FakeVisibility _visibility = new();
+    private readonly List<HistorySync> _created = new();
+    private readonly List<(string Topic, DateTime? At)> _handled = new();
+    private long _epoch = 1_000;
+    private long _asOf = 10_000;
+    private Func<HistoryPageRequest, HistoryPageResponse> _pages;
+    private Func<Task>? _beforeHandled;
+    private readonly List<string> _order = new();   // what the save did, in order: flush, held, book, cursors
+
+    private sealed class FakeVisibility : IPageVisibility
+    {
+        public bool IsVisible { get; private set; } = true;
+        public event Action<bool>? Changed;
+        public Task StartAsync() => Task.CompletedTask;
+        public void Set(bool visible) { IsVisible = visible; Changed?.Invoke(visible); }
+    }
+
+    public HistorySyncTests()
+    {
+        _storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string k) => { lock (_store) return _store.GetValueOrDefault(k); });
+        _storage.Setup(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>())).Returns((string k, string v) =>
+        {
+            lock (_store) _store[k] = v;
+            if (k == HistorySync.StorageKey) lock (_order) _order.Add("book");
+            return Task.CompletedTask;
+        });
+        _identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
+        _channels = TestChannels.WithLongFast(_storage.Object);
+        _ids = new ConversationIds(_channels, _identity, _nodes, new ChannelKeyring());
+        _mqtt.SetupGet(m => m.Region).Returns("US");
+        _mqtt.SetupGet(m => m.BrokerUrl).Returns(Broker);
+        _mqtt.SetupGet(m => m.IsConnected).Returns(false);
+        _router = new MessageRouterService(_mqtt.Object, _nodes, _identity, _channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
+        _router.InboundSlice = TimeSpan.MaxValue;
+        _conversations = new ConversationService(_router, _channels, _nodes);
+        _router.StartAsync().GetAwaiter().GetResult();
+        _choices = new HistoryChoiceService(_channels, _storage.Object, _mqtt.Object, _identity);
+
+        _pages = _ => new HistoryPageResponse([], false, _asOf);
+        _services.Handle = (method, route, body) => route switch
+        {
+            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, true, false)).ToArray(), _epoch), null),
+            ServicesRoutes.HistoryPage => (200, _pages((HistoryPageRequest)body!), null),
+            ServicesRoutes.HistoryStatus => (200, new HistoryStatusResponse(((HistoryStatusRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, true, true, Mine: true)).ToArray()), null),
+            ServicesRoutes.HistoryCursors => (_cursorStatus, null, null),
+            _ => (200, null, null),
+        };
+    }
+
+    private int _cursorStatus = 204;
+
+    private HistorySync NewSync(IRelayServicesClient? services = null)
+    {
+        _mqtt.SetupGet(m => m.IsConnected).Returns(false); // the test connects explicitly
+        var sync = new HistorySync(_mqtt.Object, services ?? _services, async (topic, _, at) =>
+            {
+                if (_beforeHandled is { } gate) await gate();
+                lock (_handled) _handled.Add((topic, at));
+            }, _channels, _conversations, _choices, _identity, _ids, _storage.Object,
+            addPageHideFlush: null, visibility: _visibility, logger: NullLogger<HistorySync>.Instance,
+            saveHeld: () => { lock (_order) _order.Add("held"); return Task.CompletedTask; },
+            flushArchive: () => { lock (_order) _order.Add("flush"); return Task.CompletedTask; })
+        {
+            SaveDelay = TimeSpan.FromMilliseconds(20),
+            ResyncDelay = TimeSpan.FromMilliseconds(20),
+            RetryDelay = _ => TimeSpan.FromMilliseconds(30),
+        };
+        _created.Add(sync);
+        return sync;
+    }
+
+    private void Connect()
+    {
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
+    }
+
+    private static async Task Until(Func<bool> condition, int timeoutMs = 5000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (sw.ElapsedMilliseconds > timeoutMs) throw new TimeoutException("The condition was not met in time.");
+            await Task.Delay(10);
+        }
+    }
+
+    private List<HistoryPageRequest> Pages() => _services.To(ServicesRoutes.HistoryPage).Select(c => (HistoryPageRequest)c.Body!).ToList();
+    private List<HistorySyncRequest> Syncs() => _services.To(ServicesRoutes.HistorySync).Select(c => (HistorySyncRequest)c.Body!).ToList();
+
+    private static readonly string ChanId = TestIds.Channel("LongFast", "AQ==");
+    private static ConversationKey ChanKey => ConversationKey.ForChannel("LongFast");
+    private static HistoryPacket Packet(long relayMs) => new("msh/US/2/e/LongFast/!00000001", [1, 2, 3], relayMs);
+
+    [Fact]
+    public async Task Connect_SendsTheKeyedSyncSet_ThenReadsTheConnectHole()
+    {
+        await _identity.GetAsync();
+        _pages = _ => new HistoryPageResponse([Packet(9_000), Packet(8_000)], false, _asOf);
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && Pages().Count > 0);
+
+        Assert.Contains(ChanId, Syncs()[0].Conversations.Select(c => c.Id));
+        var page = Pages()[0];
+        Assert.Equal(ChanId, page.Conversations.Single().Id);
+        Assert.Null(page.Before); // an open top: History says where it starts (asOfMs)
+        Assert.Equal(_epoch - 1, page.After);
+        Assert.Equal(ServicesLimits.MaxConversations > 0, page.Limit > 0);
+        lock (_handled) Assert.Equal([9_000L, 8_000L], _handled.Select(h => new DateTimeOffset(h.At!.Value).ToUnixTimeMilliseconds()).ToArray()); // newest first
+        Assert.NotNull(sync.GetStatus(ChanKey));
+        Assert.True(sync.GetStatus(ChanKey)!.Stored);
+        Assert.Equal(ChanId, sync.ConversationIdFor(ChanKey)!.ToString());
+    }
+
+    private bool Certifies(string id, string? proof)
+        => KeyedConversationId.TryParse(id, out var k) && k.TryGetChannelKey(out var key) && proof is not null
+            && ChannelSignature.VerifyMember(key, _identity.Current!.PublicKey, k.ChannelName, Convert.FromBase64String(proof));
+
+    [Fact]
+    public async Task Sync_Status_Page_Lease_AndWatch_CarryTheCertificate()
+    {
+        await _identity.GetAsync();
+        var peer = TestIds.Learn(_nodes, 5);
+        _conversations.EnsureThread(ConversationKey.ForDirect(peer));
+        var dm = KeyedConversationId.Direct(_identity.Current!.PublicKey, TestIds.Identity(5).PublicKey).ToString();
+        _pages = _ => new HistoryPageResponse([Packet(9_000)], false, _asOf);
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && Pages().Count > 0);
+
+        // sync: the channel with its certificate, the DM with none
+        var set = Syncs()[0].Conversations;
+        Assert.True(Certifies(ChanId, set.Single(c => c.Id == ChanId).Proof));
+        Assert.Null(set.Single(c => c.Id == dm).Proof);
+        // page
+        var paged = Pages()[0].Conversations.Single(c => c.Id == ChanId);
+        Assert.True(Certifies(ChanId, paged.Proof));
+        // watch
+        Assert.True(Certifies(ChanId, _services.Watched.Single(w => w.Id == ChanId).Proof));
+        // status
+        Assert.True(await sync.RefreshStatusesAsync());
+        var asked = ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus).Last().Body!).Conversations;
+        Assert.True(Certifies(ChanId, asked.Single(c => c.Id == ChanId).Proof));
+        // lease
+        var history = new RelayHistoryService(_services, _mqtt.Object, _channels, _identity, _ids, _storage.Object, NullLogger<RelayHistoryService>.Instance, _choices);
+        await history.AddLeaseAsync(ChanKey);
+        Assert.True(Certifies(ChanId, ((LeaseBody)_services.To(ServicesRoutes.HistoryLeases).Single().Body!).Proof));
+    }
+
+    [Fact]
+    public async Task ADmWithoutTheOtherKey_IsNotInTheSyncSet_NorAskedAbout()
+    {
+        await _identity.GetAsync();
+        var stranger = TestIds.Identity(6).NodeNum; // a thread exists, the node's key was never learned
+        _conversations.EnsureThread(ConversationKey.ForDirect(stranger));
+        var sync = NewSync();
+        Connect();
+        await Until(() => Syncs().Count > 0);
+
+        Assert.Null(sync.ConversationIdFor(ConversationKey.ForDirect(stranger)));
+        Assert.All(Syncs()[0].Conversations, c => Assert.StartsWith("ch:", c.Id));
+        Assert.False(sync.HasHole(ConversationKey.ForDirect(stranger)));
+    }
+
+    [Fact]
+    public async Task AKeyInAnId_NeverBecomesANodesKey()
+    {
+        await _identity.GetAsync();
+        var other = TestIds.Identity(7);
+        var named = KeyedConversationId.Direct(_identity.Current!.PublicKey, other.PublicKey).ToString();
+        // The server lists a stored DM that names our key: the thread is filed under the node the key makes, and nothing more.
+        _services.Handle = (method, route, body) => route == ServicesRoutes.HistorySync
+            ? (200, new HistorySyncResponse([new HistoryStatus(named, true, false)], _epoch), null)
+            : (200, new HistoryPageResponse([], false, _asOf), null);
+        var sync = NewSync();
+        Connect();
+        await Until(() => sync.Statuses.ContainsKey(named));
+
+        Assert.Null(_nodes.GetPublicKey(other.NodeNum));
+        Assert.Null(sync.ConversationIdFor(ConversationKey.ForDirect(other.NodeNum))); // so the thread still has no id of its own
+    }
+
+    [Fact]
+    public async Task AChannelWithNoEncryption_IsNeverSentToHistory()
+    {
+        await _channels.SaveAsync([new ChannelConfig("LongFast", "AQ=="), new ChannelConfig("Open", ""), new ChannelConfig("Zero", "AA==")]);
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => Syncs().Count > 0);
+
+        var set = Syncs()[0].Conversations.Select(c => c.Id).ToArray();
+        Assert.Contains(ChanId, set);
+        Assert.DoesNotContain(set, c => c.EndsWith(":Open") || c.EndsWith(":Zero"));
+        Assert.True(sync.ConversationIdFor(ConversationKey.ForChannel("Open"))!.IsKeyless);
+    }
+
+    [Fact]
+    public async Task NextPage_IsAskedOnlyAfterTheLastWasHandled_AtNextBeforeMs()
+    {
+        await _identity.GetAsync();
+        var gate = new TaskCompletionSource();
+        _beforeHandled = () => gate.Task;
+        _pages = req => req.Before is null
+            ? new HistoryPageResponse([Packet(9_000), Packet(8_000)], true, _asOf, NextBeforeMs: 5_000) // History read on below what it gave
+            : new HistoryPageResponse([Packet(7_000)], false, _asOf);
+        NewSync();
+        Connect();
+        await Until(() => Pages().Count >= 1);
+        await Task.Delay(100);
+        Assert.Single(Pages()); // still handling the first packet
+
+        _beforeHandled = null;
+        gate.SetResult();
+        await Until(() => Pages().Count == 2);
+        Assert.Equal(5_000, Pages()[1].Before); // where History said, not the oldest returned - 1
+    }
+
+    [Fact]
+    public async Task AnEmptyPageWithNextBeforeMs_IsFollowed_AndTheSyncEnds()
+    {
+        await _identity.GetAsync();
+        // Services read 200 packets the token may not have: nothing to give, but more behind them.
+        _pages = req => req.Before is null
+            ? new HistoryPageResponse([], true, _asOf, NextBeforeMs: 6_000)
+            : new HistoryPageResponse([Packet(5_000)], false, _asOf);
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && _handled.Count == 1);
+
+        Assert.Equal(6_000, Pages()[1].Before);
+        Assert.Equal(2, Pages().Count);
+    }
+
+    [Fact]
+    public async Task AfterEachPage_TheHolesTopMovesToNextBeforeMs_SoAClosedPageResumesBelowIt()
+    {
+        await _identity.GetAsync();
+        _pages = req =>
+        {
+            // The page is closed while the second page is asked. Whether that answer still counts depends on which comes first,
+            // the answer or the stop (a stopped stream drops it); the first page's always does.
+            if (req.Before is not null) _visibility.Set(false);
+            return new HistoryPageResponse([], true, _asOf, NextBeforeMs: req.Before is null ? 6_000 : 3_000);
+        };
+        var sync = NewSync();
+        Connect();
+        await Until(() => Pages().Count >= 2);
+        await Until(() => !sync.IsStreaming);
+        await sync.SaveAsync();
+
+        using var json = System.Text.Json.JsonDocument.Parse(_store[HistorySync.StorageKey]);
+        var top = Assert.Single(json.RootElement.GetProperty("Holes").EnumerateArray()).GetProperty("ToMs").GetInt64();
+        Assert.Contains(top, new long[] { 6_000, 3_000 }); // moved down after each handled page, never back at the top
+        _pages = req => new HistoryPageResponse([], false, _asOf);
+        _visibility.Set(true);
+        await Until(() => Pages().Count >= 3);
+        Assert.Equal(top, Pages()[2].Before); // resumes where the closed page stopped, not at the top again
+    }
+
+    [Fact]
+    public async Task ANextBeforeMsThatDoesNotGoDown_EndsTheLoop()
+    {
+        await _identity.GetAsync();
+        _pages = _ => new HistoryPageResponse([], true, _asOf, NextBeforeMs: 5_000);
+        var sync = NewSync();
+        Connect();
+        await Until(() => Pages().Count >= 2);
+        await Task.Delay(300);
+        Assert.Equal(2, Pages().Count); // the third page would have been the same as the second
+    }
+
+    [Fact]
+    public async Task APageThatSaysMoreWithoutNextBeforeMs_EndsTheLoop()
+    {
+        await _identity.GetAsync();
+        _pages = _ => new HistoryPageResponse([Packet(9_000)], true, _asOf);
+        NewSync();
+        Connect();
+        await Until(() => Pages().Count >= 1);
+        await Task.Delay(300);
+        Assert.Single(Pages());
+    }
+
+    [Fact]
+    public async Task EveryPacketIsHandledAsReplayed_ThroughTheHandler_NeverMqtt()
+    {
+        await _identity.GetAsync();
+        _pages = _ => new HistoryPageResponse([Packet(9_000)], false, _asOf);
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && _handled.Count == 1);
+        _mqtt.Verify(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// What earlier releases left in localStorage, word for word: before 2026-12-10 without <c>Joined</c> and <c>OpenedMs</c>, then with
+    /// them; both name channels without the key id that Relay Services needs (<c>ch:{hash}:{name}</c>). "h1" is history that had not
+    /// arrived yet. The old ids match nothing any more, so everything the server still has must be asked for again.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"Relay":"wss://relay.test/msh","Node":"NODE","EpochMs":1000,"LastHeardMs":900000,"NextHoleId":3,"Holes":[{"Id":"h1","FromMs":999,"ToMs":400000,"Conversations":["ch:8:LongFast"]},{"Id":"h2","FromMs":840000,"ToMs":null,"Conversations":["ch:8:LongFast"]}]}""")]
+    [InlineData("""{"Relay":"wss://relay.test/msh","Node":"NODE","EpochMs":1000,"LastHeardMs":900000,"NextHoleId":3,"Holes":[{"Id":"h1","FromMs":999,"ToMs":400000,"Conversations":["ch:8:LongFast"],"OpenedMs":null},{"Id":"h2","FromMs":840000,"ToMs":null,"Conversations":["ch:8:LongFast"],"OpenedMs":900000}],"Joined":["ch:8:LongFast"]}""")]
+    public async Task HistorySavedByAnEarlierRelease_LosesNothing(string saved)
+    {
+        _store[HistorySync.StorageKey] = saved.Replace("NODE", (await _identity.GetAsync()).UserId);
+        _asOf = 1_000_000;
+        long[] stored = [1_000, 200_000, 400_000, 600_000, 839_999, 840_000, 840_001, 950_000]; // around every edge of the old holes
+        _pages = req => new HistoryPageResponse(stored.Where(t => t > req.After && t <= (req.Before ?? _asOf)).OrderDescending().Select(Packet).ToArray(), false, _asOf);
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && Pages().Count > 0);
+
+        long[] handled;
+        lock (_handled) handled = _handled.Select(h => new DateTimeOffset(h.At!.Value).ToUnixTimeMilliseconds()).Distinct().Order().ToArray();
+        Assert.Equal(stored, handled);
+        Assert.All(Pages().SelectMany(p => p.Conversations), c => Assert.Equal(ChanId, c.Id)); // never an id the server does not know
+        await Until(() => { lock (_store) return _store[HistorySync.StorageKey].Contains(ChanId); });
+        lock (_store) Assert.DoesNotContain("ch:8:LongFast", _store[HistorySync.StorageKey]); // saved in today's form
+    }
+
+    [Fact]
+    public async Task AHoleAboveWhatHistoryKnows_IsNeverClosed()
+    {
+        await _identity.GetAsync();
+        // A saved hole whose top is above History's asOfMs (History was behind): it must stay.
+        var node = (await _identity.GetAsync()).UserId;
+        var snapshot = new HoleBookSnapshot(Broker, node, _epoch, 1_000_000, 2, [new HoleState("h1", _epoch - 1, 8_000, [ChanId])], [ChanId]);
+        _store[HistorySync.StorageKey] = System.Text.Json.JsonSerializer.Serialize(snapshot);
+        _asOf = 5_000;
+        _pages = _ => new HistoryPageResponse([], false, _asOf);
+        var sync = NewSync();
+        Connect();
+        await Until(() => Pages().Count >= 3); // read to its end again and again (retried), never closed
+        Assert.True(sync.IsPending);
+        Assert.True(sync.HasHole(ChanKey));
+    }
+
+    [Fact]
+    public async Task NotReady_IsRetriedLikeBusy()
+    {
+        await _identity.GetAsync();
+        var failures = 2;
+        var inner = _services.Handle;
+        _services.Handle = (m, r, b) => r == ServicesRoutes.HistorySync && failures-- > 0 ? (503, null, ServicesErrors.NotReady) : inner(m, r, b);
+        var sync = NewSync();
+        Connect();
+        await Until(() => Syncs().Count >= 3 && sync.LastError is null);
+        Assert.False(sync.IsStreaming && sync.IsPending && sync.LastError is not null);
+    }
+
+    [Fact]
+    public async Task AnUnreachableServices_IsAnErrorThatClears()
+    {
+        await _identity.GetAsync();
+        var down = true;
+        var inner = _services.Handle;
+        _services.Handle = (m, r, b) => down ? (0, null, null) : inner(m, r, b);
+        var sync = NewSync();
+        Connect();
+        await Until(() => sync.LastError == "not-connected");
+        down = false;
+        await Until(() => sync.LastError is null && sync.Statuses.Count > 0);
+    }
+
+    [Fact]
+    public async Task HiddenCancelsTheStream_VisibleResumesIt()
+    {
+        await _identity.GetAsync();
+        var gate = new TaskCompletionSource();
+        _beforeHandled = () => gate.Task;
+        _pages = _ => new HistoryPageResponse([Packet(9_000), Packet(8_000)], true, _asOf);
+        var sync = NewSync();
+        Connect();
+        await Until(() => Pages().Count >= 1 && sync.IsStreaming);
+
+        _visibility.Set(false);
+        await Until(() => !sync.IsStreaming);
+        gate.SetResult();
+        _beforeHandled = null;
+        await Task.Delay(100);
+        var seen = Pages().Count;
+        Assert.True(sync.IsPending); // the holes are kept
+
+        _pages = _ => new HistoryPageResponse([], false, _asOf);
+        _visibility.Set(true);
+        await Until(() => Pages().Count > seen && !sync.IsPending);
+    }
+
+    [Fact]
+    public async Task HubStatusChanged_FetchesThatStatus()
+    {
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && sync.Statuses.Count > 0);
+        Assert.False(sync.GetStatus(ChanKey)!.Mine);
+
+        _services.RaiseStatusChanged(ChanId);
+
+        await Until(() => sync.GetStatus(ChanKey)!.Mine);
+        Assert.Equal([ChanId], ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus).Single().Body!).Conversations.Select(c => c.Id));
+    }
+
+    [Fact]
+    public async Task AccessChanged_FetchesEveryWatchedStatus()
+    {
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && sync.Statuses.Count > 0);
+
+        _services.RaiseAccessChanged();
+
+        await Until(() => _services.To(ServicesRoutes.HistoryStatus).Count > 0);
+        Assert.Contains(ChanId, ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus)[0].Body!).Conversations.Select(c => c.Id));
+    }
+
+    [Fact]
+    public async Task ServicesReconnected_RunsTheConnectSequenceAgain_WhileMqttStaysUp()
+    {
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => Syncs().Count == 1 && !sync.IsPending);
+
+        _services.RaiseReconnected();
+
+        await Until(() => Syncs().Count == 2);
+    }
+
+    [Fact]
+    public async Task ANewEpoch_AfterAResync_RunsTheConnectSequenceAgain()
+    {
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => Syncs().Count == 1 && !sync.IsPending);
+
+        _epoch = 2_000; // Services started over
+        await _channels.SaveAsync([new ChannelConfig("LongFast", "AQ=="), new ChannelConfig("Other", ConvertKey(7))]);
+
+        await Until(() => Syncs().Count >= 3);
+    }
+
+    private static string ConvertKey(byte b) => Convert.ToBase64String(Enumerable.Repeat(b, 32).ToArray());
+
+    [Fact]
+    public async Task WithoutServices_NothingIsSent_AndNothingIsPending()
+    {
+        await _identity.GetAsync();
+        _services.IsAvailable = false;
+        var sync = NewSync();
+        Connect();
+        await Task.Delay(100);
+        // Not configured: the sync still never claims history is missing.
+        Assert.False(sync.IsPending);
+    }
+
+    [Fact]
+    public async Task Watch_IsSentWithTheSet()
+    {
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending);
+        await Until(() => _services.Watched.Any(w => w.Id == ChanId));
+    }
+
+    // ---- Cursors of DMs (docs/dm-history-cursors-plan.md §2.5) ----
+
+    private List<HistoryCursor[]> Cursors() => _services.To(ServicesRoutes.HistoryCursors).Select(c => ((HistoryCursorsRequest)c.Body!).Cursors).ToList();
+
+    /// <summary>Connected, one DM known, nothing streaming; the automatic save is far away so each test saves by hand.</summary>
+    private async Task<(HistorySync Sync, string Dm)> ConnectedWithDmAsync()
+    {
+        await _identity.GetAsync();
+        var peer = TestIds.Learn(_nodes, 5);
+        _conversations.EnsureThread(ConversationKey.ForDirect(peer));
+        var dm = KeyedConversationId.Direct(_identity.Current!.PublicKey, TestIds.Identity(5).PublicKey).ToString();
+        var sync = NewSync();
+        sync.SaveDelay = TimeSpan.FromMinutes(10);
+        Connect();
+        await Until(() => !sync.IsPending && sync.GetStatus(ConversationKey.ForDirect(peer)) is not null);
+        return (sync, dm);
+    }
+
+    [Fact]
+    public async Task Save_SendsTheCursorOfAStoredDm_AfterTheArchiveTheHeldAndTheBookAreSaved()
+    {
+        var (sync, dm) = await ConnectedWithDmAsync();
+        lock (_order) _order.Clear();
+
+        await sync.SaveAsync();
+
+        lock (_order) Assert.Equal(["flush", "held", "book"], _order);
+        var sent = Assert.Single(Cursors());
+        Assert.Equal(new HistoryCursor(dm, _asOf), Assert.Single(sent, c => c.Conversation == dm));
+    }
+
+    [Fact]
+    public async Task Save_PostsTheCursorsLast()
+    {
+        var (sync, _) = await ConnectedWithDmAsync();
+        lock (_order) _order.Clear();
+        var inner = _services.Handle;
+        _services.Handle = (m, r, b) => { if (r == ServicesRoutes.HistoryCursors) lock (_order) _order.Add("cursors"); return inner(m, r, b); };
+
+        await sync.SaveAsync();
+
+        lock (_order) Assert.Equal(["flush", "held", "book", "cursors"], _order);
+    }
+
+    [Fact]
+    public async Task Save_NeverSendsAChannel()
+    {
+        var (sync, _) = await ConnectedWithDmAsync();
+        await sync.SaveAsync();
+        Assert.Contains(Syncs()[0].Conversations, c => c.Id == ChanId); // the channel is stored too, and has a status
+        Assert.All(Cursors().SelectMany(c => c), c => Assert.StartsWith("dm:", c.Conversation));
+    }
+
+    [Fact]
+    public async Task Save_SendsACursorOnlyWhenItIsAboveWhatTheServerTook()
+    {
+        var (sync, dm) = await ConnectedWithDmAsync();
+        await sync.SaveAsync();
+        await sync.SaveAsync();
+        Assert.Single(Cursors());
+
+        sync.OnLiveHandled(DateTimeOffset.FromUnixTimeMilliseconds(_asOf + 5_000).UtcDateTime); // nothing is missing for the DM: it has all up to here
+        await sync.SaveAsync();
+
+        Assert.Equal([new HistoryCursor(dm, _asOf + 5_000)], Cursors()[1]);
+    }
+
+    [Fact]
+    public async Task ALivePacket_CountsOnlyOnceTheRouterReportsItHandled()
+    {
+        var (sync, dm) = await ConnectedWithDmAsync();
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery("msh/US/2/e/LongFast/!00000001", [1], DateTimeOffset.FromUnixTimeMilliseconds(_asOf + 50_000).UtcDateTime, false));
+        await sync.SaveAsync();
+        Assert.Equal(_asOf, Cursors().Single().Single(c => c.Conversation == dm).UpToMs); // arriving is not enough
+
+        sync.OnLiveHandled(DateTimeOffset.FromUnixTimeMilliseconds(_asOf + 50_000).UtcDateTime);
+        await sync.SaveAsync();
+        Assert.Equal(_asOf + 50_000, Cursors()[1].Single(c => c.Conversation == dm).UpToMs);
+    }
+
+    [Fact]
+    public async Task Save_SendsNothing_OnceTheArchiveLostMessages()
+    {
+        var (sync, _) = await ConnectedWithDmAsync();
+        sync.OnSavedMessagesLost();
+
+        await sync.SaveAsync();
+
+        Assert.Empty(_services.To(ServicesRoutes.HistoryCursors));
+    }
+
+    [Fact]
+    public async Task Save_AfterAFailedPost_SendsTheCursorAgain()
+    {
+        var (sync, dm) = await ConnectedWithDmAsync();
+        _cursorStatus = 503;
+        await sync.SaveAsync();
+        Assert.Single(Cursors());
+        await Task.Delay(100);
+        Assert.Single(Cursors()); // not retried by itself
+
+        _cursorStatus = 204;
+        await sync.SaveAsync();
+
+        Assert.Equal(2, Cursors().Count);
+        Assert.Equal(new HistoryCursor(dm, _asOf), Cursors()[1].Single(c => c.Conversation == dm));
+    }
+
+    [Fact]
+    public async Task ASuccessfulSync_MakesTheNextSaveSendEveryStoredDmAgain()
+    {
+        var (sync, dm) = await ConnectedWithDmAsync();
+        await sync.SaveAsync();
+        await sync.SaveAsync();
+        Assert.Single(Cursors());
+
+        Connect(); // a connect syncs again: the store may have started over
+        await Until(() => Syncs().Count >= 2 && !sync.IsPending);
+        await sync.SaveAsync();
+
+        Assert.Equal(2, Cursors().Count);
+        Assert.Contains(Cursors()[1], c => c.Conversation == dm);
+    }
+
+    [Fact]
+    public async Task Save_SplitsMoreDmsThanACallTakes()
+    {
+        var many = Enumerable.Range(2, ServicesLimits.MaxConversations + 5).Select(k => new HistoryStatus(TestIds.Dm(1, (byte)k), true, false)).ToArray();
+        var inner = _services.Handle;
+        _services.Handle = (m, r, b) => r == ServicesRoutes.HistorySync && inner(m, r, b).Value is HistorySyncResponse v
+            ? (200, v with { Statuses = v.Statuses.Concat(many).ToArray() }, null) : inner(m, r, b);
+        var (sync, _) = await ConnectedWithDmAsync();
+
+        await sync.SaveAsync();
+
+        var calls = Cursors();
+        Assert.Equal(2, calls.Count);
+        Assert.All(calls, c => Assert.True(c.Length <= ServicesLimits.MaxConversations));
+        Assert.Equal(many.Length + 1, calls.Sum(c => c.Length));
+    }
+}

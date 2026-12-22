@@ -16,8 +16,8 @@ public class MapLayerServiceTests
     private readonly Mock<IStorageInterop> _storage = new();
     private readonly Dictionary<string, (string ContentType, string Body)> _files = new();
 
-    private MapLayerService Create()
-        => new(new HttpClient(new FakeHandler(_files)) { BaseAddress = new Uri("http://localhost/") }, _store, _storage.Object, NullLogger<MapLayerService>.Instance);
+    private MapLayerService Create(params string[] defaultLayers)
+        => new(new HttpClient(new FakeHandler(_files)) { BaseAddress = new Uri("http://localhost/") }, _store, _storage.Object, Microsoft.Extensions.Options.Options.Create(new MapOptions { DefaultLayers = defaultLayers }), NullLogger<MapLayerService>.Instance);
 
     private static MemoryStream Bytes(string s) => new(Encoding.UTF8.GetBytes(s));
 
@@ -74,28 +74,45 @@ public class MapLayerServiceTests
     }
 
     [Fact]
-    public async Task PackagedLayer_UsesTheManifestDefault_UntilTheUserChooses()
+    public async Task PackagedLayer_UsesTheDefaultLayersSetting_UntilTheUserChooses()
     {
         _files["/layers/layers.json"] = ("application/json",
-            "[{\"id\":\"on\",\"name\":\"On\",\"file\":\"trail.kml\",\"visible\":true},{\"id\":\"off\",\"name\":\"Off\",\"file\":\"trail.kml\"}]");
+            "[{\"id\":\"on\",\"name\":\"On\",\"file\":\"trail.kml\"},{\"id\":\"off\",\"name\":\"Off\",\"file\":\"trail.kml\"}]");
         _files["/layers/trail.kml"] = ("application/vnd.google-earth.kml+xml", Kml);
         _storage.Setup(s => s.GetItemAsync(MapLayerService.VisibilityStorageKey)).ReturnsAsync("{\"pkg:off\":true}");
-        var service = Create();
+        var service = Create("on");
 
         await service.LoadVisibleAsync();
 
-        Assert.True(service.IsVisible("pkg:on"));   // manifest default
+        Assert.True(service.IsVisible("pkg:on"));   // Map:DefaultLayers
         Assert.True(service.IsVisible("pkg:off"));  // the user's saved choice beats the default
         Assert.All(service.Layers, l => Assert.True(l.IsLoaded));
     }
 
     [Fact]
+    public async Task APackagedLayer_IsOffUnlessDefaultLayersNamesIt_AndOnlyAnOnLayerIsDownloaded()
+    {
+        _files["/layers/layers.json"] = ("application/json", "[{\"id\":\"t\",\"name\":\"T\",\"file\":\"trail.kml\"}]");
+        _files["/layers/trail.kml"] = ("application/vnd.google-earth.kml+xml", Kml);
+
+        var off = Create();
+        await off.LoadVisibleAsync();
+        Assert.False(off.IsVisible("pkg:t"));
+        Assert.False(Assert.Single(off.Layers).IsLoaded); // never downloaded while off
+
+        var on = Create("t");
+        await on.LoadVisibleAsync();
+        Assert.True(on.IsVisible("pkg:t"));
+        Assert.True(Assert.Single(on.Layers).IsLoaded);
+    }
+
+    [Fact]
     public async Task HiddenPackagedLayer_IsNotDownloaded()
     {
-        _files["/layers/layers.json"] = ("application/json", "[{\"id\":\"t\",\"name\":\"T\",\"file\":\"trail.kml\",\"visible\":true}]");
+        _files["/layers/layers.json"] = ("application/json", "[{\"id\":\"t\",\"name\":\"T\",\"file\":\"trail.kml\"}]");
         _files["/layers/trail.kml"] = ("application/vnd.google-earth.kml+xml", Kml);
         _storage.Setup(s => s.GetItemAsync(MapLayerService.VisibilityStorageKey)).ReturnsAsync("{\"pkg:t\":false}");
-        var service = Create();
+        var service = Create("t");
 
         await service.LoadVisibleAsync();
 
@@ -107,16 +124,16 @@ public class MapLayerServiceTests
     [Fact]
     public async Task PackagedLayer_IsParsedOnce_ThenComesFromTheDeviceCache()
     {
-        _files["/layers/layers.json"] = ("application/json", "[{\"id\":\"t\",\"name\":\"T\",\"file\":\"trail.kml\",\"visible\":true}]");
+        _files["/layers/layers.json"] = ("application/json", "[{\"id\":\"t\",\"name\":\"T\",\"file\":\"trail.kml\"}]");
         _files["/layers/trail.kml"] = ("application/vnd.google-earth.kml+xml", Kml);
-        await Create().LoadVisibleAsync();
+        await Create("t").LoadVisibleAsync();
         var cached = Assert.Single(_store.Cache.Values);
         Assert.Equal("pkg:t", cached.Id);
         Assert.Equal(1, cached.Layer.FeatureCount);
 
         // Next load: the same file version, served from the cache (prove it by changing what the server would send).
         _files["/layers/trail.kml"] = ("application/vnd.google-earth.kml+xml", "<kml><Document/></kml>");
-        var next = Create();
+        var next = Create("t");
         await next.LoadVisibleAsync();
 
         var layer = Assert.Single(next.Layers);
@@ -130,10 +147,10 @@ public class MapLayerServiceTests
     [Fact]
     public async Task CachedPackagedLayer_IsUsedOffline()
     {
-        _files["/layers/layers.json"] = ("application/json", "[{\"id\":\"t\",\"name\":\"T\",\"file\":\"trail.kml\",\"visible\":true}]");
+        _files["/layers/layers.json"] = ("application/json", "[{\"id\":\"t\",\"name\":\"T\",\"file\":\"trail.kml\"}]");
         _store.Cache["pkg:t"] = new CachedMapLayer("pkg:t", "some older version", new StoredMapLayer("pkg:t", "T", "{}", 7));
         // trail.kml is unreachable (404): the cached copy is still better than nothing.
-        var service = Create();
+        var service = Create("t");
 
         await service.LoadVisibleAsync();
 
@@ -156,7 +173,7 @@ public class MapLayerServiceTests
         Assert.True(service.Layers[0].Packaged);
         Assert.Equal("Trail", service.Layers[0].Name);
         Assert.False(service.IsVisible("imp:1"));
-        Assert.False(service.IsVisible("pkg:trail")); // no "visible" in the manifest: off by default
+        Assert.False(service.IsVisible("pkg:trail")); // not in Map:DefaultLayers: off
     }
 
     [Fact]

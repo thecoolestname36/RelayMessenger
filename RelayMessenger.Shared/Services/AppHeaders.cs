@@ -1,0 +1,52 @@
+namespace RelayMessenger.Shared.Services;
+
+/// <summary>
+/// The app headers (docs/no-server-keys-plan.md §2.4): MQTT 5 user properties a web app puts on its <c>msh/</c> publish to
+/// say what it sent, so Push can alert without a key. The payload is untouched. The relay keeps them only from a proven web
+/// session, only on an envelope topic, at most one each and within its longest length, and hands them to service accounts
+/// only. A radio speaks MQTT 3.1.1 and can neither send nor receive one.
+/// <list type="bullet">
+/// <item><see cref="Kind"/> (<see cref="KindText"/>): on every text a web app sends on <c>msh/</c>, channel or PKI.</item>
+/// <item><see cref="Channel"/> and <see cref="Signature"/>: on channel texts only (not on <c>PKI</c>).</item>
+/// <item><see cref="To"/>: on every PKI packet a web app sends (only on <c>PKI</c>).</item>
+/// </list>
+/// None on a channel's other packets, on anything of a keyless channel, or on <c>web/</c>.
+/// </summary>
+public static class AppHeaders
+{
+    /// <summary>Prefix of every app header; the relay drops each one toward every session but a service account.</summary>
+    public const string Prefix = "app-";
+
+    /// <summary>What the packet is: <see cref="KindText"/>.</summary>
+    public const string Kind = "app-kind";
+
+    /// <summary>A channel text's channel key id (<see cref="ChannelKeyId"/>, 64 hex).</summary>
+    public const string Channel = "app-chan";
+
+    /// <summary>A channel text's text signature (<see cref="ChannelSignature"/>), standard base64.</summary>
+    public const string Signature = "app-sig";
+
+    /// <summary>A PKI packet's recipient identity <b>public</b> key, 64 lower-case hex.</summary>
+    public const string To = "app-to";
+
+    /// <summary>The value of <see cref="Kind"/> for a text.</summary>
+    public const string KindText = "text";
+
+    public const int MaxKindLength = 16;
+    public const int MaxChannelLength = ChannelKeyId.Length;
+    public const int MaxSignatureLength = ChannelSignature.Base64Length;
+    public const int MaxToLength = 64;
+
+    /// <summary>True for a property name with the app prefix (<see cref="Prefix"/>).</summary>
+    public static bool IsAppOwned(string? name) => name is not null && name.StartsWith(Prefix, StringComparison.Ordinal);
+
+    /// <summary>The longest value of a known app header; null for any other name.</summary>
+    public static int? MaxLengthOf(string? name) => name switch
+    {
+        Kind => MaxKindLength,
+        Channel => MaxChannelLength,
+        Signature => MaxSignatureLength,
+        To => MaxToLength,
+        _ => null,
+    };
+}

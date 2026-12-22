@@ -1,22 +1,33 @@
-@* The position controls of one channel (Meshtastic Android "Position enabled" / "Precise location" / precision slider), on a
+@* The position controls of one channel ("Broadcast Position", "Enable Position Requests", then Meshtastic Android's "Precise location" and precision slider), on a
    channel draft the editor passes in (saved with the editor's Save). A channel with no key of its own (none, or the one-byte default) cannot share a precise
    position and its slider stops at 15 bits. *@
 <div class="pref-field" id="channel-position-section" data-testid="position-precision-editor">
     <label class="pref-row">
         <span class="pref-text">
-            <span class="pref-title">Position enabled</span>
-            <span class="pref-summary">Your position goes out on this channel (one channel at a time)</span>
+            <span class="pref-title">@PositionChannelText.BroadcastTitle</span>
+            <span class="pref-summary">@PositionChannelText.BroadcastSummary</span>
         </span>
         <span class="form-check form-switch pref-switch">
-            <input @ref="_enabledInput" class="form-check-input" type="checkbox" role="switch" data-testid="position-enabled" checked="@Enabled" @onchange="e => ToggleEnabled(e.Value is true)" />
+            <input @ref="_enabledInput" class="form-check-input" type="checkbox" role="switch" data-testid="position-enabled" checked="@Broadcast" @onchange="e => ToggleBroadcast(e.Value is true)" />
         </span>
     </label>
-    @if (Enabled && SwitchNote is not null)
+    @if (Broadcast && SwitchNote is not null)
     {
         <div class="pref-summary" role="status" data-testid="position-switch-note">@SwitchNote</div>
     }
-    @* As in Meshtastic Android, precision is set only while position is on here (the channel still remembers it when off). *@
-    @if (Enabled)
+    @* A broadcasting channel always answers requests (as on a radio), so the switch is on and locked while it broadcasts. *@
+    <label class="pref-row">
+        <span class="pref-text">
+            <span class="pref-title">@PositionChannelText.RequestsTitle</span>
+            <span class="pref-summary" data-testid="position-requests-note">@(Broadcast ? PositionChannelText.RequestsLocked : PositionChannelText.RequestsSummary)</span>
+        </span>
+        <span class="form-check form-switch pref-switch">
+            <input class="form-check-input" type="checkbox" role="switch" data-testid="position-requests" checked="@(Broadcast || Channel.PositionRequests)" disabled="@Broadcast"
+                   @onchange="e => ToggleRequests(e.Value is true)" />
+        </span>
+    </label>
+    @* As in Meshtastic Android, precision is set only while this channel shares (the channel still remembers it when off). One precision serves both. *@
+    @if (Shares)
     {
         <label class="pref-row">
             <span class="pref-text">
@@ -37,18 +48,12 @@
             </div>
         }
     }
-    @if (Enabled && ChannelIndex != 0)
-    {
-        <div class="pref-summary" data-testid="position-map-note">@PositionChannelText.PrimaryOnlyOnMap</div>
-    }
 </div>
 
 @code {
     /// <summary>The channel as drafted in the editor.</summary>
     [Parameter, EditorRequired] public ChannelConfig Channel { get; set; } = default!;
-    /// <summary>Its index, or null for a new channel (added last).</summary>
-    [Parameter] public int? ChannelIndex { get; set; }
-    /// <summary>"Your position now goes out on X instead of Y." after this channel took over, else null.</summary>
+    /// <summary>"Saving moves broadcasting here from X. X keeps answering requests." when this channel will take over, else null.</summary>
     [Parameter] public string? SwitchNote { get; set; }
     [Parameter] public EventCallback<ChannelConfig> OnChanged { get; set; }
 
@@ -57,12 +62,16 @@
     /// <summary>Scrolls the Position section into view (focusing its first control).</summary>
     public ValueTask FocusAsync() => _enabledInput.FocusAsync();
 
-    private bool Enabled => Channel.SharesPosition;
+    private bool Broadcast => Channel.BroadcastPosition;
+    private bool Shares => Channel.SharesPosition;
     private bool Public => PositionPrecision.UsesPublicKey(Channel.Psk);
     private int Finest => PositionPrecision.FinestBits(Channel.Psk);
     private int Shown => PositionPrecision.OnWireBits(Channel.PositionPrecision, Channel.Psk);
 
-    private Task ToggleEnabled(bool on) => OnChanged.InvokeAsync(Channel with { SharesPosition = on });
+    // Broadcast on turns requests on too and keeps them on; off leaves requests as they are (a channel that answered keeps answering).
+    private Task ToggleBroadcast(bool on) => OnChanged.InvokeAsync(Channel with { BroadcastPosition = on, PositionRequests = on || Channel.PositionRequests });
+
+    private Task ToggleRequests(bool on) => Broadcast ? Task.CompletedTask : OnChanged.InvokeAsync(Channel with { PositionRequests = on });
 
     private Task SetBits(int bits) => OnChanged.InvokeAsync(Channel with { PositionPrecision = PositionPrecision.Normalize(bits, Channel.Psk) });
 }

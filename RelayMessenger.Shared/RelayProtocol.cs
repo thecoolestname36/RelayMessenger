@@ -1,7 +1,7 @@
 namespace RelayMessenger.Shared;
 
 /// <summary>
-/// The relay contract shared by the server and the web client: publish rate limits, the identity check and history on request.
+/// The relay contract shared by the server and the web client: publish rate limits and the identity check.
 /// <para>
 /// Rate limits: the web client paces itself to one publish every <see cref="ClientSendInterval"/> (1 s) and queues
 /// anything faster. The relay allows a web client <see cref="WebClientPublishesPerSecond"/> on average with a burst of
@@ -28,10 +28,38 @@ public static class RelayProtocol
     /// </summary>
     public const string RateIntervalProperty = "rate-interval-ms";
 
+    /// <summary>
+    /// Every web session's MQTT client id starts with this, and no login's (radio, service account) may: the two can then
+    /// never name each other's session, which MQTT would let a CONNECT take over or resume by its client id.
+    /// </summary>
+    public const string WebClientIdPrefix = "web-";
+
     /// <summary>CONNACK user property: how many publishes in a row the relay accepts from this client.</summary>
     public const string RateBurstProperty = "rate-burst";
 
-    // ---- Identity check and history on request (docs/history-plan.md). ----
+    /// <summary>
+    /// <c>web/</c> (Direct messages) has its own budget, counted apart from <c>msh/</c>: the same numbers, so a Direct text
+    /// and a mesh packet never wait for each other. Average publishes per second the relay allows before disconnecting.
+    /// </summary>
+    public const double WebDirectPublishesPerSecond = 1;
+
+    /// <summary>Publishes on <c>web/</c> a client may send back to back before the average applies.</summary>
+    public const int WebDirectBurst = 3;
+
+    /// <summary>CONNACK user property: the shortest average interval between <c>web/</c> publishes, in ms (as <see cref="RateIntervalProperty"/>).</summary>
+    public const string WebRateIntervalProperty = "web-rate-interval-ms";
+
+    /// <summary>CONNACK user property: how many <c>web/</c> publishes in a row the relay accepts (as <see cref="RateBurstProperty"/>).</summary>
+    public const string WebRateBurstProperty = "web-rate-burst";
+
+    /// <summary>
+    /// CONNACK user property of a web session: <c>1</c> when its key is proven, else <c>0</c>. A failed proof does not refuse
+    /// the connection, and the relay closes an unproven session that subscribes to <c>web/</c>, so the app subscribes only
+    /// after <c>1</c>.
+    /// </summary>
+    public const string WebDmProperty = "web-dm";
+
+    // ---- Identity check ----
 
     /// <summary>
     /// MQTT 5 enhanced-authentication method our web client always sends. CONNECT data = the public key (32) alone; the
@@ -39,37 +67,4 @@ public static class RelayProtocol
     /// A connection on the WebSocket without this method and without the radio login is refused.
     /// </summary>
     public const string AuthMethod = "relay-x25519";
-
-    /// <summary>CONNACK user property: what the identity check proved, one of <see cref="RelayAccess"/>'s values.</summary>
-    public const string AccessProperty = "relay-access";
-
-    /// <summary>Web clients publish relay requests (JSON <see cref="RelayRequest"/>) here. Never forwarded; radios may not use it.</summary>
-    public const string RequestTopic = "relay/req";
-
-    /// <summary>
-    /// Answers (JSON <see cref="RelayResponse"/>) are put straight into the asking session on this topic (no subscription;
-    /// never published through the broker).
-    /// </summary>
-    public const string ResponseTopic = "relay/resp";
-
-    /// <summary>The most packets one <c>history.fetch</c> returns (the map asks for this many; a thread page for <see cref="ThreadPageSize"/>).</summary>
-    public const int MaxFetchLimit = 2000;
-
-    /// <summary>Packets per page when a thread is opened or "Load earlier" is tapped.</summary>
-    public const int ThreadPageSize = 100;
-
-    /// <summary>The most conversations one <c>history.summary</c> may name.</summary>
-    public const int MaxSummaryConversations = 200;
-
-    /// <summary>A relay request larger than this (bytes) is refused.</summary>
-    public const int MaxRequestBytes = 16 * 1024;
-
-    /// <summary>User property on every CONNACK: the relay's clock, Unix ms.</summary>
-    public const string ServerTimeProperty = "server-time-ms";
-
-    /// <summary>User property on every mesh message the relay delivers (live and replayed): when it stored it, Unix ms.</summary>
-    public const string RelayTimeProperty = "relay-time-ms";
-
-    /// <summary>User property (value 1) marking a message as replayed history, not live.</summary>
-    public const string ReplayFlagProperty = "relay-replay";
 }

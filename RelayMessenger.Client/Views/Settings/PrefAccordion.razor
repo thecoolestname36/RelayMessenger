@@ -1,17 +1,19 @@
-@* One collapsible settings group: a header row (icon, title, live summary, chevron) over its content.
-   Open/closed lives in AppNavigationState, so it survives tab switches; none starts open (the header buttons open one). *@
+@* One collapsible group on a Settings-style page (Settings, Connection): a header row (icon, title, live summary, chevron)
+   over its content. Open/closed lives in AppNavigationState, so it survives tab switches; none starts open (the header
+   buttons open a Settings one). *@
 @inject AppNavigationState Nav
 @inject IJSRuntime JS
 
-<details @ref="_el" class="pref-acc" open="@Nav.IsSettingsGroupOpen(Group)">
+<details @ref="_el" class="pref-acc" open="@Nav.IsSettingsGroupOpen(Group)" data-group="@Group">
     @* We toggle the state ourselves (and stop the browser's own toggle) so the DOM always matches it. *@
     <summary class="pref-acc-head" aria-expanded="@(Nav.IsSettingsGroupOpen(Group) ? "true" : "false")"
-             @onclick="() => Nav.ToggleSettingsGroup(Group)" @onclick:preventDefault>
+             @onclick="ToggleAsync" @onclick:preventDefault>
         <span class="pref-icon"><i class="bi @Icon"></i></span>
         <span class="pref-text">
             <span class="pref-title">@Title</span>
             @if (!string.IsNullOrEmpty(Summary)) { <span class="pref-summary">@Summary</span> }
         </span>
+        @HeadContent
         <i class="bi bi-chevron-down pref-chevron"></i>
     </summary>
     <div class="pref-acc-body">@ChildContent</div>
@@ -19,6 +21,12 @@
 
 @code {
     private ElementReference _el;
+
+    private async Task ToggleAsync()
+    {
+        Nav.ToggleSettingsGroup(Group);
+        if (Nav.IsSettingsGroupOpen(Group)) await OnOpened.InvokeAsync();
+    }
 
     // Header shortcuts (short name, location icon) ask for this group to be scrolled to once it is on screen.
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -33,5 +41,9 @@
     [Parameter, EditorRequired] public string Icon { get; set; } = "";
     [Parameter, EditorRequired] public string Title { get; set; } = "";
     [Parameter] public string? Summary { get; set; }
+    /// <summary>Shown in the header before the chevron (a count badge).</summary>
+    [Parameter] public RenderFragment? HeadContent { get; set; }
+    /// <summary>The user expanded the group (not raised on collapse, nor when it is already open on first render).</summary>
+    [Parameter] public EventCallback OnOpened { get; set; }
     [Parameter] public RenderFragment? ChildContent { get; set; }
 }

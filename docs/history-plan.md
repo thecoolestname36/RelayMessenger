@@ -1,11 +1,15 @@
 # Relay history: opt-in storage, lazy loading and trusted users
 
+> **Server side superseded by `docs/relay-services-plan.md` (2026-12-15):** storage, leases, approvals and admin moved from the relay to Relay Services (REST, `access.json`, `history.json`); `relay/req` is gone.
+
 Status: **Phases 1 and 2 (2a, 2b, 2c) built** (uncommitted). Parked: history password, passkeys for admins. Replaces the 24-hour "catch up on connect" described in `architecture.md`.
+
+> **Partly replaced by `docs/history-sync-plan.md` (built 2026-12-10):** the loading model (§2 "Loading" and "Missed activity", §5.6 map fetches) and the ops `history.summary`, `history.fetch` and `history.watch`, which no longer exist. The relay now answers `history.set` and `history.stream`. Storage, leases, admin, the identity check and radio safety below still stand; read mentions of fetch, summary, watch and "lazy loading" below as the old design.
 
 ## 1. Goals
 
 - The relay stores only what someone asked it to keep.
-- History loads only when a user opens a conversation (or the map).
+- ~~History loads only when a user opens a conversation (or the map).~~ (Replaced: the relay streams what the device has not received, newest first.)
 - Strangers cannot create storage, and cannot push real history out with junk.
 - Unchanged ground rules:
   - **Radios never receive old packets.** History goes only to the web session that asked, never through the broker.
@@ -21,8 +25,8 @@ Status: **Phases 1 and 2 (2a, 2b, 2c) built** (uncommitted). Parked: history pas
 | When full | Untrusted packets go first; then the biggest conversation's biggest sender, oldest first |
 | Lease expiry | None. A lease lasts until withdrawn by its owner or cleared by an admin |
 | Stopping storage | When nothing keeps a conversation any more, its stored packets are deleted at once |
-| Loading | Lazy: opening a thread fetches that conversation, paged; the map fetches the primary channel |
-| Missed activity | On connect, a summary gives each conversation an activity dot (not an unread count) |
+| Loading | ~~Lazy: opening a thread fetches that conversation, paged; the map fetches the primary channel~~ **Replaced by `docs/history-sync-plan.md`**: the relay streams the holes the device has not received, newest first; views fetch nothing |
+| Missed activity | ~~On connect, a summary gives each conversation an activity dot (not an unread count)~~ **Replaced by `docs/history-sync-plan.md`**: no summary and no dots; the stream brings the missed packets and the thread's unread count shows them |
 | Notice | Threads (and the map) show "Stored" when anything keeps that conversation |
 | Identity check | Inside the MQTT connect (MQTT 5 enhanced authentication); the result comes back in CONNACK |
 | Admins | Public keys in `appsettings.json`; proven by the identity check; Admin section in the Connection tab |
@@ -157,7 +161,7 @@ AUTH  HMAC-SHA256(X25519(myPrivate, ephemeralKey),
 - **Relay requests** have their own per-connection rate limit.
 - **Access requests:** kept in memory only (lost on restart; users ask again), one pending per identity (a new one replaces it), at most `History:MaxAccessRequests` waiting (optional setting, default 100; then `busy`), and the admin can clear them all. No per-IP limit: the relay must work with or without a proxy in front of it, so it never relies on a proxy's headers.
 - **Leases:** a high safeguard of 500 per approved identity, there only to catch client bugs.
-- **Map fetches** stop after 2,000 packets.
+- ~~**Map fetches** stop after 2,000 packets.~~ **Replaced by `docs/history-sync-plan.md`**: there are no map fetches; a stream is limited by the per-connection guard (3 x what the relay stores for the set + 100 per request, then 0x97).
 - **Publish rate limits:**
   - Device sessions get none. Logged-in radios are relayed exactly as they send. The `RateLimit:Device` rule is removed; LoRa airtime already limits a real radio to far less.
   - Web sessions keep their limit (1 per second, burst 3).
@@ -182,25 +186,19 @@ AUTH  HMAC-SHA256(X25519(myPrivate, ephemeralKey),
 4. **Opening a thread:**
    - sends `history.watch`, then a fetch since the cursor (newest page first);
    - shows **Load earlier** at the top when there's more;
-   - shows the storage notice and toggle in the thread header:
+   - shows the storage state as a cloud icon in the thread header's settings pill (channels: cloud, location pin, gear; DMs: cloud, gear). The pill opens the conversation's settings (the channel editor, or a DM settings page), whose History section has two independent controls (design and states in [history-switch-plan.md](history-switch-plan.md)):
+     - **Load history**: a per-device switch, on unless turned off, with no approval and no relay call. Off means this device fetches nothing for that conversation; turning it back on sets a new starting point, so older history is never loaded. Anyone can load stored history.
+     - **Keeper**: a bookmark button that asks the relay to store the conversation (the lease or access request below). Changes only when tapped, never automatic; yellow outline = not a keeper, green filled = keeper, dimmed while waiting for approval or offline.
+     - The status line shows the stored state ("Stored · kept by the relay admin", "Stored", "Stored · by another user", "Not stored on the relay", "Waiting for relay admin approval", "Not approved by the relay admin"). The cloud icon follows the load switch: green filled = stored and loading, green hollow = stored and loading turned off, grey slashed = not stored or unknown.
 
-   | State | Shows |
-   |---|---|
-   | Not stored | "Not stored on the relay"; toggle off |
-   | Kept by admin | "Stored · kept by the relay admin"; toggle disabled |
-   | Stored by me | "Stored"; toggle on; the warning below |
-   | Stored by others only | "Stored · by another user"; toggle off |
-   | Waiting | "Waiting for relay admin approval" |
-   | Denied | "Not approved by the relay admin"; can ask again later |
-
-   The warning reads: *Anyone who knows this conversation can download its history from the relay. Messages stay encrypted, but who sent them and when is visible.* Default-key channels (e.g. LongFast) get the plainer wording: *anyone can read them*.
+   The warning (always shown in the History section, and in the keep confirm) reads: *(Now only the conversation's members can download its history from the server; messages stay encrypted, but the server sees who sent them and when.)* Default-key channels (e.g. LongFast) get the plainer wording: *anyone can read them*.
 5. **Map:**
    - shows pins and markers only from the **primary channel**. `NodeService` records which channel each position and waypoint came from.
    - Opening the map fetches the primary channel (up to 2,000 packets).
-   - The map shows the same "Stored" or "Not stored" notice.
-6. **Settings → History:**
+   - The map shows the same cloud icon per channel in its Layers panel, and fetches only channels with loading on.
+6. **Connection → History** (`Views/HistorySection.razor`, between "Set up a radio" and Admin; it was the Settings → History accordion, `HistorySettings`, until it moved):
    - The catch-up window setting is removed.
-   - The group becomes a list of this identity's leases, with **Withdraw all**.
+   - The group becomes a list of this identity's leases, with **Withdraw all**, and explains the load switch and the Keeper button.
 7. **Settings → Security:** private key reveal, copy and paste (§8).
 8. **Admin section** (Connection tab, admins only; non-admins see nothing):
    - **Requests**, with a key check (§9);
@@ -237,7 +235,7 @@ AUTH  HMAC-SHA256(X25519(myPrivate, ephemeralKey),
 - **History packets** go only into the session that asked; they are never published through the broker. `retain` stays cleared on every publish.
 - **New tests:**
   - `RadioSafety_DeviceCannotSendRelayRequests`
-  - `RadioSafety_DeviceNeverReceivesFetchedHistory`: a device subscribed to `msh/#` sees nothing while a web session fetches.
+  - `RadioSafety_DeviceNeverReceivesStreamedHistory` (was `..FetchedHistory`): a device subscribed to `msh/#` sees nothing while a web session streams.
   - `RadioSafety_RelayRequestsAreNeverForwarded`
   - `Connect_WithoutMethodOrLogin_IsRefused`: a WebSocket connection with no username and no auth method is refused, as is one with an unknown method.
   - `RadioSafety_UsernameWithAuthMethodIsADevice`: a CONNECT with a username can never become a web session.
@@ -273,7 +271,7 @@ A radio's relay trust comes from the radio login, not its key: a reset radio nee
 
 **Keeping the primary channel.** Admin → Kept channels → Add → picks LongFast from their own channels. Everyone on LongFast now sees "Stored · kept by the relay admin", and history for LongFast builds from now on.
 
-**A new user asks.** Alice opens her private "Hiking" channel and turns on "Keep history". She isn't approved, so the app sends an access request, and her toggle shows "Waiting for relay admin approval". The admin sees a badge on the Connection tab:
+**A new user asks.** Alice opens her private "Hiking" channel and taps the Keeper bookmark. She isn't approved, so the app sends an access request, and her button shows "Waiting for relay admin approval". The admin sees a badge on the Connection tab:
 
 > Alice · !a1b2c3d4 · key …X7Qp · wants history for **Hiking**
 > ✓ Matches the key you already have for Alice
@@ -283,7 +281,7 @@ A radio's relay trust comes from the radio login, not its key: a reset radio nee
   - Alice becomes approved, and her Hiking lease is created.
   - She sees "Stored" right away if she's online.
   - She can now lease other channels and her own DMs without asking again.
-- **Keep Hiking for everyone:** Hiking becomes a kept channel. Alice is not approved. Her toggle shows "kept by the relay admin".
+- **Keep Hiking for everyone:** Hiking becomes a kept channel. Alice is not approved. Her status line shows "kept by the relay admin".
 - **Deny:** the request is removed, and Alice sees "Not approved by the relay admin".
 
 If the admin has never exchanged DMs with Alice, the line reads "No key on record for Alice". The admin should confirm the last characters of her key with her (in person, or by a DM on the mesh) before approving.
@@ -312,12 +310,12 @@ If the admin has never exchanged DMs with Alice, the line reads "No key on recor
   - the storage notice;
   - the map limited to the primary channel;
   - the Admin section (kept channels, storage, purge);
-  - Settings → History reduced to the notice.
+  - Connection → History reduced to the notice.
 
 **Phase 2a: approved users and leases.**
 
 - **Relay:** access requests (§5.6 limits); approve, deny, revoke, clear lease(s), clear requests; leases for channels and own DMs; DM storage; the summary includes every stored DM with an approved user's own node; trust for approved identities; approve/revoke disconnect that identity's sessions so they reconnect with the new access.
-- **Client:** the "Keep history" toggle and its states (threads, channels and DMs); Admin requests (with the key check), approved users, leases, clear requests; Settings → History lease list with Withdraw all; withdrawing leases before Erase and reinstall.
+- **Client:** the load switch and Keeper button and their states (channel editor and DM settings page); Admin requests (with the key check), approved users, leases, clear requests; Connection → History lease list with Withdraw all; withdrawing leases before Erase and reinstall.
 
 **Phase 2b: node database and keys** (§8): the saved node database with the relay-time key rule, mismatch warning, Remove node, Clean / Reset node database, Request user info; private key reveal / copy / paste.
 
@@ -391,9 +389,9 @@ If the admin has never exchanged DMs with Alice, the line reads "No key on recor
 - `MqttService`: the identity check in the connect (MQTT 5 enhanced authentication with `relay-x25519`); reads `relay-access`; removes the catch-up (`replay-seconds`, cursor, `IsCatchingUp`, `ReplayStarted`, `ReplayCompleted`, `HistoryWindow`); exposes `string RelayAccess`, `Task SendRelayRequestAsync(RelayRequest, CancellationToken)` and `event Action<RelayResponse> RelayResponseReceived`.
 - New `RelayHistoryService` (scoped): request/answer matching by id (timeout), summary on every connect, seen times in localStorage, loaded ranges, `OpenAsync` / `LoadEarlierAsync` / `CloseAsync` / `LoadMapAsync`, `GetStatus`, `HasActivity`, `IsAdmin`, admin calls, `OnChanged`, and `ConversationIdFor(ConversationKey)` (channel hash from `MeshCrypto.ChannelHash`).
 - `MessageRouterService` and friends: no catch-up window (keep chat for the page load, capped as today); never answer a NODEINFO request carried by a replayed packet.
-- Removes `ReplayPreference` and the hours setting (Settings → History becomes a short notice; C2 polishes it).
+- Removes `ReplayPreference` and the hours setting (Connection → History becomes a short notice; C2 polishes it).
 
-**C2, UI** (wave 2): thread lazy loading, Load earlier, the storage notice, activity dots, map (primary channel only, fetch on open, notice), Connection tab access line and Admin section (kept channels from my channels, storage usage, purge), Settings → History text.
+**C2, UI** (wave 2): thread lazy loading, Load earlier, the storage notice, activity dots, map (primary channel only, fetch on open, notice), Connection tab access line and Admin section (kept channels from my channels, storage usage, purge), Connection → History text.
 
 ### Phase 1 notes (as built)
 
@@ -422,7 +420,7 @@ If the admin has never exchanged DMs with Alice, the line reads "No key on recor
 ### Pieces (run in parallel)
 
 - **R (relay)**: `RelayStateStore` (approved, leases), `ConversationStore` (stored = kept or leased; per-identity status), `RelayIdentity`/`RelayGuards` (proven flag, approved lookup), `RelayRequestHandler` (the new ops), tests incl. radio safety still passing.
-- **C (client, leases)**: `RelayHistoryService` (lease, request and admin calls; status with Mine/Request), thread toggle, Admin section additions with the key check, Settings → History lease list, Erase and reinstall withdrawal.
+- **C (client, leases)**: `RelayHistoryService` (lease, request and admin calls; status with Mine/Request), thread toggle, Admin section additions with the key check, Connection → History lease list, Erase and reinstall withdrawal.
 - **K (client, keys)**: Settings → Security private key, Settings → Node database (Clean / Reset), the history-key rule in `NodeService` / `MessageRouterService`.
 
 ## 14. Hosting without a proxy (Phase 2c)

@@ -1,0 +1,139 @@
+@implements IDisposable
+@inject RelayHistoryService History
+@inject NodeService Nodes
+
+@* Connection → Relay Services → History (in the group's body, after the sync row). History is on request: nothing loads in the background. Approved
+   users and admins see the conversations they keep on the relay (leases); anonymous users learn how to ask. *@
+<div class="pref-card" data-testid="history-section">
+    @if (History.CanLease)
+    {
+        <div class="pref-row">
+            <span class="pref-icon"><i class="bi bi-bookmark"></i></span>
+            <span class="pref-text">
+                <span class="pref-title">Your leases</span>
+                <span class="pref-summary">A lease (the Keeper bookmark) keeps a conversation's history on the server for as long as you keep it. Withdrawing deletes it only if nobody else keeps it.</span>
+                @if (_error is not null) { <span class="pref-summary" style="color:#ff6b6b" role="alert">@_error</span> }
+            </span>
+        </div>
+        @if (_leases is null)
+        {
+            <div class="pref-row pref-row-nested"><span class="pref-summary">@(_loading ? "Loading…" : "Not loaded.")</span></div>
+        }
+        else if (_leases.Length == 0)
+        {
+            <div class="pref-row pref-row-nested"><span class="pref-summary">You aren't keeping any conversation on the server. To keep one, open its settings (the channel's, or a direct message's from its thread header) and tap the Keeper bookmark.</span></div>
+        }
+        else
+        {
+            @foreach (var lease in _leases)
+            {
+                <div class="pref-row pref-row-nested">
+                    <span class="pref-text" style="flex:1 1 auto;min-width:0"><span class="pref-title">@HistoryNotice.ConversationLabel(lease, Nodes.DisplayName)</span></span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_busy" @onclick="() => WithdrawAsync(lease)">Withdraw</button>
+                </div>
+            }
+            <div class="pref-row pref-row-nested">
+                <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_busy" @onclick="WithdrawAllAsync">Withdraw all</button>
+            </div>
+        }
+    }
+    else
+    {
+        <div class="pref-row">
+            <span class="pref-icon"><i class="bi bi-bookmark"></i></span>
+            <span class="pref-text">
+                <span class="pref-title">Keeping history</span>
+                <span class="pref-summary">To keep a conversation's history on the server, open its settings (the channel's, or a direct message's from its thread header) and tap the Keeper bookmark. The admin then decides whether to approve you. Once approved, you can keep your own conversations without asking again.</span>
+            </span>
+        </div>
+    }
+    <div class="pref-row">
+        <span class="pref-icon"><i class="bi bi-cloud"></i></span>
+        <span class="pref-text">
+            <span class="pref-title">Load history and Keeper</span>
+            <span class="pref-summary">Two separate controls, in the same settings (the channel's, or a direct message's from its thread header; the cloud in the thread header shows the state). "Load history" is per device: on unless you turn it off, it loads what the server stores whenever the app connects, and turning it off stops loading it on this device. "Keeper" asks the server to store the conversation: it needs the admin's approval once, and the history is deleted when the last keeper stops (unless the admin keeps the channel itself). Anyone can load stored history without keeping it.</span>
+        </span>
+    </div>
+    <div class="pref-row">
+        <span class="pref-icon"><i class="bi bi-phone"></i></span>
+        <span class="pref-text">
+            <span class="pref-title">Messages on this device</span>
+            <span class="pref-summary">Messages are kept on this device, the newest 5,000 in each conversation and 10,000 in all, so they are there when you reopen the app, also offline. They are stored as plain text, with the same protection as your channel keys. To delete them, press and hold (or right-click) a conversation or a message, or use Settings, Device, Delete all saved messages.</span>
+        </span>
+    </div>
+    <div class="pref-row">
+        <span class="pref-icon"><i class="bi bi-shield-lock"></i></span>
+        <span class="pref-text">
+            <span class="pref-title">Who can read stored history</span>
+            <span class="pref-summary">@HistoryNotice.WhoCanReadSummary</span>
+        </span>
+    </div>
+</div>
+
+@code {
+    private string[]? _leases;
+    private bool _loading;
+    private bool _busy;
+    private string? _error;
+    private RefreshThrottle? _throttle;
+    private bool _disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Access changes on reconnect (an approval arrives, or is lost), and a lease changes through a conversation's
+        // Keeper button or an admin: every such change reloads the list, at most about once a second.
+        _throttle = new RefreshThrottle(() => InvokeAsync(RefreshAsync), TimeSpan.FromSeconds(1));
+        History.OnChanged += _throttle.Request;
+        if (History.CanLease) await LoadAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_disposed) return;
+        if (!History.CanLease) _leases = null; // approval lost: do not keep listing leases that can no longer be changed
+        else if (!_loading && !_busy) await LoadAsync(quiet: _leases is not null);
+        StateHasChanged();
+    }
+
+    private async Task LoadAsync(bool quiet = false)
+    {
+        _loading = true;
+        try
+        {
+            var result = await History.ListLeasesAsync();
+            if (result.Ok) { _leases = result.Value; _error = null; }
+            else if (!quiet) _error = HistoryNotice.ErrorMessage(result.Error); // a background reload keeps the list it has
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task WithdrawAsync(string lease)
+    {
+        _busy = true;
+        try
+        {
+            var result = await History.RemoveLeaseAsync(lease);
+            _error = result.Ok ? null : HistoryNotice.ErrorMessage(result.Error);
+            if (result.Ok) await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task WithdrawAllAsync()
+    {
+        _busy = true;
+        try
+        {
+            var result = await History.RemoveAllLeasesAsync();
+            _error = result.Ok ? null : HistoryNotice.ErrorMessage(result.Error);
+            if (result.Ok) await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_throttle is { } t) { History.OnChanged -= t.Request; t.Dispose(); }
+    }
+}

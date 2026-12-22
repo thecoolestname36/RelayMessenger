@@ -1,6 +1,3 @@
-using System;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Moq;
 using MQTTnet;
@@ -26,7 +23,7 @@ public class MqttService_ConnectionStatusTests
     [Fact]
     public void ExposesConnectionDetails()
     {
-        var service = new MqttService(_mockClient.Object, "ws://localhost:5000/msh", "US", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
+        var service = new MqttService(() => _mockClient.Object, "ws://localhost:5000/msh", "US", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
 
         Assert.False(service.IsConnected);
         Assert.False(service.IsConnecting);
@@ -39,7 +36,7 @@ public class MqttService_ConnectionStatusTests
     [Fact]
     public async Task ConnectAsync_ClearsConnectingStateWhenComplete()
     {
-        var service = new MqttService(_mockClient.Object, "ws://localhost:5000/msh", "US", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
+        var service = new MqttService(() => _mockClient.Object, "ws://localhost:5000/msh", "US", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
 
         await service.ConnectAsync(CancellationToken.None);
 

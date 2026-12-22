@@ -15,8 +15,11 @@ public sealed class DefaultChannelOptions
     /// <summary>Base64 key (16 or 32 bytes; "AQ==" = the Meshtastic default key; "" = no encryption).</summary>
     public string Psk { get; set; } = "";
 
-    /// <summary>Our position goes out on this channel (the only one that can carry it). Off unless set.</summary>
-    public bool SharesPosition { get; set; }
+    /// <summary>Our position is broadcast on this channel (which then also answers position requests). Off unless set.</summary>
+    public bool BroadcastPosition { get; set; }
+
+    /// <summary>This channel answers position requests. Off unless set (or <see cref="BroadcastPosition"/> is on).</summary>
+    public bool PositionRequests { get; set; }
 
     /// <summary>Position precision in bits (10 to 19, or 32 = precise); capped for the key like any saved value. Default: <see cref="Services.PositionPrecision.DefaultBits"/>.</summary>
     public int? PositionPrecision { get; set; }

@@ -1,0 +1,19 @@
+@* One quiet line for a DM thread whose messages cannot be read yet (the sender's key is unknown). The thread view places it. *@
+@implements IDisposable
+@inject IHeldDirects Held
+
+@if (Held.IsWaitingForNodeInfo(PeerNode))
+{
+    <div class="pref-summary conv-waiting" role="status" data-testid="waiting-for-node-info">@NotificationText.WaitingForNodeInfo</div>
+}
+
+@code {
+    /// <summary>The other member's node number.</summary>
+    [Parameter, EditorRequired] public uint PeerNode { get; set; }
+
+    protected override void OnInitialized() => Held.Changed += OnHeld;
+
+    private void OnHeld() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Held.Changed -= OnHeld;
+}

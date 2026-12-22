@@ -1,10 +1,14 @@
 using System.Text.Json;
-using Microsoft.Extensions.Logging;
+using System.Security.Cryptography;
 using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared;
 
 namespace RelayMessenger.Client.Services;
+
+/// <summary>Our names as the relay has them on a channel, and that relay's start (History's <c>epochMs</c> from Relay Services; null when unknown).</summary>
+public sealed record ChannelNames(string Names, long? Epoch);
 
 /// <summary>
 /// Loads/creates/persists this browser's Meshtastic node identity. The node number is never chosen: it is the CRC-32 of
@@ -15,8 +19,8 @@ namespace RelayMessenger.Client.Services;
 public sealed class MeshIdentityService
 {
     private const string StorageKey = "mesh_identity";
-    private const int MaxLongName = 39;
-    private const int MaxShortName = 4;
+    public const int MaxLongName = 39;
+    public const int MaxShortName = 4;
 
     private readonly IStorageInterop _storage;
     private readonly ILogger<MeshIdentityService> _logger;
@@ -72,6 +76,55 @@ public sealed class MeshIdentityService
         return participating;
     }
 
+    private const string LastAnnounceKey = "mesh_last_announce";
+
+    /// <summary>When this browser last announced its NodeInfo (saved, so a reload knows); null when never, or unreadable.</summary>
+    public async Task<DateTime?> GetLastAnnouncedAsync()
+    {
+        try
+        {
+            return long.TryParse(await _storage.GetItemAsync(LastAnnounceKey).ConfigureAwait(false), out var ms)
+                ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Reading the last announce time failed");
+            return null;
+        }
+    }
+
+    /// <summary>Saves when a NodeInfo announce was queued. Never throws.</summary>
+    public async Task SetLastAnnouncedAsync(DateTime utc)
+    {
+        try { await _storage.SetItemAsync(LastAnnounceKey, new DateTimeOffset(utc, TimeSpan.Zero).ToUnixTimeMilliseconds().ToString()).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the last announce time failed"); }
+    }
+
+    private const string ChannelNamesKey = "mesh_channel_names";
+
+    /// <summary>
+    /// The names last announced on each channel (saved once the relay had them), by the channel's id. A NodeInfo reaches only
+    /// the channel it is sent on, so this tells where our current names are still unknown. Empty when never, or unreadable.
+    /// </summary>
+    public async Task<Dictionary<string, ChannelNames>> GetChannelNamesAsync()
+    {
+        try
+        {
+            if (await _storage.GetItemAsync(ChannelNamesKey).ConfigureAwait(false) is { Length: > 0 } json
+                && JsonSerializer.Deserialize<Dictionary<string, ChannelNames>>(json) is { } saved) return saved;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Reading the names announced per channel failed"); }
+        return [];
+    }
+
+    /// <summary>Saves what <see cref="GetChannelNamesAsync"/> reads. Never throws.</summary>
+    public async Task SetChannelNamesAsync(IReadOnlyDictionary<string, ChannelNames> names)
+    {
+        try { await _storage.SetItemAsync(ChannelNamesKey, JsonSerializer.Serialize(names)).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the names announced per channel failed"); }
+    }
+
     /// <summary>Records that this browser now takes part in the mesh. True only for the first caller (it announces itself then), also when several send at once.</summary>
     public async Task<bool> MarkParticipatingAsync()
     {
@@ -91,6 +144,60 @@ public sealed class MeshIdentityService
 
     public event Action? OnIdentityChanged;
 
+    private const string ContactTokenKey = "mesh_contact_token";
+    private readonly SemaphoreSlim _tokenGate = new(1, 1);
+    private byte[]? _contactToken;
+
+    /// <summary>
+    /// This device's contact-link token (<see cref="ContactLink.TokenLength"/> random bytes): made on first use and saved on
+    /// the device, apart from the identity record. It lets the first text of someone who opened our link in without a request.
+    /// A new or imported key gets a new one. Never throws; when storage fails the token lasts for this visit.
+    /// </summary>
+    public async Task<byte[]> GetContactTokenAsync()
+    {
+        await _tokenGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_contactToken is { } known) return known.ToArray();
+            try
+            {
+                var saved = await _storage.GetItemAsync(ContactTokenKey).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(saved) && Convert.FromBase64String(saved) is { Length: ContactLink.TokenLength } bytes)
+                    return (_contactToken = bytes).ToArray();
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidOperationException or Microsoft.JSInterop.JSException)
+            {
+                _logger.LogDebug(ex, "The saved contact token was unreadable; making a new one");
+            }
+            return (await MakeTokenAsync().ConfigureAwait(false)).ToArray();
+        }
+        finally { _tokenGate.Release(); }
+    }
+
+    /// <summary>Replaces the token ("New link"): links made with the old one then give a request.</summary>
+    public async Task<byte[]> NewContactTokenAsync()
+    {
+        await _tokenGate.WaitAsync().ConfigureAwait(false);
+        try { return (await MakeTokenAsync().ConfigureAwait(false)).ToArray(); }
+        finally { _tokenGate.Release(); }
+    }
+
+    /// <summary>Whether <paramref name="candidate"/> is this device's token, compared in constant time.</summary>
+    public async Task<bool> IsContactTokenAsync(byte[]? candidate)
+        => candidate is not null && ContactLink.TokensEqual(await GetContactTokenAsync().ConfigureAwait(false), candidate);
+
+    private async Task<byte[]> MakeTokenAsync()
+    {
+        var token = RandomNumberGenerator.GetBytes(ContactLink.TokenLength);
+        _contactToken = token;
+        try { await _storage.SetItemAsync(ContactTokenKey, Convert.ToBase64String(token)).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is Microsoft.JSInterop.JSException)
+        {
+            _logger.LogDebug(ex, "Saving the contact token failed");
+        }
+        return token;
+    }
+
     /// <summary>The saved form: the private key and the names. The public key and the node number follow from the private key.</summary>
     private sealed record StoredIdentity(string LongName, string ShortName, string PrivateKey);
 
@@ -106,6 +213,7 @@ public sealed class MeshIdentityService
     {
         var identity = Generate();
         await PersistAsync(identity);
+        await NewContactTokenAsync().ConfigureAwait(false);
         SetCurrent(identity);
         return identity;
     }
@@ -138,6 +246,7 @@ public sealed class MeshIdentityService
         var updated = MeshIdentity.FromPrivateKey(ParsePrivateKey(base64PrivateKey), current.LongName, current.ShortName);
         if (!MeshNodeNumber.IsUsable(updated.NodeNum)) throw new ArgumentException("This key can't be used: its node number is reserved.", nameof(base64PrivateKey));
         await PersistAsync(updated).ConfigureAwait(false);
+        await NewContactTokenAsync().ConfigureAwait(false);
         SetCurrent(updated);
         return updated;
     }

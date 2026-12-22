@@ -29,7 +29,7 @@ public class ConversationServiceTests
         _router.StartAsync().GetAwaiter().GetResult();
     }
 
-    private void Raise(MeshPublish pub) => _mqtt.Raise(m => m.RawMessageReceived += null, new object[] { pub.Topic, pub.Payload, null!, false }); // no relay time
+    private void Raise(MeshPublish pub) => _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, null!, false)); // no relay time
 
     private void InboundChannelText(MeshIdentity from, string text)
         => Raise(MeshPacketCodec.BuildChannelPacket("US", from, _chan, MeshPacketCodec.TextData(text)));
@@ -73,6 +73,31 @@ public class ConversationServiceTests
     }
 
     [Fact]
+    public void SetReadMarker_CountsOlderMessagesAsRead_AndNeverMovesBack()
+    {
+        var other = MeshPacketCodecTests.NewIdentity();
+        var key = ConversationKey.ForChannel("LongFast");
+        var old = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.TextData("older"));
+        var at = DateTime.UtcNow.AddMinutes(-10);
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(old.Topic, old.Payload, (DateTime?)at, true));
+        Assert.Equal(1, _svc.TotalUnread);
+
+        var raised = 0;
+        _svc.OnChanged += () => raised++;
+        var joinedAt = new DateTimeOffset(at.AddMinutes(1)).ToUnixTimeMilliseconds();
+        _svc.SetReadMarker(key, joinedAt);
+        Assert.Equal(0, _svc.TotalUnread);
+        Assert.Equal(1, raised);
+
+        // An earlier time later on changes nothing (and a message after the marker still counts).
+        _svc.SetReadMarker(key, joinedAt - 60_000);
+        Assert.Equal(1, raised);
+        var fresh = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.TextData("newer"));
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(fresh.Topic, fresh.Payload, (DateTime?)at.AddMinutes(5), true));
+        Assert.Equal(1, _svc.TotalUnread);
+    }
+
+    [Fact]
     public async Task WithAFastDeviceClock_AReplyStillSortsAfterOurMessage_AndCountsAsUnread()
     {
         // This device's clock is 3 minutes fast: the relay's clock is 3 minutes behind ours.
@@ -83,7 +108,7 @@ public class ConversationServiceTests
 
         // The reply comes one minute after ours, by the relay's clock.
         var reply = MeshPacketCodec.BuildChannelPacket("US", MeshPacketCodecTests.NewIdentity(), _chan, MeshPacketCodec.TextData("yes!"));
-        _mqtt.Raise(m => m.RawMessageReceived += null, new object[] { reply.Topic, reply.Payload, (DateTime?)DateTime.UtcNow.AddMinutes(-2), false });
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(reply.Topic, reply.Payload, (DateTime?)DateTime.UtcNow.AddMinutes(-2), false));
 
         Assert.Equal(new[] { "anyone around?", "yes!" }, _router.Messages.Select(m => m.Text));
         Assert.Equal(1, _svc.TotalUnread);
@@ -164,5 +189,67 @@ public class ConversationServiceTests
 
         Assert.Equal(0, _svc.ForgetChannel("LongFast"));
         Assert.Single(_svc.GetMessages(ConversationKey.ForChannel("LongFast")));
+    }
+
+    private ConversationSummary DmCard(MeshIdentity other, string text)
+    {
+        var me = _identityService.Current!;
+        _nodes.UpdateUser(new MeshUser(other.NodeNum, "Robin", "RBN", other.PublicKey, "", DateTime.UtcNow));
+        Raise(MeshPacketCodec.BuildPkiPacket("US", other, me.NodeNum, me.PublicKey, MeshPacketCodec.TextData(text)));
+        return Assert.Single(_svc.GetConversations(), c => c.Key.IsDirect);
+    }
+
+    [Fact]
+    public void ACardShowsAShareBySomeoneAsTheShareWords_WithoutTheNameColon()
+    {
+        var other = MeshPacketCodecTests.NewIdentity();
+        Assert.Equal("Robin shared their location", DmCard(other, LocationShare.Text(other.NodeNum)).Subtitle);
+    }
+
+    [Fact]
+    public void ACardShowsATextWithAKnownMentionAsAName_AndKeepsTheTokenOfAnUnknownNode()
+    {
+        var other = MeshPacketCodecTests.NewIdentity();
+        _nodes.UpdateUser(new MeshUser(0x1234abcd, "Dana", "DNA", new byte[32], "", DateTime.UtcNow));
+        Assert.Equal("Robin: meet @Dana and @!00000001", DmCard(other, "meet @!1234abcd and @!00000001").Subtitle);
+    }
+
+    [Fact]
+    public void ACardShowsAShareLookingTextInAChannelAsATextWithItsMentionAsAName()
+    {
+        var other = MeshPacketCodecTests.NewIdentity();
+        _nodes.UpdateUser(new MeshUser(other.NodeNum, "Robin", "RBN", other.PublicKey, "", DateTime.UtcNow));
+        InboundChannelText(other, LocationShare.Text(other.NodeNum));
+        Assert.Equal("Robin: @Robin shared their location", Assert.Single(_svc.GetConversations(), c => !c.Key.IsDirect).Subtitle);
+    }
+
+    [Fact]
+    public void ACardShowsOurOwnShareAsYouShared()
+    {
+        var me = _identityService.Current!;
+        var msg = new ChatMessage(1, me.NodeNum, 0x42, "me", LocationShare.Text(me.NodeNum), null, true, true, DateTime.UtcNow);
+        Assert.Equal("You shared your location", ConversationService.ShownText(msg, _ => null, "me"));
+    }
+
+    [Fact]
+    public void ShownText_IsTheShareWordsForAShareInADm_AndMentionsAsNamesElsewhere()
+    {
+        var share = new ChatMessage(1, 0xaa, 0xbb, "x", LocationShare.Text(0xaa), null, true, false, DateTime.UtcNow);
+        Assert.Equal("Robin shared their location", ConversationService.ShownText(share, _ => "Robin", "Robin"));
+        var inChannel = share with { IsDirect = false, Channel = "LongFast" };
+        Assert.Equal("@Robin shared their location", ConversationService.ShownText(inChannel, _ => "Robin", "Robin"));
+        var someoneElse = share with { Text = LocationShare.Text(0xcc) };
+        Assert.Equal("@Dana shared their location", ConversationService.ShownText(someoneElse, _ => "Dana", "Robin"));
+        Assert.Equal("hi @!0000000a", ConversationService.ShownText(share with { Text = "hi @!0000000a" }, _ => null, "Robin"));
+    }
+
+    [Fact]
+    public void MentionName_IsTheLongName_ElseTheShortName_ElseNull()
+    {
+        _nodes.UpdateUser(new MeshUser(0x10, "Long", "LNG", new byte[32], "", DateTime.UtcNow));
+        _nodes.UpdateUser(new MeshUser(0x11, "", "SHT", new byte[32], "", DateTime.UtcNow));
+        Assert.Equal("Long", _svc.MentionName(0x10));
+        Assert.Equal("SHT", _svc.MentionName(0x11));
+        Assert.Null(_svc.MentionName(0x12));
     }
 }

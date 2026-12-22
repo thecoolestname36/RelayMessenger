@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1610 850" width="1610" height="850" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1610 1344" width="1610" height="1344" role="img" aria-labelledby="t d">
   <title id="t">RelayMessenger system topology</title>
-  <desc id="d">Meshtastic radios reach the RelayMessenger relay server over MQTT. Web browsers running the RelayMessenger app connect to the same relay over MQTT on a secure WebSocket and act as Meshtastic nodes. Keys and plaintext stay on the radios and browsers.</desc>
+  <desc id="d">Meshtastic radios reach the RelayMessenger relay server over MQTT. Web browsers running the RelayMessenger app connect to the same relay over MQTT on a secure WebSocket and act as Meshtastic nodes. A separate process, Relay Services, reads the relay with a read-only account and gives browsers history, access and notifications over HTTPS. An optional store process on the LAN holds the stored packets in memory for Relay Services.</desc>
   <defs>
     <style>
       text { font-family: Inter, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1c1c1c; }
@@ -123,7 +123,7 @@
   </defs>
 
   <!-- White card, so the picture reads the same in GitHub's light and dark themes -->
-  <rect x="0" y="0" width="1610" height="850" rx="18" fill="#ffffff"/>
+  <rect x="0" y="0" width="1610" height="1344" rx="18" fill="#ffffff"/>
 
   <text x="40" y="52" font-size="30" font-weight="800">RelayMessenger: system topology</text>
   <text x="40" y="82" font-size="16" style="fill:#555">Browsers join a Meshtastic mesh as virtual nodes, through a thin MQTT relay that Meshtastic radios already know how to reach.</text>
@@ -174,29 +174,29 @@
     <polygon class="frame-side" points="1070,130 1084,116 1084,636 1070,650"/>
     <rect class="frame" x="700" y="130" width="370" height="520"/>
     <text class="stereo" x="720" y="160">«server»</text>
-    <text class="frame-name" x="720" y="186">RelayMessenger.Server</text>
+    <text class="frame-name" x="720" y="186" style="font-size:18px">RelayMessenger.Server.Relay</text>
 
     <use href="#server" xlink:href="#server" x="768" y="200" width="234" height="107"/>
 
     <rect class="comp" x="720" y="322" width="330" height="56" rx="6"/>
     <use href="#comp-ico" xlink:href="#comp-ico" x="1022" y="330" width="16" height="20"/>
     <text class="comp-name" x="734" y="345">Identity check</text>
-    <text class="comp-desc" x="734" y="366">radios: radio login · browsers: key proof</text>
+    <text class="comp-desc" x="734" y="366">radio login · browser key proof · service login</text>
 
     <rect class="comp" x="720" y="400" width="330" height="60" rx="6" style="fill:#e6f8ec;stroke-width:2"/>
     <use href="#comp-ico" xlink:href="#comp-ico" x="1022" y="408" width="16" height="20"/>
     <text class="comp-name" x="734" y="424">MQTT broker (MQTTnet)</text>
-    <text class="comp-desc" x="734" y="446">forwards encrypted mesh packets as they are</text>
+    <text class="comp-desc" x="734" y="446">forwards live packets, stores nothing</text>
 
     <rect class="comp" x="720" y="482" width="330" height="56" rx="6"/>
     <use href="#comp-ico" xlink:href="#comp-ico" x="1022" y="490" width="16" height="20"/>
     <text class="comp-name" x="734" y="505">Topic ACL</text>
-    <text class="comp-desc" x="734" y="526">msh/# mesh traffic · relay/ app requests</text>
+    <text class="comp-desc" x="734" y="526">msh/# mesh traffic only</text>
 
     <rect class="comp" x="720" y="560" width="330" height="56" rx="6"/>
     <use href="#comp-ico" xlink:href="#comp-ico" x="1022" y="568" width="16" height="20"/>
-    <text class="comp-name" x="734" y="583">History store</text>
-    <text class="comp-desc" x="734" y="604">admin-kept channels only, still encrypted</text>
+    <text class="comp-name" x="734" y="583">Time and source stamp</text>
+    <text class="comp-desc" x="734" y="604">who sent each packet, and when</text>
 
     <!-- ports -->
     <rect x="693" y="423" width="14" height="14" fill="#fff" stroke="#2b2b2b" stroke-width="2"/>
@@ -209,7 +209,7 @@
   <use href="#lock" xlink:href="#lock" x="1126" y="408" width="34" height="40"/>
   <text class="conn" x="1142" y="380">MQTT</text>
   <text class="conn2" x="1142" y="396">WebSocket, wss</text>
-  <text class="conn2" x="1142" y="466">+ relay requests</text>
+  <text class="conn2" x="1142" y="466">live packets</text>
 
   <!-- ============ Browsers ============ -->
   <g>
@@ -240,15 +240,61 @@
     <text class="comp-desc" x="1234" y="604">shares the browser's location as a position</text>
   </g>
 
-  <!-- ============ Notes (UML note shapes) ============ -->
+
+  <!-- Relay to Relay Services -->
+  <line class="wire" x1="885" y1="650" x2="885" y2="716" marker-end="url(#head)"/>
+  <text class="conn" x="905" y="680" style="text-anchor:start">MQTT, read-only account</text>
+  <text class="conn2" x="905" y="697" style="text-anchor:start">live packets; every publish refused</text>
+
+  <!-- ============ Relay Services ============ -->
   <g>
+    <polygon class="frame-top" points="700,742 714,728 1084,728 1070,742"/>
+    <polygon class="frame-side" points="1070,742 1084,728 1084,926 1070,940"/>
+    <rect class="frame" x="700" y="742" width="370" height="198"/>
+    <text class="stereo" x="720" y="768">«server» optional</text>
+    <text class="frame-name" x="720" y="793" style="font-size:18px">RelayMessenger.Server.Services</text>
+    <rect class="comp" x="720" y="806" width="330" height="36" rx="6"/>
+    <text class="comp-name" x="734" y="829">Access</text><text class="comp-desc" x="808" y="829">admins, approved users, requests</text>
+    <rect class="comp" x="720" y="849" width="330" height="36" rx="6"/>
+    <text class="comp-name" x="734" y="872">History</text><text class="comp-desc" x="808" y="872">kept chats only, still encrypted</text>
+    <rect class="comp" x="720" y="892" width="330" height="36" rx="6"/>
+    <text class="comp-name" x="734" y="915">Push</text><text class="comp-desc" x="808" y="915">notifications for kept chats</text>
+    <rect x="1063" y="833" width="14" height="14" fill="#fff" stroke="#2b2b2b" stroke-width="2"/>
+  </g>
+
+  <!-- Relay Services to the store -->
+  <line class="wire" x1="885" y1="952" x2="885" y2="1006" marker-start="url(#head)" marker-end="url(#head)"/>
+  <text class="conn" x="905" y="970" style="text-anchor:start">HTTP, LAN only</text>
+  <text class="conn2" x="905" y="987" style="text-anchor:start">history survives a Services restart</text>
+
+  <!-- ============ Store ============ -->
+  <g>
+    <polygon class="frame-top" points="700,1032 714,1018 1084,1018 1070,1032"/>
+    <polygon class="frame-side" points="1070,1032 1084,1018 1084,1130 1070,1144"/>
+    <rect class="frame" x="700" y="1032" width="370" height="112"/>
+    <text class="stereo" x="720" y="1058">«server» optional</text>
+    <text class="frame-name" x="720" y="1083" style="font-size:18px">RelayMessenger.Server.Store</text>
+    <rect class="comp" x="720" y="1096" width="330" height="36" rx="6"/>
+    <text class="comp-name" x="734" y="1119">Packets</text><text class="comp-desc" x="808" y="1119">in memory, still encrypted</text>
+  </g>
+
+  <!-- Relay Services to browsers -->
+  <path class="wire" d="M1084 840 H1385 V664" marker-start="url(#head)" marker-end="url(#head)"/>
+  <rect x="1124" y="816" width="38" height="44" fill="#fff"/>
+  <use href="#lock" xlink:href="#lock" x="1126" y="818" width="34" height="40"/>
+  <text class="conn" x="1270" y="822">HTTPS</text>
+  <text class="conn2" x="1270" y="871">history · access · settings · live updates</text>
+  <text class="conn2" x="1270" y="889">+ Web Push through the browser's push service</text>
+
+  <!-- ============ Notes (UML note shapes) ============ -->
+  <g transform="translate(0 484)">
     <path d="M30 690 H500 L520 710 V820 H30 Z" fill="#f3fcf6" stroke="#2b2b2b" stroke-width="1.6"/>
     <path d="M500 690 V710 H520" fill="#c9ecd5" stroke="#2b2b2b" stroke-width="1.6"/>
-    <text class="note-title" x="48" y="718">Encrypted end to end</text>
-    <text class="note-body" x="48" y="744">Keys and plaintext stay on radios and browsers. The</text>
-    <text class="note-body" x="48" y="764">relay only forwards standard Meshtastic protobufs</text>
-    <text class="note-body" x="48" y="784">(ServiceEnvelope on msh/{region}/2/e/…) and never</text>
-    <text class="note-body" x="48" y="804">decrypts them.</text>
+    <text class="note-title" x="48" y="718">Encrypted on the way and in storage</text>
+    <text class="note-body" x="48" y="744">The relay forwards standard Meshtastic protobufs and</text>
+    <text class="note-body" x="48" y="764">never decrypts them. Relay Services stores ciphertext;</text>
+    <text class="note-body" x="48" y="784">it holds a channel's key only once an approved user</text>
+    <text class="note-body" x="48" y="804">turns on that channel's notifications.</text>
 
     <path d="M545 690 H1015 L1035 710 V820 H545 Z" fill="#f3fcf6" stroke="#2b2b2b" stroke-width="1.6"/>
     <path d="M1015 690 V710 H1035" fill="#c9ecd5" stroke="#2b2b2b" stroke-width="1.6"/>
@@ -261,8 +307,9 @@
     <path d="M1060 690 H1550 L1570 710 V820 H1060 Z" fill="#f3fcf6" stroke="#2b2b2b" stroke-width="1.6"/>
     <path d="M1550 690 V710 H1570" fill="#c9ecd5" stroke="#2b2b2b" stroke-width="1.6"/>
     <text class="note-title" x="1078" y="718">Old messages never go back on the air</text>
-    <text class="note-body" x="1078" y="744">History is opt-in: only channels an admin keeps. It is</text>
-    <text class="note-body" x="1078" y="764">sent only to the browser that asks for it, never to a</text>
-    <text class="note-body" x="1078" y="784">radio, so nothing old is retransmitted over LoRa.</text>
+    <text class="note-body" x="1078" y="744">History is opt-in. It leaves Relay Services only in the</text>
+    <text class="note-body" x="1078" y="764">HTTPS response to the browser that asked. Relay</text>
+    <text class="note-body" x="1078" y="784">Services cannot publish to MQTT and the relay stores</text>
+    <text class="note-body" x="1078" y="804">nothing, so nothing old goes out over LoRa.</text>
   </g>
 </svg>

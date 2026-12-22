@@ -25,39 +25,6 @@ public class PositionChannelTests
         return TestChannels.WithLongFast(_storage.Object);
     }
 
-    [Fact]
-    public async Task MoveAsync_Reorders_KeepsEachChannelsChoices_AndTheFirstIsPrimary()
-    {
-        var c = NewChannels();
-        await c.SaveAsync(new List<ChannelConfig> { new("Alpha", "AQ==", 13, SharesPosition: true), new("Beta", Own, 12), new("Gamma", Own, 11) });
-
-        await c.MoveAsync(2, 0); // Gamma becomes primary
-        Assert.Equal(new[] { "Gamma", "Alpha", "Beta" }, c.Configs.Select(x => x.Name));
-        Assert.Equal("Gamma", c.Primary?.Name);
-        Assert.Equal("Alpha", c.PositionChannel?.Name); // the pin travels with its channel
-        Assert.Equal(11, c.Configs[0].PositionPrecision);
-        Assert.Contains("\"Gamma\"", _saved); // saved
-
-        await c.MoveAsync(0, 2);
-        Assert.Equal(new[] { "Alpha", "Beta", "Gamma" }, c.Configs.Select(x => x.Name));
-    }
-
-    [Theory]
-    [InlineData(0, 0)]
-    [InlineData(-1, 1)]
-    [InlineData(1, 5)]
-    public async Task MoveAsync_OutOfRangeOrSamePlace_DoesNothing(int from, int to)
-    {
-        var c = NewChannels();
-        await c.SaveAsync(new List<ChannelConfig> { new("Alpha", "AQ=="), new("Beta", Own) });
-        _storage.Invocations.Clear();
-
-        await c.MoveAsync(from, to);
-
-        Assert.Equal(new[] { "Alpha", "Beta" }, c.Configs.Select(x => x.Name));
-        _storage.Verify(s => s.SetItemAsync("mesh_channels", It.IsAny<string>()), Times.Never);
-    }
-
     [Theory]
     [InlineData(405000000, 13, 405012480)]
     [InlineData(-742500000, 13, -742653952)]
@@ -105,16 +72,16 @@ public class PositionChannelTests
     {
         var c = NewChannels();
         await c.SaveAsync([new("A", Own, 13, true), new("B", Own, 16, false)]);
-        await c.SetPositionAsync(1);
-        Assert.Equal(1, c.PositionIndex);
-        Assert.False(c.Configs[0].SharesPosition);
+        await c.SetBroadcastAsync(1);
+        Assert.Equal(1, c.BroadcastIndex);
+        Assert.False(c.Configs[0].BroadcastPosition);
         Assert.Equal(13, c.Configs[0].PositionPrecision); // each channel remembers its precision
         Assert.Equal(16, c.Configs[1].PositionPrecision);
-        await c.SetPositionAsync(null);
-        Assert.Null(c.PositionIndex);
+        await c.SetBroadcastAsync(null);
+        Assert.Null(c.BroadcastIndex);
         await c.SaveAsync([new("A", Own, 13, true), new("B", Own, 16, true)]); // a safety net keeps the first
-        Assert.Equal(0, c.PositionIndex);
-        Assert.False(c.Configs[1].SharesPosition);
+        Assert.Equal(0, c.BroadcastIndex);
+        Assert.False(c.Configs[1].BroadcastPosition);
     }
 
     [Fact]
@@ -128,7 +95,7 @@ public class PositionChannelTests
         var again = NewChannels(_saved);
         await again.LoadAsync();
         Assert.Equal(15, again.Configs[0].PositionPrecision);
-        Assert.True(again.Configs[0].SharesPosition);
+        Assert.True(again.Configs[0].BroadcastPosition);
     }
 
     [Fact]
@@ -137,11 +104,11 @@ public class PositionChannelTests
         var c = NewChannels();
         await c.SaveAsync([new("LongFast", "AQ==", 13, true), new("Ops", Own, 17, false)]);
         await c.JoinAsync([new ChannelConfig("New", Own, 19, true)]);
-        Assert.False(c.Configs[2].SharesPosition);
-        Assert.Equal(0, c.PositionIndex);
+        Assert.False(c.Configs[2].BroadcastPosition);
+        Assert.Equal(0, c.BroadcastIndex);
         await c.JoinAsync([new ChannelConfig("Ops", "AQ==")]);
         Assert.Equal(15, c.Configs[1].PositionPrecision); // key now public: capped
-        Assert.False(c.Configs[1].SharesPosition);
+        Assert.False(c.Configs[1].BroadcastPosition);
     }
 
     private async Task<(MessageRouterService router, List<byte[]> sent, ChannelService channels)> RouterAsync(params ChannelConfig[] configs)
@@ -154,8 +121,8 @@ public class PositionChannelTests
         _mqtt.SetupGet(m => m.Region).Returns("US");
         var sent = new List<string>();
         var payloads = new List<byte[]>();
-        _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .Callback<string, byte[], CancellationToken>((t, p, _) => { sent.Add(t); payloads.Add(p); }).Returns(Task.CompletedTask);
+        _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
+            .Callback<string, byte[], IReadOnlyDictionary<string, string>, CancellationToken>((t, p, _, _) => { sent.Add(t); payloads.Add(p); }).Returns(Task.CompletedTask);
         var nodes = new NodeService(NullLogger<NodeService>.Instance);
         var router = new MessageRouterService(_mqtt.Object, nodes, identity, channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
         _topics = sent;
@@ -173,9 +140,9 @@ public class PositionChannelTests
     {
         var (router, payloads, channels) = await RouterAsync(new ChannelConfig("LongFast", "AQ==", 13, false), new ChannelConfig("Ops", Own, 13, true));
         Assert.True(await router.SendPositionAsync(40.5, -74.25));
-        await WaitAsync(() => payloads.Count == 1);
-        Assert.StartsWith("msh/US/2/e/Ops/", _topics[0]);
-        var d = MeshPacketCodec.TryDecode(payloads[0], [MeshChannel.FromBase64("Ops", Own)])!;
+        await WaitAsync(() => payloads.Count == 2); // our NodeInfo on Ops, then the position
+        Assert.All(_topics, t => Assert.StartsWith("msh/US/2/e/Ops/", t));
+        var d = MeshPacketCodec.TryDecode(payloads[1], [MeshChannel.FromBase64("Ops", Own)])!;
         var p = Position.Parser.ParseFrom(d.Data!.Payload);
         Assert.Equal(13u, p.PrecisionBits);
         Assert.Equal(405012480, p.LatitudeI);
@@ -187,8 +154,8 @@ public class PositionChannelTests
     {
         var (router, payloads, channels) = await RouterAsync(new ChannelConfig("LongFast", "AQ==", 13, true));
         Assert.True(await router.SendPositionAsync(40.5, -74.25));
-        await WaitAsync(() => payloads.Count == 1);
-        var p = Position.Parser.ParseFrom(MeshPacketCodec.TryDecode(payloads[0], [MeshChannel.FromBase64("LongFast", "AQ==")])!.Data!.Payload);
+        await WaitAsync(() => payloads.Count == 2); // our NodeInfo, then the position
+        var p = Position.Parser.ParseFrom(MeshPacketCodec.TryDecode(payloads[1], [MeshChannel.FromBase64("LongFast", "AQ==")])!.Data!.Payload);
         Assert.Equal(13u, p.PrecisionBits);
         Assert.Equal(15, PositionPrecision.OnWireBits(32, "AQ=="));
     }

@@ -1,0 +1,40 @@
+@* Settings → Device → "Delete all saved messages": a card that is its one action (no group), next to Node database: both clear
+   what this device keeps. Asks first; every thread is emptied, direct message threads leave the list, channels stay. *@
+@inject ConversationService Conversations
+@inject AppNavigationState Nav
+
+<div class="pref-acc">
+    <button type="button" class="pref-acc-head pref-link" data-testid="delete-all-messages" @onclick="() => _asking = true">
+        <span class="pref-icon"><i class="bi bi-trash3"></i></span>
+        <span class="pref-text">
+            <span class="pref-title">Delete all saved messages</span>
+            <span class="pref-summary">Empties every conversation on this device. Messages the server keeps are not brought back.</span>
+        </span>
+    </button>
+</div>
+
+@if (_asking)
+{
+    <div class="app-modal-backdrop" @onclick="() => _asking = false">
+        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="saved-messages-confirm-title" @onclick:stopPropagation>
+            <h3 id="saved-messages-confirm-title">Delete all saved messages?</h3>
+            <p>Every message in every conversation is deleted from this device, and direct message threads leave the list. Channels stay, empty. This can't be undone.</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _asking = false">Cancel</button>
+                <button type="button" class="btn btn-sm btn-danger" @onclick="DeleteAllAsync">Delete all</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _asking;
+
+    private async Task DeleteAllAsync()
+    {
+        _asking = false;
+        await Conversations.DeleteAllAsync();
+        // An open direct message thread must not stay open (it would come back into the list), as when one is deleted.
+        if (Nav.OpenThread is { DirectNode: not null }) Nav.CloseConversation();
+    }
+}

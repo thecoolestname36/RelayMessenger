@@ -1,0 +1,101 @@
+@* A message's text with its web addresses as links (Services/MessageLinks). A channel invite link asks to join here: opened in
+   a new tab it would take the node from this one (ActiveTabGate). While messages are selected a tap selects, so links lead
+   nowhere. A mention is a button that opens the node, named as the node is named now: a name that arrives or changes while the
+   bubble is on screen replaces the token (the parent does not render this again while the text is the same). No white space may
+   be added around the parts: the bubble keeps it (pre-wrap). *@
+@implements IDisposable
+@inject ChannelInvites Invites
+@inject NodeService Nodes
+@inject RelayMessenger.Client.Services.Direct.ContactInvites Contacts
+@inject ConversationService Conversations
+@inject AppNavigationState Nav
+
+@for (var i = 0; i < _mentions.Count; i++)
+{
+    var (part, node) = _mentions[i];
+    if (node is { } n)
+    {
+        var shown = _shown[i];
+        <button type="button" class="msg-mention" data-testid="conv-mention" aria-label="@($"Node details: {shown}")" @onclick="() => Open(n)" @onclick:stopPropagation="@(!Selecting)">@shown</button>
+    }
+    else
+    {
+        foreach (var (segment, kind) in LinksOf(part))
+        {
+            if (segment.Href is null)
+            {
+                @segment.Text
+            }
+            else if (kind != LinkKind.Web)
+            {
+                <a class="msg-link" href="@segment.Href" data-link="@(kind == LinkKind.Contact ? "contact" : "channel")" @onclick="() => Offer(segment.Href, kind)" @onclick:preventDefault @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
+            }
+            else
+            {
+                <a class="msg-link" href="@segment.Href" target="_blank" rel="noopener noreferrer" @onclick:preventDefault="@Selecting" @onclick:stopPropagation="@(!Selecting)">@segment.Text</a>
+            }
+        }
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public string Text { get; set; } = string.Empty;
+
+    /// <summary>True while messages are selected: a tap on a link goes to the bubble.</summary>
+    [Parameter] public bool Selecting { get; set; }
+
+    private IReadOnlyList<MentionPart> _mentions = [];
+    private string[] _shown = []; // per part: what a mention shows (null for a plain run)
+    private string? _split;
+    private bool _listening;
+
+    protected override void OnParametersSet()
+    {
+        if (Text != _split)
+        {
+            _split = Text;
+            _mentions = Mentions.Parts(Text);
+            Listen(_mentions.Any(p => p.Node is not null));
+        }
+        _shown = ShownNow();
+    }
+
+    private string[] ShownNow() => _mentions.Select(p => p.Node is { } n ? MentionShown(n, p.Text) : null!).ToArray();
+
+    // Only a text with a mention listens, and it renders again only when a shown name changed (the event comes with every position).
+    private void Listen(bool wanted)
+    {
+        if (wanted == _listening) return;
+        if (wanted) Nodes.OnNodesUpdated += NamesMayHaveChanged;
+        else Nodes.OnNodesUpdated -= NamesMayHaveChanged;
+        _listening = wanted;
+    }
+
+    private void NamesMayHaveChanged() => _ = InvokeAsync(() =>
+    {
+        var now = ShownNow();
+        if (now.AsSpan().SequenceEqual(_shown)) return;
+        _shown = now;
+        StateHasChanged();
+    });
+
+    public void Dispose() => Listen(false);
+
+    private static IEnumerable<(TextSegment Segment, LinkKind Kind)> LinksOf(string plain)
+        => MessageLinks.Split(plain).Select(s => (s, s.Href is null ? LinkKind.Web : MessageLinks.KindOf(s.Href)));
+
+    // "@" + the node's current name; the token stays while the node is unknown.
+    private string MentionShown(uint node, string token) => Conversations.MentionName(node) is { } name ? "@" + name : token;
+
+    private void Open(uint node)
+    {
+        if (!Selecting) Nav.OpenNodeFromThread(node);
+    }
+
+    private void Offer(string link, LinkKind kind)
+    {
+        if (Selecting) return;
+        if (kind == LinkKind.Contact) _ = Contacts.OpenAsync(link);
+        else Invites.Offer(link);
+    }
+}

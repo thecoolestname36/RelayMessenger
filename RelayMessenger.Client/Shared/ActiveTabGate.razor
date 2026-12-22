@@ -3,7 +3,8 @@
 @inject ILogger<ActiveTabGate> Logger
 
 @* One active tab per browser (Web Locks, wwwroot/js/tabLock.js): the app, and with it every service that reads or writes
-   the saved identity and node database, only starts in the tab that holds the lock. *@
+   the saved identity and node database, only starts in the tab that holds the lock. The newest tab takes the lock by
+   itself, so the waiting screen is seen by a tab that was replaced. *@
 @switch (_state)
 {
     case TabState.Active or TabState.Unsupported:
@@ -13,8 +14,8 @@
     case TabState.Waiting:
         <div class="tab-elsewhere" role="alert" data-testid="tab-elsewhere">
             <i class="bi bi-window-stack tab-elsewhere-icon" aria-hidden="true"></i>
-            <h1 class="tab-elsewhere-title">RelayMessenger is open in another tab</h1>
-            <p class="tab-elsewhere-text">Only one tab at a time can be your node. Use it there, or use it here instead: the other tab stops.</p>
+            <h1 class="tab-elsewhere-title">RelayMessenger moved to another tab</h1>
+            <p class="tab-elsewhere-text">Only one tab at a time can be your node, and a newer one took over. Use it there, or use it here instead: the other tab stops.</p>
             <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="TakeOverAsync">Use here</button>
         </div>
         break;

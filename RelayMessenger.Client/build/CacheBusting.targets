@@ -1,20 +1,26 @@
 <!--
-  Cache busting on publish: a release version in the query string.
+  Cache busting on publish: our own css/js are served from a folder named by the release.
 
-  Our own stylesheets and scripts are linked in index.html as `…?v={build-version}`. After publish,
-  `{build-version}` becomes the release version (`RelayReleaseVersion`, shown in the app), so every
-  release gets new URLs for them and browsers download them again. index.html itself must be
-  served no-cache. Blazor's own files are handled by the SDK (hashed names via the import map).
+  In the source, index.html links them as `…?v={build-version}` (the development server serves them where they are and ignores
+  the query) and names its release in `<meta name="relay-release" content="{build-version}" />`. After publish this step
+  writes the release version (`RelayReleaseVersion`, shown in the app) into the meta, rewrites each `X?v={build-version}`
+  link to `r/<release>/X`, and moves `js/`, `css/` and the scoped styles bundle there. A release never changes a file in
+  place, so the host serves `/r/*` immutable (wwwroot/_headers); and an old deployment, asked for a new release's file during
+  a deploy, has no such path and answers 404 (wwwroot/404.html) instead of an old file under a new URL. Modules imported from
+  .NET come from the same folder (js/ui.js importOwn). index.html itself must be served no-cache. Blazor's own files are
+  handled by the SDK (hashed names via the import map).
 
-  The step also fails the publish if index.html would not start: the .NET 10.0.115 SDK can silently
-  publish the raw source index.html, with its #[.{fingerprint}] placeholder and import map unfilled.
+  The step also fails the publish if index.html would not start: the .NET 10.0.115 SDK can silently publish the raw source
+  index.html, with its #[.{fingerprint}] placeholder and import map unfilled.
 -->
 <Project>
 
   <Target Name="RelayStampAssetVersion" AfterTargets="Publish">
     <PropertyGroup>
-      <_RelayIndexHtml>$([MSBuild]::NormalizePath('$(PublishDir)', 'wwwroot', 'index.html'))</_RelayIndexHtml>
+      <_RelayWww>$([MSBuild]::NormalizeDirectory('$(PublishDir)', 'wwwroot'))</_RelayWww>
+      <_RelayIndexHtml>$(_RelayWww)index.html</_RelayIndexHtml>
       <_RelayIndexContent>$([System.IO.File]::ReadAllText('$(_RelayIndexHtml)'))</_RelayIndexContent>
+      <_RelayReleaseDir>$(_RelayWww)r/$(RelayReleaseVersion)/</_RelayReleaseDir>
     </PropertyGroup>
 
     <Error Condition="$(_RelayIndexContent.Contains('#[.{fingerprint}]'))"
@@ -22,14 +28,41 @@
     <Error Condition="$(_RelayIndexContent.Contains('&lt;script type=&quot;importmap&quot;&gt;&lt;/script&gt;'))"
            Text="Published index.html has an empty import map, so Blazor could not load its runtime. Publish again from a clean output (delete obj/)." />
     <Error Condition="!$(_RelayIndexContent.Contains('?v={build-version}&quot;'))"
-           Text="index.html links nothing with ?v={build-version}; add it to our own css/js links so releases bust caches." />
+           Text="index.html links nothing with ?v={build-version}; add it to our own css/js links so they are served from the release folder." />
+    <Error Condition="!$(_RelayIndexContent.Contains('&lt;meta name=&quot;relay-release&quot; content=&quot;{build-version}&quot; /&gt;'))"
+           Text="index.html has no &lt;meta name=&quot;relay-release&quot; content=&quot;{build-version}&quot; /&gt;, which the update checks read." />
+    <!-- WriteLinesToFile turns a backslash into a slash on Linux and macOS (it takes each line for a path), which silently breaks
+         an inline script: /\?v=/ becomes the comment //?v=/ and the app never starts. -->
+    <Error Condition="$(_RelayIndexContent.Contains('\'))"
+           Text="index.html contains a backslash, which this step would turn into a slash on Linux and macOS: write the script without one (e.g. [?] for \?)." />
 
-    <WriteLinesToFile File="$(_RelayIndexHtml)"
-                      Lines="$([MSBuild]::Escape($(_RelayIndexContent.Replace('?v={build-version}&quot;', '?v=$(RelayReleaseVersion)&quot;').TrimEnd())))"
+    <PropertyGroup>
+      <_RelayIndexStamped>$([System.Text.RegularExpressions.Regex]::Replace($(_RelayIndexContent), '(href|src)="([^"?]+)[?]v=[{]build-version[}]"', '$1="r/$(RelayReleaseVersion)/$2"'))</_RelayIndexStamped>
+      <_RelayIndexStamped>$(_RelayIndexStamped.Replace('content=&quot;{build-version}&quot;', 'content=&quot;$(RelayReleaseVersion)&quot;'))</_RelayIndexStamped>
+    </PropertyGroup>
+    <Error Condition="$(_RelayIndexStamped.Contains('{build-version}'))"
+           Text="index.html still has a {build-version} this step does not rewrite: use it only as ?v={build-version} at the end of a link or in the relay-release meta." />
+
+    <WriteLinesToFile File="$(_RelayIndexHtml)" Lines="$([MSBuild]::Escape($(_RelayIndexStamped.TrimEnd())))"
                       Overwrite="true" WriteOnlyWhenDifferent="false" />
     <!-- The SDK's precompressed copies are of the old text; hosts fall back to index.html itself. -->
     <Delete Files="$(_RelayIndexHtml).br;$(_RelayIndexHtml).gz" />
-    <Message Importance="high" Text="Cache busting: index.html links ?v=$(RelayReleaseVersion)" />
+
+    <!-- Move our own files into the release folder (with the SDK's .br/.gz copies, which hosts may serve by name). -->
+    <ItemGroup>
+      <_RelayOwnJs Include="$(_RelayWww)js/**/*" />
+      <_RelayOwnCss Include="$(_RelayWww)css/**/*" />
+      <_RelayOwnRoot Include="$(_RelayWww)$(MSBuildProjectName).styles.css*" />
+    </ItemGroup>
+    <Error Condition="'@(_RelayOwnJs)' == '' or '@(_RelayOwnCss)' == '' or '@(_RelayOwnRoot)' == ''"
+           Text="Publish output has no js/, css/ or $(MSBuildProjectName).styles.css to move into r/$(RelayReleaseVersion)/." />
+    <RemoveDir Directories="$(_RelayWww)r" />
+    <Copy SourceFiles="@(_RelayOwnJs)" DestinationFiles="@(_RelayOwnJs->'$(_RelayReleaseDir)js/%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Copy SourceFiles="@(_RelayOwnCss)" DestinationFiles="@(_RelayOwnCss->'$(_RelayReleaseDir)css/%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Copy SourceFiles="@(_RelayOwnRoot)" DestinationFolder="$(_RelayReleaseDir)" />
+    <RemoveDir Directories="$(_RelayWww)js;$(_RelayWww)css" />
+    <Delete Files="@(_RelayOwnRoot)" />
+    <Message Importance="high" Text="Cache busting: our css/js are in r/$(RelayReleaseVersion)/" />
   </Target>
 
 </Project>

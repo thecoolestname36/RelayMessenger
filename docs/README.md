@@ -1,0 +1,23 @@
+# Documentation
+
+The [main README](../README.MD) says what RelayMessenger is, how to run it and how to configure it. This folder holds the rest.
+
+**How it works**
+- [architecture.md](architecture.md): the parts and what each one does.
+- [login-flow.md](login-flow.md): how the web app, radios and Relay Services sign in, and who may do what.
+
+**Design records**: why it was built this way. They describe the plan at the time; where they differ, the code and the pages above are right.
+The history was squashed on 2026-12-21 into v0.1 and v0.2, so these pages name no older versions; a design record describes the plan at the time.
+- [dm-history-cursors-plan.md](dm-history-cursors-plan.md): A DM's history leaves the server once both sides have it: a cursor per reader, kept with the packets. Built by an Opus orchestrator with Sonnet workers for the web app and the regression scripts.
+- [no-server-keys-plan.md](no-server-keys-plan.md): No key on any server (the sending web app marks a message for notifications), and History, Access, the hub and Push serve members only. Built by an Opus orchestrator with Sonnet workers; the plan is also its run book and record.
+- [location-share-plan.md](location-share-plan.md): sending your location once in a DM, as a position report with a message naming you; and the date on a message from another day.
+  [location-share-build.md](location-share-build.md) splits the work into packages for an orchestrator and its workers.
+- [reactions-plan.md](reactions-plan.md): emoji reactions to messages, as Meshtastic sends them, and quoted replies.
+- [dm-confirmation-plan.md](dm-confirmation-plan.md): a DM says whether the other person's device got it, over the mesh and Direct.
+- [direct-delivery-plan.md](direct-delivery-plan.md): direct messages between two web apps on their own `web/` topics, to those two only.
+  [direct-delivery-build.md](direct-delivery-build.md) split the work into packages.
+- [relay-services-plan.md](relay-services-plan.md): the split into the relay and Relay Services.
+- [store-plan.md](store-plan.md): the store, which keeps history across restarts of Relay Services.
+- [history-sync-plan.md](history-sync-plan.md), [history-switch-plan.md](history-switch-plan.md), [history-plan.md](history-plan.md): history before Relay Services.
+- [push-notifications-poc-plan.md](push-notifications-poc-plan.md): the first push service.
+- [archive/](archive/): older phase plans.

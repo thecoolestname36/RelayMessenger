@@ -4,77 +4,144 @@
     <meta charset="utf-8" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#2b2b2b" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <base href="/" />
     <link rel="preload" id="webassembly" />
     <title>RelayMessenger</title>
     <link rel="icon" type="image/png" href="favicon.png" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
-    <link rel="stylesheet" href="css/bootstrap/bootstrap.min.css" />
-    <link rel="stylesheet" href="css/bootstrap-icons/bootstrap-icons.min.css" />
+    <link rel="stylesheet" href="lib/bootstrap-5.3.3/bootstrap.min.css" />
+    <link rel="stylesheet" href="lib/bootstrap-icons-1.11.3/bootstrap-icons.min.css" />
     <link rel="stylesheet" href="css/app.css?v={build-version}" />
     <link rel="stylesheet" href="css/prefs.css?v={build-version}" />
     <link rel="stylesheet" href="RelayMessenger.Client.styles.css?v={build-version}" />
+    <!-- The release this page belongs to: publish (build/CacheBusting.targets) writes it here and moves our own css/js under
+         r/{release}/ (the ?v= links below). Read by the check that follows and by Services/UpdateCheckService. -->
+    <meta name="relay-release" content="{build-version}" />
+    <script>
+        // Before the app starts. index.html is served no-cache, but a page the browser brings back from its own cache (a restored
+        // session, Back, a phone's discarded tab) can be an older release than the one served now. Such a page fetches the page
+        // again and compares its release (meta relay-release) with its own; a newer one reloads the page before the old build
+        // runs. A page that just came over the network is the served release, so it starts at once without asking (the
+        // navigation's transferSize is above 0; a browser that does not say asks). Blazor starts once this settles
+        // (autostart="false", below the body). Once per release per tab (session storage rm_boot_reload): a reload that still gets
+        // the old page starts it, and the banner follows. Dev builds (no release) skip it. No answer within 3 s, or no network: the
+        // app starts as it is, and an answer after that never reloads the running app (updates by banner only).
+        // window.relayMessengerServed: the served release when this knows it, so the app's own start-up check need not ask again
+        // (Pages/Index.razor, js/ui.js servedAtStart).
+        // No backslash anywhere in this file: the publish step would turn it into a slash.
+        window.relayMessengerBoot = new Promise(function (start) {
+            var meta = document.querySelector('meta[name="relay-release"]');
+            var own = meta && meta.getAttribute('content');
+            if (!own || !/^[0-9A-Za-z._-]+$/.test(own) || !window.fetch) return start();
+            var nav = window.performance && performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+            if (nav && nav.transferSize > 0) { window.relayMessengerServed = own; return start(); }
+            var done = false;
+            function go() { if (!done) { done = true; start(); } }
+            function reloadOnceFor(release) {
+                try {
+                    if (sessionStorage.getItem('rm_boot_reload') === release) return false;
+                    sessionStorage.setItem('rm_boot_reload', release);
+                    return true;
+                } catch (e) { return false; } // no session storage: no guard against a loop, so no reload
+            }
+            setTimeout(go, 3000);
+            // './', not 'index.html': hosts such as Cloudflare Pages redirect /index.html to /, a second round trip before start.
+            fetch('./?t=' + Math.floor(Date.now() / 1000), { cache: 'no-store' })
+                .then(function (response) { return response.ok ? response.text() : ''; })
+                .then(function (body) {
+                    if (done) return;
+                    var served = /<meta name="relay-release" content="([0-9A-Za-z._-]+)"/.exec(body); // a host's error page says nothing
+                    if (served && served[1] !== own && reloadOnceFor(served[1])) { done = true; location.reload(); return; }
+                    if (served) {
+                        window.relayMessengerServed = served[1];
+                        if (served[1] === own) try { sessionStorage.removeItem('rm_boot_reload'); } catch (e) { }
+                    }
+                    go();
+                })
+                .catch(go);
+        });
+    </script>
     <!-- Filled in by the SDK at build/publish: maps Blazor's runtime files to their hashed names. -->
     <script type="importmap"></script>
 </head>
 <body>
-    <!-- Splash while the app downloads; Blazor replaces it on start. Styles: .app-splash in css/app.css. -->
-    <div id="app">
-        <div class="app-splash" role="status">
-            <img class="app-splash-icon" src="icon-512.png" alt="" width="96" height="96" />
-            <div class="app-splash-name">RelayMessenger</div>
-            <div class="app-splash-bar" aria-hidden="true"><span></span><i class="app-splash-pulses"></i></div>
-            <span class="visually-hidden">Loading…</span>
+    <div id="app"></div>
+
+    <!-- Skeleton of the app's first screen while it downloads and starts, under a thin progress bar at the top edge. It uses the
+         shell's own layout classes (css/app.css), so it follows the same breakpoints; its blocks are .boot-*. It is a layer over #app,
+         not inside it: Blazor empties #app about a second before the first screen is drawn. -->
+    <div id="boot" class="boot" role="status">
+        <span class="visually-hidden">Loading…</span>
+        <div class="boot-progress" aria-hidden="true"><span><i></i></span></div>
+        <div class="app-shell" aria-hidden="true">
+            <div class="app-side">
+                <div class="app-side-head">
+                    <img class="app-side-logo" src="icon-512.png" alt="" width="40" height="40" />
+                    <span class="app-side-brand"><span class="app-side-name">RelayMessenger</span><span class="app-side-sub">Meshtastic</span></span>
+                    <span class="app-side-toggle"></span>
+                </div>
+                <div class="app-side-section">Mesh</div>
+                <div class="app-side-item"><span class="app-side-icon"><b class="boot-block boot-icon"></b></span><span class="app-side-label"><b class="boot-block boot-label"></b></span></div>
+                <div class="app-side-item"><span class="app-side-icon"><b class="boot-block boot-icon"></b></span><span class="app-side-label"><b class="boot-block boot-label"></b></span></div>
+                <div class="app-side-item"><span class="app-side-icon"><b class="boot-block boot-icon"></b></span><span class="app-side-label"><b class="boot-block boot-label"></b></span></div>
+                <div class="app-side-section">Device</div>
+                <div class="app-side-item"><span class="app-side-icon"><b class="boot-block boot-icon"></b></span><span class="app-side-label"><b class="boot-block boot-label"></b></span></div>
+                <div class="app-side-item"><span class="app-side-icon"><b class="boot-block boot-icon"></b></span><span class="app-side-label"><b class="boot-block boot-label"></b></span></div>
+            </div>
+            <div class="app-bar">
+                <span class="app-bar-brand"><img class="app-bar-logo" src="icon-512.png" alt="" width="31" height="31" /><span class="app-bar-title">Conversations</span></span>
+                <span class="app-bar-status"><b class="boot-block boot-pin"></b><b class="boot-block boot-pill"></b></span>
+            </div>
+            <div class="app-content">
+                <div class="boot-split">
+                    <div class="boot-list">
+                        <div class="boot-toolbar"><b class="boot-block"></b><b class="boot-block"></b></div>
+                        <div class="boot-section"><b class="boot-block"></b></div>
+                        <div class="boot-card"><div class="boot-card-top"><b class="boot-block boot-slot"></b><b class="boot-block boot-name"></b></div><div class="boot-preview"><b class="boot-block"></b></div></div>
+                        <div class="boot-card"><div class="boot-card-top"><b class="boot-block boot-slot"></b><b class="boot-block boot-name"></b></div><div class="boot-preview"><b class="boot-block"></b></div></div>
+                        <div class="boot-card"><div class="boot-card-top"><b class="boot-block boot-slot"></b><b class="boot-block boot-name"></b></div><div class="boot-preview"><b class="boot-block"></b></div></div>
+                    </div>
+                </div>
+            </div>
+            <div class="app-bottom-nav"><span class="boot-tab"><b class="boot-block boot-icon"></b></span><span class="boot-tab"><b class="boot-block boot-icon"></b></span><span class="boot-tab"><b class="boot-block boot-icon"></b></span><span class="boot-tab"><b class="boot-block boot-icon"></b></span><span class="boot-tab"><b class="boot-block boot-icon"></b></span></div>
         </div>
     </div>
 
     <script>
-        // Splash flood-routing animation: one pulse goes left to right from the start of the bar (a message sent), then
-        // 2-4 replies come back right to left (nodes rebroadcasting it) and stop at the load progress (the green fill),
-        // then it starts over. Replies keep their pace, so a short way back is quick. Stops by itself once Blazor
-        // removes the splash.
+        // The app has drawn its first element beneath: the skeleton fades out quickly (.boot.done, css/app.css) and is removed.
         (function () {
-            var host = document.querySelector('.app-splash-pulses');
-            var fill = document.querySelector('.app-splash-bar span');
-            if (!host || !host.animate || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
-            var rnd = function (a, b) { return a + Math.random() * (b - a); };
-            var run = function (delay, dur, from, to, peak) {
-                var el = document.createElement('b');
-                host.appendChild(el);
-                var a = el.animate([
-                    { left: from, opacity: 0 }, { opacity: peak, offset: 0.15 }, { opacity: peak, offset: 0.85 }, { left: to, opacity: 0 }
-                ], { duration: dur, delay: delay, easing: 'ease-in-out', fill: 'backwards' });
-                a.finished.then(function () { el.remove(); }, function () { el.remove(); });
-                return delay + dur;
-            };
-            var cycle = function () {
-                if (!host.isConnected) { host.textContent = ''; return; }   // splash was replaced: stop
-                var total = run(0, 750, '-12px', '100%', 1);                 // the message goes out
-                // Where the replies stop: the fill's leading edge (a pulse is 12 px wide, so its centre lands there).
-                var width = host.clientWidth || 140;
-                var edge = Math.min(width, fill ? fill.getBoundingClientRect().width : 0);
-                var share = Math.max(0.2, (width - edge) / width);            // part of the bar the replies cross
-                var replies = 2 + Math.floor(Math.random() * 3);             // 2-4 rebroadcasts
-                for (var i = 0; i < replies; i++) {
-                    total = Math.max(total, run(750 + rnd(0, 450), rnd(550, 850) * share, '100%', (edge - 6) + 'px', rnd(0.45, 0.8)));
-                }
-                setTimeout(cycle, total + 350);
-            };
-            cycle();
+            var boot = document.getElementById('boot'), app = document.getElementById('app');
+            try {
+                var side = localStorage.getItem('nav_sidebar'); // the saved sidebar width (Pages/Index.razor)
+                if (side === 'collapsed' || side === 'expanded') boot.querySelector('.app-shell').classList.add('side-' + side);
+            } catch (e) { }
+            new MutationObserver(function (_, observer) {
+                if (!app.firstElementChild) return;
+                observer.disconnect();
+                boot.classList.add('done');
+                setTimeout(function () { boot.remove(); }, 200); // not transitionend: it never comes in a hidden tab or with reduced motion
+            }).observe(app, { childList: true });
         })();
     </script>
     <script src="js/meshMap.js?v={build-version}"></script>
+    <script src="js/miniMap.js?v={build-version}"></script>
     <script src="js/geolocation.js?v={build-version}"></script>
     <script src="js/layerStore.js?v={build-version}"></script>
     <script src="js/messageStore.js?v={build-version}"></script>
     <script src="js/gestures.js?v={build-version}"></script>
     <script src="js/reorder.js?v={build-version}"></script>
     <script src="js/ui.js?v={build-version}"></script>
+    <script src="js/notifications.js?v={build-version}"></script>
     <script src="js/history.js?v={build-version}"></script>
     <script src="js/tabLock.js?v={build-version}"></script>
-    <script src="_framework/blazor.webassembly#[.{fingerprint}].js"></script>
+    <script src="_framework/blazor.webassembly#[.{fingerprint}].js" autostart="false"></script>
+    <script>
+        // Starts the app once the release check in <head> lets it (it may reload the page instead). Meanwhile the runtime's loader
+        // (dotnet.js) is already being fetched: the preload link in <head>.
+        window.relayMessengerBoot.then(function () { Blazor.start(); });
+    </script>
     <script>
         // Caches packaged map layers for later visits (see service-worker.js; nothing else is intercepted).
         if ('serviceWorker' in navigator) {

@@ -1,5 +1,5 @@
 // PR: saved preferences load exactly as saved, and removed older formats are ignored, not migrated.
-import { open, ok, done, closeAll, A_URL, sleep } from './lib.mjs';
+import { open, ok, done, closeAll, A_URL, sleep, openGroup } from './lib.mjs';
 
 await closeAll();
 let A = await open(A_URL);
@@ -34,6 +34,33 @@ await A.ev(`document.querySelector('.app-bar-node').click()`); await sleep(1200)
 ok('PR.9 the header profile button opens Settings with User expanded', (await openGroups(A)) === 'User', await openGroups(A));
 await A.tab('Settings'); // the active tab again
 ok('PR.10 tapping the active Settings tab collapses every accordion', (await openGroups(A)) === '', await openGroups(A));
+// Connection has the same layout, one section per server (Relay Broker, Relay Services): each server's state and Reconnect on a
+// card of their own, the packet stream a card that is its switch, every other card a collapsed group.
+await A.tab('Connection');
+const connGroups = await A.ev(`[...document.querySelectorAll('.pref-acc')].map(d=>d.querySelector('.pref-title')?.textContent.trim()).join(',')`);
+const sections = await A.ev(`[...document.querySelectorAll('.pref-view > .pref-section-title')].map(h=>h.textContent.trim()).join(',')`);
+ok('PR.10b the first visit to Connection: Relay Broker and Relay Services, each opening with its Connection details group; every group is collapsed; no Debug section',
+  (await openGroups(A)) === '' && sections === 'Relay Broker,Relay Services' && connGroups === 'Connection details,Set up a radio,Connection details,Access,History,Notifications'
+  && await A.ev(`document.querySelector('.conn-status')?.checkVisibility() === false && !!document.querySelector('[data-testid=packet-stream-switch]')`), `${sections} | ${connGroups}`);
+// The two Connection details rows: the server's own icon (Wi-Fi, diagram-3) in its state's colour, the state as summary, no address.
+const connRow = g => A.ev(`(()=>{ const d = document.querySelector('details.pref-acc[data-group=${g}]'), i = d?.querySelector('summary .pref-icon i');
+  return { icon: i?.className ?? '', bg: i ? getComputedStyle(i.parentElement).backgroundColor : '', summary: d?.querySelector('summary .pref-summary')?.textContent.trim() ?? '' } })()`);
+const brokerRow = await connRow('ConnectionDetails'), servicesRow = await connRow('ServicesConnection');
+ok('PR.10e the Connection details rows show the state: Wi-Fi (broker) and diagram-3 (Services) icons on a green circle, summary "Connected" without the address',
+  /\bbi-wifi\b/.test(brokerRow.icon) && /conn-ic-ok/.test(brokerRow.icon) && /\bbi-diagram-3\b/.test(servicesRow.icon) && /conn-ic-ok/.test(servicesRow.icon)
+  && brokerRow.bg === 'rgb(20, 57, 27)' && servicesRow.bg === 'rgb(20, 57, 27)' && brokerRow.summary === 'Connected' && servicesRow.summary === 'Connected', JSON.stringify([brokerRow, servicesRow]));
+await openGroup(A, 'ConnectionDetails'); await openGroup(A, 'ServicesConnection'); await sleep(300);
+const inside = await A.ev(`[...document.querySelectorAll('details.pref-acc[data-group=ConnectionDetails], details.pref-acc[data-group=ServicesConnection]')].map(d => {
+  const first = d.querySelector('.pref-acc-body .pref-card > *'), s = first?.querySelector('.conn-status');
+  return { shown: !!s?.offsetParent, icon: s?.querySelector('.conn-status-icon')?.className ?? '', text: s?.querySelector('.conn-status-text')?.textContent.trim(), reconnect: !!s?.querySelector('.conn-reconnect') } })`);
+ok('PR.10f opened, each Connection details starts with its state (network icon, "Connected") and Reconnect',
+  inside.length === 2 && inside.every(r => r.shown && /bi-hdd-network/.test(r.icon) && r.text === 'Connected' && r.reconnect), JSON.stringify(inside));
+await A.tab('Connection'); // the active tab again: collapse them for PR.10c
+await openGroup(A, 'ConnectionDetails'); await openGroup(A, 'RadioSetup'); await sleep(300);
+await A.tab('Map'); await A.tab('Connection');
+ok('PR.10c Connection keeps its open groups across tab switches', (await openGroups(A)) === 'Connection details,Set up a radio', await openGroups(A));
+await A.tab('Connection'); // the active tab again
+ok('PR.10d tapping the active Connection tab collapses every group', (await openGroups(A)) === '', await openGroups(A));
 // Copy buttons answer in place ("Copied" on the button), not with a status line at the bottom of the section.
 await A.send('Browser.grantPermissions', { origin: new URL(A_URL).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
 await A.tab('Map'); await A.ev(`document.querySelector('.app-bar-node').click()`); await sleep(1200);

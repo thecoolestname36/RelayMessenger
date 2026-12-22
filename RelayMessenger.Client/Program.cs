@@ -1,11 +1,10 @@
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Components.Web;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.History;
+using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Client;
 using RelayMessenger.Client.Interops;
-using Microsoft.JSInterop;
 using Microsoft.Extensions.Options;
 using RelayMessenger.Client.Options;
 
@@ -25,6 +24,7 @@ builder.Services.AddOptions<MqttOptions>().Bind(builder.Configuration.GetSection
 builder.Services.AddOptions<LocationSharingOptions>().Bind(builder.Configuration.GetSection(LocationSharingOptions.SectionName));
 builder.Services.AddOptions<DefaultChannelOptions>().Bind(builder.Configuration.GetSection(DefaultChannelOptions.SectionName));
 builder.Services.AddOptions<MapOptions>().Bind(builder.Configuration.GetSection(MapOptions.SectionName));
+builder.Services.AddOptions<RelayServicesOptions>().Bind(builder.Configuration.GetSection(RelayServicesOptions.SectionName));
 
 // Web clients connect over MQTT-over-WebSocket. Radios use the same WebSocket through the Meshtastic phone app, or the
 // broker's TCP listener on the home network (MqttSettings:DeviceServer; empty = not offered).
@@ -32,12 +32,23 @@ builder.Services.AddScoped<IMqttService>(sp =>
 {
     var mqtt = sp.GetRequiredService<IOptions<MqttOptions>>().Value;
     return new MqttService(
-        new MQTTnet.MqttClientFactory().CreateMqttClient(),
+        () => new MQTTnet.MqttClientFactory().CreateMqttClient(), // a factory: a client that fails is replaced
         mqtt.BrokerUrl,
         mqtt.Region,
         sp.GetRequiredService<ILogger<MqttService>>(),
         sp.GetRequiredService<MeshIdentityService>());
 });
+// Relay Services (docs/relay-services-plan.md §3): access, history and push over REST and the hub; inert without RelayServices:Url.
+builder.Services.AddScoped<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient, RelayMessenger.Client.Services.RelayServices.RelayServicesClient>();
+builder.Services.AddScoped<RelayMessenger.Client.Services.Notifications.INotificationAskService>(sp =>
+{
+    var location = sp.GetRequiredService<LocationSharingService>(); // its ask goes first
+    return new NotificationAskService(sp.GetRequiredService<RelayMessenger.Client.Services.Notifications.IChatNotifications>(),
+        () => location.AskFor is not null, h => location.OnChanged += h, sp.GetRequiredService<IStorageInterop>());
+});
+builder.Services.AddScoped<RelayMessenger.Client.Services.Notifications.IChatNotifications>(sp => sp.GetRequiredService<NotificationService>());
+// The router holds the DMs that wait for their sender's key.
+builder.Services.AddScoped<RelayMessenger.Client.Services.Notifications.IHeldDirects>(sp => sp.GetRequiredService<MessageRouterService>());
 builder.Services.AddScoped<AppNavigationState>();
 builder.Services.AddScoped<IBrowserHistory, BrowserHistoryInterop>();
 // One active tab per browser: only that tab runs as the node (Shared/ActiveTabGate.razor).
@@ -46,38 +57,67 @@ builder.Services.AddScoped<BackNavigation>();
 builder.Services.AddScoped<NodeService>();
 builder.Services.AddScoped<MeshIdentityService>();
 builder.Services.AddScoped<ChannelService>();
+// A channel's signing key and member certificate, derived once and kept in memory (docs/no-server-keys-plan.md §2.3).
+builder.Services.AddScoped<ChannelKeyring>();
+// How Relay Services name a conversation (a channel by its signing key, a DM by the two public keys) and what proves we are in it.
+builder.Services.AddScoped<ConversationIds>();
 builder.Services.AddScoped<ChannelInvites>();
 // Paces every publish to the relay's rate limit (RelayProtocol); the router sends through it.
 builder.Services.AddScoped<OutboundQueue>(sp => new OutboundQueue(sp.GetRequiredService<IMqttService>(), sp.GetRequiredService<ILogger<OutboundQueue>>()));
 // Chat kept on this device (IndexedDB), with what was deleted; the router restores it before it connects.
 builder.Services.AddScoped<IMessageStore, MessageStoreInterop>();
-builder.Services.AddScoped<MessageArchive>();
+// The node database saves on the archive's page-hide hook too, so the two never disagree after a close.
+builder.Services.AddScoped<MessageArchive>(sp =>
+{
+    var archive = ActivatorUtilities.CreateInstance<MessageArchive>(sp);
+    archive.AddPageHideFlush(sp.GetRequiredService<NodeService>().FlushAsync);
+    return archive;
+});
+builder.Services.AddScoped<OwnLocation>();
 builder.Services.AddScoped<MessageRouterService>();
 builder.Services.AddScoped<ConversationService>();
-// History on request: summary on connect, fetch when a thread or the map opens (see docs/history-plan.md).
-builder.Services.AddScoped<RelayHistoryService>(sp =>
+// Which conversations this device loads history for, and from when (docs/history-switch-plan.md).
+builder.Services.AddScoped<HistoryChoiceService>();
+// Direct delivery between web apps (docs/direct-delivery-plan.md): the per-DM switch and request marks, and contact links.
+builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.DeliveryModeService>();
+builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.ContactLinks>();
+builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.ContactInvites>();
+// The relay's per-user side of history: access, keeper leases and access requests, admin, the per-device load switch.
+builder.Services.AddScoped<RelayHistoryService>(sp => new RelayHistoryService(
+    sp.GetRequiredService<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient>(),
+    sp.GetRequiredService<IMqttService>(),
+    sp.GetRequiredService<ChannelService>(),
+    sp.GetRequiredService<MeshIdentityService>(),
+    sp.GetRequiredService<ConversationIds>(),
+    sp.GetRequiredService<IStorageInterop>(),
+    sp.GetRequiredService<ILogger<RelayHistoryService>>(),
+    sp.GetRequiredService<HistoryChoiceService>()));
+// History sync (docs/history-sync-plan.md): holes streamed newest first. Created early (Pages/Index.razor) so it sees every connect.
+builder.Services.AddScoped<IPageVisibility, PageVisibilityInterop>();
+builder.Services.AddScoped<HistorySync>(sp =>
 {
-    var conversations = sp.GetRequiredService<ConversationService>();
-    var history = new RelayHistoryService(
+    var archive = sp.GetRequiredService<MessageArchive>();
+    var router = sp.GetRequiredService<MessageRouterService>();
+    var sync = new HistorySync(
         sp.GetRequiredService<IMqttService>(),
+        sp.GetRequiredService<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient>(),
+        router.HandleReplayedAsync,
         sp.GetRequiredService<ChannelService>(),
+        sp.GetRequiredService<ConversationService>(),
+        sp.GetRequiredService<HistoryChoiceService>(),
         sp.GetRequiredService<MeshIdentityService>(),
+        sp.GetRequiredService<ConversationIds>(),
         sp.GetRequiredService<IStorageInterop>(),
-        () => conversations.GetConversations().Where(c => c.Key.DirectNode.HasValue).Select(c => c.Key.DirectNode!.Value).ToList(),
-        sp.GetRequiredService<ILogger<RelayHistoryService>>());
-    // A DM from someone new that the relay stored while we were away gets its thread (and so its dot and history).
-    history.DirectConversationsFound += peers =>
-    {
-        var archive = sp.GetRequiredService<MessageArchive>();
-        // A thread the user deleted stays away, unless the relay stored a message newer than the deletion (written while
-        // we were away; live traffic brings it back by itself).
-        foreach (var peer in peers)
-        {
-            var key = ConversationKey.ForDirect(peer);
-            if (!archive.Tombstones.StaysDeleted(key, history.GetStatus(key)?.NewestMs)) conversations.EnsureThread(key);
-        }
-    };
-    return history;
+        router.SetStreaming,
+        archive.AddPageHideFlush,
+        sp.GetRequiredService<IPageVisibility>(),
+        sp.GetRequiredService<ILogger<HistorySync>>(),
+        router.SaveHeldAsync,
+        sp.GetRequiredService<RelayHistoryService>(),
+        archive.FlushAsync);
+    router.LiveHandled += sync.OnLiveHandled;
+    archive.DataLost += sync.OnSavedMessagesLost; // the next page load gets them from the relay again
+    return sync;
 });
 builder.Services.AddScoped<GeolocationInterop>();
 builder.Services.AddScoped<LocationSharingService>();
@@ -86,8 +126,14 @@ builder.Services.AddScoped(_ => new HttpClient { BaseAddress = new Uri(builder.H
 builder.Services.AddScoped<ILayerStore, LayerStoreInterop>();
 builder.Services.AddScoped<MapLayerService>();
 builder.Services.AddScoped<MapOverlayService>();
+builder.Services.AddScoped<MapChannelSelection>();
+builder.Services.AddScoped<MapStartView>();
 builder.Services.AddScoped<MapChatDock>();
 builder.Services.AddScoped<UpdateCheckService>();
+// Push notifications (docs/relay-services-plan.md §3): inert without RelayServices:Url.
+builder.Services.AddScoped<PushClient>();
+builder.Services.AddScoped<INotificationInterop, NotificationInterop>();
+builder.Services.AddScoped<NotificationService>();
 
 await builder.Build().RunAsync();
 

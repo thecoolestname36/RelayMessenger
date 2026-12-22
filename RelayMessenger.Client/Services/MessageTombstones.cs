@@ -53,24 +53,6 @@ public sealed class MessageTombstones
         }
     }
 
-    /// <summary>The relay time (Unix ms) up to which the conversation was deleted (its own record or "delete all"), or null when it never was.</summary>
-    public long? DeletedUpTo(ConversationKey key)
-    {
-        lock (_gate)
-        {
-            var upTo = Math.Max(_allUpTo, _upTo.GetValueOrDefault(ConversationId(key)));
-            return upTo > 0 ? upTo : null;
-        }
-    }
-
-    /// <summary>
-    /// True when a deleted conversation has nothing stored after its deletion, so a DM thread named by a relay summary
-    /// stays away. <paramref name="newestStoredMs"/> is the summary's newest stored packet (relay time, Unix ms): a
-    /// message written after the deletion while this device was away brings the thread back.
-    /// </summary>
-    public bool StaysDeleted(ConversationKey key, long? newestStoredMs)
-        => DeletedUpTo(key) is { } upTo && (newestStoredMs is not { } newest || newest <= upTo);
-
     public void AddMessages(IEnumerable<(uint From, uint Id)> keys)
     {
         lock (_gate)

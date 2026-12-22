@@ -6,10 +6,28 @@ window.relayMessenger.history = (function () {
     const session = Date.now().toString(36) + Math.random().toString(36).slice(2);
     let callbacks = null;
     let quiet = 0; // moves .NET asked for itself: not reported back
+    let arrived = null; // the address of a link that reached the open app, until its entry is undone
 
     function onPopState(e) {
-        if (quiet > 0) { quiet--; return; }
+        if (quiet > 0) {
+            quiet--;
+            if (arrived) {
+                const url = arrived;
+                arrived = null;
+                callbacks?.invokeMethodAsync('OnLink', url).catch(err => console.warn('Opening a link failed', err));
+            }
+            return;
+        }
         const s = e.state;
+        if (!s && location.hash) {
+            // A link (a channel invite) opened while the app is open only changes the fragment, so no page loads and the
+            // app would never see it. The secret is taken out of the entry, the entry is undone, then .NET gets the address.
+            arrived = location.href;
+            quiet++;
+            history.replaceState(null, '', location.pathname + location.search);
+            history.back();
+            return;
+        }
         if (!s || s.rm !== session) {
             // An entry left over from an earlier page load (it shows the same page): skip past it, so Back from the
             // first screen leaves the app instead of seeming to do nothing.
@@ -19,11 +37,20 @@ window.relayMessenger.history = (function () {
         callbacks?.invokeMethodAsync('OnPopState', s.d).catch(err => console.warn('Back navigation failed', err));
     }
 
+    // The view this tab shows (Services/SavedView), kept for a reload of the page in this tab: a phone drops a tab in the
+    // background and loads it again when the browser comes back. Session storage is one tab's, and it survives that.
+    const VIEW = 'rm_view';
+
     return {
+        // Returns the view kept by the page load before this one (null: none, or storage is blocked).
         start: function (ref) {
             callbacks = ref;
             history.replaceState({ rm: session, d: 0 }, '');
             window.addEventListener('popstate', onPopState);
+            try { return sessionStorage.getItem(VIEW); } catch { return null; }
+        },
+        keep: function (view) {
+            try { sessionStorage.setItem(VIEW, view); } catch { }
         },
         push: function (depth) {
             history.pushState({ rm: session, d: depth }, '');

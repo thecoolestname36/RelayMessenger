@@ -56,15 +56,16 @@ nunit-*.xml
 # JetBrains
 .idea/
 
-RelayMessenger.Server/npm/node_modules/
-
 certificate.pfx
-# Local, uncommitted client settings overrides (e.g. the Google Maps API key)
+# Local, uncommitted settings overrides (secrets, development addresses)
 **/wwwroot/appsettings.Local.json
-RelayMessenger.Server/appsettings.Local.json
-RelayMessenger.Server/leases.json
-RelayMessenger.Server/leases.json.bad
-RelayMessenger.Server/leases.json.tmp
+RelayMessenger.Server.Relay/appsettings.Local.json
+RelayMessenger.Server.Services/appsettings.Local.json
+RelayMessenger.Server.Store/appsettings.Local.json
+RelayMessenger.Server.Services/appsettings.Local.json.tmp
+RelayMessenger.Server.Services/access.json*
+RelayMessenger.Server.Services/history.json*
+RelayMessenger.Server.Services/subscriptions.json*
 
 # Regression run output (keys, logs, browser profile)
 RelayMessenger.RegressionTests/run/
@@ -75,3 +76,6 @@ RelayMessenger.RegressionTests/run/
 # Per-deployment settings (hostnames, keys)
 **/appsettings.Production.json
 publish/
+
+# Cloudflare wrangler local cache (account id, project name)
+.wrangler/

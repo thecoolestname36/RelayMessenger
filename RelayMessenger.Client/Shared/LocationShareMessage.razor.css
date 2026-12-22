@@ -1,0 +1,4 @@
+.share-msg { all: unset; display: flex; align-items: center; gap: .4rem; cursor: pointer; max-width: 100%; }
+.share-msg:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.share-msg-icon { flex: 0 0 auto; }
+.share-msg-words { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }

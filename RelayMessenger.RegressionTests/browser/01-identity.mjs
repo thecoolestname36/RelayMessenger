@@ -24,6 +24,8 @@ const adminPub = fs.readFileSync(path.join(RUN, 'admin.pub'), 'utf8').trim();
 await A.tab('Settings');
 await A.clickText('button', 'Paste key'); await sleep(500);
 ok('ID.5 the paste warning says the node comes from the key', /node number comes from the key/i.test(await A.all()));
+ok('ID.5b the key field is no password field (the browser would offer to save a password) but is masked',
+  await A.ev(`(()=>{const i=document.querySelector('input[aria-label="Private key"]'); return !document.querySelector('input[type=password]') && i.type==='text' && i.autocomplete==='off' && getComputedStyle(i).webkitTextSecurity==='disc'})()`));
 await A.ev(`(()=>{const i=document.querySelector('input[aria-label="Private key"]'); i.value=${JSON.stringify(adminKey)}; i.dispatchEvent(new Event('input',{bubbles:true}));})()`); await sleep(300);
 await A.clickText('button', 'Use this key'); await sleep(8000);
 const a4 = await identity(A);

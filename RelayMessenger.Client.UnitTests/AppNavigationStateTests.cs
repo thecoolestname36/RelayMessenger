@@ -6,6 +6,24 @@ namespace RelayMessenger.Client.UnitTests;
 public class AppNavigationStateTests
 {
     [Fact]
+    public void ShowOnMap_OpensTheMap_HandsTheTargetOverOnce_AndBackReturnsToTheDetails()
+    {
+        var nav = new AppNavigationState();
+        nav.OpenNode(42);
+        var details = nav.Snapshot();
+        var target = new MapTarget(42, "LongFast");
+
+        nav.ShowOnMap(target);
+
+        Assert.Equal(AppView.Map, nav.CurrentView);
+        Assert.Equal(target, nav.TakeMapTarget());
+        Assert.Null(nav.TakeMapTarget()); // a later visit to the Map tab leaves the map where it is
+        nav.Restore(details);
+        Assert.Equal(AppView.Nodes, nav.CurrentView);
+        Assert.Equal(42u, nav.SelectedNode);
+    }
+
+    [Fact]
     public void SettingsGroups_AllStartCollapsed()
     {
         var nav = new AppNavigationState();
@@ -20,7 +38,7 @@ public class AppNavigationStateTests
         var nav = new AppNavigationState();
         nav.SelectTab(AppView.Settings);
         nav.ToggleSettingsGroup(SettingsGroup.Position);
-        nav.ToggleSettingsGroup(SettingsGroup.History);
+        nav.ToggleSettingsGroup(SettingsGroup.NodeDatabase);
 
         nav.SelectTab(AppView.Map);
         nav.SelectTab(AppView.Settings); // coming back keeps what was open
@@ -30,12 +48,51 @@ public class AppNavigationStateTests
         nav.OnChanged += () => changed++;
         nav.SelectTab(AppView.Settings); // the active tab again: the default view
         Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.Position));
-        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.History));
+        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.NodeDatabase));
         Assert.Equal(1, changed);
 
         nav.SelectTab(AppView.Settings); // already the default view: nothing to do
         Assert.Equal(1, changed);
     }
+
+    [Fact]
+    public void TappingTheActiveConnectionTab_CollapsesOnlyItsGroups()
+    {
+        var nav = new AppNavigationState();
+        nav.ToggleSettingsGroup(SettingsGroup.Position);
+        nav.SelectTab(AppView.Connection);
+        nav.ToggleSettingsGroup(SettingsGroup.RadioSetup);
+        nav.ToggleSettingsGroup(SettingsGroup.Access);
+
+        nav.SelectTab(AppView.Map);
+        nav.SelectTab(AppView.Connection); // coming back keeps what was open
+        Assert.True(nav.IsSettingsGroupOpen(SettingsGroup.RadioSetup));
+
+        var changed = 0;
+        nav.OnChanged += () => changed++;
+        nav.SelectTab(AppView.Connection); // the active tab again: every Connection group collapses
+        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.RadioSetup));
+        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.Access));
+        Assert.True(nav.IsSettingsGroupOpen(SettingsGroup.Position)); // Settings' groups are not Connection's
+        Assert.Equal(1, changed);
+
+        nav.SelectTab(AppView.Connection);
+        Assert.Equal(1, changed);
+
+        nav.ToggleSettingsGroup(SettingsGroup.History);
+        nav.SelectTab(AppView.Settings);
+        nav.SelectTab(AppView.Settings); // and tapping the active Settings tab leaves Connection's alone
+        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.Position));
+        Assert.True(nav.IsSettingsGroupOpen(SettingsGroup.History));
+    }
+
+    [Theory]
+    [InlineData(SettingsGroup.User, AppView.Settings)]
+    [InlineData(SettingsGroup.NodeDatabase, AppView.Settings)]
+    [InlineData(SettingsGroup.ConnectionDetails, AppView.Connection)]
+    [InlineData(SettingsGroup.ServicesConnection, AppView.Connection)]
+    [InlineData(SettingsGroup.Access, AppView.Connection)]
+    public void EachGroup_BelongsToOneTab(SettingsGroup group, AppView tab) => Assert.Equal(tab, SettingsGroups.TabOf(group));
 
     [Fact]
     public void TheHeaderProfileButton_OpensSettingsWithJustThatGroupExpanded()
@@ -111,6 +168,52 @@ public class AppNavigationStateTests
     }
 
     [Fact]
+    public void DirectSettings_OpenFromAThread_BackReturnsToTheThreadsTab_KeepingTheThread()
+    {
+        var nav = new AppNavigationState();
+        var thread = ConversationKey.ForDirect(0xABCD);
+        nav.OpenConversation(thread);
+
+        nav.OpenDirectSettings(0xABCD);
+        Assert.Equal((AppView.Settings, SettingsPage.Direct, (uint?)0xABCD, (AppView?)AppView.Conversations), (nav.CurrentView, nav.SettingsPage, nav.EditingDirect, nav.SettingsReturnTo));
+        Assert.Null(nav.EditingChannel);
+
+        nav.CloseSettingsPage();
+        Assert.Equal((AppView.Conversations, SettingsPage.Root, (uint?)null, (AppView?)null), (nav.CurrentView, nav.SettingsPage, nav.EditingDirect, nav.SettingsReturnTo));
+        Assert.Equal(thread, nav.OpenThread);
+    }
+
+    [Fact]
+    public void DirectSettings_OpenedFromTheDockedChatOnTheMapTab_BackReturnsToTheMap()
+    {
+        var nav = new AppNavigationState();
+        nav.SetMapChatDocked(true);
+        nav.Navigate(AppView.Map);
+        nav.OpenConversationHere(ConversationKey.ForDirect(7));
+
+        nav.OpenDirectSettings(7);
+        Assert.Equal((AppView?)AppView.Map, nav.SettingsReturnTo);
+
+        nav.CloseSettingsPage();
+        Assert.Equal((AppView.Map, ConversationKey.ForDirect(7)), (nav.CurrentView, nav.OpenThread));
+    }
+
+    [Fact]
+    public void DirectSettings_AreLeftByTheActiveSettingsTab_AndDoNotLeakIntoTheChannelEditor()
+    {
+        var nav = new AppNavigationState();
+        nav.OpenDirectSettings(9);
+
+        nav.SelectTab(AppView.Settings);
+        Assert.Equal((SettingsPage.Root, (uint?)null, (AppView?)null), (nav.SettingsPage, nav.EditingDirect, nav.SettingsReturnTo));
+
+        nav.OpenDirectSettings(9);
+        nav.Navigate(AppView.Conversations);
+        nav.OpenChannelEditor(0);
+        Assert.Equal((SettingsPage.Channel, (uint?)null), (nav.SettingsPage, nav.EditingDirect));
+    }
+
+    [Fact]
     public void LeavingSettings_KeepsTheChannelRoute()
     {
         var nav = new AppNavigationState();
@@ -178,6 +281,58 @@ public class AppNavigationStateTests
         Assert.Equal(0x1234u, nav.SelectedNode);
         Assert.Equal(AppView.Nodes, nav.CurrentView);
         Assert.True(changes >= 1);
+    }
+
+    [Theory]
+    [InlineData(AppView.Conversations)]
+    [InlineData(AppView.Map)] // the chat docked on the map
+    public void OpenNodeFromThread_ClosesBackToTheThread_AndTheNodeTheNodesTabHad(AppView view)
+    {
+        var nav = new AppNavigationState();
+        var thread = ConversationKey.ForChannel("LongFast");
+        nav.OpenNode(7);
+        nav.Navigate(view);
+        nav.OpenConversationHere(thread);
+        var before = nav.Snapshot();
+
+        nav.OpenNodeFromThread(0x1234);
+        Assert.Equal((AppView.Nodes, (uint?)0x1234), (nav.CurrentView, nav.SelectedNode));
+        Assert.Equal(thread, nav.OpenThread);
+
+        nav.CloseNode();
+        Assert.Equal(before, nav.Snapshot());
+    }
+
+    [Fact]
+    public void ANodeOpenedFromALocationShare_OpensAtItsPosition_Once_AndOnlyThatNode()
+    {
+        var nav = new AppNavigationState();
+        nav.Navigate(AppView.Conversations);
+
+        nav.OpenNodeFromThread(0x1234, atPosition: true);
+        Assert.False(nav.TakeOpenAtPosition(0x9999)); // another node's details: not this one's wish, and it is spent
+        nav.OpenNodeFromThread(0x1234, atPosition: true);
+        Assert.True(nav.TakeOpenAtPosition(0x1234));
+        Assert.False(nav.TakeOpenAtPosition(0x1234)); // once: a later render does not scroll again
+
+        nav.CloseNode();
+        nav.OpenNodeFromThread(0x1234); // the sender line or a mention: the top of the details
+        Assert.False(nav.TakeOpenAtPosition(0x1234));
+    }
+
+    [Fact]
+    public void AfterANodeFromAThread_TheListAndTheTabLeadToTheListAgain()
+    {
+        var nav = new AppNavigationState();
+        nav.OpenNodeFromThread(1);
+        nav.OpenNode(2); // picked in the list beside it
+        nav.CloseNode();
+        Assert.Equal((AppView.Nodes, (uint?)null), (nav.CurrentView, nav.SelectedNode));
+
+        nav.Navigate(AppView.Conversations);
+        nav.OpenNodeFromThread(1);
+        nav.SelectTab(AppView.Nodes); // the active tab: its base screen
+        Assert.Equal((AppView.Nodes, (uint?)null, (NodeReturn?)null), (nav.CurrentView, nav.SelectedNode, nav.NodeReturnTo));
     }
 
     [Fact]
@@ -357,5 +512,24 @@ public class AppNavigationStateTests
 
         Assert.Equal(2, changed);
         Assert.False(nav.MapChatDocked);
+    }
+
+    [Fact]
+    public void AnUnsentText_WaitsForItsThread_IsHandedOutOnce_AndNeverLandsInAnotherThread()
+    {
+        var nav = new AppNavigationState();
+        var (ann, bob) = (ConversationKey.ForDirect(0x11), ConversationKey.ForDirect(0x22));
+
+        nav.KeepUnsentText(ann, "half a");
+        Assert.Equal("half a", nav.TakeUnsentText(ann));
+        Assert.Equal("", nav.TakeUnsentText(ann));
+
+        nav.KeepUnsentText(ann, "half a");
+        Assert.Equal("", nav.TakeUnsentText(bob));
+        Assert.Equal("", nav.TakeUnsentText(ann));
+
+        nav.KeepUnsentText(ann, "half a");
+        nav.KeepUnsentText(ann, ""); // sent meanwhile
+        Assert.Equal("", nav.TakeUnsentText(ann));
     }
 }

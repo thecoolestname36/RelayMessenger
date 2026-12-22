@@ -11,13 +11,15 @@ namespace RelayMessenger.Shared;
 public static class MeshEnvelope
 {
     /// <summary>
-    /// Reads the conversation, sender and id of an envelope without decoding or decrypting anything. False for anything
-    /// that is not a readable envelope on an <c>msh/…/2/e/…</c> topic; never throws.
+    /// Reads the conversation, sender, recipient and id of an envelope, and whether it carries the <c>encrypted</c> payload
+    /// (Relay Services store encrypted packets only: docs/relay-services-plan.md §0), without decoding or decrypting anything.
+    /// False for anything that is not a readable envelope on an <c>msh/…/2/e/…</c> topic; never throws.
     /// </summary>
-    public static bool TryRead(string topic, ReadOnlySpan<byte> payload, out ConversationId conversation, out uint from, out uint id)
+    public static bool TryReadHeader(string topic, ReadOnlySpan<byte> payload, out MeshEnvelopeHeader header)
     {
-        conversation = null!;
-        from = id = 0;
+        header = null!;
+        uint from = 0, id = 0;
+        var encrypted = false;
         if (topic is null || !topic.StartsWith("msh/", StringComparison.Ordinal)) return false;
         var marker = topic.IndexOf("/2/e/", StringComparison.Ordinal);
         if (marker < 0) return false;
@@ -71,6 +73,7 @@ public static class MeshEnvelope
                     pos += 4;
                     break;
                 default:
+                    if ((tag & 7) == 2 && field == 5) encrypted = true; // MeshPacket.encrypted; decoded (4) is plaintext
                     if (!TrySkip(packet, ref pos, (int)(tag & 7))) return false;
                     break;
             }
@@ -84,44 +87,12 @@ public static class MeshEnvelope
         if (topicChannel.SequenceEqual("PKI") || name == "PKI")
         {
             if (to == 0 || to == uint.MaxValue || to == from || from == uint.MaxValue) return false;
-            conversation = ConversationId.Direct(from, to);
+            header = new MeshEnvelopeHeader(ConversationId.Direct(from, to), from, to, id, encrypted);
             return true;
         }
         if (!ConversationId.IsValidChannelName(name)) return false;
-        conversation = ConversationId.Channel(name, (byte)(channelVarint & 0xFF));
+        header = new MeshEnvelopeHeader(ConversationId.Channel(name, (byte)(channelVarint & 0xFF)), from, to, id, encrypted);
         return true;
-    }
-
-    /// <summary>
-    /// True when the packet's plaintext <c>priority</c> says it is background traffic (Meshtastic's MIN and BACKGROUND:
-    /// NodeInfo, position and telemetry broadcasts), not a message someone wrote. The relay cannot read the payload, so
-    /// this header is all it has to keep such packets from lighting a conversation's activity dot. Never throws.
-    /// </summary>
-    public static bool IsBackground(ReadOnlySpan<byte> payload)
-    {
-        const int MeshPacketField = 1, PriorityField = 11, BackgroundPriority = 10;
-        var pos = 0;
-        ReadOnlySpan<byte> packet = default;
-        while (pos < payload.Length)
-        {
-            if (!TryReadVarint(payload, ref pos, out var tag)) return false;
-            if ((int)(tag & 7) == 2)
-            {
-                if (!TryReadVarint(payload, ref pos, out var len) || len > (ulong)(payload.Length - pos)) return false;
-                if ((tag >> 3) == MeshPacketField) packet = payload.Slice(pos, (int)len);
-                pos += (int)len;
-            }
-            else if (!TrySkip(payload, ref pos, (int)(tag & 7))) return false;
-        }
-        pos = 0;
-        while (pos < packet.Length)
-        {
-            if (!TryReadVarint(packet, ref pos, out var tag)) return false;
-            if ((tag >> 3) == PriorityField && (int)(tag & 7) == 0)
-                return TryReadVarint(packet, ref pos, out var priority) && priority is >= 1 and <= BackgroundPriority;
-            if (!TrySkip(packet, ref pos, (int)(tag & 7))) return false;
-        }
-        return false;
     }
 
     private static bool TrySkip(ReadOnlySpan<byte> data, ref int pos, int wireType)
@@ -151,3 +122,10 @@ public static class MeshEnvelope
         return false;
     }
 }
+
+/// <summary>
+/// The plaintext headers of a mesh envelope (<see cref="MeshEnvelope.TryReadHeader"/>). <paramref name="Encrypted"/>: the
+/// packet carries the <c>encrypted</c> field (a radio's form, also for a channel with no key); false for <c>decoded</c>
+/// (plaintext uploaded by a gateway with MQTT encryption off, whose <c>channel</c> is a slot index, not the hash).
+/// </summary>
+public sealed record MeshEnvelopeHeader(ConversationId Conversation, uint From, uint To, uint Id, bool Encrypted);

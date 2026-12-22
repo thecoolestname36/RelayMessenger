@@ -1,4 +1,4 @@
-@* Settings: one page of collapsible (accordion) groups (all collapsed at first; the header buttons expand one); Channels drills into a list and an editor. *@
+@* Settings: one page of collapsible (accordion) groups (all collapsed at first; the header buttons expand one); Channels drills into a list and an editor; a direct message thread opens its own settings page. *@
 @implements IDisposable
 @inject MeshIdentityService Identity
 @inject ChannelService Channels
@@ -12,7 +12,10 @@
         <ChannelList />
         break;
     case SettingsPage.Channel:
-        <ChannelEditor @key="Nav.EditingChannel" />
+        <ChannelEditor @key="(Nav.EditingChannel, Nav.EditingInvite)" />
+        break;
+    case SettingsPage.Direct:
+        <DirectSettings @key="Nav.EditingDirect" />
         break;
     default:
     <h2 class="pref-section-title">Node</h2>
@@ -23,7 +26,6 @@
         <SecuritySettings />
     </PrefAccordion>
 
-    <h2 class="pref-section-title">Mesh</h2>
     @* Channels is a drill-down (list → editor), not an accordion, so other tabs can link straight to it. *@
     <div class="pref-acc">
         <button type="button" class="pref-acc-head pref-link" @onclick="Nav.OpenChannelList">
@@ -35,15 +37,15 @@
             <i class="bi bi-chevron-right pref-chevron"></i>
         </button>
     </div>
+
+    <h2 class="pref-section-title">Device</h2>
     <PrefAccordion Group="SettingsGroup.Position" Icon="bi-geo-alt" Title="Position" Summary="@PositionSummary">
         <PositionSettings />
-    </PrefAccordion>
-    <PrefAccordion Group="SettingsGroup.History" Icon="bi-clock-history" Title="History" Summary="@HistorySummary">
-        <HistorySettings />
     </PrefAccordion>
     <PrefAccordion Group="SettingsGroup.NodeDatabase" Icon="bi-database" Title="Node database" Summary="Clean up or reset the nodes this device knows">
         <NodeDatabaseSettings />
     </PrefAccordion>
+    <SavedMessagesSettings />
 
     <AppAbout />
     break;
@@ -67,14 +69,11 @@
     {
         get
         {
-            if (Channels.PositionChannel is null) return PositionChannelText.NoChannel;
-            if (!Location.IsSharing) return "Not sharing";
             var s = Location.Settings;
-            return $"Sharing every {s.IntervalMinutes} min" + (s.SmartEnabled ? $" · smart ({s.SmartMinDistanceMeters} m)" : "");
+            return PositionChannelText.Status(Channels.AnySharesPosition, Channels.BroadcastChannel is not null, Location.IsSharing,
+                $"Sharing every {s.IntervalMinutes} min" + (s.SmartEnabled ? $" · smart ({s.SmartMinDistanceMeters} m)" : ""));
         }
     }
-
-    private string HistorySummary => "Loads when you open a conversation; keep conversations on the relay";
 
     protected override async Task OnInitializedAsync()
     {

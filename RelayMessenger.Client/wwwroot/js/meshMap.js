@@ -16,6 +16,11 @@ window.relayMessenger = window.relayMessenger || {};
     const FIT_PADDING = 48;
     const LOAD_TIMEOUT_MS = 30000;
     const ME_KEY = 'me';
+    // Crowded pins, as in the Meshtastic Android app (NodeStack.kt, NodeClusterMarkers.kt).
+    const STACK_M = 5;            // nodes closer than this share one pin with a count
+    const CLUSTER_PX = 50;        // pins within this many pixels...
+    const CLUSTER_MIN = 10;       // ...become one bubble when there are at least this many
+    const CLUSTER_MAX_ZOOM = 20;  // and not when zoomed in further than this
     const LIB_DIR = 'lib/maplibre-gl-6.21.0/';
 
     // ---- MapLibre loading ----------------------------------------------------------------------
@@ -34,6 +39,8 @@ window.relayMessenger = window.relayMessenger || {};
 
     function loadCss(href) {
         if (cssPromise) return cssPromise;
+        // The node mini map (miniMap.js) loads the same stylesheet; never add it twice.
+        if ([...document.querySelectorAll('link[rel=stylesheet]')].some(l => l.href === href)) return (cssPromise = Promise.resolve());
         cssPromise = new Promise((resolve, reject) => {
             const link = document.createElement('link');
             link.rel = 'stylesheet';
@@ -82,7 +89,18 @@ window.relayMessenger = window.relayMessenger || {};
     const titleOf = (m, isMe) => (m.longName || hexId(m.id)) + (isMe ? ' (you)' : '');
     const hasAltitude = (m) => m.altitude !== null && m.altitude !== undefined;
     const isStale = (m) => !!m.lastHeardMs && Date.now() - m.lastHeardMs > STALE_MS;
-    const dataKey = (m) => `${m.latitude},${m.longitude},${m.shortName},${m.longName},${m.lastHeardMs},${m.altitude}`;
+    const dataKey = (m) => `${m.latitude},${m.longitude},${m.shortName},${m.longName},${m.lastHeardMs},${m.altitude},${m.positionMs},${m.channel},${m.source},${m.broadcastMs}`;
+
+    // The age of a position on a pin: now, 12m, 3h, 2d. Computed here from the report's time and refreshed each minute, so
+    // .NET does not have to sync the map just because time passed.
+    function ageShort(ms) {
+        if (!ms) return '';
+        const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+        if (s < 60) return 'now';
+        if (s < 3600) return Math.floor(s / 60) + 'm';
+        if (s < 86400) return Math.floor(s / 3600) + 'h';
+        return Math.floor(s / 86400) + 'd';
+    }
 
     // Port of Meshtastic-Android core/model NodeColors.nodeColorsFromNum: background = node num RGB,
     // foreground black/white by perceived brightness.
@@ -152,20 +170,101 @@ window.relayMessenger = window.relayMessenger || {};
     // SNR (dB) -> colour: good green, marginal amber, poor red.
     const snrColor = (snr) => snr >= 5 ? '#2e9d4f' : snr >= 0 ? '#9ac23c' : snr >= -7.5 ? '#e0a100' : '#d64545';
 
-    function applyChip(el, m, isMe) {
-        const { bg, fg } = nodeColors(m.id);
-        el.textContent = shortLabel(m);
-        el.style.background = bg;
-        el.style.color = fg;
-        el.classList.toggle('map-node-chip-stale', !isMe && isStale(m));
+    // A pin is a wrapper (the marker element) holding the node chip and a second line: for other nodes a clock and the age
+    // of the position, for us a broadcast icon and the time since we last broadcast our position (hidden until the first
+    // broadcast of this visit). The line hangs below the chip, so the chip stays centred on the position.
+    function pinElement(isMe) {
+        const el = document.createElement('div');
+        el.className = 'map-node-pin';
+        const chip = document.createElement('div');
+        chip.className = 'map-node-chip' + (isMe ? ' map-node-chip-me' : '');
+        el.appendChild(chip);
+        const age = document.createElement('div');
+        age.className = 'map-node-age';
+        age.innerHTML = isMe ? '<i class="bi bi-broadcast"></i><span></span>' : '<i class="bi bi-clock"></i><span></span>';
+        if (isMe) age.title = 'Last position broadcast';
+        el.appendChild(age);
+        const count = document.createElement('span'); // how many nodes share this spot, when more than one
+        count.className = 'map-node-count';
+        count.hidden = true;
+        el.appendChild(count);
+        return { el, chip, age, count };
     }
 
-    function chipElement(m, isMe) {
-        const el = document.createElement('div');
-        el.className = 'map-node-chip' + (isMe ? ' map-node-chip-me' : '');
-        applyChip(el, m, isMe);
-        return el;
+    function updateAge(e) {
+        if (!e.age) return;
+        const t = ageShort(e.isMe ? e.data.broadcastMs : e.data.positionMs);
+        e.age.hidden = !t;
+        if (t) e.age.lastChild.textContent = t;
     }
+
+    function applyChip(e) {
+        const { bg, fg } = nodeColors(e.data.id);
+        e.chip.textContent = shortLabel(e.data);
+        e.chip.style.background = bg;
+        e.chip.style.color = fg;
+        e.chip.classList.toggle('map-node-chip-stale', !e.isMe && isStale(e.data));
+        updateAge(e);
+    }
+
+    // Groups nodes within STACK_M of each other: one pin per spot, showing us if we are there, else the lowest node number (it
+    // stays put as packets arrive). Anchors are kept in latitude bands, so a node is compared with those near it only.
+    function stackNodes(entries) {
+        const stacks = [], bands = new Map();
+        for (const e of entries) {
+            const at = { lat: e.data.latitude, lng: e.data.longitude };
+            const band = Math.floor(at.lat * 111320 / STACK_M);
+            let home = null;
+            for (let b = band - 1; b <= band + 1 && !home; b++) home = (bands.get(b) || []).find(s => distanceM(s.anchor, at) < STACK_M) || null;
+            if (home) { home.members.push(e); continue; }
+            const s = { anchor: at, members: [e] };
+            stacks.push(s);
+            if (bands.has(band)) bands.get(band).push(s); else bands.set(band, [s]);
+        }
+        for (const s of stacks) {
+            s.members.sort((a, b) => (b.isMe - a.isMe) || ((Number(a.data.id) >>> 0) - (Number(b.data.id) >>> 0)));
+            s.top = s.members[0];
+            s.lng = s.top.data.longitude; s.lat = s.top.data.latitude;
+        }
+        return stacks;
+    }
+
+    // Groups pins closer than CLUSTER_PX at this zoom into bubbles of CLUSTER_MIN or more; the rest stay pins. Our own pin always does.
+    function clusterStacks(stacks, zoom) {
+        if (zoom > CLUSTER_MAX_ZOOM) return { clusters: [], pins: stacks };
+        const world = 512 * 2 ** zoom, cells = new Map(), points = [];
+        const cellKey = (cx, cy) => cx + ':' + cy;
+        for (const s of stacks) {
+            if (s.top.isMe) continue;
+            const lat = Math.max(-85, Math.min(85, s.lat)) * Math.PI / 180;
+            const p = { s, x: (s.lng + 180) / 360 * world, y: (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * world, done: false };
+            p.cx = Math.floor(p.x / CLUSTER_PX); p.cy = Math.floor(p.y / CLUSTER_PX);
+            points.push(p);
+            const k = cellKey(p.cx, p.cy);
+            if (cells.has(k)) cells.get(k).push(p); else cells.set(k, [p]);
+        }
+        const clusters = [], taken = new Set();
+        for (const p of points) {
+            if (p.done) continue;
+            const near = [];
+            for (let cx = p.cx - 1; cx <= p.cx + 1; cx++) for (let cy = p.cy - 1; cy <= p.cy + 1; cy++)
+                for (const q of cells.get(cellKey(cx, cy)) || []) if (!q.done && Math.hypot(q.x - p.x, q.y - p.y) <= CLUSTER_PX) near.push(q);
+            if (near.length < CLUSTER_MIN) continue;
+            for (const q of near) { q.done = true; taken.add(q.s); }
+            clusters.push({
+                stacks: near.map(q => q.s),
+                count: near.reduce((n, q) => n + q.s.members.length, 0),
+                lng: near.reduce((n, q) => n + q.s.lng, 0) / near.length,
+                lat: near.reduce((n, q) => n + q.s.lat, 0) / near.length,
+            });
+        }
+        return { clusters, pins: stacks.filter(s => !taken.has(s)) };
+    }
+
+    // Google's marker clustering colours, which the Android app uses: blue for a few, through green and orange, to red from 300 nodes.
+    const clusterColor = (count) => `hsl(${Math.round(((300 - Math.min(count, 300)) / 300) ** 2 * 220)}, 100%, 30%)`;
+    const clusterSize = (count) => count >= 200 ? 64 : count >= 50 ? 52 : 40;
+    const clusterLabel = (count) => count >= 1000 ? (count / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(count);
 
     // Our own layers carry a draw rank in their id (rm-<rank>-...), so each kind goes in under the ones above it:
     // ground images, then KML, then precision circles, heat and links, all below the DOM markers.
@@ -184,11 +283,15 @@ window.relayMessenger = window.relayMessenger || {};
         const isDark = () => themeOverride ? themeOverride === 'dark' : darkQuery.matches;
         const styleFor = () => (isDark() && options.darkStyleUrl) || lightStyle;
 
+        // The operator's default view (.NET passes it only while this browser never moved the map): the map starts there and
+        // does not fit itself to the nodes until the user moves it.
+        const sv = options.startView && Number.isFinite(options.startView.latitude) && Number.isFinite(options.startView.longitude) ? options.startView : null;
+        let defaultActive = !!sv;
         const map = new maplibregl.Map({
             container: mapElement,
             style: styleFor(),
-            center: [0, 20],
-            zoom: 1.5,
+            center: sv ? [sv.longitude, sv.latitude] : [0, 20],
+            zoom: sv && Number.isFinite(sv.zoom) ? sv.zoom : sv ? 10 : 1.5,
             maxPitch: 60,                          // tilt by two-finger drag, but no terrain
             attributionControl: { compact: true }, // OpenFreeMap / OpenStreetMap require attribution
             dragRotate: true,
@@ -218,6 +321,20 @@ window.relayMessenger = window.relayMessenger || {};
 
         // User intent comes from real input events, so programmatic moves never count as interaction.
         const markInteracted = () => { interacted = true; };
+        // The user moved the map (drag, zoom, rotate, "Me", zoom to a layer): the default view stops applying, here and, once
+        // .NET has saved it, on every later load. Only user-caused map events count (they carry the browser's event).
+        let movedReported = false;
+        const reportMoved = () => {
+            interacted = true;
+            defaultActive = false;
+            if (movedReported || !callbacks) return;
+            movedReported = true;
+            callbacks.invokeMethodAsync('OnUserMoved').catch(() => { movedReported = false; });
+        };
+        const onUserMove = (ev) => { if (ev && ev.originalEvent) reportMoved(); };
+        map.on('movestart', onUserMove);
+        map.on('dragstart', onUserMove);
+        map.on('zoomstart', onUserMove);
         mapElement.addEventListener('pointerdown', markInteracted, { passive: true });
         mapElement.addEventListener('wheel', markInteracted, { passive: true });
 
@@ -293,9 +410,15 @@ window.relayMessenger = window.relayMessenger || {};
                     extra += ` · ${dAlt >= 0 ? '+' : ''}${Math.round(dAlt)} m`;
                 }
             }
+            const channel = m.source ? `<br/>${esc(m.source)}` : m.channel ? `<br/>Channel: ${esc(m.channel)}` : '';
+            // My pin is the browser's fix (then it says when it was last broadcast), or, with location off, the place I last
+            // shared in a DM (then it is a position with a time, like any other node's).
+            const position = e.isMe && !m.positionMs
+                ? `<br/>Last broadcast: ${m.broadcastMs ? esc(ago(m.broadcastMs)) : 'not yet'}`
+                : m.positionMs ? `<br/>Position: ${esc(ago(m.positionMs))}` : '';
             div.innerHTML = `<strong>${esc(titleOf(m, e.isMe))}</strong><br/>`
                 + `<code>${esc(hexId(m.id))}</code><br/>`
-                + `${m.latitude.toFixed(5)}, ${m.longitude.toFixed(5)}${extra}<br/>`
+                + `${m.latitude.toFixed(5)}, ${m.longitude.toFixed(5)}${extra}${channel}${position}<br/>`
                 + `Last heard: ${esc(ago(m.lastHeardMs))}`;
             const actions = document.createElement('div');
             actions.className = 'map-info-actions';
@@ -324,7 +447,8 @@ window.relayMessenger = window.relayMessenger || {};
             div.className = 'map-info';
             const exp = w.expiresMs ? `<br><small>Expires ${esc(new Date(w.expiresMs).toLocaleString())}</small>` : '';
             const by = w.by ? `<br><small>By ${esc(w.by)}${w.locked ? ' · <i class="bi bi-lock-fill"></i> locked' : ''}</small>` : '';
-            div.innerHTML = `<b>${esc(w.icon || '📍')} ${esc(w.name || 'Waypoint')}</b>${w.description ? '<br>' + esc(w.description) : ''}${by}${exp}`;
+            const channel = w.channel ? `<br><small>Channel: ${esc(w.channel)}</small>` : '';
+            div.innerHTML = `<b>${esc(w.icon || '📍')} ${esc(w.name || 'Waypoint')}</b>${w.description ? '<br>' + esc(w.description) : ''}${by}${channel}${exp}`;
             if (callbacks && w.editable) {
                 const actions = document.createElement('div');
                 actions.className = 'map-info-actions';
@@ -348,18 +472,103 @@ window.relayMessenger = window.relayMessenger || {};
         // ---- Node markers --------------------------------------------------------------------------
         function create(e) {
             const m = e.data;
-            e.el = chipElement(m, e.isMe);
+            const pin = pinElement(e.isMe);
+            e.el = pin.el; e.chip = pin.chip; e.age = pin.age; e.count = pin.count;
+            applyChip(e);
             e.el.title = titleOf(m, e.isMe);
             if (e.isMe) e.el.style.zIndex = '1000'; // my pin on top
-            e.el.addEventListener('click', (ev) => { ev.stopPropagation(); openInfo(e.isMe ? ME_KEY : m.id); });
-            e.marker = new maplibregl.Marker({ element: e.el, anchor: 'center' }).setLngLat(lngLatOf(e)).addTo(map);
+            e.el.addEventListener('click', (ev) => { ev.stopPropagation(); if (e.stack && e.stack.length > 1) openStack(e.stack); else openInfo(e.isMe ? ME_KEY : m.id); });
+            e.marker = new maplibregl.Marker({ element: e.el, anchor: 'center' }).setLngLat(lngLatOf(e)); // arrange() puts it on the map
+            e.shown = false;
+            arrangeSoon();
         }
 
         function update(e) {
             e.marker.setLngLat(lngLatOf(e));
-            e.el.title = titleOf(e.data, e.isMe);
-            applyChip(e.el, e.data, e.isMe);
+            applyChip(e);
+            arrangeSoon();
         }
+
+        // ---- Crowded pins --------------------------------------------------------------------------
+        // Which pins show, which carry a count and which make way for a bubble. Worked out again when the nodes change and at
+        // each whole zoom level, once per batch of changes.
+        let clusterMarkers = [], clusterSig = '', arrangedZoom = null, arranging = false;
+        function arrangeSoon() {
+            if (arranging) return;
+            arranging = true;
+            queueMicrotask(() => { arranging = false; if (!disposed) arrange(); });
+        }
+        function arrange() {
+            arrangedZoom = Math.floor(map.getZoom());
+            const { clusters, pins } = clusterStacks(stackNodes(nodes.values()), arrangedZoom);
+            const tops = new Map(pins.map(s => [s.top, s.members]));
+            nodes.forEach(e => {
+                const members = tops.get(e) || null, count = members ? members.length : 0;
+                e.stack = members;
+                if (!!members !== e.shown) { e.shown = !!members; if (members) e.marker.addTo(map); else e.marker.remove(); }
+                e.count.hidden = count < 2;
+                e.count.textContent = count > 999 ? '999+' : String(count);
+                e.el.title = count > 1 ? `${count} nodes at this location` : titleOf(e.data, e.isMe);
+            });
+            const sig = clusters.map(c => `${c.lng},${c.lat},${c.count}`).join(';');
+            if (sig === clusterSig) { clusters.forEach((c, i) => { clusterMarkers[i].cluster = c; }); return; }
+            clusterSig = sig;
+            clusterMarkers.forEach(m => m.marker.remove());
+            clusterMarkers = clusters.map(c => {
+                const el = document.createElement('div'), size = clusterSize(c.count), item = { cluster: c };
+                el.className = 'map-node-cluster';
+                el.style.width = el.style.height = size + 'px';
+                el.style.background = clusterColor(c.count);
+                el.style.zIndex = '15';
+                el.textContent = clusterLabel(c.count);
+                el.title = `${c.count} nodes here. Tap to zoom in`;
+                el.addEventListener('click', (ev) => { ev.stopPropagation(); zoomToCluster(item.cluster); });
+                item.marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([c.lng, c.lat]).addTo(map);
+                return item;
+            });
+        }
+        map.on('zoom', () => { if (Math.floor(map.getZoom()) !== arrangedZoom) arrangeSoon(); });
+
+        // Fits the bubble's nodes, and always at least one level closer, so a tap always gets somewhere.
+        function zoomToCluster(c) {
+            closeInfo();
+            reportMoved();
+            const bounds = new maplibregl.LngLatBounds();
+            c.stacks.forEach(s => bounds.extend([s.lng, s.lat]));
+            const fit = map.cameraForBounds(bounds, { padding: fitPadding(), maxZoom: CLUSTER_MAX_ZOOM + 1 });
+            map.easeTo({ center: fit ? fit.center : [c.lng, c.lat], zoom: Math.min(CLUSTER_MAX_ZOOM + 1, Math.max(fit ? fit.zoom : 0, Math.floor(map.getZoom()) + 1)) });
+        }
+
+        // The nodes sharing one spot: no zoom separates them, so they are listed. A tap on one opens its details.
+        function openStack(members) {
+            const div = document.createElement('div');
+            div.className = 'map-info map-stack';
+            div.innerHTML = `<strong>Nodes at this location (${members.length})</strong>`;
+            const list = document.createElement('div');
+            list.className = 'map-stack-list';
+            for (const e of members) {
+                const row = document.createElement('button');
+                row.type = 'button';
+                row.className = 'map-stack-row';
+                const { bg, fg } = nodeColors(e.data.id);
+                const chip = document.createElement('span');
+                chip.className = 'map-stack-chip';
+                chip.style.background = bg; chip.style.color = fg;
+                chip.textContent = shortLabel(e.data);
+                const name = document.createElement('span');
+                name.className = 'map-stack-name';
+                name.textContent = titleOf(e.data, e.isMe);
+                row.append(chip, name);
+                row.addEventListener('click', (ev) => { ev.stopPropagation(); openInfo(e.isMe ? ME_KEY : e.data.id); });
+                list.appendChild(row);
+            }
+            div.appendChild(list);
+            openKey = null;
+            showPopup(lngLatOf(members[0]), div, MARKER_OFFSET);
+        }
+
+        // Ages on the pins move on by themselves: refreshed each minute, no sync from .NET.
+        const ageTimer = setInterval(() => nodes.forEach(updateAge), 60000);
 
         // ---- Fitting -------------------------------------------------------------------------------
         function fitAll2d() {
@@ -407,6 +616,7 @@ window.relayMessenger = window.relayMessenger || {};
             if (!e) return;
             e.marker.remove();
             nodes.delete(key);
+            arrangeSoon();
             if (openKey === key) closeInfo();
         }
 
@@ -699,15 +909,17 @@ window.relayMessenger = window.relayMessenger || {};
                 styleReady, zoom: map.getZoom(), center: [c.lng, c.lat], width: map.getContainer().clientWidth, height: map.getContainer().clientHeight,
                 layers: st ? st.layers.map(l => l.id) : [], sources: st ? Object.keys(st.sources) : [],
                 background: st ? (st.layers.find(l => l.type === 'background')?.paint || {})['background-color'] ?? null : null,
-                popupOpen: popup.isOpen(),
+                popupOpen: popup.isOpen(), defaultViewActive: defaultActive,
+                clusters: clusterMarkers.map(m => m.cluster.count),
             };
         };
 
         const api = {
             setCallbacks: function (ref) { callbacks = ref; },
 
-            // list: [{ id, shortName, longName, latitude, longitude, altitude, lastHeardMs, canMessage }] (excluding me)
-            syncMarkers: function (list) {
+            // list: [{ id, shortName, longName, latitude, longitude, altitude, lastHeardMs, canMessage, positionMs, channel }] (excluding me)
+            // refit: the shown set changed by the user's choice (channels), so fit again unless they moved the map.
+            syncMarkers: function (list, refit) {
                 const seen = new Set();
                 for (const m of list || []) {
                     if (!m || !m.id || (!m.latitude && !m.longitude)) continue;
@@ -717,7 +929,8 @@ window.relayMessenger = window.relayMessenger || {};
                 for (const key of [...nodes.keys()]) {
                     if (key !== ME_KEY && !seen.has(key)) remove(key);
                 }
-                if (!autoFitted && !interacted && nodes.size > 0) autoFitted = fitAll2d();
+                if (refit && !interacted && !defaultActive) autoFitted = false;
+                if (!autoFitted && !interacted && !defaultActive && nodes.size > 0) autoFitted = fitAll2d();
             },
 
             // me: same shape as a marker, or null to remove
@@ -728,20 +941,15 @@ window.relayMessenger = window.relayMessenger || {};
             // The tab became visible: size the map, run any deferred fit and refresh time-based ("stale") styling.
             refresh: function () {
                 if (isVisible()) map.resize();
-                nodes.forEach(e => applyChip(e.el, e.data, e.isMe));
-                if (fitPending || (!interacted && !autoFitted)) autoFitted = fitAll2d() || autoFitted;
-            },
-
-            fitAll: function () {
-                interacted = false;
-                fitAll2d();
+                nodes.forEach(e => applyChip(e));
+                if (fitPending || (!interacted && !autoFitted && !defaultActive)) autoFitted = fitAll2d() || autoFitted;
             },
 
             focusNode: function (id) {
                 const me = meEntry();
                 const e = nodes.get(id) || (me && me.data.id === id ? me : null);
                 if (!e) return;
-                interacted = true; // the user asked for this view; keep it
+                reportMoved(); // the user asked for this view; keep it
                 fitPending = false;
                 map.easeTo({ center: lngLatOf(e), zoom: Math.max(map.getZoom(), FOCUS_ZOOM) });
                 openInfo(e.isMe ? ME_KEY : id);
@@ -800,16 +1008,14 @@ window.relayMessenger = window.relayMessenger || {};
                 }
                 for (const o of layer.overlays) groundCorners(o).forEach(add);
                 if (!any) return;
-                interacted = true;
+                reportMoved();
                 map.fitBounds(bounds, { padding: fitPadding(), maxZoom: 17 });
             },
-
-            setCenter: function (lat, lng) { interacted = true; map.easeTo({ center: [lng, lat] }); },
-            setZoom: function (zoom) { interacted = true; map.setZoom(zoom); },
 
             dispose: function () {
                 if (disposed) return;
                 disposed = true;
+                clearInterval(ageTimer);
                 resizeObserver.disconnect();
                 cancelPress();
                 mapElement.removeEventListener('pointerdown', onPressDown);
@@ -824,6 +1030,7 @@ window.relayMessenger = window.relayMessenger || {};
                 window.removeEventListener('online', onOnline);
                 closeInfo();
                 [...nodes.keys()].forEach(remove);
+                clusterMarkers.forEach(m => m.marker.remove()); clusterMarkers = [];
                 ov.waypointMarkers.forEach(m => m.remove()); ov.waypointMarkers = [];
                 layers.clear(); kmlBySource.clear();
                 map.remove(); // drops the sources, layers and every listener of the map itself
@@ -836,7 +1043,7 @@ window.relayMessenger = window.relayMessenger || {};
         // Resolves with the map module as soon as the map object exists (not when tiles or the style have loaded,
         // so markers show offline). Returns the plain object: Blazor wraps it as an IJSObjectReference because the
         // .NET call expects one (wrapping it here too would hand .NET a reference to the wrapper).
-        // options: { styleUrl, darkStyleUrl }
+        // options: { styleUrl, darkStyleUrl, startView: { latitude, longitude, zoom } | null }
         initSafe: async function (options) {
             const maplibregl = await loadLib();
             const mapElement = document.getElementById('map');

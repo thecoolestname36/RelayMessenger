@@ -23,8 +23,11 @@ window.relayMessenger.geolocation = {
     // Permission denial (code 1) gets one fixed message the app recognises ("denied"), whatever the browser says.
     _message: function (err) {
         const code = err && err.code;
+        // Must match LocationHelp.DeniedText (C#). GetShareFixAsync tells the failures apart by these texts.
         if (code === 1) return 'Location permission denied.';
+        // Must match LocationHelp.PositionUnavailableText (C#) exactly: the app recognises "off or unavailable" by it.
         if (code === 2) return 'Your position is not available right now (no GPS or network location). Check that location services are on.';
+        // Must match LocationHelp.TimedOutText (C#) exactly.
         if (code === 3) return 'Timed out waiting for a location fix. Try again, or move somewhere with a clearer view of the sky.';
         return (err && err.message) || 'Geolocation failed (code ' + code + ').';
     },

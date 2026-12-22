@@ -1,0 +1,64 @@
+@* After joining or adding a channel that shares our position while location is off or failing (LocationSharingService.AskIfNeeded).
+   The channel is open behind it. Enable makes one attempt, as the Settings switch does, and closes with its result; the pin and
+   the bar then show how it went. Skip changes nothing. *@
+@implements IDisposable
+@inject LocationSharingService Location
+
+@if (Location.AskFor is { } channel)
+{
+    <div class="app-modal-backdrop" @onclick="Close">
+        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="loc-ask-title" @onclick:stopPropagation data-testid="location-ask">
+            <h3 id="loc-ask-title">Turn on location?</h3>
+            <p>@LocationPin.AskText(channel)</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="location-ask-skip" @onclick="Close">Skip</button>
+                <button type="button" class="btn btn-sm btn-success" disabled="@_trying" data-testid="location-ask-enable" @onclick="EnableAsync">
+                    @if (_trying) { <span class="spinner-border spinner-border-sm" aria-hidden="true"></span> <text>Waiting&hellip;</text> } else { <text>Enable</text> }
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    // Nobody answers the browser's question, or a first location takes long: go on; the attempt does too, and the pin is yellow.
+    private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(15);
+    private bool _trying;
+    private CancellationTokenSource? _wait;
+
+    protected override void OnInitialized() => Location.OnChanged += OnLocation;
+
+    private async Task EnableAsync()
+    {
+        _trying = true;
+        _wait = new CancellationTokenSource();
+        var wait = _wait.Token;
+        await Location.StartSharingAsync(); // straight from the tap, so the browser can ask
+        if (Location.Signal != LocationSignal.Looking) { Close(); return; }
+        try { await Task.Delay(LongestWait, wait); }
+        catch (OperationCanceledException) { return; }
+        Close();
+    }
+
+    private void OnLocation() => _ = InvokeAsync(() =>
+    {
+        if (_trying && Location.Signal is LocationSignal.Working or LocationSignal.Problem && _wait is not null && Location.AskFor is not null && Started) Close();
+        StateHasChanged();
+    });
+
+    private bool Started => Location.LastError is not null || Location.LatestFix is not null;
+
+    private void Close()
+    {
+        _trying = false;
+        _wait?.Cancel();
+        _wait = null;
+        Location.CloseAsk();
+    }
+
+    public void Dispose()
+    {
+        _wait?.Cancel();
+        Location.OnChanged -= OnLocation;
+    }
+}

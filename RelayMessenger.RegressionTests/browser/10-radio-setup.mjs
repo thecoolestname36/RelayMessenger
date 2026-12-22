@@ -1,8 +1,8 @@
-// RS: Connection → "Set up a radio" is one card in the Meshtastic app's MQTT order. The stack runs Development, which
+// RS: Connection → "Set up a radio" (a collapsible group) is one card in the Meshtastic app's MQTT order. The stack runs Development, which
 // sets MqttSettings:DeviceServer (localhost:1883), so the "Through a phone / Own Wi-Fi or Ethernet" choice shows.
 import fs from 'node:fs';
 import path from 'node:path';
-import { open, ok, done, closeAll, sleep, A_URL, PROJECT } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, openGroup, A_URL, PROJECT } from './lib.mjs';
 
 const card = A => A.ev(`document.querySelector('[data-testid=radio-setup]')?.innerText ?? ''`);
 const row = (A, title) => A.ev(`(()=>{const r=[...document.querySelectorAll('[data-testid=radio-setup] .pref-row')].find(x=>x.querySelector('.pref-title')?.textContent.trim()===${JSON.stringify(title)}); return r?.querySelector('.pref-value, .pref-summary')?.textContent.trim() ?? null})()`);
@@ -11,6 +11,7 @@ const titles = A => A.ev(`[...document.querySelectorAll('[data-testid=radio-setu
 await closeAll();
 const A = await open(A_URL);
 await A.tab('Connection');
+await openGroup(A, 'RadioSetup'); await sleep(300);
 
 ok('RS.1 one card, no separate "Both" card', (await card(A)).includes('Settings → Module → MQTT') && await A.ev(`document.querySelectorAll('[data-testid=radio-setup]').length === 1`)
   && !(await A.ev(`[...document.querySelectorAll('.pref-subtitle')].some(s=>s.textContent.trim()==='Both')`)));
@@ -27,7 +28,7 @@ ok('RS.4 "Own Wi-Fi or Ethernet": the direct address, plain TCP, proxy off',
 ok('RS.5 the other rows stay the same', (await titles(A)) === order && (await row(A, 'Root topic')) === 'msh/US');
 
 // The radio login is a secret of the relay and the radios: the page never shows it (checked, never printed).
-const dev = JSON.parse(fs.readFileSync(path.join(PROJECT, '..', 'RelayMessenger.Server', 'appsettings.Development.json'), 'utf8'));
+const dev = JSON.parse(fs.readFileSync(path.join(PROJECT, '..', 'RelayMessenger.Server.Relay', 'appsettings.Development.json'), 'utf8'));
 const secret = dev?.RelayAuth?.Device?.Password ?? '';
 ok('RS.6 the radio password is not on the page', secret.length > 0 && !(await A.all()).includes(secret));
 // The choice says what it chooses: a question labels it (also for screen readers).

@@ -3,70 +3,118 @@ using System.Globalization;
 namespace RelayMessenger.Shared;
 
 /// <summary>
-/// One conversation as the relay stores it: a channel (its name and 1-byte hash, both plain on the wire as
-/// <c>ServiceEnvelope.channel_id</c> and <c>MeshPacket.channel</c>) or a direct-message conversation (the unordered pair
-/// of node numbers on a <c>…/2/e/PKI/…</c> packet). The relay never needs a key to tell them apart.
-/// <para>Text form (used in relay requests): <c>ch:{hash}:{name}</c> or <c>dm:{lower node hex8}:{higher node hex8}</c>.</para>
+/// A storage bucket: where History files a packet (docs/no-server-keys-plan.md §2.1, §2.7). One of
+/// <list type="bullet">
+/// <item>a channel: its name and 1-byte hash, both plain on the wire as <c>ServiceEnvelope.channel_id</c> and
+/// <c>MeshPacket.channel</c>;</item>
+/// <item>a DM by its two identity public keys (<see cref="DirectKeys"/>), for what a proven web session sent;</item>
+/// <item>a DM by its two node numbers (<see cref="Direct"/>), for a <c>…/2/e/PKI/…</c> packet that carries no key (a
+/// radio's). No client names this form and no request accepts it.</item>
+/// </list>
+/// <para>Text form: <c>ch:{hash}:{name}</c>, <c>dm:{lower key hex64}:{higher key hex64}</c> (ordinal) or
+/// <c>dm:{lower node hex8}:{higher node hex8}</c>.</para>
 /// </summary>
 public sealed record ConversationId
 {
     /// <summary>Longest channel name accepted (Meshtastic allows 11 bytes; extra room for presets and future names).</summary>
     public const int MaxChannelNameLength = 32;
 
-    /// <summary>The channel name, or null for a direct-message conversation.</summary>
+    /// <summary>Length of a public key in the key-pair form: 32 bytes as lower-case hex.</summary>
+    public const int KeyHexLength = 64;
+
+    /// <summary>The longest text form: the key-pair DM.</summary>
+    public const int MaxLength = 3 + KeyHexLength + 1 + KeyHexLength;
+
+    /// <summary>The channel name, or null for a direct-message bucket.</summary>
     public string? ChannelName { get; }
 
-    /// <summary>The channel hash (0..255); 0 for a direct-message conversation.</summary>
+    /// <summary>The channel hash (0..255); 0 for a direct-message bucket.</summary>
     public byte ChannelHash { get; }
 
-    /// <summary>For a direct-message conversation the lower node number; 0 for a channel.</summary>
+    /// <summary>For a node-pair DM the lower node number; 0 otherwise.</summary>
     public uint NodeA { get; }
 
-    /// <summary>For a direct-message conversation the higher node number; 0 for a channel.</summary>
+    /// <summary>For a node-pair DM the higher node number; 0 otherwise.</summary>
     public uint NodeB { get; }
+
+    /// <summary>For a key-pair DM the lower public key (64 lower-case hex, ordinal order); null otherwise.</summary>
+    public string? KeyLo { get; }
+
+    /// <summary>For a key-pair DM the higher public key (64 lower-case hex); null otherwise.</summary>
+    public string? KeyHi { get; }
 
     public bool IsDirect => ChannelName is null;
 
-    private ConversationId(string? channelName, byte channelHash, uint nodeA, uint nodeB)
+    /// <summary>A DM named by its two public keys.</summary>
+    public bool HasKeys => KeyLo is not null;
+
+    private ConversationId(string? channelName, byte channelHash, uint nodeA, uint nodeB, string? keyLo, string? keyHi)
     {
         ChannelName = channelName;
         ChannelHash = channelHash;
         NodeA = nodeA;
         NodeB = nodeB;
+        KeyLo = keyLo;
+        KeyHi = keyHi;
     }
 
-    /// <summary>A channel conversation. Throws if the name is empty, too long or has control characters.</summary>
+    /// <summary>A channel bucket. Throws if the name is empty, too long or has control characters.</summary>
     public static ConversationId Channel(string name, byte hash)
     {
         if (!IsValidChannelName(name)) throw new ArgumentException("Invalid channel name.", nameof(name));
-        return new ConversationId(name, hash, 0, 0);
+        return new ConversationId(name, hash, 0, 0, null, null);
     }
 
-    /// <summary>The direct-message conversation between two different nodes (order does not matter).</summary>
+    /// <summary>The node-pair DM bucket of two different nodes (order does not matter): a packet that carries no key.</summary>
     public static ConversationId Direct(uint node1, uint node2)
     {
         if (node1 == node2) throw new ArgumentException("A direct-message conversation needs two different nodes.");
         if (node1 == 0 || node2 == 0 || node1 == uint.MaxValue || node2 == uint.MaxValue)
             throw new ArgumentException("Not a node number (0 or broadcast).");
-        return new ConversationId(null, 0, Math.Min(node1, node2), Math.Max(node1, node2));
+        return new ConversationId(null, 0, Math.Min(node1, node2), Math.Max(node1, node2), null, null);
     }
 
-    /// <summary>True when this conversation includes <paramref name="node"/> (direct messages only).</summary>
-    public bool Includes(uint node) => IsDirect && (NodeA == node || NodeB == node);
+    /// <summary>
+    /// The key-pair DM of two identity public keys (32 bytes each, order does not matter). Throws when a key is not 32 bytes,
+    /// or when the two keys have one node number or an unusable one: the mesh cannot address such a DM.
+    /// </summary>
+    public static ConversationId DirectKeys(ReadOnlySpan<byte> keyA, ReadOnlySpan<byte> keyB)
+    {
+        if (keyA.Length != 32 || keyB.Length != 32) throw new ArgumentException("A public key is 32 bytes.");
+        var a = Convert.ToHexStringLower(keyA);
+        var b = Convert.ToHexStringLower(keyB);
+        var (lo, hi) = string.CompareOrdinal(a, b) <= 0 ? (a, b) : (b, a);
+        if (!AreDirectKeys(lo, hi)) throw new ArgumentException("Two keys with one node number, or an unusable one, name no DM.");
+        return new ConversationId(null, 0, 0, 0, lo, hi);
+    }
+
+    /// <summary>True when this is a key-pair DM and <paramref name="key"/> is one of its two keys.</summary>
+    public bool IncludesKey(ReadOnlySpan<byte> key)
+    {
+        if (!HasKeys || key.Length != 32) return false;
+        var hex = Convert.ToHexStringLower(key);
+        return hex == KeyLo || hex == KeyHi;
+    }
+
+    /// <summary>For a key-pair DM, the node-pair bucket of its two keys' node numbers (where a radio's packets of it are filed); null otherwise.</summary>
+    public ConversationId? NodeBucket
+        => HasKeys ? Direct(MeshNodeNumber.FromPublicKey(Convert.FromHexString(KeyLo!)), MeshNodeNumber.FromPublicKey(Convert.FromHexString(KeyHi!))) : null;
 
     public static bool IsValidChannelName(string? name)
         => !string.IsNullOrEmpty(name) && name.Length <= MaxChannelNameLength && !name.Any(char.IsControl);
 
     public override string ToString()
-        => IsDirect
-            ? $"dm:{NodeA.ToString("x8", CultureInfo.InvariantCulture)}:{NodeB.ToString("x8", CultureInfo.InvariantCulture)}"
-            : $"ch:{ChannelHash.ToString(CultureInfo.InvariantCulture)}:{ChannelName}";
+        => !IsDirect
+            ? $"ch:{ChannelHash.ToString(CultureInfo.InvariantCulture)}:{ChannelName}"
+            : HasKeys
+                ? $"dm:{KeyLo}:{KeyHi}"
+                : $"dm:{NodeA.ToString("x8", CultureInfo.InvariantCulture)}:{NodeB.ToString("x8", CultureInfo.InvariantCulture)}";
 
-    /// <summary>Parses the text form; false for anything malformed (never throws).</summary>
+    /// <summary>Parses the text form; false for anything malformed or not normalised (never throws).</summary>
     public static bool TryParse(string? text, out ConversationId id)
     {
         id = null!;
-        if (string.IsNullOrEmpty(text) || text.Length > 64) return false;
+        if (string.IsNullOrEmpty(text) || text.Length > MaxLength) return false;
         var parts = text.Split(':', 3);
         if (parts.Length != 3) return false;
         switch (parts[0])
@@ -74,17 +122,33 @@ public sealed record ConversationId
             case "ch":
                 if (!byte.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var hash)) return false;
                 if (!IsValidChannelName(parts[2])) return false;
-                id = new ConversationId(parts[2], hash, 0, 0);
+                id = new ConversationId(parts[2], hash, 0, 0, null, null);
                 return true;
-            case "dm":
-                if (parts[1].Length != 8 || parts[2].Length != 8) return false;
+            case "dm" when parts[1].Length == 8 && parts[2].Length == 8:
                 if (!uint.TryParse(parts[1], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var a)) return false;
                 if (!uint.TryParse(parts[2], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var b)) return false;
                 if (a >= b || a == 0 || b == uint.MaxValue) return false; // must be normalized: lower first, two different real nodes
-                id = new ConversationId(null, 0, a, b);
+                id = new ConversationId(null, 0, a, b, null, null);
+                return true;
+            case "dm" when parts[1].Length == KeyHexLength && parts[2].Length == KeyHexLength:
+                if (!IsLowerHex(parts[1]) || !IsLowerHex(parts[2]) || string.CompareOrdinal(parts[1], parts[2]) >= 0) return false;
+                if (!AreDirectKeys(parts[1], parts[2])) return false;
+                id = new ConversationId(null, 0, 0, 0, parts[1], parts[2]);
                 return true;
             default:
                 return false;
         }
+    }
+
+    /// <summary>True for exactly 64 lower-case hex digits.</summary>
+    internal static bool IsLowerHex(string? text)
+        => text is { Length: KeyHexLength } && text.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static bool AreDirectKeys(string lo, string hi)
+    {
+        if (lo == hi) return false;
+        var nodeLo = MeshNodeNumber.FromPublicKey(Convert.FromHexString(lo));
+        var nodeHi = MeshNodeNumber.FromPublicKey(Convert.FromHexString(hi));
+        return nodeLo != nodeHi && MeshNodeNumber.IsUsable(nodeLo) && MeshNodeNumber.IsUsable(nodeHi);
     }
 }

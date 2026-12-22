@@ -1,0 +1,131 @@
+@* The Notifications section of a chat's settings page (a channel's editor, a DM's settings page), next to History, which is
+   its parent: the History switch is what enables notifications for every member; this row is my own switch once the
+   chat is enabled. Everything acts at once (nothing here is part of a Save), through IChatNotifications.
+   Without a conversation (an invite page or a new channel) it is a draft switch: part of the page's Join / Add, it only
+   presets the switch and grants nothing; Join then asks (NotificationAsk).
+   Nothing without Relay Services; "Relay Services offline" while they do not answer. Wording is in Services/NotificationText. *@
+@implements IDisposable
+@inject IChatNotifications Notifications
+@inject IRelayServicesClient Services
+
+@if (Notifications.IsAvailable && Services.IsAvailable)
+{
+    <PrefSection Title="Notifications">
+        <ChildContent>
+            @if (Disabled)
+            {
+                <p class="hc-disabled pref-summary notify-status" data-testid="notify-disabled">@(DisabledText ?? NotificationText.SaveFirst)</p>
+            }
+            else if (Conversation is null)
+            {
+                <div data-testid="notify-section">
+                    <label class="pref-row">
+                        <i class="bi @(Keyless ? "bi-bell-slash" : DraftOn ? "bi-bell-fill" : "bi-bell") notify-icon notify-color-@(DraftOn && !Keyless ? "green" : "grey")" aria-hidden="true"></i>
+                        <span class="pref-text"><span class="pref-title">Enable notifications</span></span>
+                        <span class="form-check form-switch pref-switch">
+                            <input class="form-check-input" type="checkbox" role="switch" data-testid="notify-switch" aria-describedby="notify-status"
+                                   disabled="@(Keyless || !Services.IsReachable)" checked="@(DraftOn && !Keyless)" @onchange="e => OnDraftChanged.InvokeAsync(e.Value is true)" />
+                        </span>
+                    </label>
+                    <div class="pref-summary notify-status" id="notify-status" aria-live="polite" data-testid="notify-status">
+                        @if (Keyless) { <span data-testid="notify-reason">@NotificationText.KeylessReason</span> }
+                        else if (!Services.IsReachable) { <span>@NotificationText.Offline</span> }
+                        else { <span>@(SaveLabel is null ? "" : $"Asked about when you tap {SaveLabel}. ")@NotificationText.EnablesHistoryNote</span> }
+                    </div>
+                </div>
+            }
+            else
+            {
+                var view = NotificationText.Row(Notifications.GetState(Conversation));
+                <div data-testid="notify-section">
+                    <div class="pref-row">
+                        <i class="bi @view.Icon notify-icon notify-color-@view.Color" aria-hidden="true" data-testid="notify-icon" data-state="@view.StateName"></i>
+                        <span class="pref-text">
+                            <span class="pref-title">Notifications</span>
+                            <span class="pref-summary notify-status-line notify-color-@view.Color" id="notify-status" aria-live="polite" data-testid="notify-status">@view.Status</span>
+                        </span>
+                        @if (view.ShowSwitch)
+                        {
+                            <span class="form-check form-switch pref-switch">
+                                <input class="form-check-input" type="checkbox" role="switch" data-testid="notify-switch" aria-label="Notifications for me" aria-describedby="notify-status"
+                                       disabled="@(!view.SwitchEnabled || _busy)" checked="@view.SwitchOn" @onchange="e => OnSwitchAsync(e.Value is true)" />
+                            </span>
+                        }
+                        else if (view.Action != NotificationRowAction.None)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" data-testid="notify-action" @onclick="() => OnActionAsync(view.Action)">@view.ActionLabel</button>
+                        }
+                    </div>
+                    @if (view.SwitchOn && Notifications.Permission == "default")
+                    {
+                        <div class="pref-summary notify-status"><button type="button" class="btn btn-link notify-allow" data-testid="notify-allow" @onclick="Notifications.RequestPermissionAsync">Allow notifications in this browser.</button></div>
+                    }
+                    @if (view.Reason is not null) { <p class="pref-summary notify-status" data-testid="notify-reason">@view.Reason</p> }
+                    @if (_error is not null) { <p class="pref-summary pref-summary-red notify-status" role="alert" data-testid="notify-error">@_error</p> }
+                </div>
+            }
+        </ChildContent>
+    </PrefSection>
+}
+
+@code {
+    /// <summary>The chat's id (text form of <c>KeyedConversationId</c>); null = a draft switch (invite page, new channel).</summary>
+    [Parameter] public string? Conversation { get; set; }
+
+    /// <summary>The channel's name, for the rename message on a refused enable.</summary>
+    [Parameter] public string Title { get; set; } = "";
+
+    /// <summary>The chat cannot be identified yet (name or key edited, new channel): nothing can be changed.</summary>
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? DisabledText { get; set; }
+
+    // ---- Draft mode ----
+    [Parameter] public bool DraftOn { get; set; }
+    [Parameter] public bool Keyless { get; set; }
+    [Parameter] public string? SaveLabel { get; set; }
+    [Parameter] public EventCallback<bool> OnDraftChanged { get; set; }
+
+    private bool _busy;
+    private string? _error;
+    private RefreshThrottle? _throttle;
+
+    protected override void OnInitialized()
+    {
+        _throttle = new RefreshThrottle(() => InvokeAsync(StateHasChanged));
+        Notifications.OnChanged += _throttle.Request;
+        Services.OnChanged += _throttle.Request;
+    }
+
+    private async Task OnActionAsync(NotificationRowAction action)
+    {
+        if (Conversation is null) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = action == NotificationRowAction.AskAdmin
+                ? await Notifications.AskAdminAsync(Conversation)
+                : await Notifications.EnableAsync(Conversation);
+            _error = NotificationText.Error(result, Title);
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task OnSwitchAsync(bool on)
+    {
+        if (Conversation is null) return;
+        _busy = true;
+        try { await Notifications.SetMineAsync(Conversation, on); }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        if (_throttle is { } t)
+        {
+            Notifications.OnChanged -= t.Request;
+            Services.OnChanged -= t.Request;
+            t.Dispose();
+        }
+    }
+}

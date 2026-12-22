@@ -1,7 +1,6 @@
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Security;
-using RelayMessenger.Shared;
 
 namespace RelayMessenger.Shared.UnitTests;
 
@@ -113,8 +112,8 @@ public class ConversationIdTests
         Assert.Equal("dm:11223344:a1b2c3d4", a.ToString());
         Assert.True(ConversationId.TryParse(a.ToString(), out var back));
         Assert.Equal(a, back);
-        Assert.True(a.Includes(0x11223344));
-        Assert.False(a.Includes(0x55555555));
+        Assert.False(a.HasKeys);
+        Assert.Null(a.NodeBucket);
     }
 
     [Theory]
@@ -130,70 +129,4 @@ public class ConversationIdTests
     [InlineData("dm:1122:a1b2c3d4")]
     [InlineData("xx:1:y")]
     public void Malformed_IsRejected(string? text) => Assert.False(ConversationId.TryParse(text, out _));
-}
-
-public class RelayJsonTests
-{
-    [Fact]
-    public void Request_RoundTrips_AndLeavesOutNulls()
-    {
-        var req = new RelayRequest { Op = RelayOps.Fetch, Id = "7", Conversation = "ch:8:LongFast", Limit = 100 };
-        var bytes = RelayJson.Serialize(req);
-        var json = System.Text.Encoding.UTF8.GetString(bytes);
-        Assert.DoesNotContain("sinceMs", json);
-        Assert.Contains("\"op\":\"history.fetch\"", json);
-        Assert.Equal(req, RelayJson.Deserialize<RelayRequest>(bytes));
-    }
-
-    [Fact]
-    public void Response_WithNestedTypes_RoundTrips()
-    {
-        var resp = new RelayResponse
-        {
-            Op = RelayOps.AdminList, Id = "9",
-            Statuses = [new ConversationStatus("ch:8:LongFast", true, true, 3, 1700000000000)],
-            Admin = new AdminOverview(50000, 12, [new KeptChannelInfo("ch:8:LongFast", "!0a0b0c0d", 1)], [new ConversationUsage("ch:8:LongFast", 12, 2, 1, 2)]),
-        };
-        var back = RelayJson.Deserialize<RelayResponse>(RelayJson.Serialize(resp))!;
-        Assert.Equal(resp.Statuses[0], back.Statuses![0]);
-        Assert.Equal(resp.Admin.Kept[0], back.Admin!.Kept[0]);
-        Assert.Equal(resp.Admin.Usage[0], back.Admin.Usage[0]);
-        var req = new RelayRequest { Op = RelayOps.Summary, Conversations = ["ch:8:LongFast"], SeenMs = new() { ["ch:8:LongFast"] = 5 } };
-        Assert.Equal(5, RelayJson.Deserialize<RelayRequest>(RelayJson.Serialize(req))!.SeenMs!["ch:8:LongFast"]);
-    }
-
-    [Fact]
-    public void Phase2Fields_RoundTrip()
-    {
-        var resp = new RelayResponse
-        {
-            Op = RelayOps.AdminList,
-            Status = new ConversationStatus("ch:8:LongFast", true, false, 0, null, Mine: true, Request: RelayRequestStates.Pending),
-            Leases = ["dm:11223344:a1b2c3d4"],
-            Admin = new AdminOverview(1, 0, [], [],
-                [new AccessRequestInfo("k", "!a1b2c3d4", "Alice", "ch:61:Hiking", 5)],
-                [new ApprovedInfo("k2", "!11223344", "Bob", "!0a0b0c0d", 6, 2)],
-                [new LeaseInfo("ch:61:Hiking", "!11223344", "k2", 7)]),
-        };
-        var back = RelayJson.Deserialize<RelayResponse>(RelayJson.Serialize(resp))!;
-        Assert.Equal(resp.Status, back.Status);
-        Assert.Equal(resp.Leases, back.Leases);
-        Assert.Equal(resp.Admin.Requests![0], back.Admin!.Requests![0]);
-        Assert.Equal(resp.Admin.Approved![0], back.Admin.Approved![0]);
-        Assert.Equal(resp.Admin.Leases![0], back.Admin.Leases![0]);
-        var oldShape = RelayJson.Deserialize<RelayResponse>("""{"op":"history.status","status":{"conversation":"ch:8:LongFast","stored":true,"kept":true,"newer":0}}"""u8)!;
-        Assert.False(oldShape.Status!.Mine);
-        Assert.Null(oldShape.Status.Request);
-    }
-
-    [Fact]
-    public void Options_UseCompileTimeMetadata()
-        => Assert.NotNull(RelayJson.Options.TypeInfoResolver); // works where reflection serialization is off (trimmed builds)
-
-    [Fact]
-    public void Garbage_GivesNull()
-    {
-        Assert.Null(RelayJson.Deserialize<RelayRequest>("not json"u8));
-        Assert.Null(RelayJson.Deserialize<RelayRequest>("{\"id\":\"1\"}"u8)); // op is required
-    }
 }

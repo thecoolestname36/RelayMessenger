@@ -1,0 +1,132 @@
+@* A small map of one node for its details page: the node's chip (and, for an approximate position, the circle it could be
+   in), whatever the main map has checked. Not touchable (tapping does nothing): zoom is by the +/- buttons only, and a
+   badge says how far the node is from our current fix (none without one). With no known position nothing is drawn; if the
+   map cannot load (no WebGL 2, offline, style error) a quiet note replaces it, since the coordinates are shown as text
+   next to it. Each instance is its own MapLibre map (miniMap.js) and is removed with the component. *@
+@implements IAsyncDisposable
+@using Microsoft.Extensions.Options
+@inject IJSRuntime Js
+@inject ILogger<MiniMapInterop> Logger
+@inject IOptions<MapOptions> MapOptionValues
+@inject OwnLocation Own
+
+@if (_view is not null)
+{
+    @if (_failed)
+    {
+        <div class="node-minimap-error" data-testid="node-minimap-error" role="note">
+            <i class="bi bi-map" aria-hidden="true"></i> The map could not be loaded.
+        </div>
+    }
+    else
+    {
+        <div class="node-minimap" data-testid="node-minimap">
+            <div class="node-minimap-host" @ref="_host"></div>
+            @if (_ready)
+            {
+                <div class="node-minimap-zoom">
+                    <button type="button" class="node-minimap-btn" aria-label="Zoom in" data-testid="node-minimap-zoom-in" @onclick="ZoomInAsync"><i class="bi bi-plus-lg"></i></button>
+                    <button type="button" class="node-minimap-btn" aria-label="Zoom out" data-testid="node-minimap-zoom-out" @onclick="ZoomOutAsync"><i class="bi bi-dash-lg"></i></button>
+                </div>
+            }
+            @if (_view.DistanceFrom(Own.Current) is { } distance)
+            {
+                <div class="node-minimap-distance" data-testid="node-minimap-distance" title="Distance from your current position"><i class="bi bi-compass" aria-hidden="true"></i> @distance</div>
+            }
+        </div>
+    }
+}
+
+@code {
+    /// <summary>The node's last known position; null (or 0,0) shows no map.</summary>
+    [Parameter] public NodeStateModel? Position { get; set; }
+
+    [Parameter, EditorRequired] public uint NodeNum { get; set; }
+
+    /// <summary>The text on the node's chip.</summary>
+    [Parameter] public string ShortName { get; set; } = "";
+
+    /// <summary>This device's own node (drawn with the green ring, no distance badge).</summary>
+    [Parameter] public bool IsMe { get; set; }
+
+    private ElementReference _host;
+    private MiniMapInterop? _interop;
+    private MiniMapView? _view;      // what the parameters say should be shown
+    private MiniMapView? _applied;   // what the map has been given
+    private bool _started;           // the map is being (or has been) created for the current host
+    private bool _ready;
+    private bool _failed;
+    private bool _disposed;
+
+    protected override void OnInitialized() => Own.OnChanged += OnOwnChanged;
+
+    protected override void OnParametersSet() => _view = MiniMapView.From(NodeNum, ShortName, IsMe, Position);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed) return;
+        if (_view is null)
+        {
+            // The node has no position now: the host is gone from the page, so its map goes too (and the WebGL context with it).
+            if (_started) await TearDownAsync();
+            return;
+        }
+        if (_failed) return;
+
+        if (!_started)
+        {
+            _started = true;
+            var interop = _interop = new MiniMapInterop(Js, Logger, MapOptionValues);
+            interop.Failed += () => _ = InvokeAsync(() => OnMapFailed(interop));
+            var shown = _view;
+            var ok = await interop.InitializeAsync(_host, shown);
+            if (_disposed || !ReferenceEquals(_interop, interop)) return;
+            _failed = !ok;
+            _ready = ok;
+            _applied = shown;
+            StateHasChanged();
+            return;
+        }
+
+        // A different node, or the same one moved: show it and re-centre.
+        if (_ready && _interop is { } map && _view != _applied)
+        {
+            _applied = _view;
+            await map.SetViewAsync(_view);
+        }
+    }
+
+    private void OnMapFailed(MiniMapInterop from)
+    {
+        if (_disposed || !ReferenceEquals(_interop, from) || _failed) return;
+        _failed = true;
+        _ready = false;
+        _ = from.DisposeAsync().AsTask();
+        _interop = null;
+        StateHasChanged();
+    }
+
+    private void OnOwnChanged() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
+
+    private Task ZoomInAsync() => _interop?.ZoomInAsync() ?? Task.CompletedTask;
+
+    private Task ZoomOutAsync() => _interop?.ZoomOutAsync() ?? Task.CompletedTask;
+
+    private async Task TearDownAsync()
+    {
+        var interop = _interop;
+        _interop = null;
+        (_started, _ready, _failed, _applied) = (false, false, false, null);
+        if (interop is not null) await interop.DisposeAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Own.OnChanged -= OnOwnChanged;
+        var interop = _interop;
+        _interop = null;
+        if (interop is not null) await interop.DisposeAsync();
+    }
+}

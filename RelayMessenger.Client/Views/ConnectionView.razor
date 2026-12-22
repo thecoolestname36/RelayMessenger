@@ -1,98 +1,187 @@
 @implements IDisposable
+@using RelayMessenger.Shared.Services
 @inject IMqttService Mqtt
 @inject IJSRuntime JS
 @inject MessageRouterService Router
 @inject RelayHistoryService History
+@inject IRelayServicesClient Services
+@inject IChatNotifications Notifications
+@inject RelayMessenger.Client.Services.History.HistorySync Sync
 @inject ChannelService Channels
+@inject ConversationIds Ids
 @inject NodeService Nodes
-@inject ConversationService Conversations
 @inject AppNavigationState Nav
 @inject Microsoft.Extensions.Options.IOptions<RelayMessenger.Client.Options.MqttOptions> MqttOptions
 
-@* Same card-and-row look as Settings (css/prefs.css). *@
+@* Same layout as Settings (css/prefs.css), one section per server: Relay Broker, then Relay Services. Each server opens
+   with its "Connection details" group, whose row icon is the server's own (Wi-Fi for the broker, diagram-3 for Services),
+   coloured by state, with the state as summary; inside, the state with Reconnect comes first. A card with one control is
+   that control (the packet stream); every other card is a collapsible group (PrefAccordion, all collapsed at first;
+   open/closed kept in AppNavigationState). *@
 <div class="pref-view">
-    <h2 class="pref-section-title">Relay</h2>
-    <div class="pref-box">
-        <div class="conn-status @StatusClass" role="status">
-            <i class="bi @StatusIcon conn-status-icon"></i>
-            <span class="pref-text">
-                <span class="conn-status-text">@StatusText</span>
-                <span class="conn-status-sub">@StatusDetail</span>
-            </span>
-            <button type="button" class="btn btn-sm conn-reconnect" disabled="@(_reconnecting || Mqtt.IsConnecting)" @onclick="ReconnectAsync">
-                <i class="bi bi-arrow-repeat"></i> Reconnect
-            </button>
-        </div>
-        @if (_error is not null) { <div class="conn-error">@_error</div> }
-        <InfoRow Icon="bi-hdd-network" Title="Broker" Value="@(Mqtt.BrokerUrl)" />
-        <InfoRow Icon="bi-person-badge" Title="Relay access" Value="@HistoryNotice.AccessText(History.Access)" Mono="false" />
-        <InfoRow Icon="bi-globe2" Title="Region" Value="@($"{Mqtt.Region} · root topic msh/{Mqtt.Region}")" />
-        <InfoRow Icon="bi-funnel" Title="Subscription" Value="@($"msh/{Mqtt.Region}/2/e/#")" />
-        <InfoRow Icon="bi-clock-history" Title="Last connected" Value="@(Fmt(Mqtt.LastConnectedAtUtc))" />
-        <InfoRow Icon="bi-clock" Title="Last disconnected" Value="@(Fmt(Mqtt.LastDisconnectedAtUtc))" />
-        <InfoRow Icon="bi-speedometer2" Title="Send rate" Value="@SendRateText" Mono="false" />
-    </div>
-
-
-    <h2 class="pref-section-title">Set up a radio</h2>
-    @* One card, read top to bottom like the Meshtastic app's MQTT screen (same order), then the per-channel step.
-       Radios reach the relay through the Meshtastic phone app over the same WebSocket as this app; the direct TCP
-       choice only shows when MqttSettings:DeviceServer is set (it has no public address now). *@
-    <div class="pref-box radio-setup" data-testid="radio-setup">
-        <div class="radio-setup-head">
-            <span>In the Meshtastic app, open <strong>Settings → Module → MQTT</strong> and set:</span>
-            @if (HasDirectServer)
-            {
-                <span class="radio-seg-question" id="radio-seg-q">How does your radio reach the internet?</span>
-                <div class="radio-seg" role="radiogroup" aria-labelledby="radio-seg-q">
-                    <button type="button" role="radio" aria-checked="@(!_direct ? "true" : "false")" class="radio-seg-btn @(!_direct ? "active" : "")" @onclick="() => _direct = false">
-                        <i class="bi bi-phone"></i> Through a phone
-                    </button>
-                    <button type="button" role="radio" aria-checked="@(_direct ? "true" : "false")" class="radio-seg-btn @(_direct ? "active" : "")" @onclick="() => _direct = true">
-                        <i class="bi bi-wifi"></i> Own Wi-Fi or Ethernet
+    <h2 class="pref-section-title">Relay Broker</h2>
+    <PrefAccordion Group="SettingsGroup.ConnectionDetails" Icon="@($"{StatusIcon} {RowClass(StatusClass)}")" Title="Connection details" Summary="@StatusText">
+        <div class="pref-card">
+            <div data-testid="conn-status-card">
+                <div class="conn-status @StatusClass" role="status">
+                    <i class="bi bi-hdd-network conn-status-icon"></i>
+                    <span class="pref-text">
+                        <span class="conn-status-text">@StatusText</span>
+                        <span class="conn-status-sub">@StatusDetail</span>
+                    </span>
+                    <button type="button" class="btn btn-sm conn-reconnect" disabled="@(_reconnecting || Mqtt.IsConnecting)" @onclick="ReconnectAsync">
+                        <i class="bi bi-arrow-repeat"></i> Reconnect
                     </button>
                 </div>
-            }
+                @if (_error is not null) { <div class="conn-error">@_error</div> }
+            </div>
+            <InfoRow Icon="bi-hdd-network" Title="Broker" Value="@(Mqtt.BrokerUrl)" />
+            <InfoRow Icon="bi-globe2" Title="Region" Value="@($"{Mqtt.Region} · root topic msh/{Mqtt.Region}")" />
+            <InfoRow Icon="bi-funnel" Title="Subscription" Value="@($"msh/{Mqtt.Region}/2/e/#")" />
+            <InfoRow Icon="bi-clock-history" Title="Last connected" Value="@(Fmt(Mqtt.LastConnectedAtUtc))" />
+            <InfoRow Icon="bi-clock" Title="Last disconnected" Value="@(Fmt(Mqtt.LastDisconnectedAtUtc))" />
+            <InfoRow Icon="bi-speedometer2" Title="Send rate" Value="@SendRateText" Mono="false" />
         </div>
-        <InfoRow Icon="bi-toggle-on" Title="MQTT" Value="Enabled" Mono="false" />
-        <InfoRow Icon="bi-router" Title="Address" Value="@(_direct ? MqttOptions.Value.DeviceServer : Mqtt.BrokerUrl)" />
-        <InfoRow Icon="bi-key" Title="Username and password" Value="Ask the relay's operator (they are not shown here)" Mono="false" />
-        <InfoRow Icon="bi-shield-lock" Title="Encryption" Value="On; JSON output off" Mono="false" />
-        <InfoRow Icon="bi-lock" Title="TLS" Value="@TlsText" Mono="false" />
-        <InfoRow Icon="bi-signpost" Title="Root topic" Value="@($"msh/{Mqtt.Region}")" />
-        <InfoRow Icon="bi-phone" Title="Proxy to client" Value="@(_direct ? "Off: the radio uses its own network" : "On: the radio uses the phone's internet (keep the app connected)")" Mono="false" />
-        <div class="radio-setup-step">Then, on each channel you want relayed:</div>
-        <InfoRow Icon="bi-arrow-down-up" Title="Uplink and downlink" Value="On (in that channel's settings)" Mono="false" />
-    </div>
-    <div class="pref-footnote">The login tells the relay this is a radio, so it is never sent old messages.</div>
+    </PrefAccordion>
 
-    @if (History.IsAdmin) { @AdminSection }
+    @* Read top to bottom like the Meshtastic app's MQTT screen (same order), then the per-channel step. Radios reach the
+       relay through the Meshtastic phone app over the same WebSocket as this app; the direct TCP choice only shows when
+       MqttSettings:DeviceServer is set (it has no public address now). *@
+    <PrefAccordion Group="SettingsGroup.RadioSetup" Icon="mi-router" Title="Set up a radio" Summary="What to enter in the Meshtastic app so a radio joins this relay">
+        <div class="pref-card radio-setup" data-testid="radio-setup">
+            <div class="radio-setup-head">
+                <span>In the Meshtastic app, open <strong>Settings → Module → MQTT</strong> and set:</span>
+                @if (HasDirectServer)
+                {
+                    <span class="radio-seg-question" id="radio-seg-q">How does your radio reach the internet?</span>
+                    <div class="radio-seg" role="radiogroup" aria-labelledby="radio-seg-q">
+                        <button type="button" role="radio" aria-checked="@(!_direct ? "true" : "false")" class="radio-seg-btn @(!_direct ? "active" : "")" @onclick="() => _direct = false">
+                            <i class="bi bi-phone"></i> Through a phone
+                        </button>
+                        <button type="button" role="radio" aria-checked="@(_direct ? "true" : "false")" class="radio-seg-btn @(_direct ? "active" : "")" @onclick="() => _direct = true">
+                            <i class="bi bi-wifi"></i> Own Wi-Fi or Ethernet
+                        </button>
+                    </div>
+                }
+            </div>
+            <InfoRow Icon="bi-toggle-on" Title="MQTT" Value="Enabled" Mono="false" />
+            <InfoRow Icon="bi-hdd-network" Title="Address" Value="@(_direct ? MqttOptions.Value.DeviceServer : Mqtt.BrokerUrl)" />
+            <InfoRow Icon="bi-key" Title="Username and password" Value="Ask the relay's operator (they are not shown here)" Mono="false" />
+            <InfoRow Icon="bi-shield-lock" Title="Encryption" Value="On; JSON output off" Mono="false" />
+            <InfoRow Icon="bi-lock" Title="TLS" Value="@TlsText" Mono="false" />
+            <InfoRow Icon="bi-signpost" Title="Root topic" Value="@($"msh/{Mqtt.Region}")" />
+            <InfoRow Icon="bi-phone" Title="Proxy to client" Value="@(_direct ? "Off: the radio uses its own network" : "On: the radio uses the phone's internet (keep the app connected)")" Mono="false" />
+            <div class="radio-setup-step">Then, on each channel you want relayed:</div>
+            <InfoRow Icon="bi-arrow-down-up" Title="Uplink and downlink" Value="On (in that channel's settings)" Mono="false" />
+        </div>
+        <div class="pref-footer">The login tells the relay that this is a radio.</div>
+    </PrefAccordion>
 
-    <h2 class="pref-section-title">Debug</h2>
-    <div class="pref-box">
+    @* The packets the broker delivers to this tab (a card with one control is that control, not a group). *@
+    <div class="pref-box" data-testid="packet-stream-card">
         <label class="pref-row">
             <span class="pref-icon"><i class="bi bi-activity"></i></span>
             <span class="pref-text">
                 <span class="pref-title">Packet stream</span>
-                <span class="pref-summary">Packets as they reach this tab, decrypted where this device has the key. Kept in this tab's memory only. History this tab loads from the relay (opening a conversation, Load earlier) appears here too, tagged "history".</span>
+                <span class="pref-summary">Packets as they reach this tab, decrypted where this device has the key. Kept in this tab's memory only. History loaded from Relay Services appears here too, tagged "history".</span>
             </span>
             <span class="form-check form-switch pref-switch">
-                <input class="form-check-input" type="checkbox" role="switch" @bind="_showPacketStream" />
+                <input class="form-check-input" type="checkbox" role="switch" data-testid="packet-stream-switch" @bind="_showPacketStream" />
             </span>
         </label>
         @if (_showPacketStream)
         {
             <div><PacketStream /></div>
         }
-        @* As in the Meshtastic app, the full reset sits under Debug. *@
-        <button type="button" class="pref-row pref-link" data-testid="delete-all-messages" @onclick="AskDeleteAllMessages">
-            <span class="pref-icon"><i class="bi bi-trash3"></i></span>
-            <span class="pref-text">
-                <span class="pref-title">Delete all saved messages</span>
-                <span class="pref-summary">Empties every conversation on this device. Messages the relay keeps are not brought back.</span>
-            </span>
-        </button>
     </div>
+
+    @* Relay Services: the second, optional server, laid out as the relay is: its "Connection details" group (Reconnect skips
+       the retry wait), then one group per module it runs (Access, History, Push), each with its admin part at the bottom. *@
+    <h2 class="pref-section-title">Relay Services</h2>
+    <PrefAccordion Group="SettingsGroup.ServicesConnection" Icon="@($"bi-diagram-3 {RowClass(ServicesClass)}")" Title="Connection details" Summary="@ServicesText">
+        <div class="pref-card">
+            <div data-testid="services-status" data-state="@Services.State.ToString().ToLowerInvariant()">
+                <div class="conn-status @ServicesClass" role="status">
+                    <i class="bi bi-hdd-network conn-status-icon"></i>
+                    <span class="pref-text">
+                        <span class="conn-status-text">@ServicesText</span>
+                        <span class="conn-status-sub">@ServicesDetail</span>
+                    </span>
+                    @if (Services.IsAvailable)
+                    {
+                        <button type="button" class="btn btn-sm conn-reconnect" data-testid="services-reconnect" disabled="@(Services.State == ServicesState.Connecting)" @onclick="Services.ReconnectAsync">
+                            <i class="bi bi-arrow-repeat"></i> Reconnect
+                        </button>
+                    }
+                </div>
+            </div>
+        </div>
+    </PrefAccordion>
+    @if (Services.IsAvailable)
+    {
+        <PrefAccordion Group="SettingsGroup.Access" Icon="bi-person-badge" Title="Access" Summary="@AccessSummary" OnOpened="RefreshAdminIfAdminAsync">
+            <HeadContent>
+                @if (IsAdmin && PendingRequests > 0) { <span class="conn-badge" role="img" aria-label="@PendingRequests access requests waiting" title="@PendingRequests access requests waiting">@PendingRequests</span> }
+            </HeadContent>
+            <ChildContent>
+                <div class="pref-card">
+                    <InfoRow Icon="bi-person-badge" Title="Server access" Value="@AccessDetail" Mono="false" />
+                </div>
+                @if (IsAdmin)
+                {
+                    <div class="conn-admin" data-testid="admin-access">
+                        @AdminHead
+                        @if (_access is not null)
+                        {
+                            @RequestsPart
+                            @ApprovedPart
+                        }
+                    </div>
+                }
+            </ChildContent>
+        </PrefAccordion>
+        <PrefAccordion Group="SettingsGroup.History" Icon="@HistoryIcon" Title="History" Summary="@HistorySummary" OnOpened="RefreshAdminIfAdminAsync">
+            <div class="pref-card">
+                @if (Services.IsReachable && SyncRow is { } sync)
+                {
+                    @* History sync state in one place (the Connection icon's sync arrows are the other): up to date, loading, or failed with Retry. *@
+                    <div class="pref-row conn-sync" role="status" aria-live="polite" data-testid="sync-row" data-state="@sync.State.ToString().ToLowerInvariant()">
+                        <span class="pref-icon"><i class="bi @sync.Icon @(sync.State == HistorySyncState.Loading ? "app-spin" : "")"></i></span>
+                        <span class="pref-text">
+                            <span class="pref-title">Sync</span>
+                            <span class="pref-summary">@sync.Text@(sync.Detail is null ? "" : " " + sync.Detail)</span>
+                        </span>
+                        @if (sync.CanRetry)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="sync-retry" disabled="@_retrying" @onclick="RetrySyncAsync">
+                                <i class="bi bi-arrow-repeat"></i> Retry
+                            </button>
+                        }
+                    </div>
+                }
+                <HistorySection />
+            </div>
+            @if (IsAdmin)
+            {
+                <div class="conn-admin" data-testid="admin-history">
+                    @AdminHead
+                    @if (_history is not null) { @HistoryAdminPart }
+                </div>
+            }
+        </PrefAccordion>
+        <PrefAccordion Group="SettingsGroup.Notifications" Icon="@NotificationsIcon" Title="Notifications" Summary="@NotificationsSummary" OnOpened="RefreshAdminIfAdminAsync">
+            <div class="pref-card">
+                <NotificationsSection />
+            </div>
+            @if (IsAdmin)
+            {
+                <div class="conn-admin" data-testid="admin-push">
+                    @AdminHead
+                    @PushAdminPart
+                </div>
+            }
+        </PrefAccordion>
+    }
 
 </div>
 
@@ -121,111 +210,104 @@
         ? (MqttOptions.Value.DeviceTls ? "On (the relay's certificate must be valid for this address)" : "Off (plain TCP)")
         : Mqtt.BrokerUrl.StartsWith("wss://", StringComparison.OrdinalIgnoreCase) ? "Off (the wss:// address is already encrypted)" : "Off";
 
-    // ---- Admin (only rendered for an admin; the data loads when the section is first opened) ----
+    // ---- Admin (only rendered for an admin, at the bottom of each module's group; the data loads up front for the Access
+    // badge, and again whenever one of the groups is opened) ----
     private sealed record Confirm(string Title, string Body, string Action, Func<Task> Run);
 
-    private bool _adminOpen;
     private bool _adminBusy;
     private string? _adminError;
     private string? _adminNote;
-    private AdminOverview? _overview;
+    private HistoryAdminOverview? _history;
+    private AccessAdminOverview? _access;
+    private PushAdminOverview? _push;
     private Confirm? _confirm;
 
-    private RenderFragment AdminSection => __builder =>
+    // The top of each module's admin part: the "Admin" strip, then what the last load or action said.
+    private RenderFragment AdminHead => __builder =>
     {
-        <h2 class="pref-section-title">Admin</h2>
-        <div class="pref-box">
-            <button type="button" class="pref-row pref-link conn-admin-head" aria-expanded="@(_adminOpen ? "true" : "false")" @onclick="ToggleAdminAsync">
-                <span class="pref-icon"><i class="bi bi-shield-check"></i></span>
-                <span class="pref-text">
-                    <span class="pref-title">Relay storage</span>
-                    <span class="pref-summary">Requests, approved users, leases, kept channels, storage, purge</span>
-                </span>
-                @if (PendingRequests > 0) { <span class="conn-badge" role="img" aria-label="@PendingRequests access requests waiting" title="@PendingRequests access requests waiting">@PendingRequests</span> }
-                <i class="bi @(_adminOpen ? "bi-chevron-up" : "bi-chevron-down") pref-chevron"></i>
-            </button>
-            @if (_adminOpen)
-            {
-                <div class="conn-admin">
-                    @if (_adminError is not null) { <div class="conn-error" role="alert">@_adminError</div> }
-                    @if (_adminNote is not null) { <div class="conn-admin-note" role="status">@_adminNote</div> }
-                    @if (_overview is null)
-                    {
-                        <div class="conn-admin-note">@(_adminBusy ? "Loading…" : "Nothing loaded.")</div>
-                    }
-                    else
-                    {
-                        @RequestsPart
-                        @ApprovedPart
-                        @LeasesPart
-                        @* An opt-in / opt-out table in two groups. Kept: every kept channel (also ones kept by another admin that
-                           this device does not have), with Stop keeping. Not kept: my channels the relay does not keep, each with
-                           Keep (folded after KeepableShown). *@
-                        <div class="pref-subtitle">Kept channels</div>
-                        var keepable = KeepableChannels();
-                        <div class="conn-keep-table" data-testid="keep-table">
-                            <div class="conn-keep-group conn-keep-group-in">
-                                <i class="bi bi-cloud-check-fill" aria-hidden="true"></i> Kept <span class="conn-keep-count">@_overview.Kept.Length</span>
-                            </div>
-                            @if (_overview.Kept.Length == 0) { <div class="conn-keep-empty">None yet: the relay stores no channel.</div> }
-                            @foreach (var k in _overview.Kept)
-                            {
-                                var label = HistoryNotice.ConversationLabel(k.Conversation);
-                                <div class="conn-keep-row" data-keep-row="@label" data-kept="true">
-                                    <span class="pref-text">
-                                        <span class="pref-title">@label</span>
-                                        <span class="pref-summary">By @k.By · @FmtMs(k.AtMs)</span>
-                                    </span>
-                                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy" aria-label="Stop keeping @label" @onclick="() => AskUnkeep(k)">Stop keeping</button>
-                                </div>
-                            }
-                            <div class="conn-keep-group conn-keep-group-out">
-                                <i class="bi bi-cloud-slash" aria-hidden="true"></i> Not kept <span class="conn-keep-count">@keepable.Count</span>
-                            </div>
-                            @if (keepable.Count == 0) { <div class="conn-keep-empty">All your channels are kept.</div> }
-                            @foreach (var c in _showAllKeepable ? keepable : keepable.Take(KeepableShown))
-                            {
-                                <div class="conn-keep-row" data-keep-row="@c.Label" data-kept="false">
-                                    <span class="pref-text"><span class="pref-title">@c.Label</span></span>
-                                    <button type="button" class="btn btn-sm btn-success" disabled="@_adminBusy" aria-label="Keep @c.Label" @onclick="() => KeepAsync(c.Key)">Keep</button>
-                                </div>
-                            }
-                            @if (keepable.Count > KeepableShown)
-                            {
-                                <button type="button" class="conn-keep-more" aria-expanded="@(_showAllKeepable ? "true" : "false")" @onclick="() => _showAllKeepable = !_showAllKeepable">
-                                    @(_showAllKeepable ? "Show fewer" : $"Show {keepable.Count - KeepableShown} more")
-                                    <i class="bi @(_showAllKeepable ? "bi-chevron-up" : "bi-chevron-down")"></i>
-                                </button>
-                            }
-                        </div>
+        <div class="conn-admin-strip"><i class="bi bi-shield-check" aria-hidden="true"></i> Admin</div>
+        @if (_adminError is not null) { <div class="conn-error" role="alert">@_adminError</div> }
+        @if (_adminNote is not null) { <div class="conn-admin-note" role="status">@_adminNote</div> }
+        @if (_history is null || _access is null) { <div class="conn-admin-note">@(_adminBusy ? "Loading…" : "Nothing loaded.")</div> }
+    };
 
-                        <div class="pref-subtitle">Storage</div>
-                        <div class="conn-admin-note">@_overview.TotalPackets of @_overview.MaxPackets packets stored</div>
-                        @foreach (var u in _overview.Usage)
-                        {
-                            <div class="conn-admin-row">
-                                <span class="pref-text">
-                                    <span class="pref-title">@HistoryNotice.ConversationLabel(u.Conversation, Nodes.DisplayName)</span>
-                                    <span class="pref-summary">@u.Packets packets@(u.Untrusted > 0 ? $" · {u.Untrusted} untrusted" : "")@RangeText(u)</span>
-                                </span>
-                                <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="() => AskPurge(u)">Purge</button>
-                            </div>
-                        }
-                        <div class="conn-admin-row">
-                            <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="AskPurgeAll">Purge everything</button>
-                        </div>
-                    }
+    // History's admin part: kept channels, the users' leases, storage and purge.
+    private RenderFragment HistoryAdminPart => __builder =>
+    {
+        if (_history is null) return;
+        @* An opt-in / opt-out table in two groups. Kept: every kept channel (also ones kept by another admin that this device
+           does not have), with Stop keeping. Not kept: my channels the relay does not keep, each with Keep (folded after KeepableShown). *@
+        <div class="pref-subtitle">Kept channels</div>
+        var keepable = KeepableChannels();
+        <div class="conn-keep-table" data-testid="keep-table">
+            <div class="conn-keep-group conn-keep-group-in">
+                <i class="bi bi-cloud-check-fill" aria-hidden="true"></i> Kept <span class="conn-keep-count">@_history.Kept.Length</span>
+            </div>
+            @if (_history.Kept.Length == 0) { <div class="conn-keep-empty">None yet: the server stores no channel.</div> }
+            @foreach (var k in _history.Kept)
+            {
+                var label = SubjectLabel(k.Conversation);
+                <div class="conn-keep-row" data-keep-row="@label" data-kept="true">
+                    <span class="pref-text">
+                        <span class="pref-title">@label</span>
+                        <span class="pref-summary">By @k.By · @FmtMs(k.AtMs)</span>
+                    </span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy" aria-label="Stop keeping @label" @onclick="() => AskUnkeep(k)">Stop keeping</button>
                 </div>
             }
+            <div class="conn-keep-group conn-keep-group-out">
+                <i class="bi bi-cloud-slash" aria-hidden="true"></i> Not kept <span class="conn-keep-count">@keepable.Count</span>
+            </div>
+            @if (keepable.Count == 0) { <div class="conn-keep-empty">All your channels are kept.</div> }
+            @foreach (var c in _showAllKeepable ? keepable : keepable.Take(KeepableShown))
+            {
+                <div class="conn-keep-row" data-keep-row="@c.Label" data-kept="false">
+                    <span class="pref-text"><span class="pref-title">@c.Label</span></span>
+                    <button type="button" class="btn btn-sm btn-success" disabled="@_adminBusy" aria-label="Keep @c.Label" @onclick="() => KeepAsync(c.Key)">Keep</button>
+                </div>
+            }
+            @if (keepable.Count > KeepableShown)
+            {
+                <button type="button" class="conn-keep-more" aria-expanded="@(_showAllKeepable ? "true" : "false")" @onclick="() => _showAllKeepable = !_showAllKeepable">
+                    @(_showAllKeepable ? "Show fewer" : $"Show {keepable.Count - KeepableShown} more")
+                    <i class="bi @(_showAllKeepable ? "bi-chevron-up" : "bi-chevron-down")"></i>
+                </button>
+            }
+        </div>
+        @LeasesPart
+        <div class="pref-subtitle">Storage</div>
+        <div class="conn-admin-note">@_history.TotalPackets of @_history.MaxPackets packets stored</div>
+        @foreach (var u in _history.Usage)
+        {
+            <div class="conn-admin-row">
+                <span class="pref-text">
+                    <span class="pref-title">@SubjectLabel(u.Conversation)</span>
+                    <span class="pref-summary">@u.Packets packets@(u.Untrusted > 0 ? $" · {u.Untrusted} untrusted" : "")@RangeText(u)</span>
+                </span>
+                <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="() => AskPurge(u)">Purge</button>
+            </div>
+        }
+        <div class="conn-admin-row">
+            <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="AskPurgeAll">Purge everything</button>
         </div>
     };
 
+    private int PendingRequests => _access?.Requests?.Length ?? 0;
 
-    private int PendingRequests => _overview?.Requests?.Length ?? 0;
+    private static string ModuleLabel(string module) => module == ServicesModules.Push ? "notifications" : module;
+
+    /// <summary>A conversation in words: a channel's name, or the two nodes of a direct message; the text itself when it is neither.</summary>
+    private string SubjectLabel(string subject)
+        => !KeyedConversationId.TryParse(subject, out var id) ? subject
+            : id.IsDirect ? $"{Nodes.DisplayName(NodeOfKey(id.KeyLo!))} and {Nodes.DisplayName(NodeOfKey(id.KeyHi!))}"
+            : id.ChannelName!;
+
+    // The node number a public key (64 hex) makes; only to name it, never to learn a key.
+    private static uint NodeOfKey(string keyHex) => MeshNodeNumber.FromPublicKey(Convert.FromHexString(keyHex));
 
     private RenderFragment RequestsPart => __builder =>
     {
-        var requests = _overview?.Requests ?? [];
+        var requests = _access?.Requests ?? [];
         <div class="pref-subtitle">Requests</div>
         @if (requests.Length == 0) { <div class="conn-admin-note">No one is waiting for approval.</div> }
         @foreach (var r in requests)
@@ -233,20 +315,22 @@
             var node = ParseNode(r.Node);
             var name = Nodes.DisplayName(node);
             var check = HistoryNotice.CheckKey(r.Key, node != 0 ? Nodes.GetPublicKey(node) : null);
-            var isChannel = ConversationId.TryParse(r.Conversation, out var cid) && !cid.IsDirect;
-            <div class="conn-request">
+            var keepBody = RelayHistoryService.KeepBodyFor(r);
+            <div class="conn-request" data-module="@r.Module">
                 <span class="pref-text">
                     <span class="pref-title">@(string.IsNullOrWhiteSpace(r.Label) ? name : r.Label) · @r.Node · key …@HistoryNotice.Fingerprint(r.Key)</span>
-                    <span class="pref-summary">wants history for @HistoryNotice.ConversationLabel(r.Conversation, Nodes.DisplayName) · @FmtMs(r.AtMs)</span>
+                    <span class="pref-summary" data-testid="request-subject">wants @ModuleLabel(r.Module) for @SubjectLabel(r.Subject) · @FmtMs(r.AtMs)</span>
                     <span class="conn-keycheck @(check == HistoryNotice.KeyMatch.Matches ? "ok" : check == HistoryNotice.KeyMatch.Different ? "bad" : "")">@HistoryNotice.KeyCheckText(check, name)</span>
+                    @if (r.NodeCollides) { <span class="conn-keycheck bad" role="alert" data-testid="request-collides">@NotificationText.NodeCollides</span> }
                 </span>
                 <span class="conn-request-actions">
-                    <button type="button" class="btn btn-sm btn-primary" disabled="@_adminBusy" @onclick="() => ApproveAsync(r)">Approve user</button>
-                    @if (isChannel)
+                    <button type="button" class="btn btn-sm btn-primary" disabled="@(_adminBusy || r.NodeCollides)" @onclick="() => ApproveAsync(r.Key)">Approve user</button>
+                    @if (keepBody is not null)
                     {
-                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy" @onclick="() => RunAdminAsync(() => History.KeepAsync(cid))">Keep @cid.ChannelName for everyone</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy" data-testid="request-keep"
+                                @onclick="() => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminKeep, keepBody))">Keep @SubjectLabel(r.Subject)</button>
                     }
-                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="() => RunAdminAsync(() => History.DenyAsync(r.Key))">Deny</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="() => RunAdminAsync(() => PostAsync(ServicesRoutes.AccessAdminDeny, new AdminKeyBody(r.Key)))">Deny</button>
                 </span>
             </div>
         }
@@ -254,14 +338,14 @@
         {
             <div class="conn-admin-row">
                 <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy"
-                        @onclick="() => RunAdminAsync(async () => (await History.ClearRequestsAsync()).ToPlain())">Clear all requests</button>
+                        @onclick="() => RunAdminAsync(() => PostAsync(ServicesRoutes.AccessAdminClearRequests, null))">Clear all requests</button>
             </div>
         }
     };
 
     private RenderFragment ApprovedPart => __builder =>
     {
-        var approved = _overview?.Approved ?? [];
+        var approved = _access?.Approved ?? [];
         <div class="pref-subtitle">Approved users</div>
         @if (approved.Length == 0) { <div class="conn-admin-note">No one is approved yet.</div> }
         @foreach (var a in approved)
@@ -269,56 +353,61 @@
             <div class="conn-admin-row">
                 <span class="pref-text">
                     <span class="pref-title">@(string.IsNullOrWhiteSpace(a.Label) ? Nodes.DisplayName(ParseNode(a.Node)) : a.Label) · @a.Node</span>
-                    <span class="pref-summary">key …@HistoryNotice.Fingerprint(a.Key) · @a.Leases @(a.Leases == 1 ? "lease" : "leases") · by @a.By · @FmtMs(a.AtMs)</span>
+                    <span class="pref-summary">key …@HistoryNotice.Fingerprint(a.Key) · by @a.By · @FmtMs(a.AtMs)</span>
                 </span>
                 <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="() => AskRevoke(a)">Revoke</button>
             </div>
         }
     };
 
+    // Every history lease, each with the chat it is for.
     private RenderFragment LeasesPart => __builder =>
     {
-        var leases = _overview?.Leases ?? [];
+        var leases = _history?.Leases ?? [];
         <div class="pref-subtitle">Leases</div>
         @if (leases.Length == 0) { <div class="conn-admin-note">No conversation is kept by a user.</div> }
         @foreach (var l in leases)
         {
-            <div class="conn-admin-row">
+            <div class="conn-admin-row" data-kind="lease">
                 <span class="pref-text">
-                    <span class="pref-title">@HistoryNotice.ConversationLabel(l.Conversation, Nodes.DisplayName)</span>
-                    <span class="pref-summary">Kept by @OwnerName(l) · @FmtMs(l.AtMs)</span>
+                    <span class="pref-title">@SubjectLabel(l.Conversation)</span>
+                    <span class="pref-summary">By @OwnerName(l) · @FmtMs(l.AtMs)</span>
                 </span>
                 <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy"
-                        @onclick="() => RunAdminAsync(async () => (await History.ClearLeasesAsync(l.Conversation, l.OwnerKey)).ToPlain())">Clear</button>
+                        @onclick="() => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminClearLease, new AdminClearLeaseBody(l.Conversation, l.OwnerKey)))">Clear</button>
             </div>
         }
         @foreach (var conversation in leases.Select(l => l.Conversation).Distinct().Where(c => leases.Count(l => l.Conversation == c) > 1))
         {
             <div class="conn-admin-row">
                 <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy"
-                        @onclick="() => AskClearAll(conversation)">Clear all leases on @HistoryNotice.ConversationLabel(conversation, Nodes.DisplayName)</button>
+                        @onclick="() => AskClearAll(conversation)">Clear all on @SubjectLabel(conversation)</button>
             </div>
         }
     };
 
-    private Task ApproveAsync(AccessRequestInfo r) => RunAdminAsync(() => History.ApproveAsync(r.Key), done: "Approved.");
+    private RenderFragment PushAdminPart => __builder =>
+    {
+        if (_push is null) return;
+        <div class="conn-admin-note">@_push.Subscriptions @(_push.Subscriptions == 1 ? "device" : "devices") registered</div>
+    };
 
-    private string OwnerName(LeaseInfo l)
-        => _overview?.Approved?.FirstOrDefault(a => a.Key == l.OwnerKey) is { } a && !string.IsNullOrWhiteSpace(a.Label) ? $"{a.Label} ({l.Owner})" : l.Owner;
+    private string OwnerName(LeaseEntry l)
+        => _access?.Approved?.FirstOrDefault(a => a.Key == l.OwnerKey) is { } a && !string.IsNullOrWhiteSpace(a.Label) ? $"{a.Label} ({l.Owner})" : l.Owner;
 
     /// <summary>"!a1b2c3d4" as a node number; 0 when it isn't one.</summary>
     private static uint ParseNode(string? id)
         => id is { Length: > 1 } && id[0] == '!' && uint.TryParse(id.AsSpan(1), System.Globalization.NumberStyles.HexNumber, null, out var n) ? n : 0;
 
-    private void AskRevoke(ApprovedInfo a)
+    private void AskRevoke(TrustedUser a)
         => _confirm = new Confirm($"Revoke {a.Label}?",
-            $"{a.Label} ({a.Node}) can no longer keep conversations on the relay, and its {a.Leases} lease(s) are cleared too.", "Revoke",
-            () => RunAdminAsync(() => History.RevokeAsync(a.Key)));
+            $"{a.Label} ({a.Node}) can no longer keep conversations or turn on notifications, and their leases are cleared too.", "Revoke",
+            () => RunAdminAsync(() => PostAsync(ServicesRoutes.AccessAdminRevoke, new AdminKeyBody(a.Key))));
 
     private void AskClearAll(string conversation)
         => _confirm = new Confirm("Clear all leases?",
-            $"Removes every user's lease on {HistoryNotice.ConversationLabel(conversation, Nodes.DisplayName)}. Its history is deleted if nothing else keeps it.", "Clear all",
-            () => RunAdminAsync(async () => (await History.ClearLeasesAsync(conversation)).ToPlain()));
+            $"Removes every user's lease on {SubjectLabel(conversation)}. Its history is deleted if nothing else keeps it.", "Clear all",
+            () => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminClearLease, new AdminClearLeaseBody(conversation))));
 
     /// <summary>Not-kept channels listed before "Show n more".</summary>
     private const int KeepableShown = 5;
@@ -326,24 +415,55 @@
 
     private static string FmtMs(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime.ToString("g");
 
-    private static string RangeText(ConversationUsage u)
+    private static string RangeText(StorageUsageEntry u)
         => u is { OldestMs: { } o, NewestMs: { } n } ? $" · {FmtMs(o)} to {FmtMs(n)}" : "";
 
-    /// <summary>My channels the relay does not keep yet, with their conversation id (only channels that have one).</summary>
+    /// <summary>My channels the relay does not keep yet, with their conversation id (a channel with no encryption cannot be kept).</summary>
     private List<(string Key, string Label)> KeepableChannels()
     {
-        var kept = _overview?.Kept.Select(k => k.Conversation).ToHashSet() ?? [];
-        return Channels.Channels
-            .Select(c => History.ConversationIdFor(ConversationKey.ForChannel(c.Name)))
-            .Where(id => id is not null && !kept.Contains(id.ToString()))
-            .Select(id => (Key: id!.ToString(), Label: id.ChannelName!))
+        var kept = _history?.Kept.Select(k => k.Conversation).ToHashSet() ?? [];
+        return Channels.Configs
+            .Where(c => !NotificationText.IsKeyless(c))
+            .Select(c => (Key: Ids.Channel(c)?.ToString(), Label: c.Name))
+            .Where(c => c.Key is not null && !kept.Contains(c.Key))
+            .Select(c => (Key: c.Key!, Label: c.Label))
             .ToList();
     }
 
-    private async Task ToggleAdminAsync()
+    private Task ApproveAsync(string key) => RunAdminAsync(() => PostAsync(ServicesRoutes.AccessAdminApprove, new AdminKeyBody(key)), done: "Approved.");
+
+    private Task<ServicesResult> PostAsync(string route, object? body) => Services.SendAsync(HttpMethod.Post, route, body);
+
+    // The admin is in the channel: their own key and certificate prove it.
+    private Task KeepAsync(string key)
+        => History.OwnKeepBody(key) is { } body
+            ? RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminKeep, body))
+            : Task.CompletedTask;
+
+    private void AskUnkeep(KeptChannelEntry k)
+        => _confirm = new Confirm("Stop keeping this channel?",
+            $"The server will delete the stored history of {SubjectLabel(k.Conversation)}. This can't be undone.", "Stop keeping and delete",
+            () => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminUnkeep, new AdminConversationBody(k.Conversation))));
+
+    private void AskPurge(StorageUsageEntry u)
+        => _confirm = new Confirm("Purge this conversation?",
+            $"Deletes the {u.Packets} stored packets of {SubjectLabel(u.Conversation)}. This can't be undone.", "Purge",
+            () => PurgeAsync(u.Conversation));
+
+    private void AskPurgeAll()
+        => _confirm = new Confirm("Purge everything?", "Deletes all stored history on the server, in every conversation. This can't be undone.", "Purge everything",
+            () => PurgeAsync(null));
+
+    private async Task PurgeAsync(string? conversation)
     {
-        _adminOpen = !_adminOpen;
-        if (_adminOpen) await RefreshAdminAsync(); // requests come and go; opening shows the current list
+        var count = 0;
+        await RunAdminAsync(async () =>
+        {
+            var result = await Services.SendAsync<CountResponse>(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, new AdminPurgeBody(conversation));
+            count = result.Value?.Count ?? 0;
+            return new ServicesResult(result.Status, result.Code);
+        });
+        if (_adminError is null) _adminNote = $"Purged {count} packets.";
     }
 
     private async Task RefreshAdminAsync()
@@ -351,9 +471,12 @@
         _adminBusy = true;
         try
         {
-            var result = await History.AdminListAsync();
-            if (!result.Ok) _adminError = "Couldn't load the admin data. " + HistoryNotice.ErrorMessage(result.Error);
-            else { _overview = result.Value; _adminError = null; }
+            var access = await Services.SendAsync<AccessAdminOverview>(HttpMethod.Get, ServicesRoutes.AccessAdmin);
+            var history = await Services.SendAsync<HistoryAdminOverview>(HttpMethod.Get, ServicesRoutes.HistoryAdmin);
+            var push = await Services.SendAsync<PushAdminOverview>(HttpMethod.Get, ServicesRoutes.PushAdmin);
+            if (!access.Ok || access.Value is null || !history.Ok || history.Value is null)
+                _adminError = "Couldn't load the admin data. " + NotificationText.Error(access.Ok ? new ServicesResult(history.Status, history.Code) : new ServicesResult(access.Status, access.Code));
+            else { (_access, _history, _push) = (access.Value, history.Value, push.Ok ? push.Value : null); _adminError = null; }
         }
         finally { _adminBusy = false; }
         if (_adminReloadPending)
@@ -364,7 +487,7 @@
     }
 
     /// <summary>Runs an admin action, then reloads the list; a failure shows inline.</summary>
-    private async Task RunAdminAsync(Func<Task<RelayResult>> action, string? done = null)
+    private async Task RunAdminAsync(Func<Task<ServicesResult>> action, string? done = null)
     {
         _adminBusy = true;
         _adminError = null;
@@ -372,59 +495,11 @@
         try
         {
             var result = await action();
-            if (result.Ok) _adminNote = done; else _adminError = HistoryNotice.ErrorMessage(result.Error);
+            if (result.Ok) _adminNote = done; else _adminError = NotificationText.Error(result);
         }
         finally { _adminBusy = false; }
         await RefreshAdminAsync();
     }
-
-    private async Task KeepAsync(string key)
-    {
-        if (!ConversationId.TryParse(key, out var id)) return;
-        await RunAdminAsync(() => History.KeepAsync(id));
-    }
-
-    private void AskUnkeep(KeptChannelInfo k)
-    {
-        if (!ConversationId.TryParse(k.Conversation, out var id)) return;
-        _confirm = new Confirm("Stop keeping this channel?",
-            $"The relay will delete the stored history of {id.ChannelName}. This can't be undone.", "Stop keeping and delete",
-            () => RunAdminAsync(() => History.UnkeepAsync(id)));
-    }
-
-    private void AskPurge(ConversationUsage u)
-    {
-        if (!ConversationId.TryParse(u.Conversation, out var id)) return;
-        _confirm = new Confirm("Purge this conversation?",
-            $"Deletes the {u.Packets} stored packets of {HistoryNotice.ConversationLabel(u.Conversation, Nodes.DisplayName)}. This can't be undone.", "Purge",
-            () => PurgeAsync(id));
-    }
-
-    private void AskPurgeAll()
-        => _confirm = new Confirm("Purge everything?", "Deletes all stored history on the relay, in every conversation. This can't be undone.", "Purge everything",
-            () => PurgeAsync(null));
-
-    private async Task PurgeAsync(ConversationId? id)
-    {
-        var count = 0;
-        await RunAdminAsync(async () =>
-        {
-            var result = await History.PurgeAsync(id);
-            count = result.Value;
-            return result.ToPlain();
-        });
-        if (_adminError is null) _adminNote = $"Purged {count} packets.";
-    }
-
-    private void AskDeleteAllMessages()
-        => _confirm = new Confirm("Delete all saved messages?",
-            "Every message in every conversation is deleted from this device, and direct message threads leave the list. Channels stay, empty. This can't be undone.",
-            "Delete all", async () =>
-            {
-                await Conversations.DeleteAllAsync();
-                // An open direct message thread must not stay open (it would come back into the list), as when one is deleted.
-                if (Nav.OpenThread is { DirectNode: not null }) Nav.CloseConversation();
-            });
 
     private void CloseConfirm() => _confirm = null;
 
@@ -438,6 +513,25 @@
     private bool _reconnecting;
     private bool _showPacketStream;
     private string? _error;
+
+    private HistorySyncRow? SyncRow => HistorySyncText.Row(Mqtt.IsConnected, Sync.IsStreaming, Sync.LastError, Sync.IsPending);
+
+    private ServicesStatusView ServicesView => ServicesStatusText.Status(Services.State, Services.Address, Services.Access);
+    private string ServicesClass => ServicesView.Class;
+    private string ServicesText => ServicesView.Text;
+    private string ServicesDetail => ServicesView.Detail;
+    private string AccessSummary => ServicesStatusText.AccessSummary(Services.State, Services.Access, PendingRequests);
+    private string AccessDetail => ServicesStatusText.AccessDetail(Services.Access);
+    private string HistorySummary => ServicesStatusText.HistorySummary(Services.State, SyncRow);
+    private string HistoryIcon => ServicesStatusText.HistoryIcon(Services.State, SyncRow);
+    private string NotificationsSummary => ServicesStatusText.NotificationsSummary(Services.State, Notifications.IsAvailable, Notifications.Permission, Notifications.DeviceEnabled);
+    private string NotificationsIcon => ServicesStatusText.NotificationsIcon(Notifications.IsAvailable, Notifications.DeviceEnabled);
+
+    // An admin's data is fetched again when a group with an admin part is opened (requests come and go).
+    private Task RefreshAdminIfAdminAsync() => IsAdmin ? RefreshAdminAsync() : Task.CompletedTask;
+
+    // A "Connection details" row icon takes its server's state colour (conn-ok → conn-ic-ok, ...; ConnectionView.razor.css).
+    private static string RowClass(string stateClass) => stateClass.Replace("conn-", "conn-ic-");
 
     private string StatusText => Mqtt.IsConnected ? "Connected" : Mqtt.IsConnecting ? "Connecting" : "Disconnected";
     private string StatusClass => Mqtt.IsConnected ? "conn-ok" : Mqtt.IsConnecting ? "conn-wait" : "conn-bad";
@@ -458,34 +552,52 @@
 
     protected override void OnInitialized()
     {
+        Nav.OnChanged += OnStatusChanged; // tapping the active Connection tab collapses the groups
+        Notifications.OnChanged += OnStatusChanged;
         // The badge on the Admin header needs the request count, so an admin loads the overview once up front.
-        if (History.IsAdmin) _ = LoadAdminInBackgroundAsync();
+        if (IsAdmin) _ = LoadAdminInBackgroundAsync();
         Mqtt.OnConnectionStatusChanged += OnStatus;
+        Services.OnChanged += OnStatusChanged;
+        Services.AdminChanged += OnAdminRequestsChanged;
         Router.OnSendQueueChanged += OnQueue;
         History.OnChanged += OnStatusChanged;
-        History.AdminRequestsChanged += OnAdminRequestsChanged;
+        // Bursty while a stream runs: a few renders a second at most.
+        _syncThrottle = new RefreshThrottle(() => InvokeAsync(StateHasChanged), TimeSpan.FromMilliseconds(250));
+        Sync.OnChanged += _syncThrottle.Request;
     }
 
     /// <summary>A request arrived or was handled on the relay: reload the admin data so the badge and list are current.</summary>
     private void OnAdminRequestsChanged(int pending)
     {
-        if (!History.IsAdmin) return;
+        if (!IsAdmin) return;
         if (_adminBusy) { _adminReloadPending = true; return; } // reload once the current load or action finishes
         _ = LoadAdminInBackgroundAsync();
     }
 
     private bool _adminReloadPending;
 
+    private bool IsAdmin => Services.IsAvailable && Services.Access == ServicesAccess.Admin;
+
     private void OnStatusChanged()
     {
         _ = InvokeAsync(StateHasChanged);
-        if (History.IsAdmin && _overview is null && !_adminBusy) _ = LoadAdminInBackgroundAsync(); // access became admin after connect
+        if (IsAdmin && _access is null && !_adminBusy) _ = LoadAdminInBackgroundAsync(); // access became admin after connect
     }
 
     private async Task LoadAdminInBackgroundAsync()
     {
         await RefreshAdminAsync();
         await InvokeAsync(StateHasChanged);
+    }
+
+    private RefreshThrottle? _syncThrottle;
+    private bool _retrying;
+
+    private async Task RetrySyncAsync()
+    {
+        _retrying = true;
+        try { await Sync.RetryAsync(); }
+        finally { _retrying = false; }
     }
 
     private void OnStatus(bool connected) => _ = InvokeAsync(StateHasChanged);
@@ -502,9 +614,13 @@
 
     public void Dispose()
     {
+        Nav.OnChanged -= OnStatusChanged;
+        Notifications.OnChanged -= OnStatusChanged;
         Mqtt.OnConnectionStatusChanged -= OnStatus;
         Router.OnSendQueueChanged -= OnQueue;
         History.OnChanged -= OnStatusChanged;
-        History.AdminRequestsChanged -= OnAdminRequestsChanged;
+        Services.OnChanged -= OnStatusChanged;
+        Services.AdminChanged -= OnAdminRequestsChanged;
+        if (_syncThrottle is { } t) { Sync.OnChanged -= t.Request; t.Dispose(); }
     }
 }

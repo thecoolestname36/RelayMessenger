@@ -4,7 +4,7 @@
 @implements IDisposable
 @inject IJSRuntime JS
 
-<button type="button" class="btn btn-sm copy-btn @StateClass" title="@(_state == CopyState.Idle ? Label : null)" aria-label="@AriaText" @onclick="CopyAsync">
+<button type="button" class="btn btn-sm copy-btn @StateClass" title="@(_state == CopyState.Idle ? Label : null)" aria-label="@AriaText" disabled="@Disabled" @onclick="CopyAsync">
     @switch (_state)
     {
         case CopyState.Copied:
@@ -27,6 +27,9 @@
 
     /// <summary>Tooltip and accessible name, e.g. "Copy node ID".</summary>
     [Parameter] public string Label { get; set; } = "Copy";
+
+    /// <summary>Nothing to copy yet.</summary>
+    [Parameter] public bool Disabled { get; set; }
 
     private CopyState _state;
     private int _ticket;

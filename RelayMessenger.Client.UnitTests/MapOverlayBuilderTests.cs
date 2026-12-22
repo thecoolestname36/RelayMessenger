@@ -16,6 +16,13 @@ public class MapOverlayBuilderTests
 
     private static readonly MapOverlaySettings AllOff = new(false, false, false, false);
 
+    [Fact]
+    public void ADmPin_KeepsItsPrecisionCircle_WithNoChannelChecked()
+    {
+        var p = MapOverlayBuilder.Build(new MapOverlaySettings(), [Node(1, 45, -93, 14)], [], [], id => $"n{id}", Now, null, []);
+        Assert.Single(p.Precision);
+    }
+
     [Theory]
     [InlineData(32)]
     [InlineData(0)]
@@ -151,8 +158,8 @@ public class MapOverlayBuilderTests
         Assert.Equal("Ours", nodes.GetWaypoint(5)!.Name);
 
         // ...so a later edit from the mesh (relay time a second on) still wins.
-        nodes.UpdateWaypoint(new MeshWaypoint(5, 9, 45, -93, "Newer", "", 0, null, Now.AddSeconds(1)), Now);
-        Assert.Equal("Newer", nodes.GetWaypoint(5)!.Name);
+        nodes.UpdateWaypoint(new MeshWaypoint(5, 9, 45, -93, "Latest", "", 0, null, Now.AddSeconds(1)), Now);
+        Assert.Equal("Latest", nodes.GetWaypoint(5)!.Name);
     }
 
     [Fact]

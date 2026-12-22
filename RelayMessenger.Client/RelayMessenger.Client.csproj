@@ -19,9 +19,9 @@
 
   <ItemGroup>
     <PackageReference Include="Meshtastic" Version="2.0.8" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
+    <!-- Relay Services hub (AccessChanged, AdminChanged, StatusChanged; docs/relay-services-plan.md §3). -->
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.16" />
     <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
     <PackageReference Include="QRCoder" Version="1.9.0" />
     <!-- Pinned to clear CVE-2026-39959 (GHSA-xrw6-gwf8-vvr9); remove when Linux.Bluetooth/Meshtastic transitively bump Tmds.DBus past 0.92.0. -->
@@ -39,6 +39,17 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="RelayMessenger.Client.UnitTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Not marked trimmable by their authors, so a Release publish would ship them whole. We use a small part of BouncyCastle
+         (2.1 MB compressed, 0.2 MB trimmed); the others come with the Meshtastic package (radio over Bluetooth and USB) and
+         go away entirely. Only a Release build is trimmed: 31-release in the regression run checks the crypto there. -->
+    <TrimmableAssembly Include="BouncyCastle.Cryptography" />
+    <TrimmableAssembly Include="InTheHand.BluetoothLE" />
+    <TrimmableAssembly Include="LibUsbDotNet.LibUsbDotNet" />
+    <TrimmableAssembly Include="Linux.Bluetooth" />
+    <TrimmableAssembly Include="Tmds.DBus" />
   </ItemGroup>
 
   <Import Project="build/CacheBusting.targets" />

@@ -10,22 +10,44 @@
 .conv-back, ::deep .conv-back { border: 0; background: none; color: var(--text); font-size: 1.3rem; padding: 4px 8px; }
 .conv-messages, ::deep .conv-messages { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column-reverse; gap: 6px; padding: 12px; background: var(--app-bg); }
 .conv-bubble, ::deep .conv-bubble { max-width: 80%; padding: 6px 10px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); align-self: flex-start; }
-.conv-sender, ::deep .conv-sender { font-size: .72rem; font-weight: 700; color: var(--mesh-green-dark); }
+/* Who wrote the messages below it: the node's name chip and long name, as in the Meshtastic Android app; tapping it opens the node. */
+.conv-sender, ::deep .conv-sender { align-self: flex-start; max-width: 90%; display: flex; align-items: center; gap: 8px; margin: 6px 0 -2px; padding: 2px 0; border: 0; background: none; color: var(--text-2); font-size: .8rem; text-align: left; -webkit-touch-callout: none; user-select: none; touch-action: pan-y; }
+.conv-sender-chip, ::deep .conv-sender-chip { flex: 0 0 auto; min-width: 56px; height: 28px; padding: 0 8px; border-radius: 8px; background: var(--node-bg); color: var(--node-fg); font-weight: 700; display: flex; align-items: center; justify-content: center; white-space: nowrap; }
+.conv-sender-name, ::deep .conv-sender-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-sender-time, ::deep .conv-sender-time { flex: 0 0 auto; font-size: .75rem; white-space: nowrap; }
+/* The time above your own messages, where the sender line stands for received ones. */
+.conv-sent-time, ::deep .conv-sent-time { align-self: flex-end; margin: 6px 10px -2px 0; color: var(--text-2); font-size: .75rem; }
+/* The next message of the same sender: closer, so a run reads as one. */
+.conv-bubble.grouped, ::deep .conv-bubble.grouped { margin-top: -3px; }
 .conv-text, ::deep .conv-text { white-space: pre-wrap; word-break: break-word; }
-.conv-bubble .conv-time, ::deep .conv-bubble .conv-time { text-align: right; color: var(--text-2); }
-.conv-status, ::deep .conv-status { margin-left: 3px; font-size: .85rem; vertical-align: -1px; }
-.conv-status-btn { padding: 0; margin: 0; border: 0; background: none; color: inherit; line-height: 1; cursor: pointer; }
+.conv-status, ::deep .conv-status { font-size: .85rem; }
+/* The status line under your own message; tapping it opens the status dialog. */
+.conv-status-btn, ::deep .conv-status-btn { display: flex; align-items: center; gap: 4px; padding: 2px 0; margin: 0; border: 0; background: none; color: rgba(0,0,0,.75); font-size: .75rem; line-height: 1.2; text-align: left; cursor: pointer; }
+.conv-status-btn.failed, ::deep .conv-status-btn.failed { color: #8f0019; font-weight: 700; }
 .conv-status-queued, ::deep .conv-status-queued { color: #e6b84d; }
-.conv-composer, ::deep .conv-composer { flex: 0 0 auto; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--surface); }
-.conv-composer-row, ::deep .conv-composer-row { display: flex; gap: 8px; align-items: flex-end; }
-.conv-composer textarea, ::deep .conv-composer textarea { resize: none; max-height: 120px; }
-.conv-send, ::deep .conv-send { flex: 0 0 44px; height: 44px; border-radius: 50%; border: 0; background: var(--mesh-green); color: #000; font-size: 1.1rem; }
-.conv-send:disabled, ::deep .conv-send:disabled { opacity: .4; }
-.conv-counter, ::deep .conv-counter { font-size: .72rem; color: var(--text-2); text-align: right; }
-.conv-note, ::deep .conv-note { font-size: .8rem; color: #e6b84d; padding-bottom: 4px; }
-.conv-error, ::deep .conv-error { font-size: .8rem; color: #ff6b6b; padding-bottom: 4px; }
+.conv-composer, ::deep .conv-composer { flex: 0 0 auto; padding: 4px 8px 8px; background: var(--app-bg); }
+/* The message field, as in the Meshtastic Android app: an outlined pill, green while typing, red over the limit, Send inside. */
+.conv-field, ::deep .conv-field { display: flex; align-items: center; min-height: 52px; padding: 2px 4px 2px 18px; border: 1px solid var(--text-2); border-radius: 26px; }
+.conv-field:focus-within, ::deep .conv-field:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.conv-field.over, ::deep .conv-field.over { border-color: #ff6b6b; }
+.conv-field.over:focus-within, ::deep .conv-field.over:focus-within { box-shadow: inset 0 0 0 1px #ff6b6b; }
+/* The text and its unseen copy share one grid cell: the copy gives the height, up to three lines, then the text scrolls. */
+.conv-grow, ::deep .conv-grow { flex: 1 1 auto; min-width: 0; display: grid; max-height: 4.5em; line-height: 1.5; }
+.conv-grow::after, ::deep .conv-grow::after { content: attr(data-text); visibility: hidden; }
+.conv-grow::after, ::deep .conv-grow::after, .conv-grow textarea, ::deep .conv-grow textarea { grid-area: 1 / 1; min-width: 0; max-height: 4.5em; margin: 0; padding: 0; border: 0; font: inherit; line-height: inherit; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden auto; }
+.conv-grow textarea, ::deep .conv-grow textarea { width: 100%; height: 100%; resize: none; outline: 0; background: none; color: var(--text); scrollbar-width: none; }
+.conv-grow::after, ::deep .conv-grow::after { scrollbar-width: none; }
+.conv-grow textarea::placeholder, ::deep .conv-grow textarea::placeholder { color: var(--text-2); }
+/* As wide as what is in it (the 44px icon, and in share mode its label), so it widens and narrows with the label, both ways. A radius in
+   px, not 50%: a percentage would make it an ellipse on the way. */
+.conv-send, ::deep .conv-send { flex: 0 0 auto; min-width: 44px; height: 44px; padding: 0; overflow: hidden; border-radius: 22px; border: 0; background: none; color: var(--accent); display: flex; align-items: center; justify-content: center; }
+.conv-send:disabled, ::deep .conv-send:disabled { color: var(--text-2); }
+.conv-counter, ::deep .conv-counter { font-size: .72rem; color: var(--text-2); text-align: right; padding: 2px 16px 0; }
+.conv-note, ::deep .conv-note { font-size: .8rem; color: #e6b84d; padding: 0 10px 4px; }
+/* A request waits: one line in the composer's place. */
+.conv-request-note, ::deep .conv-request-note { padding: 14px 16px; border-top: 1px solid var(--line); color: var(--text-2); font-size: .9rem; text-align: center; }
+.conv-error, ::deep .conv-error { font-size: .8rem; color: #ff6b6b; padding: 0 10px 4px; }
 .conv-bubble.out, ::deep .conv-bubble.out { align-self: flex-end; background: var(--mesh-green); border-color: var(--mesh-green); color: #000; }
-.conv-bubble.out .conv-time, ::deep .conv-bubble.out .conv-time { color: rgba(0,0,0,.62); }
 /* Queued (not yet handed to the relay): a dark clock and a faded bubble until it goes out. */
 .conv-bubble.out .conv-status-queued, ::deep .conv-bubble.out .conv-status-queued { color: #000; }
 .conv-status-failed, ::deep .conv-status-failed { color: #b00020; }
@@ -54,9 +76,7 @@
 .conv-slot-node.solid, ::deep .conv-slot-node.solid { box-shadow: 0 0 0 2px var(--app-bg), 0 0 0 4px var(--accent); }
 .conv-slot-node.anon, ::deep .conv-slot-node.anon { background: #4a4a4a; border-color: #4a4a4a; color: var(--text); }
 .conv-key, ::deep .conv-key { flex: 0 0 auto; font-size: 1.15rem; }
-.conv-key-default, ::deep .conv-key-default { color: #e6a23c; }
 .conv-key-private, ::deep .conv-key-private { color: var(--accent); }
-.conv-key-none, ::deep .conv-key-none { color: #ff6b6b; }
 .conv-icon-btn, ::deep .conv-icon-btn { flex: 0 0 auto; width: 36px; height: 36px; border: 0; border-radius: 50%; background: transparent; color: var(--text-2); font-size: 1.05rem; display: flex; align-items: center; justify-content: center; }
 .conv-icon-btn:hover, ::deep .conv-icon-btn:hover { background: var(--hover); color: var(--accent); }
 .conv-icon-btn:focus-visible, ::deep .conv-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -77,18 +97,10 @@
     .conv-back, ::deep .conv-back { display: none; }
 }
 
-/* Storage notice under the thread header: small, calm, secondary colour. */
-.conv-storage, ::deep .conv-storage { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 4px 14px; font-size: .75rem; color: var(--text-2); border-bottom: 1px solid var(--line); }
-.conv-storage-text, ::deep .conv-storage-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conv-storage-info, ::deep .conv-storage-info { flex: 0 0 auto; border: 0; background: transparent; color: var(--text-2); padding: 2px 6px; font-size: .9rem; }
-.conv-keep, ::deep .conv-keep { flex: 0 0 auto; margin: 0; min-height: 0; padding-left: 2.5em; display: flex; align-items: center; }
-.conv-keep-actions, ::deep .conv-keep-actions { display: flex; gap: 8px; margin-top: 6px; }
-.conv-storage-warning, ::deep .conv-storage-warning { flex: 0 0 auto; padding: 6px 14px; font-size: .75rem; color: var(--text-2); background: var(--surface); border-bottom: 1px solid var(--line); }
-.conv-storage-error, ::deep .conv-storage-error { flex: 0 0 auto; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; padding: 4px 14px; font-size: .75rem; color: #e6b84d; }
-.conv-earlier, ::deep .conv-earlier { align-self: center; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: var(--text-2); padding: 4px 14px; font-size: .8rem; }
-.conv-earlier:hover:not(:disabled), ::deep .conv-earlier:hover:not(:disabled) { background: var(--hover); }
-/* "New on the relay": a small dot, distinct from the unread count badge. */
-.conv-activity, ::deep .conv-activity { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--accent); }
+/* History on the relay: while a stream still has older messages to bring, a quiet row at the very top of the thread (the end of
+   the column-reverse list). .conv-top is the 1 px marker threadTop.js watches; it is empty and invisible. */
+.conv-loading-earlier, ::deep .conv-loading-earlier { flex: 0 0 auto; align-self: center; color: var(--text-2); font-size: .75rem; padding: 2px 0; }
+.conv-top, ::deep .conv-top { flex: 0 0 1px; height: 1px; }
 
 /* Key mismatch in a DM header: amber like the Nodes list's warning, still a normal icon button. */
 .conv-key-mismatch { color: #ffc107; }
@@ -110,13 +122,110 @@
 .conv-thread, ::deep .conv-thread { position: relative; }
 .conv-selbar-count, ::deep .conv-selbar-count { flex: 1 1 auto; font-weight: 600; }
 .conv-selbar-delete, ::deep .conv-selbar-delete { color: #ff6b6b; }
+/* Copy (Shared/CopyButton) looks like the other icon buttons of the bar; "Copied" and "Couldn't copy" keep its colours. */
+.conv-selbar ::deep .copy-btn { justify-content: center; min-width: 36px; height: 36px; border: 0; border-radius: 18px; font-size: 1.05rem; }
+.conv-selbar ::deep .copy-btn.btn-outline-secondary { background: transparent; color: var(--text-2); }
+.conv-selbar ::deep .copy-btn.btn-outline-secondary:hover { background: var(--hover); color: var(--accent); }
 .conv-check, ::deep .conv-check { flex: 0 0 auto; font-size: 1.25rem; color: var(--text-2); }
 .conv-card.selected, ::deep .conv-card.selected { border-color: var(--accent); background: #262c26; }
 .conv-card.selected .conv-check, ::deep .conv-card.selected .conv-check { color: var(--accent); }
 .conv-bubble.selected, ::deep .conv-bubble.selected { box-shadow: 0 0 0 3px var(--accent); }
 
-.conv-pill, ::deep .conv-pill { width: 56px; border-radius: 18px; gap: 6px; border: 1px solid var(--line); background: var(--surface); } /* outlined: one button, two icons */
+/* The settings pill: one button with two or three icons (cloud, location pin, gear), so it is as wide as its icons. */
+.conv-pill, ::deep .conv-pill { width: auto; min-width: 56px; padding: 0 12px; border-radius: 18px; gap: 8px; border: 1px solid var(--line); background: var(--surface); }
 .conv-pill .bi, ::deep .conv-pill .bi { font-size: 1rem; }
+.conv-pill .mode-icon, ::deep .conv-pill .mode-icon { color: var(--accent); }
+/* The notification bell: filled green = on, outline amber = something needed, crossed out grey = off or blocked. */
+.conv-bell.bell-on { color: var(--accent); }
+.conv-bell.bell-pending, .conv-bell.bell-ask { color: #e0b341; }
+.conv-bell.bell-denied { color: #ff6b6b; }
+/* The pill's history cloud follows HistoryNotice.CloudStored: green when the relay stores the conversation, grey otherwise. */
+.channel-history-cloud, ::deep .channel-history-cloud { color: var(--text-2); }
+.channel-history-cloud.stored, ::deep .channel-history-cloud.stored { color: var(--accent); }
 
 /* The list's action row (Join link, Add) at the top, on the right; the selection bar replaces it while selecting. */
 .conv-toolbar, ::deep .conv-toolbar { flex: 0 0 auto; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px 4px; }
+
+/* Reactions (docs/reactions-plan.md): chips under a message, one per emoji with its count; yours have a green outline. */
+.conv-reactions, ::deep .conv-reactions { display: flex; flex-wrap: wrap; gap: 4px; max-width: 80%; margin-top: -2px; align-self: flex-start; }
+.conv-reactions.out, ::deep .conv-reactions.out { align-self: flex-end; justify-content: flex-end; }
+.conv-chip, ::deep .conv-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--text); font-size: .9rem; line-height: 1; }
+.conv-chip.mine, ::deep .conv-chip.mine { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.conv-chip.queued, ::deep .conv-chip.queued { opacity: .7; }
+.conv-chip.failed, ::deep .conv-chip.failed { border-color: #b00020; box-shadow: inset 0 0 0 1px #b00020; }
+.conv-chip.failed::after, ::deep .conv-chip.failed::after { content: "!"; font-weight: 700; color: #b00020; }
+.conv-chip-count, ::deep .conv-chip-count { font-size: .75rem; font-weight: 600; color: var(--text-2); }
+.conv-chip-add, ::deep .conv-chip-add { color: var(--text-2); }
+.conv-chip:focus-visible, ::deep .conv-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The quick row above the one selected message. */
+.conv-quick, ::deep .conv-quick { display: flex; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); align-self: flex-start; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+.conv-quick.out, ::deep .conv-quick.out { align-self: flex-end; }
+.conv-quick-btn, ::deep .conv-quick-btn { width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: none; font-size: 1.4rem; line-height: 1; display: flex; align-items: center; justify-content: center; color: var(--text-2); }
+.conv-quick-btn:hover, ::deep .conv-quick-btn:hover { background: var(--hover); }
+.conv-quick-btn:focus-visible, ::deep .conv-quick-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.conv-quick-more, ::deep .conv-quick-more { font-size: 1.1rem; }
+.conv-who, ::deep .conv-who { list-style: none; margin: 0 0 8px; padding: 0; max-height: 50vh; overflow-y: auto; }
+.conv-who li, ::deep .conv-who li { display: flex; align-items: center; gap: 12px; padding: 6px 2px; }
+.conv-who-emoji, ::deep .conv-who-emoji { font-size: 1.3rem; width: 1.6em; text-align: center; }
+.conv-who-note, ::deep .conv-who-note { font-size: .8rem; color: var(--text-2); }
+/* A reply: the message it answers, quoted at the top of its bubble. */
+.conv-quote, ::deep .conv-quote { display: flex; flex-direction: column; margin: 0 0 4px; padding: 2px 8px; border-left: 3px solid var(--accent); border-radius: 4px; background: rgba(0,0,0,.18); font-size: .8rem; max-width: 100%; }
+.conv-bubble.out .conv-quote, ::deep .conv-bubble.out .conv-quote { border-left-color: #000; background: rgba(0,0,0,.12); }
+.conv-quote-name, ::deep .conv-quote-name { font-weight: 600; }
+.conv-quote-text, ::deep .conv-quote-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
+/* Any emoji (+): the + turns into a pulsing slot the phone's keyboard fills. The input that catches the keyboard is invisible
+   (not display:none, or it could not take focus; 16px so iOS does not zoom); nothing typed ever shows (js/ui.js emojiCatch). */
+.conv-emoji-wait, ::deep .conv-emoji-wait { position: relative; display: flex; }
+.conv-emoji-slot, ::deep .conv-emoji-slot { width: 40px; height: 40px; margin: 2px; box-sizing: border-box; border: 2px dashed var(--accent); background: #1f3a1f; color: var(--accent); font-size: 1.1rem; font-weight: 700; animation: conv-emoji-pulse 1.6s ease-in-out infinite; }
+.conv-emoji-slot.shake-a, ::deep .conv-emoji-slot.shake-a { animation: conv-emoji-shake-a .4s; border-color: #ffb347; color: #ffb347; }
+.conv-emoji-slot.shake-b, ::deep .conv-emoji-slot.shake-b { animation: conv-emoji-shake-b .4s; border-color: #ffb347; color: #ffb347; }
+.conv-emoji-catch, ::deep .conv-emoji-catch { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; padding: 0; font-size: 16px; color: transparent; caret-color: transparent; background: none; pointer-events: none; }
+.conv-emoji-hint, ::deep .conv-emoji-hint { align-self: flex-start; padding: 0 10px; font-size: .8rem; color: var(--text-2); }
+.conv-emoji-hint.out, ::deep .conv-emoji-hint.out { align-self: flex-end; }
+.conv-emoji-hint.refused, ::deep .conv-emoji-hint.refused { color: #ffb347; }
+@keyframes conv-emoji-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(75,224,75,.55); } 50% { box-shadow: 0 0 0 6px rgba(75,224,75,0); } }
+@keyframes conv-emoji-shake-a { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
+@keyframes conv-emoji-shake-b { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
+@media (prefers-reduced-motion: reduce) { .conv-emoji-slot, ::deep .conv-emoji-slot, .conv-emoji-slot.shake-a, ::deep .conv-emoji-slot.shake-a, .conv-emoji-slot.shake-b, ::deep .conv-emoji-slot.shake-b { animation: none; } }
+/* Swipe to reply (js/gestures.js): the message follows the finger to the right and a reply icon fills in behind it (--reply-p, 0 to 1). */
+.conv-bubble[data-reply], ::deep .conv-bubble[data-reply] { position: relative; }
+.conv-bubble[data-reply]::before, ::deep .conv-bubble[data-reply]::before { content: "\f520"; font-family: bootstrap-icons; position: absolute; left: -36px; top: 50%; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--surface); color: var(--text-2); font-size: 1rem; opacity: var(--reply-p, 0); transform: scale(calc(.5 + var(--reply-p, 0) * .5)); pointer-events: none; }
+/* The bar above the field while the next message is a reply (as Android's ReplySnippet). */
+.conv-replying, ::deep .conv-replying { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; padding: 2px 4px 2px 12px; border-radius: 20px; background: var(--surface); border-left: 3px solid var(--accent); font-size: .85rem; min-width: 0; }
+.conv-replying-to, ::deep .conv-replying-to { font-weight: 600; white-space: nowrap; }
+.conv-replying-text, ::deep .conv-replying-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.conv-replying-cancel, ::deep .conv-replying-cancel { flex: none; }
+
+/* Share mode (docs/location-share-plan.md): the field stays where and as it is, and two buttons take the place of its text. The details
+   grow above it and the composer becomes a sheet across the full width (a border with rounded top corners; transparent while closed, so
+   nothing shifts). Everything moves in .3 s, nothing under reduced motion. */
+.conv-morph, ::deep .conv-morph { margin: -1px -8px -8px; padding: 0 7px 8px; border: 1px solid transparent; border-bottom: 0; border-radius: 16px 16px 0 0; background: transparent; transition: background-color .3s ease, border-color .3s ease; }
+.conv-morph.open, ::deep .conv-morph.open { background: #1f2a1f; border-color: #2f4a2f; }
+.conv-share-details, ::deep .conv-share-details { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease; }
+.conv-morph.open .conv-share-details, ::deep .conv-morph.open .conv-share-details { grid-template-rows: 1fr; }
+.conv-share-inner, ::deep .conv-share-inner { overflow: hidden; min-height: 0; }
+.conv-share-body, ::deep .conv-share-body { display: flex; flex-direction: column; gap: 8px; padding: 12px 6px 10px; }
+.conv-share-row, ::deep .conv-share-row { display: flex; align-items: center; gap: 12px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.conv-switch, ::deep .conv-switch { flex: 0 0 44px; height: 26px; padding: 2px; border: 0; border-radius: 13px; background: var(--text-2); display: flex; transition: background .3s ease; }
+.conv-switch.on, ::deep .conv-switch.on { background: var(--mesh-green); }
+.conv-switch-knob, ::deep .conv-switch-knob { width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .3s ease; }
+.conv-switch.on .conv-switch-knob, ::deep .conv-switch.on .conv-switch-knob { transform: translateX(18px); }
+.conv-share-error, ::deep .conv-share-error { font-size: .85rem; color: #ff6b6b; overflow-wrap: anywhere; }
+/* The field keeps its place, size and border in share mode. Its text fades and stays as the space between the two buttons. */
+.conv-field, ::deep .conv-field { transition: border-color .3s ease, padding .3s ease; }
+.conv-grow, ::deep .conv-grow { transition: opacity .3s ease; }
+.conv-morph.open .conv-field, ::deep .conv-morph.open .conv-field { padding-left: 4px; }
+.conv-morph.open .conv-grow, ::deep .conv-morph.open .conv-grow { flex: 1 1 0; opacity: 0; }
+.conv-share-cancel, ::deep .conv-share-cancel { order: -1; flex: 0 0 auto; max-width: 0; min-width: 0; height: 44px; padding: 0; border: 0; border-radius: 22px; overflow: hidden; white-space: nowrap; opacity: 0; background: none; color: var(--text); font-weight: 600; transition: max-width .3s ease, padding .3s ease, opacity .3s ease, box-shadow .3s ease; }
+.conv-morph.open .conv-share-cancel, ::deep .conv-morph.open .conv-share-cancel { max-width: 8rem; padding: 0 16px; opacity: 1; box-shadow: inset 0 0 0 1px var(--text-2); }
+.conv-send, ::deep .conv-send { transition: background-color .3s ease, color .3s ease, padding .3s ease; }
+.conv-send[data-g], ::deep .conv-send[data-g] { -webkit-touch-callout: none; user-select: none; }
+/* The icon keeps its 44px place at the right end (the send arrow, in share mode the position pin); the label opens to its left and widens the button. */
+.conv-send-arrow, ::deep .conv-send-arrow { flex: 0 0 44px; height: 44px; display: flex; align-items: center; justify-content: center; font-size: 1.25rem; }
+.conv-send-label, ::deep .conv-send-label { max-width: 0; min-width: 0; opacity: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: max-width .3s ease, opacity .3s ease; }
+.conv-send-share .conv-send-label, ::deep .conv-send-share .conv-send-label { max-width: 12rem; opacity: 1; }
+.conv-send-share, ::deep .conv-send-share { max-width: 100%; padding-left: 16px; background: var(--mesh-green); color: #000; font-weight: 600; overflow: hidden; }
+.conv-send-share:disabled, ::deep .conv-send-share:disabled { color: #000; opacity: .7; }
+.conv-send-share.failed, ::deep .conv-send-share.failed { background: #ff6b6b; }
+.conv-send-share:focus-visible, ::deep .conv-send-share:focus-visible, .conv-share-cancel:focus-visible, ::deep .conv-share-cancel:focus-visible, .conv-switch:focus-visible, ::deep .conv-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .conv-morph, ::deep .conv-morph, .conv-share-details, ::deep .conv-share-details, .conv-field, ::deep .conv-field, .conv-grow, ::deep .conv-grow, .conv-share-cancel, ::deep .conv-share-cancel, .conv-send, ::deep .conv-send, .conv-send-label, ::deep .conv-send-label, .conv-switch, ::deep .conv-switch, .conv-switch-knob, ::deep .conv-switch-knob { transition: none; } }

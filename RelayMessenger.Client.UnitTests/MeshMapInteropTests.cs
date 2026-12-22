@@ -22,13 +22,7 @@ public class MeshMapInteropTests
         await interop.SyncMarkersAsync([Marker(1)]);
         await interop.SetMeAsync(Marker(2));
         await interop.RefreshAsync();
-        await interop.FitAllAsync();
         await interop.FocusNodeAsync(42);
-        await interop.SetCenter(1, 2);
-        await interop.SetZoom(5);
-
-        Assert.Null(interop.MapModule);
-        Assert.False(interop.IsInitialized);
     }
 
     [Fact]
@@ -40,11 +34,10 @@ public class MeshMapInteropTests
         await interop.SyncMarkersAsync([Marker(1)]);
         await interop.SetMeAsync(null);
         await interop.RefreshAsync();
-        await interop.FitAllAsync();
         await interop.FocusNodeAsync(42);
 
         // setCallbacks: the map's "Node details" button calls back into .NET.
-        Assert.Equal(new[] { "setCallbacks", "syncMarkers", "setMe", "refresh", "fitAll", "focusNode" }, _module.InvokedIdentifiers);
+        Assert.Equal(new[] { "setCallbacks", "syncMarkers", "setMe", "refresh", "focusNode" }, _module.InvokedIdentifiers);
     }
 
     [Fact]
@@ -84,7 +77,6 @@ public class MeshMapInteropTests
         await Task.WhenAll(interop.InitializeAsync(), interop.InitializeAsync());
         await interop.InitializeAsync();
 
-        Assert.Same(_module, interop.MapModule);
         Assert.Equal(1, js.InitCalls);
     }
 
@@ -96,9 +88,10 @@ public class MeshMapInteropTests
 
         await interop.InitializeAsync();
 
-        var options = Assert.IsType<MapOptions>(Assert.Single(js.LastArgs!));
+        var options = Assert.IsType<MapJsOptions>(Assert.Single(js.LastArgs!));
         Assert.Equal("https://example.test/light", options.StyleUrl);
         Assert.Equal("https://example.test/dark", options.DarkStyleUrl);
+        Assert.Null(options.StartView);
     }
 
     [Fact]
@@ -107,12 +100,14 @@ public class MeshMapInteropTests
         var js = new FakeJsRuntime { Module = _module, FailuresBeforeSuccess = 1 };
         var interop = new MeshMapInterop(js, _logger.Object);
 
-        await Assert.ThrowsAsync<JSException>(interop.InitializeAsync);
-        Assert.False(interop.IsInitialized);
+        await Assert.ThrowsAsync<JSException>(() => interop.InitializeAsync());
+        await interop.RefreshAsync();
+        Assert.Empty(_module.InvokedIdentifiers); // no module yet
 
         await interop.InitializeAsync();
 
-        Assert.True(interop.IsInitialized);
+        await interop.RefreshAsync();
+        Assert.Contains("refresh", _module.InvokedIdentifiers);
         Assert.Equal(2, js.InitCalls);
     }
 

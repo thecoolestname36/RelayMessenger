@@ -1,5 +1,5 @@
 # Cloudflare Pages response headers (read from the uploaded site's root; other hosts ignore this file).
-# These must never be served stale: they decide which build runs. Fingerprinted Blazor files and ?v= links cache normally.
+# These must never be served stale: they decide which build runs.
 /
   Cache-Control: no-cache
 /index.html
@@ -12,6 +12,21 @@
   Cache-Control: no-cache
 /manifest.webmanifest
   Cache-Control: no-cache
-# Vendored libraries live in folders named by their version (lib/maplibre-gl-6.21.0/), so a file never changes in place.
+# Versioned paths: Blazor's runtime has fingerprinted names, and publish puts our own css/js in a folder named by the release
+# (r/<release>/, build/CacheBusting.targets), so a release never changes one in place. Without this every start revalidates
+# each of them (a 304 apiece). An unknown path answers 404 (404.html), never the app's page under one of these names.
+/_framework/*
+  Cache-Control: public, max-age=31536000, immutable
+/r/*
+  Cache-Control: public, max-age=31536000, immutable
+# The logo of the skeleton and the app bar, as below.
+/icon-512.png
+  Cache-Control: public, max-age=2592000
+# The large icon of a notification: kept by the phone, so showing one does not wait for the network. A new drawing can take
+# this long to reach everyone.
+/icon-192.png
+  Cache-Control: public, max-age=2592000
+# Vendored libraries live in folders named by their version (lib/maplibre-gl-6.21.0/, lib/bootstrap-5.3.3/, ...), so a file never
+# changes in place.
 /lib/*
   Cache-Control: public, max-age=31536000, immutable

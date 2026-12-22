@@ -1,0 +1,15 @@
+@* The body of a location share bubble (docs/location-share-plan.md): one line, the pin and the words, and a tap that opens the
+   sender's node at its position. Where the tap leads is in the button's label, not in the bubble. While messages are selected a
+   tap goes to the bubble, which selects. *@
+<button type="button" class="share-msg" data-testid="conv-share" aria-label="@LocationShare.OpensLabel(Name, IsOurs)" title="@LocationShare.OpensHint(Name, IsOurs)" @onclick="Tapped" @onclick:stopPropagation="@(!Selecting)">
+    <i class="bi bi-geo-alt share-msg-icon" aria-hidden="true"></i><span class="share-msg-words">@LocationShare.Words(Name, IsOurs)</span>
+</button>
+
+@code {
+    [Parameter, EditorRequired] public string Name { get; set; } = string.Empty;
+    [Parameter] public bool IsOurs { get; set; }
+    [Parameter] public bool Selecting { get; set; }
+    [Parameter] public EventCallback Open { get; set; }
+
+    private Task Tapped() => Selecting ? Task.CompletedTask : Open.InvokeAsync();
+}

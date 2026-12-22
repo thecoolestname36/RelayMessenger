@@ -1,14 +1,25 @@
 @using System.Text
+@using RelayMessenger.Client.Services.History
 @implements IDisposable
 @inject AppNavigationState Nav
 @inject ConversationService Conversations
 @inject MessageRouterService Router
 @inject ChannelService Channels
 @inject NodeService Nodes
-@inject RelayHistoryService History
+@inject HistorySync Sync
+@inject HistoryChoiceService Choices
+@inject MessageArchive Archive
 @inject ChannelInvites Invites
+@inject RelayMessenger.Client.Services.Direct.ContactInvites Contacts
+@inject RelayMessenger.Client.Services.Direct.DeliveryModeService Delivery
 @inject NavigationManager NavManager
 @inject IJSRuntime JS
+@inject LocationSharingService Sharing
+@inject RelayMessenger.Client.Services.Notifications.IChatNotifications ChatNotes
+@inject RelayMessenger.Client.Services.Notifications.INotificationAskService NotifyAsk
+@inject RelayMessenger.Client.Services.RelayServices.IRelayServicesClient RelayServices
+@inject MeshIdentityService Identity
+@inject ConversationIds Ids
 
 @* Both panes are always rendered. Phones show one at a time (the list, or the open thread); from 1024 px they sit
    side by side, with a placeholder when no thread is open (ConversationsView.razor.css). *@
@@ -29,7 +40,7 @@
         {
             @* The list's actions sit in a row at the top, on the right (as the title bars of the settings pages): no floating button. *@
             <div class="conv-toolbar" role="toolbar" aria-label="Channel actions" data-testid="conv-toolbar">
-                <button type="button" class="pref-page-btn" title="Join a channel from a link" data-testid="conv-join-link" @onclick="OpenImport">
+                <button type="button" class="pref-page-btn" title="@ThreadText.JoinTitle" data-testid="conv-join-link" @onclick="OpenImport">
                     <i class="bi bi-link-45deg" aria-hidden="true"></i><span>Join link</span>
                 </button>
                 <button type="button" class="pref-page-btn" title="Add channel" aria-label="Add channel" data-testid="conv-add-channel" @onclick="AddChannel">
@@ -104,6 +115,8 @@
     else
     {
     var canSend = CanSend(key);
+    // Reacting and replying need a conversation the user may write to: not one waiting for its key, not a request.
+    var canReact = canSend && !(key.DirectNode is { } asking && Conversations.IsRequest(asking));
     <div class="conv-thread">
         @if (_selMsgs.Count > 0)
         {
@@ -111,6 +124,11 @@
             <div class="conv-selbar conv-selbar-thread" role="toolbar" aria-label="Selected messages" data-testid="msg-selbar">
                 <button type="button" class="conv-icon-btn" aria-label="Cancel" title="Cancel" @onclick="ClearMessageSelection"><i class="bi bi-x-lg"></i></button>
                 <span class="conv-selbar-count">@_selMsgs.Count selected</span>
+                @if (canReact)
+                {
+                    <button type="button" class="conv-icon-btn" aria-label="Reply" title="Reply" data-testid="msg-reply" disabled="@(_selMsgs.Count != 1)" @onclick="() => ReplyToSelected(key)"><i class="bi bi-reply"></i></button>
+                }
+                <CopyButton Text="@SelectedText(key)" Label="Copy text" Disabled="@(_selMsgs.Count != 1)" />
                 <button type="button" class="conv-icon-btn conv-selbar-delete" aria-label="Delete" title="Delete" data-testid="msg-delete" @onclick="AskDeleteMessages"><i class="bi bi-trash3"></i></button>
             </div>
         }
@@ -123,94 +141,169 @@
                     <span class="conv-sub">@MeshPacketCodec.FormatNodeId(dn)</span>
                 }
             </div>
+            @{ var channelIdx = key.IsDirect ? null : ChannelIndex(key); }
+            @if (channelIdx is { } shareIdx)
+            {
+                <button type="button" class="conv-icon-btn conv-share" aria-label="Share channel" title="Share channel" @onclick="() => OpenShare(shareIdx)"><i class="bi bi-share"></i></button>
+            }
             @if (key.DirectNode is { } mismatchNode && Nodes.HasKeyMismatch(mismatchNode))
             {
                 @* Android's "Public key mismatch": DMs keep using the recorded key; the node's details explain what to do. *@
                 <button type="button" class="conv-icon-btn conv-key-mismatch" aria-label="Public key mismatch: open node details" title="Public key mismatch: this node announced a different key. Tap for details."
-                        @onclick="() => Nav.OpenNode(mismatchNode)"><i class="bi bi-exclamation-triangle-fill"></i></button>
+                        @onclick="() => Nav.OpenNodeFromThread(mismatchNode)"><i class="bi bi-exclamation-triangle-fill"></i></button>
             }
-            else if (key.IsDirect) { <i class="bi bi-lock-fill" title="Encrypted (PKI)"></i> }
-            else if (ChannelIndex(key) is { } ci)
+            @{
+                var cloudStatus = Sync.GetStatus(key);
+                var loads = Choices.Loads(key);
+                var cloudLabel = HistoryNotice.CloudLabel(cloudStatus, loads);
+                var historyCloud = $"bi {HistoryNotice.CloudIcon(cloudStatus, loads)} channel-history-cloud {(HistoryNotice.CloudStored(cloudStatus) ? "stored" : "")}";
+                // Without RelayServices:Url there is no history or notification UI at all (docs/relay-services-plan.md §3).
+                var services = RelayServices.IsAvailable;
+                var bell = NotificationText.Row(ChatNotes.GetState(ServicesId(key) ?? ""));
+                var bellShown = services && bell.Visible && ServicesId(key) is not null;
+                var extra = (services ? $" · {cloudLabel}" : "") + (bellShown ? $" · Notifications: {bell.Status}" : "");
+            }
+            @if (key.DirectNode is { } requestFrom && Conversations.IsRequest(requestFrom))
             {
-                var carriesPosition = Channels.PositionIndex == ci;
-                <button type="button" class="conv-icon-btn conv-share" aria-label="Share channel" title="Share channel" @onclick="() => OpenShare(ci)"><i class="bi bi-share"></i></button>
-                <button type="button" class="conv-icon-btn conv-pill" aria-label="@(carriesPosition ? "Channel and location settings · your position goes out here" : "Channel and location settings")" title="@(carriesPosition ? "Channel and location settings · your position goes out here" : "Channel and location settings")" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)"><i class="bi @(carriesPosition ? "bi-geo-alt-fill on" : "bi-geo-alt") pos-icon" data-testid="channel-position-pin" aria-hidden="true"></i><i class="bi bi-gear"></i></button>
+                @* A request has no settings yet: the user decides first. Both act at once; Deny closes the thread, which is gone with it. *@
+                <button type="button" class="pref-page-btn" data-testid="request-deny" @onclick="() => DenyAsync(requestFrom)">Deny</button>
+                <button type="button" class="pref-page-btn pref-page-btn-save" data-testid="request-approve" @onclick="() => ApproveAsync(key, requestFrom)">Approve</button>
+            }
+            else if (key.DirectNode is { } peer)
+            {
+                @* The settings pill: history cloud, how the next message goes (two arrows = Direct, radio waves = Broadcast), bell, gear. The whole pill opens the DM's settings. *@
+                var mode = Delivery.ModeOf(peer);
+                var label = ThreadText.DirectPillLabel(mode, extra);
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="direct-settings-button" data-mode="@SendStatusText.DataMode(true, mode)" @onclick="() => Nav.OpenDirectSettings(peer)">@if (services) { <i class="@historyCloud" aria-hidden="true"></i> }<ModeIcon Mode="mode" />@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
+            }
+            else if (channelIdx is { } ci)
+            {
+                var cfg = Channels.Configs[ci];
+                var label = $"{PositionChannelText.SettingsLabel(cfg)}{extra}";
+                @* Cloud (history), then the pin: filled = broadcasts our position here (crosshair = precise), outline = answers position requests only, crossed out = both off. *@
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)">@if (services) { <i class="@historyCloud" aria-hidden="true"></i> }<i class="bi @PositionChannelText.HeaderPinClass(cfg)" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : cfg.PositionRequests ? "channel-requests-pin" : "channel-off-pin")" aria-hidden="true"></i>@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
             }
         </div>
 
-        @{
-            var status = History.GetStatus(key);
-            var warning = HistoryNotice.Warning(status, IsDefaultKey(key));
-            var toggle = HistoryNotice.Toggle(status, History.Access);
-        }
-        <div class="conv-storage" role="status">
-            <span class="conv-storage-text"><i class="bi @(HistoryNotice.IsStored(status) ? "bi-cloud-check" : "bi-cloud-slash")"></i> @toggle.Text</span>
-            @if (warning is not null)
+        @* A tap on empty space in the thread ends a selection of messages (and its quick row and emoji slot); taps on a message,
+           its chips, its quick row or its sender line stop here and keep their own meaning. *@
+        <div class="conv-messages" @ref="_messages" @onclick="ClearMessageSelection">
+            @* column-reverse keeps the newest message in view without JS. It also anchors the reading position: the scroll
+               offset is measured from the bottom, so messages added above (older ones, from a history stream) leave what
+               you are reading where it is. @key keeps each bubble's element when a message lands between two others. *@
+            @* First in the markup = the bottom (column-reverse): a DM the app holds until the sender's key is known. *@
+            @if (key.DirectNode is { } waitingPeer)
             {
-                <button type="button" class="conv-storage-info" aria-label="About stored history" aria-expanded="@(_infoOpen ? "true" : "false")"
-                        title="@warning" @onclick="() => _infoOpen = !_infoOpen"><i class="bi bi-info-circle"></i></button>
+                <WaitingForNodeInfo PeerNode="@waitingPeer" />
             }
-            @* Keep history on the relay: lease (approved, admin) or request (anonymous); the confirm step shows the warning. *@
-            <label class="form-check form-switch conv-keep" title="Keep history on the relay">
-                <span class="visually-hidden">Keep history on the relay</span>
-                <input class="form-check-input" type="checkbox" role="switch" checked="@(toggle.On || _keepConfirm)"
-                       disabled="@(!toggle.Enabled || _keepBusy)" @onchange="e => OnKeepToggled(key, toggle, (bool)(e.Value ?? false))" />
-            </label>
-        </div>
-        @if (_keepConfirm && toggle.TurnOn != HistoryNotice.ToggleAction.None)
-        {
-            <div class="conv-storage-warning conv-keep-confirm" role="alertdialog" aria-label="Keep history on the relay?">
-                <div>@HistoryNotice.KeepPrompt(toggle.TurnOn, IsDefaultKey(key))</div>
-                <div class="conv-keep-actions">
-                    <button type="button" class="btn btn-sm btn-primary" disabled="@_keepBusy" @onclick="() => ConfirmKeepAsync(key, toggle.TurnOn)">@(toggle.TurnOn == HistoryNotice.ToggleAction.Request ? "Ask the admin" : "Keep history")</button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_keepBusy" @onclick="() => _keepConfirm = false">Cancel</button>
-                </div>
-            </div>
-        }
-        @if (_keepError is not null) { <div class="conv-storage-error" role="alert">@_keepError</div> }
-        @if (warning is not null && _infoOpen) { <div class="conv-storage-warning">@warning</div> }
-        @if ((HistoryNotice.ErrorText(_earlierResult) ?? HistoryNotice.ErrorText(History.OpenResult)) is { } historyError)
-        {
-            <button type="button" class="conv-storage-error" @onclick="RetryHistoryAsync">@historyError</button>
-        }
-
-        <div class="conv-messages">
-            @* column-reverse keeps the newest message in view without JS *@
-            @foreach (var m in Conversations.GetMessages(key).AsEnumerable().Reverse())
+            @{
+                // Reactions are drawn under their message, never as bubbles (docs/reactions-plan.md).
+                PrepareReactions(Conversations.GetMessages(key));
+                var drawn = HistoryNotice.NewestFirst(_visible, _shown).ToList();
+            }
+            @for (var i = 0; i < drawn.Count; i++)
             {
-                <div class="conv-bubble @(m.IsOutgoing ? "out" : "in") @(Router.IsQueued(m) ? "queued" : "") @(_selMsgs.Contains((m.From, m.PacketId)) ? "selected" : "") @(_selMsgs.Count > 0 ? "selecting" : "")"
-                     data-g="@GestureId(m)" @onclick="() => BubbleClick(m)" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
-                    @if (!m.IsOutgoing)
-                    {
-                        <div class="conv-sender">@SenderName(m)</div>
-                    }
-                    <div class="conv-text">@m.Text</div>
-                    <div class="conv-time">
-                        @m.TimestampUtc.ToLocalTime().ToString("t")
-                        @if (m.IsOutgoing)
+                var m = drawn[i];
+                var continues = ThreadGroups.Continues(i + 1 < drawn.Count ? drawn[i + 1] : null, m);
+                var chips = _reactions.ChipsOf(m);
+                @* Before its bubble in the markup = under it (column-reverse): one chip per emoji, with a count, as in the Meshtastic Android app. *@
+                @if (chips.Count > 0)
+                {
+                    <div @key="(m.From, m.PacketId, 2)" class="conv-reactions @(m.IsOutgoing ? "out" : "in")" data-testid="conv-reactions" @onclick:stopPropagation="true">
+                        @foreach (var c in chips)
                         {
-                            @* Queued: waiting for the send pacing (one every few seconds) or for the relay to come back. Tapping the
-                               status opens the status dialog, with Resend when it was not sent (as in the Meshtastic Android app). *@
-                            var sendStatus = SendStatusText.Of(Router.IsQueued(m), Router.IsFailed(m));
-                            var icon = sendStatus switch { SendStatus.Queued => "bi-clock conv-status-queued", SendStatus.Failed => "bi-exclamation-circle-fill conv-status-failed", _ => "bi-check2" };
-                            <button type="button" class="conv-status-btn" aria-label="@SendStatusText.Title(sendStatus)" title="@SendStatusText.Title(sendStatus)" @onclick="() => OpenStatus(m)" @onclick:stopPropagation>
-                                <i class="bi @icon conv-status" aria-hidden="true"></i>
-                            </button>
+                            var chipState = ChipState(c);
+                            <button type="button" class="conv-chip @(c.Mine ? "mine" : "") @chipState" aria-label="@ChipLabel(c)" title="@ChipLabel(c)" data-testid="conv-chip" aria-pressed="@(c.Mine ? "true" : "false")"
+                                    @onclick="() => ChipClick(m, c)" @oncontextmenu="() => OpenWho(m)" @oncontextmenu:preventDefault><span class="conv-chip-emoji">@c.Emoji</span>@if (c.Count > 1) { <span class="conv-chip-count">@c.Count</span> }</button>
+                        }
+                        @if (canReact)
+                        {
+                            <button type="button" class="conv-chip conv-chip-add" aria-label="Add a reaction" title="Add a reaction" data-testid="conv-chip-add" @onclick="() => StartWaiting(m)"><i class="bi bi-emoji-smile" aria-hidden="true"></i></button>
                         }
                     </div>
+                }
+                <div @key="(m.From, m.PacketId)" class="conv-bubble @(m.IsOutgoing ? "out" : "in") @(continues ? "grouped" : "") @(Router.IsQueued(m) ? "queued" : "") @(_selMsgs.Contains((m.From, m.PacketId)) ? "selected" : "") @(_selMsgs.Count > 0 ? "selecting" : "")"
+                     data-g="@GestureId(m)" data-reply="@(canReact && _selMsgs.Count == 0 ? "" : null)" @onclick="() => BubbleClick(m)" @onclick:stopPropagation="true" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
+                    @if (m.ReplyId != 0 && _reactions.Target(m.ReplyId) is { } quoted)
+                    {
+                        @* A reply (Meshtastic's reply_id): the message it answers, as the Meshtastic Android app quotes it. *@
+                        <div class="conv-quote" data-testid="conv-quote"><span class="conv-quote-name">@(quoted.IsOutgoing ? "You" : SenderName(quoted))</span><span class="conv-quote-text">@Conversations.ShownText(quoted)</span></div>
+                    }
+                    <div class="conv-text">@* A component per bubble is felt in a long thread: only a text with a link gets one. *@@if (ConversationService.IsShare(m)) { <LocationShareMessage Name="@SenderName(m)" IsOurs="@m.IsOutgoing" Selecting="@(_selMsgs.Count > 0)" Open="() => OpenShare(m)" /> } else if (MessageLinks.MayContain(m.Text)) { <MessageText Text="@m.Text" Selecting="@(_selMsgs.Count > 0)" /> } else { @m.Text }</div>
+                    @if (m.IsOutgoing)
+                    {
+                        @* As in the Meshtastic Android app: tapping the status opens the status dialog, with Resend when it failed. *@
+                        var sendStatus = SendStatusText.Of(Router.IsQueued(m), Router.IsFailed(m), m.Receipt);
+                        <button type="button" class="conv-status-btn @(SendStatusText.IsFailure(sendStatus) ? "failed" : "")" title="Show message status" data-testid="conv-status" data-mode="@SendStatusText.DataMode(m.IsDirect, m.Mode)" @onclick="() => OpenStatus(m)" @onclick:stopPropagation>
+                            <i class="bi @SendStatusText.Icon(sendStatus) conv-status" aria-hidden="true"></i>
+                            <span>@SendStatusText.Title(sendStatus, m.IsDirect, m.Mode)</span>
+                        </button>
+                    }
                 </div>
+                @if (canReact && _selMsgs.Count == 1 && _selMsgs.Contains((m.From, m.PacketId)))
+                {
+                    var waiting = IsWaiting(m);
+                    @* After its bubble = above it (column-reverse): the hint, then the quick row of the one selected message. *@
+                    @if (waiting)
+                    {
+                        <div @key="(m.From, m.PacketId, 4)" class="conv-emoji-hint @(m.IsOutgoing ? "out" : "in") @(_nudge > 0 ? "refused" : "")" role="status" data-testid="conv-emoji-hint" @onclick:stopPropagation="true">@(_nudge > 0 ? "Only an emoji can be a reaction" : "Pick an emoji on your keyboard")</div>
+                    }
+                    <div @key="(m.From, m.PacketId, 3)" class="conv-quick @(m.IsOutgoing ? "out" : "in")" role="toolbar" aria-label="React" data-testid="conv-quick" @onclick:stopPropagation="true">
+                        @foreach (var e in MessageReactions.Quick)
+                        {
+                            <button type="button" class="conv-quick-btn" aria-label="@($"React {e}")" @onpointerdown:preventDefault="waiting" @onclick="() => ReactAsync(m, e)">@e</button>
+                        }
+                        @if (waiting)
+                        {
+                            @* + becomes the slot the phone's keyboard fills: an emoji is sent, anything else is dropped (js/ui.js emojiCatch), so no text ever shows. Tapping it cancels. *@
+                            <span class="conv-emoji-wait">
+                                <button type="button" class="conv-quick-btn conv-emoji-slot @NudgeClass" aria-label="Waiting for an emoji from your keyboard. Tap to cancel." title="Cancel" data-testid="conv-emoji-slot" @onpointerdown:preventDefault="true" @onclick="EndWaiting">@(_nudge > 0 ? "!" : "?")</button>
+                                <input @ref="_emojiInput" class="conv-emoji-catch" type="text" aria-label="Emoji from your keyboard" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-testid="react-input" @onfocusout="EndWaiting" />
+                            </span>
+                        }
+                        else
+                        {
+                            <button type="button" class="conv-quick-btn conv-quick-more" aria-label="Any other emoji" title="Any other emoji" data-testid="conv-quick-more" @onclick="() => StartWaiting(m)"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
+                        }
+                    </div>
+                }
+                @* After its bubble in the markup = above it. As in the Meshtastic Android app, the time is here, once for messages in a row. *@
+                @if (!continues && m.IsOutgoing)
+                {
+                    <div @key="(m.From, m.PacketId, true)" class="conv-sent-time" data-testid="conv-sent-time">@MessageTime(m)</div>
+                }
+                else if (!continues)
+                {
+                    @* The name chip is the node's, as in the Nodes list and on the map. *@
+                    var name = SenderName(m);
+                    <button type="button" @key="(m.From, m.PacketId, true)" class="conv-sender" style="@NodeColors.Style(m.From)" data-testid="conv-sender"
+                            data-g="@GestureId(m)" aria-label="@($"Node details: {name}, {MessageTime(m)}")" title="Node details" @onclick="() => SenderClick(m)" @onclick:stopPropagation="true" @oncontextmenu="() => SelectMessage(m)" @oncontextmenu:preventDefault>
+                        <span class="conv-sender-chip">@SenderShort(m)</span>
+                        <span class="conv-sender-name">@name</span>
+                        <span class="conv-sender-time">@MessageTime(m)</span>
+                    </button>
+                }
             }
-            @* Last in the markup = the top of the list (column-reverse). Older messages are added above, so the view stays put. *@
-            @if (History.CanLoadEarlier(key))
+            @* Last in the markup = the top of the list (column-reverse). Opening a thread fetches nothing: the history stream
+               (HistorySync) fills it from above while a hole is open. *@
+            @if (RelayServices.IsAvailable && HistoryNotice.ShowLoadingEarlier(Choices.Loads(key), Sync.HasHole(key)))
             {
-                <button type="button" class="conv-earlier" disabled="@_loadingEarlier" @onclick="LoadEarlierAsync">
-                    @if (_loadingEarlier) { <i class="bi bi-arrow-repeat app-spin"></i> <text>Loading…</text> }
-                    else { <text>Load earlier</text> }
-                </button>
+                <div class="conv-loading-earlier" role="status" data-testid="conv-loading-earlier">@HistoryNotice.LoadingEarlierText</div>
             }
+            @* Scrolling it into view (threadTop.js) shows more of what is in memory, then asks for what lies below it. *@
+            <div class="conv-top" aria-hidden="true"></div>
         </div>
 
-        <div class="conv-composer">
+        @if (key.DirectNode is { } requestPeer && Conversations.IsRequest(requestPeer))
+        {
+            <div class="conv-composer conv-request-note" role="status" data-testid="request-note">@ThreadText.RequestNote(Conversations.TitleFor(key))</div>
+        }
+        else
+        {
+        @* Going to write ends a selection of messages, as a tap on empty space does. *@
+        var shareOffered = ShareComposer.Offered(key.IsDirect, false, canSend);
+        var shareOpen = shareOffered && _share.IsOpen;
+        <div class="conv-composer" @onfocusin="ComposerFocusIn" @onfocusout="() => _focusInComposer = false" @onkeydown="OnComposerKey">
             @if (!canSend)
             {
                 <div class="conv-note">Waiting for this node's NODEINFO (public key) before you can DM it</div>
@@ -219,16 +312,84 @@
             {
                 <div class="conv-error">@sendError</div>
             }
-            <div class="conv-composer-row">
-                <textarea class="form-control" rows="1" placeholder="Message" @bind="text" @bind:event="oninput"
-                          @onkeydown="OnKeyDown" @onkeydown:preventDefault="@enterPressed" disabled="@(!canSend)"></textarea>
-                <button type="button" class="conv-send" aria-label="Send" @onclick="SendAsync"
-                        disabled="@(!canSend || sending || string.IsNullOrWhiteSpace(text) || ByteCount > MaxBytes)">
-                    <i class="bi bi-send-fill"></i>
-                </button>
+            @if (_replyTo is { } replying && canReact)
+            {
+                @* As in the Meshtastic Android app: what the next message answers, above the field, until it is sent or cancelled. *@
+                <div class="conv-replying" data-testid="conv-replying">
+                    <i class="bi bi-reply" aria-hidden="true"></i>
+                    <span class="conv-replying-to">Replying to @(replying.IsOutgoing ? "yourself" : SenderName(replying))</span>
+                    <span class="conv-replying-text">@Conversations.ShownText(replying)</span>
+                    <button type="button" class="conv-icon-btn conv-replying-cancel" aria-label="Cancel reply" title="Cancel reply" data-testid="conv-reply-cancel" @onclick="CancelReply"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                </div>
+            }
+            @* As in the Meshtastic Android app: one rounded field with Send inside it, one to three lines high, the count only near the limit.
+               conv-grow draws the text a second time, unseen, so the field is as high as its text. *@
+            @* Share mode (docs/location-share-plan.md): the field stays the field, in place and in shape. Two buttons take the place of its text,
+               Cancel on the left and Send, which widens to "Send location" with the location pin where its arrow was. Above it one row grows
+               (grid rows 0fr to 1fr), the switch and what it shares, and the whole composer becomes a sheet: a border across the full width with
+               rounded top corners. data-open says which. The collapsed row is inert.
+               The keyboard stays as it was (open or closed): a press on Send, Cancel or the switch takes no focus (mousedown), share mode
+               leaves the text field focusable, and Cancel or a sent share give the field the focus only when it was in the composer. *@
+            <div class="conv-morph @(shareOpen ? "open" : "")" data-testid="@(shareOffered ? "conv-share-mode" : null)" data-open="@(shareOffered ? (shareOpen ? "true" : "false") : null)">
+                @if (shareOffered)
+                {
+                    <div class="conv-share-details" role="group" aria-label="@ShareComposer.GroupLabel" inert="@(!shareOpen)">
+                        <div class="conv-share-inner">
+                            <div class="conv-share-body">
+                                <label class="conv-share-row conv-share-switch" @onmousedown:preventDefault>
+                                    <button type="button" role="switch" class="conv-switch @(_share.Precise ? "on" : "")" aria-checked="@(_share.Precise ? "true" : "false")" aria-label="Precise location"
+                                            data-testid="conv-share-precise" disabled="@_share.IsGetting" @onclick="TogglePrecise"><span class="conv-switch-knob"></span></button>
+                                    <span data-testid="conv-share-label">@_share.SwitchLabel</span>
+                                </label>
+                                <div aria-live="polite">
+                                    @if (shareOpen && _share.Reason is { } why)
+                                    {
+                                        <div class="conv-share-error" data-testid="conv-share-error">@why</div>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                }
+                <div class="conv-field @(ByteCount > MaxBytes ? "over" : "")">
+                    <div class="conv-grow" data-text="@(text + " ")">
+                    <textarea @ref="_field" rows="1" placeholder="@ShareComposer.Placeholder(shareOffered)" aria-label="Message" autocapitalize="sentences" @bind="text" @bind:event="oninput" @bind:after="OnTyped"
+                              @onkeydown="OnKeyDown" @onkeydown:preventDefault="@enterPressed" disabled="@(!canSend)"></textarea>
+                    </div>
+                    @if (shareOffered)
+                    {
+                        <button type="button" class="conv-share-cancel" data-testid="conv-share-cancel" inert="@(!shareOpen)" @onmousedown:preventDefault @onclick="CancelShare">@ShareComposer.CancelLabel</button>
+                    }
+                    @* The same Send button in both states: its label opens beside the icon, which keeps its place. In share mode the icon is the
+                       app's position pin in place of the send arrow, following the switch (precise: the pin with a crosshair cut out). *@
+                    <button type="button" class="conv-send @(shareOpen ? "conv-send-share" : "") @(shareOpen && _share.IsFailed ? "failed" : "")"
+                            data-testid="@(shareOpen ? "conv-share-send" : null)" aria-label="@(shareOpen ? _share.SendLabel : "Send")" aria-busy="@(shareOpen ? (_share.IsGetting ? "true" : "false") : null)"
+                            data-g="@(shareOffered && !shareOpen ? "send" : null)" @onmousedown:preventDefault @onclick="SendButtonClickAsync"
+                            @oncontextmenu="OpenShareMode" @oncontextmenu:preventDefault="@shareOffered"
+                            disabled="@(shareOpen ? _share.IsGetting : !ShareComposer.SendEnabled(canSend, shareOffered, sending, string.IsNullOrWhiteSpace(text), ByteCount > MaxBytes))">
+                        @if (shareOffered)
+                        {
+                            <span class="conv-send-label" aria-hidden="true">@_share.SendLabel</span>
+                        }
+                        <span class="conv-send-arrow">
+                            @if (shareOpen)
+                            {
+                                <i class="@(_share.Precise ? "pos-precise" : "bi bi-geo-alt-fill")" data-testid="conv-share-icon" aria-hidden="true"></i>
+                            }
+                            else
+                            {
+                                <svg viewBox="0 0 960 960" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M176,777Q156,785 138,773.5Q120,762 120,740L120,560L440,480L120,400L120,220Q120,198 138,186.5Q156,175 176,183L792,443Q817,454 817,480Q817,506 792,517L176,777Z" /></svg>
+                            }
+                        </span>
+                    </button>
+                </div>
             </div>
-            <div class="conv-counter @(ByteCount > MaxBytes ? "over" : "")">@ByteCount/@MaxBytes</div>
+            @if (!shareOpen && ByteCount >= MaxBytes - CounterWithin)
+            {
+                <div class="conv-counter @(ByteCount > MaxBytes ? "over" : "")">@ByteCount/@MaxBytes</div>
+            }
         </div>
+        }
     </div>
     }
 </div>
@@ -250,18 +411,47 @@
 @if (_statusMessage is { } shown)
 {
     var current = Router.Messages.FirstOrDefault(x => x.From == shown.From && x.PacketId == shown.PacketId) ?? shown;
-    var status = SendStatusText.Of(Router.IsQueued(current), Router.IsFailed(current));
+    var status = SendStatusText.Of(Router.IsQueued(current), Router.IsFailed(current), current.Receipt);
+    var peerNode = current.IsDirect ? current.To : (uint?)null;
+    var tooLong = peerNode is { } toPeer && SendStatusText.IsFailure(status) && SendStatusText.TooLongForBroadcast(current.Text, Delivery.ModeOf(toPeer));
     <div class="app-modal-backdrop" @onclick="CloseStatus">
         <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="msg-status-title" @onclick:stopPropagation>
-            <h3 id="msg-status-title">@SendStatusText.Title(status)</h3>
-            <p>@SendStatusText.Text(status)</p>
+            <h3 id="msg-status-title">@SendStatusText.Title(status, current.IsDirect, current.Mode)</h3>
+            @foreach (var line in SendStatusText.Lines(status, current.IsDirect, current.Mode, peerNode is { } named ? Conversations.TitleFor(named) : "", peerNode is { } own && Delivery.IsOff(own), tooLong, current.Receipt))
+            {
+                <p>@line</p>
+            }
             @if (_resendError is not null) { <p class="text-danger" role="alert">@_resendError</p> }
             <div class="app-modal-actions">
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseStatus">Close</button>
-                @if (SendStatusText.CanResend(status))
+                @if (SendStatusText.CanResend(status, tooLong))
                 {
                     <button type="button" class="btn btn-sm btn-primary" disabled="@_resending" @onclick="() => ResendAsync(current)">Resend</button>
                 }
+            </div>
+        </div>
+    </div>
+}
+
+@if (_whoFor is { } whoMsg)
+{
+    var whoChips = _reactions.ChipsOf(whoMsg);
+    var meNode = Identity.Current?.NodeNum;
+    <div class="app-modal-backdrop" @onclick="CloseWho">
+        <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="who-title" @onclick:stopPropagation data-testid="who-sheet">
+            <h3 id="who-title">Reactions</h3>
+            <ul class="conv-who">
+                @foreach (var c in whoChips)
+                {
+                    foreach (var from in c.From)
+                    {
+                        <li><span class="conv-who-emoji">@c.Emoji</span><span>@(from == meNode ? "You" : Nodes.DisplayName(from))</span></li>
+                    }
+                }
+            </ul>
+            <p class="conv-who-note">Meshtastic has no way to take a reaction back.</p>
+            <div class="app-modal-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseWho">Close</button>
             </div>
         </div>
     </div>
@@ -285,6 +475,7 @@
                 @* A default key or none: nothing secret to give away, so a plain note. *@
                 <p>@OpenChannelNote(sharing.Psk)</p>
             }
+            <p class="share-position" data-testid="share-position">@ChannelInviteText.Includes(sharing)</p>
             @* Scanning it with a phone camera opens the link, which asks to join. *@
             <div class="share-qr" data-testid="share-qr">@_shareQr</div>
             @* The link is not a text box (nothing to edit): one tap anywhere on it copies it. *@
@@ -318,19 +509,22 @@
     <div class="app-modal-backdrop" @onclick="CloseImport">
         <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="import-title" @onclick:stopPropagation data-testid="import-dialog">
             <h3 id="import-title">Join from a link</h3>
-            <p>Paste a channel link from RelayMessenger or a Meshtastic app (meshtastic.org/e/#…).</p>
-            <textarea class="form-control settings-mono" rows="3" aria-label="Channel link" @bind="_importText" @bind:event="oninput"></textarea>
+            <p>@ThreadText.JoinPrompt</p>
+            <textarea class="form-control settings-mono" rows="3" aria-label="@ThreadText.JoinLabel" @bind="_importText" @bind:event="oninput"></textarea>
             @if (_importError is not null) { <p class="text-danger mt-2" role="alert">@_importError</p> }
             <div class="app-modal-actions mt-3">
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseImport">Cancel</button>
-                <button type="button" class="btn btn-sm btn-success" disabled="@string.IsNullOrWhiteSpace(_importText)" @onclick="ImportLink">Continue</button>
+                <button type="button" class="btn btn-sm btn-success" disabled="@(string.IsNullOrWhiteSpace(_importText) || _importing)" @onclick="ImportLink">Continue</button>
             </div>
         </div>
     </div>
 }
 
 @code {
-    private const int MaxBytes = 200;
+    /// <summary>The open thread's limit: follows its mode, which can change while the user types.</summary>
+    private int MaxBytes => ThreadText.Limit(Nav.OpenThread?.IsDirect == true, Nav.OpenThread is { } k ? ModeOf(k) : DeliveryMode.Broadcast);
+
+    private DeliveryMode ModeOf(ConversationKey key) => key.DirectNode is { } peer ? Delivery.ModeOf(peer) : DeliveryMode.Broadcast;
 
     // ---- Share a channel (thread header) and join from a pasted link (the "+" menu) ----
 
@@ -405,8 +599,26 @@
 
     private void CloseImport() => _importOpen = false;
 
-    private void ImportLink()
+    private bool _importing;
+
+    private async Task ImportLink()
     {
+        if (MessageLinks.IsContactLink(_importText))
+        {
+            _importing = true;
+            try
+            {
+                if (await Contacts.OpenAsync(_importText)) _importOpen = false;
+                else _importError = Contacts.Error;
+            }
+            finally
+            {
+                // The reason is shown here, so the host's own dialog for a refused link must not show it a second time.
+                if (!_importOpen || _importError is not null) Contacts.Dismiss();
+                _importing = false;
+            }
+            return;
+        }
         if (!ChannelLink.TryParse(_importText, out _, out var error)) { _importError = error; return; }
         _importOpen = false;
         Invites.Offer(_importText);
@@ -450,9 +662,18 @@
 
     private void ClearConversationSelection() => _selConvs.Clear();
 
+    // A tap on a message only matters while selecting; the sender line above it opens the node.
     private void BubbleClick(ChatMessage m)
     {
         if (_selMsgs.Count > 0) ToggleMessage(m);
+    }
+
+    private void OpenShare(ChatMessage m) => Nav.OpenNodeFromThread(m.From, atPosition: true);
+
+    private void SenderClick(ChatMessage m)
+    {
+        if (_selMsgs.Count > 0) ToggleMessage(m);
+        else Nav.OpenNodeFromThread(m.From); // Back returns here
     }
 
     // One selection at a time: picking a message (the thread beside the list, wide layout) ends a selection of conversations.
@@ -469,12 +690,21 @@
         if (!_selMsgs.Remove((m.From, m.PacketId))) _selMsgs.Add((m.From, m.PacketId));
     }
 
-    private void ClearMessageSelection() => _selMsgs.Clear();
+    private void ClearMessageSelection()
+    {
+        _selMsgs.Clear();
+        _waitFor = null;
+    }
+
+    /// <summary>What Copy takes: the selected message's text (enabled for one message only).</summary>
+    private string SelectedText(ConversationKey key) =>
+        Conversations.GetMessages(key).FirstOrDefault(m => _selMsgs.Contains((m.From, m.PacketId))) is { } shown ? Conversations.ShownText(shown) : "";
 
     /// <summary>Touch long press (gestures.js): selects the card or the message.</summary>
     [JSInvokable]
     public Task OnLongPress(string id) => InvokeAsync(() =>
     {
+        if (id == "send") { OpenShareMode(); StateHasChanged(); return; }
         if (id.StartsWith("m:", StringComparison.Ordinal))
         {
             var parts = id.Split(':');
@@ -504,7 +734,7 @@
         if (keys.Count == 0) return;
         _confirmDelete = new DeleteAsk(
             keys.Count == 1 ? "Delete conversation?" : $"Delete {keys.Count} conversations?",
-            "Its messages are deleted from this device. A direct message thread leaves the list; a channel stays, empty. Messages the relay keeps are not brought back.",
+            "Its messages are deleted from this device. A direct message thread leaves the list; a channel stays, empty. Messages the server keeps are not brought back.",
             () =>
             {
                 Conversations.DeleteConversations(keys);
@@ -522,7 +752,7 @@
         if (picked.Count == 0) { _selMsgs.Clear(); return; }
         _confirmDelete = new DeleteAsk(
             picked.Count == 1 ? "Delete message?" : $"Delete {picked.Count} messages?",
-            "They are deleted from this device only. Messages the relay keeps are not brought back.",
+            "They are deleted from this device only. Messages the server keeps are not brought back.",
             () =>
             {
                 Conversations.DeleteMessages(picked);
@@ -551,70 +781,101 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
+        if (firstRender)
+        {
+            try
+            {
+                _self = DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("relayMessenger.gestures.attach", _root, _self);
+            }
+            catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
+        }
+        await WatchThreadTopAsync();
+        if (_focusField)
+        {
+            _focusField = false;
+            try { await _field.FocusAsync(); }
+            catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { } // the field is gone (the thread closed)
+        }
+        if (_focusEmoji && _waitFor is not null && _self is not null)
+        {
+            _focusEmoji = false;
+            try
+            {
+                await JS.InvokeVoidAsync("relayMessenger.ui.emojiCatch", _emojiInput, _self);
+                await _emojiInput.FocusAsync();
+            }
+            catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { } // no keyboard: the quick ones still work
+        }
+    }
+
+    // ---- The top of the thread: scrolling past the oldest message kept on the device (docs/history-sync-plan.md §6) ----
+
+    private ElementReference _messages;
+    private IJSObjectReference? _topModule;
+    private ConversationKey? _watchedKey;
+    private bool _disposed;
+
+    // Conversations already streamed below their oldest kept message in this page load (one ask each; the stream does the rest).
+    private static readonly HashSet<ConversationKey> StreamedBelow = new();
+
+    /// <summary>Watches the open thread's top edge (an IntersectionObserver, so no .NET call per scroll event); re-attached when another thread opens.</summary>
+    private async Task WatchThreadTopAsync()
+    {
+        var key = Nav.OpenThread;
+        if (Equals(key, _watchedKey) || _disposed) return;
+        _watchedKey = key;
+        if (key is null || _self is null) return; // the thread's element is gone; its observer goes with it
         try
         {
-            _self = DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("relayMessenger.gestures.attach", _root, _self);
+            _topModule ??= await JS.InvokeAsync<IJSObjectReference>("relayMessenger.ui.importOwn", "js/threadTop.js");
+            if (_disposed || !Equals(_watchedKey, key)) return; // another thread opened meanwhile: its own render attaches
+            await _topModule.InvokeVoidAsync("watch", _messages, _self);
         }
-        catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { }
+        catch (Exception ex) when (ex is Microsoft.JSInterop.JSException or InvalidOperationException) { } // no observer: the thread still works, it just never asks for older messages
     }
+
+    private int _shown = HistoryNotice.ThreadPage; // how many of the open thread's newest messages are drawn
+    private bool _topVisible;
+
+    /// <summary>
+    /// At the top with more in memory (also what a stream just brought): draws another page, which pushes the top out of view.
+    /// Only bubbles count: reactions are drawn under them, so a thread with reactions holds more than it draws.
+    /// </summary>
+    private bool GrowAtTop()
+    {
+        if (!_topVisible || lastOpen is not { } key) return false;
+        PrepareReactions(Conversations.GetMessages(key));
+        if (_visible.Count <= _shown) return false;
+        _shown += HistoryNotice.ThreadPage;
+        _topVisible = false;
+        return true;
+    }
+
+    /// <summary>
+    /// The top of the open thread came into view or left it (threadTop.js). In view: draws more of what is in memory, or, when
+    /// all of it is drawn, asks for the older messages the device no longer keeps.
+    /// </summary>
+    [JSInvokable]
+    public Task OnThreadTop(bool visible) => InvokeAsync(async () =>
+    {
+        _topVisible = visible;
+        if (!visible || Nav.OpenThread is not { } key) return;
+        if (GrowAtTop()) { StateHasChanged(); return; }
+        var below = HistoryNotice.StreamBelowFrom(Conversations.GetMessages(key), Choices.Loads(key), StreamedBelow.Contains(key), Archive.WasTrimmed(key));
+        if (below is not { } relayMs) return;
+        StreamedBelow.Add(key);
+        // Not asked after all (offline, or the sync not ready yet): the next time the top comes into view may ask.
+        if (!await Sync.StreamBelowAsync(key, relayMs)) StreamedBelow.Remove(key);
+    });
 
     private string text = "";
     private string? sendError;
     private bool sending;
     private bool enterPressed;
+    private const int CounterWithin = 20; // bytes before the limit at which the count appears (Android's COUNTER_VISIBLE_WITHIN_BYTES)
     private ConversationKey? lastOpen;
     private RefreshThrottle? _throttle;
-
-    // History (docs/history-plan.md): lazy per-thread loading, one request at a time.
-    private HistoryFetchResult? _earlierResult; // the open itself reports through History.OpenResult (also after a reconnect)
-    private bool _loadingEarlier;
-    private bool _infoOpen;
-    private bool _keepConfirm;
-    private bool _keepBusy;
-    private string? _keepError;
-
-    /// <summary>Off to on asks first (the warning); on to off withdraws my lease right away.</summary>
-    private async Task OnKeepToggled(ConversationKey key, HistoryNotice.ToggleState toggle, bool on)
-    {
-        _keepError = null;
-        if (on) { _keepConfirm = toggle.TurnOn != HistoryNotice.ToggleAction.None; return; }
-        _keepConfirm = false;
-        if (!toggle.On) return;
-        await RunKeepAsync(() => History.RemoveLeaseAsync(key));
-    }
-
-    private Task ConfirmKeepAsync(ConversationKey key, HistoryNotice.ToggleAction action)
-        => RunKeepAsync(() => action == HistoryNotice.ToggleAction.Request ? History.RequestAccessAsync(key) : History.AddLeaseAsync(key));
-
-    private async Task RunKeepAsync(Func<Task<RelayResult>> call)
-    {
-        _keepBusy = true;
-        _keepConfirm = false;
-        try
-        {
-            var result = await call();
-            _keepError = result.Ok ? null : HistoryNotice.ErrorMessage(result.Error);
-        }
-        finally { _keepBusy = false; }
-    }
-    private readonly HashSet<uint> _knownDmPeers = new();
-    private DateTime? _lastSummaryUtc;
-
-    private bool IsDefaultKey(ConversationKey key)
-        => !key.IsDirect && ChannelIndex(key) is { } i && i < Channels.Configs.Count && HistoryNotice.IsDefaultKey(Channels.Configs[i].Psk);
-
-    /// <summary>Opening a thread asks the relay for its history (if it stores any); switching or closing stops the watch.</summary>
-    private async Task OpenHistoryAsync(ConversationKey? previous, ConversationKey? key)
-    {
-        // RelayHistoryService runs opens and closes in the order asked and skips any that a later one replaced.
-        if (previous is not null) _ = History.CloseAsync(this);
-        if (key is null) return;
-        _earlierResult = null;
-        await History.OpenAsync(key, this);
-        await InvokeAsync(StateHasChanged);
-    }
 
     // ---- Message status dialog (tap the status icon of your own message) ----
 
@@ -642,31 +903,6 @@
         finally { _resending = false; }
     }
 
-    private Task RetryHistoryAsync() => lastOpen is { } key ? OpenHistoryAsync(null, key) : Task.CompletedTask;
-
-    private async Task LoadEarlierAsync()
-    {
-        if (lastOpen is not { } key || _loadingEarlier) return;
-        _loadingEarlier = true;
-        try
-        {
-            var result = await History.LoadEarlierAsync(key);
-            if (Equals(lastOpen, key)) _earlierResult = result;
-        }
-        finally { _loadingEarlier = false; }
-    }
-
-    /// <summary>A DM thread the last summary did not cover gets its status (activity dot) soon, at most every 30 s.</summary>
-    private void RefreshSummaryForNewPeers()
-    {
-        var peers = Conversations.GetConversations().Where(c => c.Key.DirectNode is not null).Select(c => c.Key.DirectNode!.Value).ToList();
-        if (peers.All(_knownDmPeers.Contains)) return;
-        if (!HistoryNotice.ShouldRefreshSummary(_lastSummaryUtc, DateTime.UtcNow)) return;
-        _lastSummaryUtc = DateTime.UtcNow;
-        foreach (var p in peers) _knownDmPeers.Add(p);
-        _ = History.RefreshSummaryAsync();
-    }
-
     private int ByteCount => Encoding.UTF8.GetByteCount(text ?? "");
 
     private bool _channelsOpen = true;
@@ -682,7 +918,6 @@
     // Time of the last message and the unread count, at the end of a card's top row.
     private RenderFragment CardEnd(ConversationSummary c) => @<text>
         @if (c.UnreadCount > 0) { <span class="conv-badge" aria-label="@c.UnreadCount unread">@c.UnreadCount</span> }
-        else if (HistoryNotice.ShowActivityDot(History.HasActivity(c.Key), c.UnreadCount)) { <span class="conv-activity" role="img" aria-label="New on the relay" title="New on the relay"></span> }
         @if (c.LastMessageUtc is { } t) { <span class="conv-time">@FormatTime(t)</span> }
     </text>;
 
@@ -720,43 +955,72 @@
         return null;
     }
 
+    /// <summary>The conversation id Relay Services know (channel: name, hash and signing key; DM: the two public keys); null for a DM whose other key is not known.</summary>
+    private string? ServicesId(ConversationKey key) => Ids.For(key)?.ToString();
+
     private bool CanSend(ConversationKey key) => !key.IsDirect || Nodes.GetPublicKey(key.DirectNode!.Value) is not null;
 
     protected override void OnInitialized()
     {
         // Chat and node changes come in bursts during a catch-up: re-render a few times a second, not per packet.
-        _throttle = new RefreshThrottle(() => InvokeAsync(() => { SyncThread(); RefreshSummaryForNewPeers(); StateHasChanged(); }));
+        _throttle = new RefreshThrottle(() => InvokeAsync(() => { SyncThread(); GrowAtTop(); StateHasChanged(); }));
         Conversations.OnChanged += _throttle.Request;
-        History.OnChanged += _throttle.Request;
+        Sync.OnChanged += _throttle.Request;        // a hole opened or closed ("Loading earlier messages…")
+        Sync.StatusesChanged += _throttle.Request;  // the header's history cloud
+        Choices.OnChanged += _throttle.Request;     // the load switch
         Nodes.OnNodesUpdated += _throttle.Request; // names and the key-mismatch warning
         Channels.OnChannelsChanged += OnPositionChannelChanged; // the header's location button
         Nav.OnChanged += Refresh;
+        ChatNotes.OnChanged += _throttle.Request;      // the header's bell
+        RelayServices.OnChanged += _throttle.Request;  // services configured, reachable or not
+        Delivery.OnChanged += _throttle.Request;       // the mode of a DM: placeholder, limit, pill, dialogs
         _ = Router.StartAsync();
     }
 
     protected override void OnParametersSet() => SyncThread();
 
-
     private void SyncThread()
     {
         if (!Equals(lastOpen, Nav.OpenThread))
         {
-            var previous = lastOpen;
             lastOpen = Nav.OpenThread;
-            _keepConfirm = false; _keepError = null;
+            _waitFor = null;
+            _whoFor = null;
+            _replyTo = null;
+            ResetShare();
+            _shown = HistoryNotice.ThreadPage;
+            _topVisible = false;
             _selMsgs.Clear();
-            text = "";
+            text = Nav.TakeUnsentText(lastOpen);
             sendError = null;
-            _earlierResult = null;
-            _infoOpen = false;
-            _loadingEarlier = false;
-            if (previous is not null || lastOpen is not null) _ = OpenHistoryAsync(previous, lastOpen);
+            // A request waits for the user's answer: nothing asks until it is approved.
+            if (lastOpen is { DirectNode: { } from } opened && !Conversations.IsRequest(from)) AskToNotify(opened);
+            // What the phone still shows for this thread was just read here (the app's return to the front does the same).
+            if (lastOpen is { } shown) _ = ChatNotes.CloseShownAsync(shown);
         }
         if (lastOpen is { } k)
         {
             Conversations.EnsureThread(k);
             Conversations.MarkRead(k);
         }
+    }
+
+    /// <summary>A push-enabled DM opened while the browser has not been asked yet: the popup (the service decides whether it shows).</summary>
+    private void AskToNotify(ConversationKey dm)
+    {
+        if (ChatNotes.Permission == "default" && ServicesId(dm) is { } id) NotifyAsk.AskOnOpenDirect(id, Conversations.TitleFor(dm));
+    }
+
+    private async Task ApproveAsync(ConversationKey key, uint peer)
+    {
+        await Conversations.ApproveRequestAsync(peer);
+        AskToNotify(key);
+    }
+
+    private async Task DenyAsync(uint peer)
+    {
+        await Conversations.DenyRequestAsync(peer);
+        Nav.CloseConversation();
     }
 
     private void Refresh() => _ = InvokeAsync(() =>
@@ -774,8 +1038,107 @@
 
     private async Task OnKeyDown(KeyboardEventArgs e)
     {
+        if (e.Key == "Escape" && _replyTo is not null) { CancelReply(); return; }
         enterPressed = e.Key == "Enter" && !e.ShiftKey;
         if (enterPressed) await SendAsync();
+    }
+
+    // ---- Share mode (ShareComposer): Send on an empty field, holding Send or right-clicking it ----
+
+    private ShareComposer _share = ShareComposer.Typing;
+    private CancellationTokenSource? _shareCts;
+    private bool _focusInComposer; // the focus is in the composer: the field, or a control reached by keyboard (a press takes no focus)
+
+    private void ComposerFocusIn()
+    {
+        _focusInComposer = true;
+        ClearMessageSelection();
+    }
+
+    /// <summary>Typing while share mode is open leaves it: the field is still the text field (<see cref="ShareComposer.Typed"/>).</summary>
+    private void OnTyped()
+    {
+        if (_share.IsOpen)
+        {
+            _shareCts?.Cancel();
+            _share = _share.Typed();
+        }
+        KeepDraft();
+    }
+
+    private bool ShareOffered => Nav.OpenThread is { } k && ShareComposer.Offered(k.IsDirect, k.DirectNode is { } p && Conversations.IsRequest(p), CanSend(k));
+
+    private void OpenShareMode()
+    {
+        if (!ShareOffered || sending) return;
+        sendError = null;
+        _share = _share.OpenShare(DateTime.UtcNow);
+    }
+
+    private async Task SendButtonClickAsync()
+    {
+        if (_share.IsOpen) await SendLocationAsync();
+        else await SendClickAsync();
+    }
+
+    private async Task SendClickAsync()
+    {
+        switch (ShareComposer.OnSend(ShareOffered, string.IsNullOrWhiteSpace(text)))
+        {
+            case SendAction.OpenShare: OpenShareMode(); break;
+            case SendAction.SendText: await SendAsync(); break;
+        }
+    }
+
+    private void TogglePrecise() => _share = _share.SetPrecise(!_share.Precise);
+
+    private void CancelShare()
+    {
+        _shareCts?.Cancel();
+        if (!_share.IsOpen) return;
+        _share = _share.Cancel();
+        _focusField = _focusInComposer; // a closed keyboard stays closed
+    }
+
+    private void ResetShare()
+    {
+        _shareCts?.Cancel();
+        _share = ShareComposer.Typing;
+    }
+
+    private void OnComposerKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && _share.IsOpen) CancelShare();
+    }
+
+    private async Task SendLocationAsync()
+    {
+        if (Nav.OpenThread is not { DirectNode: { } peer } || _share.Stage is not (ShareStage.Share or ShareStage.Failed)) return;
+        var precise = _share.Precise;
+        _share = _share.StartGetting(DateTime.UtcNow);
+        if (!_share.IsGetting) return; // the second press of a double tap on Send: share mode has only just opened (ShareComposer.ArmDelay)
+        var attempt = _share.Attempt;
+        _shareCts?.Cancel();
+        var cts = _shareCts = new CancellationTokenSource();
+        try
+        {
+            // The browser is asked from the first await: nothing before it, or the click's user gesture is lost (iOS, installed PWAs).
+            var result = await Sharing.GetShareFixAsync(cts.Token);
+            if (!_share.Accepts(attempt) || cts.IsCancellationRequested) return;
+            if (result.Fix is not { } fix)
+            {
+                _share = _share.Failed(attempt, result.Reason ?? LocationHelp.PositionUnavailableText);
+                return;
+            }
+            await Router.SendLocationAsync(peer, fix, precise, cts.Token);
+            _share = _share.Sent(attempt);
+            if (!_share.IsOpen) _focusField = _focusInComposer;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _share = _share.Failed(attempt, ex.Message);
+        }
     }
 
     private async Task SendAsync()
@@ -785,9 +1148,12 @@
         sendError = null;
         try
         {
-            if (key.DirectNode is { } n) await Router.SendDirectTextAsync(n, text);
-            else await Router.SendTextAsync(text, key.Channel);
+            var replyId = _replyTo?.PacketId ?? 0;
+            if (key.DirectNode is { } n) await Router.SendDirectTextAsync(n, text, replyId);
+            else await Router.SendTextAsync(text, key.Channel, replyId);
             text = "";
+            KeepDraft();
+            _replyTo = null;
         }
         catch (Exception ex)
         {
@@ -801,17 +1167,163 @@
 
     private void OnPositionChannelChanged() => _ = InvokeAsync(StateHasChanged);
 
+    // ---- Replies (Meshtastic's reply_id, docs/reactions-plan.md): swipe a message to the right, or select it and tap Reply ----
+
+    private ChatMessage? _replyTo;   // what the next message answers
+    private ElementReference _field;
+    private bool _focusField;
+
+    /// <summary>The next message answers <paramref name="m"/>: the bar above the field shows it, and the field takes the focus (the phone's keyboard opens).</summary>
+    private void StartReply(ChatMessage m)
+    {
+        if (m.IsReaction) return;
+        _selConvs.Clear();
+        ClearMessageSelection();
+        _replyTo = m;
+        _focusField = true;
+    }
+
+    private void CancelReply() => _replyTo = null;
+
+    private void ReplyToSelected(ConversationKey key)
+    {
+        if (_selMsgs.Count == 1 && Conversations.GetMessages(key).FirstOrDefault(m => _selMsgs.Contains((m.From, m.PacketId))) is { } m) StartReply(m);
+    }
+
+    /// <summary>Touch swipe to the right on a message (gestures.js): reply to it.</summary>
+    [JSInvokable]
+    public Task OnReply(string id) => InvokeAsync(() =>
+    {
+        var parts = id.Split(':');
+        if (Nav.OpenThread is not { } key || parts.Length != 3 || !uint.TryParse(parts[1], out var from) || !uint.TryParse(parts[2], out var pid)) return;
+        if (Conversations.GetMessages(key).FirstOrDefault(m => m.From == from && m.PacketId == pid) is { } m) StartReply(m);
+        StateHasChanged();
+    });
+
+    // ---- Reactions (docs/reactions-plan.md): Meshtastic's, one per person and emoji, none taken back ----
+
+    private IReadOnlyList<ChatMessage>? _reactionsOf;
+    private ThreadReactions _reactions = ThreadReactions.None;
+    private IReadOnlyList<ChatMessage> _visible = [];
+    private ChatMessage? _waitFor;   // the message whose + waits for an emoji from the keyboard
+    private ChatMessage? _whoFor;
+    private ElementReference _emojiInput;
+    private bool _focusEmoji;
+    private int _nudge;              // > 0 while "Only an emoji" shows; odd and even replay the shake
+
+    /// <summary>The open thread's chips and the messages drawn as bubbles; worked out again only when the thread changed (its list is then a new one).</summary>
+    private void PrepareReactions(IReadOnlyList<ChatMessage> thread)
+    {
+        if (ReferenceEquals(thread, _reactionsOf)) return;
+        _reactionsOf = thread;
+        _reactions = MessageReactions.Of(thread, Identity.Current?.NodeNum ?? 0);
+        _visible = thread.Any(m => m.IsReaction) ? thread.Where(m => !m.IsReaction).ToArray() : thread;
+    }
+
+    private string ChipLabel(ReactionChip c)
+        => $"{c.Emoji} {c.Count}{(c.Mine ? ", yours" : "")}{(ChipState(c) == "failed" ? ", not sent: tap to send again" : "")}: {string.Join(", ", c.From.Select(n => n == Identity.Current?.NodeNum ? "You" : Nodes.DisplayName(n)))}";
+
+    /// <summary>Our own reaction in the chip, as a bubble shows a text: "queued" while it waits, "failed" when it was given up.</summary>
+    private string ChipState(ReactionChip c)
+        => c.Ours is not { } ours ? "" : Router.IsFailed(ours) ? "failed" : Router.IsQueued(ours) ? "queued" : "";
+
+    // Someone else's emoji: tapping it gives the same. One's own: shows who reacted (it cannot be taken back), or sends it again
+    // when it was given up. While selecting, a tap picks the message.
+    private Task ChipClick(ChatMessage m, ReactionChip c)
+    {
+        if (_selMsgs.Count > 0) { ToggleMessage(m); return Task.CompletedTask; }
+        if (c.Mine && ChipState(c) != "failed") { OpenWho(m); return Task.CompletedTask; }
+        return ReactAsync(m, c.Emoji);
+    }
+
+    private void OpenWho(ChatMessage m) => _whoFor = m;
+
+    private void CloseWho() => _whoFor = null;
+
+    /// <summary>The message is selected and its + waits for an emoji: the phone's keyboard opens on an input no one sees.</summary>
+    private void StartWaiting(ChatMessage m)
+    {
+        _selConvs.Clear();
+        _selMsgs.Clear();
+        _selMsgs.Add((m.From, m.PacketId));
+        _waitFor = m;
+        _nudge = 0;
+        _focusEmoji = true;
+    }
+
+    private bool IsWaiting(ChatMessage m) => _waitFor is { } w && w.From == m.From && w.PacketId == m.PacketId;
+
+    private void EndWaiting()
+    {
+        _waitFor = null;
+        _nudge = 0;
+    }
+
+    private string NudgeClass => _nudge == 0 ? "" : _nudge % 2 == 1 ? "shake-a" : "shake-b";
+
+    /// <summary>What the keyboard typed (js/ui.js emojiCatch, which has already emptied the input): the first emoji is sent; anything else only says why not.</summary>
+    [JSInvokable]
+    public Task OnEmojiTyped(string typed) => InvokeAsync(async () =>
+    {
+        if (_waitFor is not { } target) return;
+        if (MessageReactions.Normalize(typed) is { } emoji) { await ReactAsync(target, emoji); StateHasChanged(); return; }
+        if (string.IsNullOrWhiteSpace(typed)) return;
+        var n = ++_nudge;
+        StateHasChanged();
+        await Task.Delay(1400);
+        if (_nudge == n) { _nudge = 0; StateHasChanged(); }
+    });
+
+    private async Task ReactAsync(ChatMessage target, string emoji)
+    {
+        _waitFor = null;
+        _nudge = 0;
+        _selMsgs.Clear();
+        sendError = null;
+        try { await Router.SendReactionAsync(target, emoji); }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { sendError = ex.Message; }
+    }
+
+    /// <summary>
+    /// What is being written waits in <see cref="AppNavigationState"/> as it is typed, so the thread's next view takes it: another
+    /// tab, the chat's settings, or the map's docked chat, whose view starts before this one is disposed.
+    /// </summary>
+    private void KeepDraft()
+    {
+        if (lastOpen is { } open) Nav.KeepUnsentText(open, text);
+    }
+
     public void Dispose()
     {
+        // The settings pill leaves the thread: what is being written must survive that.
+        if (lastOpen is { } left) Nav.KeepUnsentText(left, text);
+        _shareCts?.Cancel();
         Channels.OnChannelsChanged -= OnPositionChannelChanged;
-        if (_throttle is { } t) { Conversations.OnChanged -= t.Request; History.OnChanged -= t.Request; Nodes.OnNodesUpdated -= t.Request; t.Dispose(); }
+        if (_throttle is { } t)
+        {
+            Conversations.OnChanged -= t.Request;
+            Sync.OnChanged -= t.Request;
+            Sync.StatusesChanged -= t.Request;
+            Choices.OnChanged -= t.Request;
+            Nodes.OnNodesUpdated -= t.Request;
+            ChatNotes.OnChanged -= t.Request;
+            RelayServices.OnChanged -= t.Request;
+            Delivery.OnChanged -= t.Request;
+            t.Dispose();
+        }
         Nav.OnChanged -= Refresh;
+        _disposed = true;
         _self?.Dispose();
-        // Only if no other view took the thread over (Conversations tab <-> the chat docked on the map).
-        if (lastOpen is not null) _ = History.CloseAsync(this);
+        _ = _topModule?.DisposeAsync().AsTask().ContinueWith(_ => { }, TaskScheduler.Default); // the observer dies with the element
     }
+
+    private static string MessageTime(ChatMessage m) => MessageTimeText.Text(m.TimestampUtc, DateTime.UtcNow);
 
     // The sender's current name (it may have changed since the message arrived); falls back to the name at the time.
     private string SenderName(ChatMessage m)
         => Nodes.GetUser(m.From)?.LongName is { Length: > 0 } name ? name : m.FromName;
+
+    /// <summary>The name chip's text: the node's short name, or the end of its id until its NodeInfo arrives (as in the Nodes list).</summary>
+    private string SenderShort(ChatMessage m)
+        => Nodes.GetUser(m.From)?.ShortName is { } s && !string.IsNullOrWhiteSpace(s) ? s : $"{m.From:x8}"[^4..];
 }

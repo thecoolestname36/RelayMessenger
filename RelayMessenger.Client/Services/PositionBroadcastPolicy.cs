@@ -51,6 +51,17 @@ public enum PositionSendReason
     Interval,
     /// <summary>Smart position: moved at least the minimum distance after the minimum interval.</summary>
     Moved,
+    /// <summary>The broadcast channel does not have our position as it is now shared: broadcasting moved there, or its precision changed.</summary>
+    Changed,
+}
+
+/// <summary>
+/// A position we broadcast on one channel: where we were, when, and at which precision. <see cref="Key"/> names the channel (and
+/// our node, since another node's position says nothing about ours).
+/// </summary>
+public sealed record SentPosition(string Key, double Latitude, double Longitude, int Bits, DateTimeOffset At)
+{
+    public GeoPosition Fix => new(Latitude, Longitude, null, null);
 }
 
 /// <summary>
@@ -68,6 +79,7 @@ public static class PositionBroadcastPolicy
         if (lastSent is null || lastSentAt is null) return PositionSendReason.Initial;
 
         var elapsed = now - lastSentAt.Value;
+        if (elapsed < TimeSpan.Zero) return PositionSendReason.Interval; // the clock was set back: do not wait for it to catch up
         if (elapsed >= settings.Interval) return PositionSendReason.Interval;
 
         if (settings.SmartEnabled && latest is not null && elapsed >= settings.SmartMinInterval &&
@@ -78,6 +90,38 @@ public static class PositionBroadcastPolicy
 
         return PositionSendReason.None;
     }
+
+    /// <summary>The most often a changed channel or precision is broadcast, so trying out settings sends only the last one.</summary>
+    public static readonly TimeSpan MaxChangeGap = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The decision for the broadcast channel <paramref name="key"/> at <paramref name="bits"/>: as above, counted from the last
+    /// broadcast <b>there</b>. Without one, or when it went out at another precision, we send at once, but no sooner than the
+    /// smart minimum interval (30 s at most) after the last broadcast on any channel. The same rules hold for a page that was just
+    /// opened, reloaded or woken: the broadcasts are remembered across those.
+    /// </summary>
+    public static PositionSendReason Evaluate(
+        GeoPosition? latest, string key, int bits, IReadOnlyCollection<SentPosition> sent, DateTimeOffset now, PositionBroadcastSettings settings)
+    {
+        var (here, last) = Find(key, sent);
+        if (here is not null && here.Bits == bits) return Evaluate(latest, here.Fix, here.At, now, settings);
+        if (last is null) return PositionSendReason.Initial;
+        return now < last.At || now - last.At >= ChangeGap(settings) ? PositionSendReason.Changed : PositionSendReason.None;
+    }
+
+    /// <summary>When that decision could next change without a new fix.</summary>
+    public static DateTimeOffset NextCheck(
+        GeoPosition? latest, string key, int bits, IReadOnlyCollection<SentPosition> sent, DateTimeOffset now, PositionBroadcastSettings settings)
+    {
+        var (here, last) = Find(key, sent);
+        if (here is not null && here.Bits == bits) return NextCheck(latest, here.Fix, here.At, now, settings);
+        return last is null ? now : last.At + ChangeGap(settings);
+    }
+
+    private static TimeSpan ChangeGap(PositionBroadcastSettings s) => s.SmartMinInterval < MaxChangeGap ? s.SmartMinInterval : MaxChangeGap;
+
+    private static (SentPosition? Here, SentPosition? Last) Find(string key, IReadOnlyCollection<SentPosition> sent)
+        => (sent.FirstOrDefault(s => s.Key == key), sent.MaxBy(s => s.At));
 
     /// <summary>
     /// When the decision could next change without a new fix: the interval deadline, or earlier when we

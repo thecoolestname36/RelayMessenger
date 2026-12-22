@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Meshtastic.Crypto;
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Engines;
+using Org.BouncyCastle.Crypto.Modes;
 using Org.BouncyCastle.Crypto.Parameters;
-using Org.BouncyCastle.Security;
 
 namespace RelayMessenger.Client.Services.Mesh;
 
@@ -70,18 +72,53 @@ public static class MeshCrypto
         return nonce;
     }
 
+    /// <summary>One cached CTR cipher with the AES key schedule of <see cref="Key"/> already expanded.</summary>
+    private sealed class CachedCtr(byte[] key)
+    {
+        public readonly byte[] Key = key;
+        public readonly BufferedBlockCipher Cipher = new(new SicBlockCipher(new AesEngine()));
+        public bool Keyed;
+    }
+
+    private const int CtrCacheSize = 4;
+
+    // Per thread, so a cipher instance is never shared between threads. Tiny: a handful of channel keys.
+    [ThreadStatic] private static CachedCtr?[]? t_ctrCache;
+    [ThreadStatic] private static int t_ctrNext;
+
+    private static CachedCtr GetCtr(ReadOnlySpan<byte> key)
+    {
+        var cache = t_ctrCache ??= new CachedCtr?[CtrCacheSize];
+        foreach (var entry in cache)
+            if (entry != null && key.SequenceEqual(entry.Key)) return entry;
+
+        var created = new CachedCtr(key.ToArray());
+        cache[t_ctrNext] = created;
+        t_ctrNext = (t_ctrNext + 1) % CtrCacheSize;
+        return created;
+    }
+
     /// <summary>
-    /// AES-CTR transform (encrypt == decrypt). Thread-safe: a new cipher per call
-    /// (Meshtastic's <c>PacketEncryption.TransformPacket</c> shares a static cipher).
+    /// AES-CTR transform (encrypt == decrypt). Thread-safe: each thread keeps its own small cache of
+    /// CTR ciphers keyed by the expanded channel key (compared by content), so the AES key schedule is
+    /// computed once per key and only the nonce is re-initialised per packet. (Meshtastic's
+    /// <c>PacketEncryption.TransformPacket</c> shares one static cipher and is not thread-safe.)
     /// </summary>
     public static byte[] TransformChannel(ReadOnlySpan<byte> input, ReadOnlySpan<byte> expandedKey, uint fromNode, uint packetId)
     {
         if (expandedKey.Length is not (16 or 32))
             throw new ArgumentException("Channel key must be 16 or 32 bytes (expanded).", nameof(expandedKey));
 
-        var cipher = CipherUtilities.GetCipher("AES/CTR/NoPadding");
-        cipher.Init(true, new ParametersWithIV(new KeyParameter(expandedKey.ToArray()), ChannelNonce(fromNode, packetId)));
-        return cipher.DoFinal(input.ToArray());
+        var ctr = GetCtr(expandedKey);
+        var nonce = ChannelNonce(fromNode, packetId);
+        // First use: key + IV. Later packets: IV only (null key parameters keep the expanded key schedule).
+        ctr.Cipher.Init(true, new ParametersWithIV(ctr.Keyed ? null : new KeyParameter(ctr.Key), nonce));
+        ctr.Keyed = true;
+
+        var output = new byte[input.Length];
+        var written = ctr.Cipher.ProcessBytes(input, output);
+        ctr.Cipher.DoFinal(output.AsSpan(written));
+        return output;
     }
 
     /// <summary>Generates an X25519 key pair (32-byte private, 32-byte public).</summary>

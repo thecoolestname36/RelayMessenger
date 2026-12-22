@@ -9,6 +9,18 @@ public class PacketFormatterTests
     private readonly MeshChannel _chan = MeshChannel.FromBase64("LongFast", "AQ==");
 
     [Fact]
+    public void Format_IgnoredPlaintext_SaysSo()
+    {
+        var pub = MeshPacketCodecTests.Plaintext(5, _chan, MeshPacketCodec.TextData("forged"));
+
+        var e = PacketFormatter.Format(pub.Topic, MeshPacketCodec.TryDecode(pub.Payload, [_chan])!, _ => "");
+
+        Assert.False(e.IsDecoded);
+        Assert.Equal("plaintext", e.Port);
+        Assert.Equal("plaintext, ignored", e.Summary);
+    }
+
+    [Fact]
     public void Format_DecodedText_ShowsTextAndNames()
     {
         var alice = MeshPacketCodecTests.NewIdentity();

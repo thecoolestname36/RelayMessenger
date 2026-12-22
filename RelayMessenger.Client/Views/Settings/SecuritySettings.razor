@@ -13,7 +13,7 @@
                 </div>
             </ChildContent>
             <Footer>Other nodes use this X25519 key to send you encrypted direct messages. Your private key never leaves this browser.
-                Fingerprint: <strong>…@HistoryNotice.Fingerprint(PublicKey)</strong> (the last characters a relay admin may ask you to read out).</Footer>
+                Fingerprint: <strong>…@HistoryNotice.Fingerprint(PublicKey)</strong> (the last characters an admin may ask you to read out).</Footer>
         </PrefSection>
 
         <PrefSection Title="Private key">
@@ -45,7 +45,7 @@
                 {
                     <div class="pref-row pref-row-stack">
                         <span class="settings-warning">Your node number comes from the key (as on Meshtastic radios since firmware 2.8), so this device becomes the node that key belongs to: paste the key you saved to bring back your old identity. Anyone who has this key can read your direct messages and act as you on the relay.</span>
-                        <input type="password" class="form-control form-control-sm" placeholder="Private key (base64, 44 characters)" autocomplete="off"
+                        <input type="text" class="form-control form-control-sm secret-field" placeholder="Private key (base64, 44 characters)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true"
                                aria-label="Private key" @bind="_pasted" @bind:event="oninput" />
                         <span class="pref-actions">
                             <button type="button" class="btn btn-sm btn-danger" disabled="@(_busy || string.IsNullOrWhiteSpace(_pasted))" @onclick="ImportAsync">Use this key</button>
@@ -72,7 +72,7 @@
                 else
                 {
                     <div class="pref-row pref-row-stack">
-                        <span class="settings-warning">This device becomes a new node, with a new key and a new node number. Other people's conversations with you stay with your old node, which will no longer answer. The relay sees a new identity, so relay approval or admin access tied to your old key is lost. Copy your private key first if you may want this identity back. Continue?</span>
+                        <span class="settings-warning">This device becomes a new node, with a new key and a new node number. Other people's conversations with you stay with your old node, which will no longer answer. The server sees a new identity, so approval or admin access tied to your old key is lost. Copy your private key first if you may want this identity back. Continue?</span>
                         <span class="pref-actions">
                             <button type="button" class="btn btn-sm btn-danger" disabled="@_busy" @onclick="RegenerateAsync">Yes, regenerate</button>
                             <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _confirm = false">Cancel</button>

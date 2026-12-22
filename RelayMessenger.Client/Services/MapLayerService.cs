@@ -1,6 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services.Kml;
@@ -53,18 +53,20 @@ public sealed class LayerStoreInterop(IJSRuntime js) : ILayerStore
 /// <summary>
 /// Map overlay layers from KMZ/KML. Two sources:
 /// <list type="bullet">
-/// <item>Packaged: KMZ/KML files in <c>wwwroot/layers/</c> listed in <c>layers.json</c> (<c>[{"id","name","file","visible"}]</c>), downloaded when first shown.</item>
+/// <item>Packaged: KMZ/KML files in <c>wwwroot/layers/</c> listed in <c>layers.json</c> (<c>[{"id","name","file"}]</c>), downloaded when first shown.</item>
 /// <item>Imported: files the user picks in the Map tab, parsed once and stored in IndexedDB (this device only).</item>
 /// </list>
 /// Parsing a large KMZ takes seconds in WebAssembly (and blocks the page), so a packaged layer is parsed once and kept
 /// in IndexedDB, keyed by the file's version (its ETag or Last-Modified, else the app release); a changed file is parsed again.
-/// Each layer's on/off state is saved per device (localStorage). Until the user changes it, a packaged layer uses its
-/// manifest <c>visible</c> (default off) and an imported layer is on. Layers are 2D overlays.
+/// Each layer's on/off state is saved per device (localStorage). Until the user changes it, a packaged layer is on when the
+/// deployment names it in <c>Map:DefaultLayers</c> (<see cref="MapOptions.DefaultLayers"/>), else off, and an imported layer is on.
+/// Layers are 2D overlays.
 /// </summary>
 public sealed class MapLayerService
 {
     public const string ManifestPath = "layers/layers.json";
     public const string VisibilityStorageKey = "map_layers_visibility";
+    private const string PackagedPrefix = "pkg:";
     private const int MaxImportedLayers = 20;
 
     private readonly HttpClient _http;
@@ -73,15 +75,16 @@ public sealed class MapLayerService
     private readonly ILogger<MapLayerService> _logger;
     private readonly List<MapLayer> _layers = new();
     private readonly Dictionary<string, bool> _visibility = new(StringComparer.Ordinal); // saved choices
-    private readonly Dictionary<string, bool> _defaults = new(StringComparer.Ordinal);   // manifest defaults
+    private readonly HashSet<string> _defaultOn; // packaged layer ids on until the user chooses (Map:DefaultLayers)
     private Task? _loadTask;
 
-    public MapLayerService(HttpClient http, ILayerStore store, IStorageInterop storage, ILogger<MapLayerService> logger)
+    public MapLayerService(HttpClient http, ILayerStore store, IStorageInterop storage, IOptions<MapOptions> options, ILogger<MapLayerService> logger)
     {
         _http = http;
         _store = store;
         _storage = storage;
         _logger = logger;
+        _defaultOn = new HashSet<string>((options.Value.DefaultLayers ?? []).Select(id => PackagedPrefix + id), StringComparer.Ordinal);
     }
 
     public IReadOnlyList<MapLayer> Layers => _layers;
@@ -89,7 +92,7 @@ public sealed class MapLayerService
     public event Action? OnChanged;
 
     public bool IsVisible(string id)
-        => _visibility.TryGetValue(id, out var v) ? v : _defaults.TryGetValue(id, out var d) ? d : !id.StartsWith("pkg:", StringComparison.Ordinal);
+        => _visibility.TryGetValue(id, out var v) ? v : !id.StartsWith(PackagedPrefix, StringComparison.Ordinal) || _defaultOn.Contains(id);
 
     /// <summary>Loads packaged and stored layers once; concurrent callers share the same load.</summary>
     public Task LoadAsync() => _loadTask ??= LoadCoreAsync();
@@ -123,7 +126,7 @@ public sealed class MapLayerService
         Raise();
     }
 
-    private sealed record ManifestEntry(string Id, string Name, string File, bool Visible = false);
+    private sealed record ManifestEntry(string Id, string Name, string File);
 
     private async Task LoadPackagedAsync()
     {
@@ -147,8 +150,7 @@ public sealed class MapLayerService
         {
             if (string.IsNullOrWhiteSpace(entry.File) || string.IsNullOrWhiteSpace(entry.Id)) continue;
             var name = string.IsNullOrWhiteSpace(entry.Name) ? Path.GetFileNameWithoutExtension(entry.File) : entry.Name;
-            _defaults["pkg:" + entry.Id] = entry.Visible;
-            _layers.Add(new MapLayer("pkg:" + entry.Id, name, string.Empty, 0, Packaged: true, IsLoaded: false, File: entry.File));
+            _layers.Add(new MapLayer(PackagedPrefix + entry.Id, name, string.Empty, 0, Packaged: true, IsLoaded: false, File: entry.File));
         }
     }
 

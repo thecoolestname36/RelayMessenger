@@ -1,11 +1,17 @@
 /* Scoped to this view (Blazor CSS isolation); child components reach in through ::deep. Cards and rows come from css/prefs.css. */
-.conn-status { display: flex; align-items: center; gap: 14px; margin: 0; padding: 14px 16px; border-radius: 6px 6px 0 0; border: 0; }
+.conn-status { display: flex; align-items: center; gap: 14px; margin: 0; padding: 14px 16px; border: 0; }
 .conn-status-icon { font-size: 1.8rem; flex: 0 0 auto; }
 .conn-status-text { font-size: 1.2rem; font-weight: 600; }
 .conn-status-sub { font-size: .8rem; opacity: .8; }
 .conn-ok { background: #14391b; border-color: #1f5a2a; color: #7be07b; }
 .conn-wait { background: #3d3213; border-color: #5c4b1c; color: #e6b84d; }
 .conn-bad { background: #3d1a1a; border-color: #5c2727; color: #ff8a8a; }
+.conn-off { background: var(--surface); color: var(--text-2); } /* Relay Services not set up: nothing to reconnect */
+/* A "Connection details" row icon (PrefAccordion, a child: ::deep) in its server's state colour, circle included. */
+::deep .pref-icon:has(> .conn-ic-ok) { background: #14391b; color: #7be07b; }
+::deep .pref-icon:has(> .conn-ic-wait) { background: #3d3213; color: #e6b84d; }
+::deep .pref-icon:has(> .conn-ic-bad) { background: #3d1a1a; color: #ff8a8a; }
+::deep .pref-icon:has(> .conn-ic-off) { background: var(--surface); color: var(--text-2); }
 .conn-reconnect { flex: 0 0 auto; color: inherit; border: 1px solid currentColor; background: transparent; }
 .conn-reconnect:hover:not(:disabled) { background: rgba(255,255,255,.08); color: inherit; border-color: currentColor; }
 .conn-error { margin-top: 6px; padding: 0 4px; color: #ff6b6b; font-size: .85rem; }
@@ -17,9 +23,9 @@
 ::deep .packet-history { background: #1f3d24; color: var(--accent); font-weight: 600; }
 ::deep .settings-hex { white-space: pre-wrap; word-break: break-all; font-size: .7rem; margin: 4px 0 0; }
 
-/* Admin section (shown to admins only). */
-.conn-admin { padding: 4px 16px 12px; border-top: 1px solid var(--line); }
-.conn-admin-head { width: 100%; background: transparent; border: 0; text-align: left; color: inherit; }
+/* A module's admin part (admins only): the bottom of its group, under a green "Admin" strip that runs the card's width. */
+.conn-admin { padding: 0 16px 12px; border-top: 1px solid var(--line); }
+.conn-admin-strip { display: flex; align-items: center; gap: 6px; margin: 0 -16px 4px; padding: 8px 16px; background: var(--surface); font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
 .conn-admin-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .conn-admin-row .pref-text { flex: 1 1 auto; min-width: 0; }
 /* Kept channels: a small opt-in / opt-out table. A bordered box; each group starts with a tinted header (icon, name,
@@ -45,7 +51,7 @@
 .conn-keycheck.ok { color: #5cc98a; }
 .conn-keycheck.bad { color: #ff6b6b; font-weight: 600; }
 
-/* Set up a radio: one card. The head says where in the Meshtastic app; with a direct address configured, a two-way
+/* Set up a radio: the body of its accordion. The head says where in the Meshtastic app; with a direct address configured, a two-way
    choice (through a phone / own network) switches the rows below; a small label before the per-channel step. */
 .radio-setup-head { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; font-size: .88rem; color: var(--text-2); }
 .radio-setup-head strong { color: var(--text); font-weight: 600; }
