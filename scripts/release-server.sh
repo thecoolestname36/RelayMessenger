@@ -87,6 +87,12 @@ UNIT
 }
 
 # ---- releases ----
+# Reads the journal, without sudo where the account may (group adm or systemd-journal): a release over SSH has a sudo rule for
+# the restart alone, and anything more would stop at a password prompt with the new release already switched in.
+journal() {
+  if id -nG | grep -qwE 'adm|systemd-journal'; then journalctl --no-pager "$@"; else sudo journalctl --no-pager "$@"; fi
+}
+
 run_id() { systemctl show --property InvocationID --value "$SERVICE"; }
 
 # Restarts, and waits until this very run says that it started: ASP.NET Core writes "Application started" once the settings are
@@ -97,7 +103,7 @@ restart() {
   local run waited=0
   run="$(run_id)"
   # grep -c, not -q: it reads to the end, so the pipe never fails (pipefail) for having found it early.
-  until [ "$(sudo journalctl _SYSTEMD_INVOCATION_ID="$run" --no-pager --quiet 2> /dev/null | grep -c 'Application started')" -gt 0 ]; do
+  until [ "$(journal --quiet _SYSTEMD_INVOCATION_ID="$run" 2> /dev/null | grep -c 'Application started')" -gt 0 ]; do
     [ "$waited" -lt "$START_TIMEOUT" ] && [ "$(run_id)" = "$run" ] && systemctl is-active --quiet "$SERVICE" || return 1
     sleep 1
     waited=$((waited + 1))
@@ -124,7 +130,7 @@ go_live() {
   switch_to "$to"
   restart && return 0
   echo "$NAME: $WHAT did not start on $(basename "$to"); last log lines:" >&2
-  sudo journalctl -u "$SERVICE" -n 30 --no-pager >&2 || true
+  journal -u "$SERVICE" -n 30 >&2 || true
   [ -n "$before" ] && [ -d "$before" ] && [ "$before" != "$to" ] || return 1
   switch_to "$before"
   if restart; then echo "$NAME: back on $(basename "$before")" >&2
