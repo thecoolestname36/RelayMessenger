@@ -160,7 +160,7 @@ release() {
   check_settings
   [ -f "$UNIT_FILE" ] || install_service
   [ "$pull" -eq 0 ] || checkout_release_tag "$REPO"
-  commit="$(release_label "$REPO")"   # "v0.2 <short commit>": in COMMIT, --list and the prompt
+  commit="$(release_label "$REPO")"   # "release/v0.4 <short commit>": in COMMIT, --list and the prompt
   version="$(date -u +%Y%m%d%H%M%S)"
   folder="$RELEASES/$version"
   before_build

@@ -8,9 +8,9 @@
 #   scripts/release-client.sh --branch preview        deploy as a preview (any branch other than the production one)
 #   scripts/release-client.sh --yes                   do not ask before deploying
 #   scripts/release-client.sh --allow-dirty           allow uncommitted changes in the working tree
-#   scripts/release-client.sh --allow-untagged        deploy to production what is not a v* tag on main (a test build)
+#   scripts/release-client.sh --allow-untagged        deploy to production what is not a release/v* tag on main (a test build)
 #
-# Production (branch main) gets tags only, as the servers do (scripts/release-tag.sh): HEAD must be exactly a v* tag on
+# Production (branch main) gets tags only, as the servers do (scripts/release-tag.sh): HEAD must be exactly a release/v* tag on
 # GitHub's main, with nothing uncommitted.
 #
 # Deploying needs, in your shell profile (never in the repo):
@@ -59,9 +59,9 @@ else
 fi
 
 # Production gets a tag on main only (as the servers, scripts/release-tag.sh), unless --allow-untagged.
-tag="$(git describe --tags --exact-match --match 'v*' HEAD 2> /dev/null || true)"
+tag="$(git describe --tags --exact-match --match 'release/v*' HEAD 2> /dev/null || true)"
 if [ "$deploy" -eq 1 ] && [ "$branch" = main ] && [ "$allow_untagged" -ne 1 ]; then
-  [ -n "$tag" ] || fail "HEAD ($commit) is not a v* tag: tag the release (or pass --allow-untagged for a test build)"
+  [ -n "$tag" ] || fail "HEAD ($commit) is not a release/v* tag: tag the release (or pass --allow-untagged for a test build)"
   [ "$dirty" -eq 0 ] || fail "a tagged release is built from the tag alone: commit or stash the changes"
   git fetch --quiet origin main || fail "could not fetch main from GitHub"
   git merge-base --is-ancestor HEAD origin/main || fail "$tag is not on GitHub's main: push it first (git push origin main $tag)"

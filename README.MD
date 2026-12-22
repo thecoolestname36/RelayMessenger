@@ -234,7 +234,7 @@ Example `appsettings.Local.json`:
 
 `scripts/release-relay.sh`, `scripts/release-services.sh` and `scripts/release-store.sh` build and install each part as a systemd
 service on its server and ask before switching to the new release; `--rollback` goes back. They release tags, never a
-branch: the newest `v*` tag on GitHub's `main`, checked out detached (`scripts/release-tag.sh`), so tag a release and push the tag
+branch: the newest `release/v*` tag on GitHub's `main`, checked out detached (`scripts/release-tag.sh`), so tag a release and push the tag
 before releasing it. A tag that moved after it was released is refused; to go back, use `--rollback`.
 
 **Becoming the admin.** The admin is an identity (key pair) in the web app; Relay Services is told its **public** key.
@@ -274,7 +274,7 @@ checks the result (one release stamp, no leftover placeholders, a filled import 
 `appsettings.Production.json`, `_headers` present with its Content-Security-Policy filled in) and, after asking, uploads it to Cloudflare Pages with `npx wrangler`
 (no global install). Deploying needs `CLOUDFLARE_API_TOKEN` (a token with only Account → Cloudflare Pages → Edit),
 `CLOUDFLARE_ACCOUNT_ID` and `CF_PAGES_PROJECT` in your shell, never in the repo. `--build-only` stops before the upload,
-`--branch <name>` deploys a preview, `--help` lists the rest. Production gets a `v*` tag on `main` only, as the servers do:
+`--branch <name>` deploys a preview, `--help` lists the rest. Production gets a `release/v*` tag on `main` only, as the servers do:
 the checkout must be exactly that tag, with nothing uncommitted (`--allow-untagged` for a test build).
 
 | Setting | Default | Meaning |

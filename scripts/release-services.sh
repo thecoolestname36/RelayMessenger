@@ -2,7 +2,7 @@
 # release-services.sh: installs (on its first run) and releases RelayMessenger Relay Services (Access, History, Push) on this
 # server. A personal utility, like release-relay.sh. Run it as yourself (it asks for sudo where it needs it):
 #
-#   scripts/release-services.sh              # the newest v* tag on main (release-tag.sh), build, ask (Y/n), switch, restart; back to the last one if it does not start
+#   scripts/release-services.sh              # the newest release/v* tag on main (release-tag.sh), build, ask (Y/n), switch, restart; back to the last one if it does not start
 #   scripts/release-services.sh --no-pull    # build what is checked out now, tag or not
 #   scripts/release-services.sh --rollback   # switch back to the previous release
 #   scripts/release-services.sh --list       # show the releases

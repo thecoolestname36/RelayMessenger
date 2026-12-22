@@ -2,7 +2,7 @@
 # release-relay.sh: installs (on its first run) and releases the RelayMessenger relay on this server.
 # A personal utility, run it as yourself (it asks for sudo where it needs it):
 #
-#   scripts/release-relay.sh              # the newest v* tag on main (release-tag.sh), build, ask (Y/n), switch, restart; back to the last one if the relay does not start
+#   scripts/release-relay.sh              # the newest release/v* tag on main (release-tag.sh), build, ask (Y/n), switch, restart; back to the last one if the relay does not start
 #   scripts/release-relay.sh --no-pull    # build what is checked out now, tag or not
 #   scripts/release-relay.sh --rollback   # switch back to the previous release
 #   scripts/release-relay.sh --list       # show the releases
