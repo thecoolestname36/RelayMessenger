@@ -257,7 +257,14 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     {
         if (_isConnecting == value) return;
         _isConnecting = value;
-        OnConnectionStatusChanged?.Invoke(IsConnected);
+        RaiseStatus(IsConnected);
+    }
+
+    /// <summary>Never throws: a failing subscriber must not end a connect that succeeded, nor cost us the reconnect.</summary>
+    private void RaiseStatus(bool connected)
+    {
+        try { OnConnectionStatusChanged?.Invoke(connected); }
+        catch (Exception ex) { _logger.LogError(ex, "A connection status handler failed (connected: {Connected})", connected); }
     }
 
     internal async Task HandleConnectedAsync(MqttClientConnectedEventArgs args)
@@ -311,7 +318,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             _webReady = web; // before "connected": WebDm is never Ready without its filters
             _subscribed = true;
         }
-        OnConnectionStatusChanged?.Invoke(true);
+        RaiseStatus(true);
     }
 
     internal Task HandleDisconnectedAsync(MqttClientDisconnectedEventArgs args)
@@ -326,8 +333,8 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             ClearWake(); // an earlier wake-up must not cut this wait short
             _logger.LogWarning("The relay disconnected us for publishing too fast; reconnecting in {Delay}.", RateLimitedReconnectDelay);
         }
-        StartReconnectLoop(); // before telling anyone: a failing subscriber must not cost us the reconnect
-        OnConnectionStatusChanged?.Invoke(false);
+        StartReconnectLoop();
+        RaiseStatus(false);
         return Task.CompletedTask;
     }
 
@@ -345,11 +352,11 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         _webBucket.Reset(burst is > 0 ? (int)Math.Min(burst.Value, 100) : RelayProtocol.WebDirectBurst);
     }
 
-    private static long? ReadLong(IEnumerable<MQTTnet.Packets.MqttUserProperty>? properties, string name)
+    private static long? ReadLong(IEnumerable<MqttUserProperty>? properties, string name)
         => long.TryParse(properties?.FirstOrDefault(p => p.Name == name)?.ReadValueAsString(), out var v) ? v : null;
 
     /// <summary>The proven key the relay stamped (<c>relay-key</c>); null unless it is 32 bytes of base64.</summary>
-    private static byte[]? ReadKey(IEnumerable<MQTTnet.Packets.MqttUserProperty>? properties)
+    private static byte[]? ReadKey(IEnumerable<MqttUserProperty>? properties)
     {
         var text = properties?.FirstOrDefault(p => p.Name == RelayProperties.Key)?.ReadValueAsString();
         if (text is null) return null;
@@ -362,7 +369,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         MarkHeard();
         var message = args.ApplicationMessage;
         var topic = message.Topic;
-        var relayMs = ReadLong(message.UserProperties, RelayMessenger.Shared.Services.RelayProperties.Time);
+        var relayMs = ReadLong(message.UserProperties, RelayProperties.Time);
         RaiseActivity(LinkActivity.Received);
         var payload = System.Buffers.BuffersExtensions.ToArray(message.Payload);
         DateTime? relayTime = relayMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : null;
@@ -372,8 +379,8 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             catch (Exception ex) { _logger.LogError(ex, "WebMessageReceived handler failed"); } // the topic names two keys: not logged
             return Task.CompletedTask;
         }
-        var source = message.UserProperties?.FirstOrDefault(p => p.Name == RelayProperties.Source)?.ReadValueAsString();
-        var delivery = new MeshDelivery(topic, payload, relayTime, false, RelaySource: source, RelayKey: ReadKey(message.UserProperties));
+        var proven = message.UserProperties?.FirstOrDefault(p => p.Name == RelayProperties.Source)?.ReadValueAsString() == RelayProperties.SourceWebProven;
+        var delivery = new MeshDelivery(topic, payload, relayTime, false, proven ? ReadKey(message.UserProperties) : null);
         try { RawMessageReceived?.Invoke(delivery); }
         catch (Exception ex) { _logger.LogError(ex, "RawMessageReceived handler failed for {Topic}", topic); }
         return Task.CompletedTask;
@@ -419,6 +426,11 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             // WaitAsync: the limit holds even where the client does not watch the token.
             _connectedKey = identity.PublicKey;
             var connack = await client.ConnectAsync(builder.Build(), limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
+            if (connack is { ResultCode: not MqttClientConnectResultCode.Success })
+                throw new InvalidOperationException($"The relay refused the connection: {connack.ResultCode}{(string.IsNullOrEmpty(connack.ReasonString) ? "" : $" ({connack.ReasonString})")}.");
+            // From here on a key change disconnects us (OnIdentityChanged); one from before must not leave us proven as the old key.
+            if (_identity.Current is { } now && !now.PublicKey.AsSpan().SequenceEqual(identity.PublicKey))
+                throw new InvalidOperationException("The identity changed while connecting.");
             ReadWebConnack(connack);
             RetryIfUnproven(identity.PublicKey);
             // The SUBACKs are in: only now are we connected.
@@ -427,16 +439,9 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            var announced = _subscribed && ReferenceEquals(client, _client);
             // Whatever state the failure left it in, the next attempt starts with a fresh client.
             Replace(client);
             StartReconnectLoop();
-            if (announced)
-            {
-                // "Connected" was announced and the replaced client can no longer say otherwise.
-                LastDisconnectedAtUtc = DateTime.UtcNow;
-                OnConnectionStatusChanged?.Invoke(false);
-            }
             // Our own limit, or a resume, gave the attempt up: an ordinary failure to the caller, who did not cancel it.
             if (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested && !_disposeCts.IsCancellationRequested)
                 throw new TimeoutException("The relay didn't answer in time.", ex);
@@ -477,19 +482,25 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         lock (_gate) { topics = _subscriptions.ToArray(); }
         foreach (var topic in topics)
         {
-            await client.SubscribeAsync(NewSubscribeOptions(topic), ct).ConfigureAwait(false);
+            await SubscribeAsync(client, topic, ct).ConfigureAwait(false);
         }
         if (_webDmAnswer is not true || key is null) return false;
-        await client.SubscribeAsync(NewSubscribeOptions(WebTopic.ToMeFilter(key)), ct).ConfigureAwait(false);
-        await client.SubscribeAsync(NewSubscribeOptions(WebTopic.FromMeFilter(key)), ct).ConfigureAwait(false);
+        await SubscribeAsync(client, WebTopic.ToMeFilter(key), ct).ConfigureAwait(false);
+        await SubscribeAsync(client, WebTopic.FromMeFilter(key), ct).ConfigureAwait(false);
         return true;
     }
 
-    private static MqttClientSubscribeOptions NewSubscribeOptions(string topic)
-        => new()
+    /// <summary>One filter, acknowledged. Throws when the relay refuses it: a link that is deaf to it must not count as connected.</summary>
+    private static async Task SubscribeAsync(IMqttClient client, string topic, CancellationToken ct)
+    {
+        var options = new MqttClientSubscribeOptions
         {
             TopicFilters = [new MqttTopicFilter { Topic = topic, QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce, NoLocal = true }]
         };
+        var result = await client.SubscribeAsync(options, ct).ConfigureAwait(false);
+        if (result?.Items.FirstOrDefault(i => i.ResultCode > MqttClientSubscribeResultCode.GrantedQoS2) is { } refused)
+            throw new InvalidOperationException($"The relay refused a subscription: {refused.ResultCode}.");
+    }
 
     private void StartReconnectLoop()
     {
@@ -507,7 +518,8 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         {
             while (!ct.IsCancellationRequested && !_client.IsConnected)
             {
-                var woken = await _wake.WaitAsync(delay, ct).ConfigureAwait(false);
+                var woken = await _wake.WaitAsync(_rateLimited ? delay : Backoff.Spread(delay), ct).ConfigureAwait(false);
+                _rateLimited = false; // the relay's penalty is over: a resume may hurry the next wait
                 if (_client.IsConnected) break;
                 try
                 {
@@ -587,7 +599,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         Replace(client);
         LastDisconnectedAtUtc = DateTime.UtcNow;
         RetryNow();
-        OnConnectionStatusChanged?.Invoke(false);
+        RaiseStatus(false);
     }
 
     /// <summary>Not connected: try now instead of waiting out the backoff (even if no disconnect was ever reported).</summary>
@@ -620,7 +632,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
 
         try
         {
-            await _client.SubscribeAsync(NewSubscribeOptions(topic)).ConfigureAwait(false);
+            await SubscribeAsync(_client, topic, _disposeCts.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

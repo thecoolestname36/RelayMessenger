@@ -48,7 +48,7 @@ public static class ChannelLink
             // Always set, with an explicit 0 when sharing is off: older firmware and apps may read a missing value as precise.
             ModuleSettings = new ModuleSettings { PositionPrecision = (uint)PositionPrecision.WireBits(channel) },
         });
-        return Convert.ToBase64String(set.ToByteArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return LinkPayload.Encode(set.ToByteArray());
     }
 
     /// <summary>
@@ -107,7 +107,7 @@ public static class ChannelLink
         ChannelSet set;
         try
         {
-            set = ChannelSet.Parser.ParseFrom(FromBase64Url(payload));
+            set = ChannelSet.Parser.ParseFrom(LinkPayload.Decode(payload));
         }
         catch (Exception ex) when (ex is FormatException or InvalidProtocolBufferException)
         {
@@ -218,14 +218,5 @@ public static class ChannelLink
             return value.Length > 0;
         }
         return false;
-    }
-
-    private static byte[] FromBase64Url(string s)
-    {
-        var b = s.Trim().Replace('-', '+').Replace('_', '/');
-        // A space is a '+' that a form or chat app decoded.
-        b = b.Replace(' ', '+').TrimEnd('=');
-        b += (b.Length % 4) switch { 2 => "==", 3 => "=", 1 => throw new FormatException("Bad base64 length."), _ => "" };
-        return Convert.FromBase64String(b);
     }
 }

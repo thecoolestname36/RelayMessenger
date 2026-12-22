@@ -17,7 +17,7 @@ Client only. No server, protocol or relay-state change: it uses the existing `le
 
 ## Behaviour
 
-"Stored": the admin keeps the channel, or at least one keeper keeps the conversation. Anyone can load stored history.
+"Stored": the admin keeps the channel, or at least one keeper keeps the conversation. Every member of the conversation can load it (at first anyone could; membership came with `docs/no-server-keys-plan.md`).
 Keeping needs approval: the admin approves a person, who can then keep any conversation. DMs can only be kept by the two
 people in them. When the last keeper goes (and the admin does not keep it), the history is deleted.
 

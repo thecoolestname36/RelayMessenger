@@ -163,6 +163,44 @@ public sealed class RelayHostTests : IDisposable
         lock (received) Assert.Equal([("msh/US/2/e/LongFast/!gate", (string?)RelayProperties.SourceRadio)], received.ToArray());
     }
 
+    [Theory, InlineData("radio"), InlineData("web")]
+    public async Task APacketLongerThanTheLimit_EndsTheConnection_BeforeItIsGathered(string endpoint)
+    {
+        var (web, radio) = (FreePort(), FreePort());
+        await using var factory = Host(new() { ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}", ["Kestrel:Endpoints:Radio:Url"] = $"http://127.0.0.1:{radio}" });
+        factory.StartServer();
+        // The start of a 200 MB PUBLISH, before any login, then as much of it as the relay takes.
+        byte[] start = [0x30, .. RawMqttClient.VarInt(200_000_000)];
+        var sent = 0L;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        async Task Pour(Func<byte[], Task> send) { await send(start); var part = new byte[64 * 1024]; while (sent < 200_000_000) { await send(part); sent += part.Length; } }
+        if (endpoint == "radio")
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(IPAddress.Loopback, radio);
+            await Assert.ThrowsAnyAsync<IOException>(() => Pour(b => tcp.GetStream().WriteAsync(b, limit.Token).AsTask()));
+        }
+        else
+        {
+            using var socket = new System.Net.WebSockets.ClientWebSocket();
+            socket.Options.AddSubProtocol("mqtt");
+            await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{web}/msh"), limit.Token);
+            await Assert.ThrowsAnyAsync<Exception>(() => Pour(b => socket.SendAsync(b, System.Net.WebSockets.WebSocketMessageType.Binary, true, limit.Token)));
+        }
+        Assert.False(limit.IsCancellationRequested);
+        Assert.InRange(sent, 0, 20_000_000); // what fits in the sockets' buffers, not the packet
+    }
+
+    [Fact]
+    public async Task TheMqttEndpoint_IsAWebSocketOnly()
+    {
+        var web = FreePort();
+        await using var factory = Host(new() { ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}" });
+        factory.StartServer();
+        using var http = new HttpClient();
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync($"http://127.0.0.1:{web}/msh")).StatusCode);
+    }
+
     [Fact]
     public async Task ServiceAccount_WithTheDeviceLoginsUsername_StopsTheRelayAtStartUp()
     {

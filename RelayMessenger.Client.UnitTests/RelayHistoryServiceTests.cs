@@ -33,7 +33,7 @@ public class RelayHistoryServiceTests
     }
 
     private static ConversationKey Chan => ConversationKey.ForChannel("LongFast");
-    private string ChanId => _history.KeyedIdFor(Chan)!.ToString();
+    private string ChanId => _history.ConversationIdFor(Chan)!.ToString();
 
     [Fact]
     public void Access_FollowsServices()
@@ -42,16 +42,15 @@ public class RelayHistoryServiceTests
         _services.Access = ServicesAccess.Approved;
         Assert.True(_history.CanLease);
         _services.Access = ServicesAccess.Admin;
-        Assert.True(_history.IsAdmin);
+        Assert.True(_history.CanLease);
     }
 
     [Fact]
     public void AChannelIsKnownByItsNameHashAndKey()
     {
-        var id = _history.KeyedIdFor(Chan)!;
+        var id = _history.ConversationIdFor(Chan)!;
         Assert.Equal("LongFast", id.ChannelName);
         Assert.Equal(Client.Services.Mesh.ChannelSigner.ConversationId("LongFast", Client.Services.Mesh.MeshCrypto.ExpandPsk("AQ==")), id);
-        Assert.Equal(id.Bucket, _history.ConversationIdFor(Chan));
     }
 
     [Fact]
@@ -204,7 +203,7 @@ public class RelayHistoryServiceTests
     public void AnAdminsKeep_SendsTheRequestersKeyAndCertificate()
     {
         var channel = _channels.Channels[0];
-        var id = _history.KeyedIdFor(Chan)!;
+        var id = _history.ConversationIdFor(Chan)!;
         // A member's request, as the admin gets it: their key (base64) and their certificate for the channel.
         var requester = TestIds.Identity(8);
         var certificate = Convert.ToBase64String(ChannelSigner.SignMember(ChannelSigner.Derive(channel.Key)!, requester.PublicKey, channel.Name));
@@ -222,7 +221,7 @@ public class RelayHistoryServiceTests
     [Fact]
     public void AnAdminsKeep_OfAChannelTheyAreIn_SendsTheirOwnKeyAndCertificate()
     {
-        var id = _history.KeyedIdFor(Chan)!;
+        var id = _history.ConversationIdFor(Chan)!;
 
         var keep = _history.OwnKeepBody(id.ToString())!;
 
@@ -235,15 +234,6 @@ public class RelayHistoryServiceTests
     public void ARequestWithoutACertificate_CannotBeKept()
     {
         Assert.Null(RelayHistoryService.KeepBodyFor(new PendingAccessRequest("k", "!00000001", "Ann", "history", ChanId, 5, false)));
-    }
-
-    [Fact]
-    public void AdminChanged_IsForwarded()
-    {
-        var seen = new List<int>();
-        _history.AdminRequestsChanged += seen.Add;
-        _services.RaiseAdminChanged(4);
-        Assert.Equal([4], seen);
     }
 
     [Fact]

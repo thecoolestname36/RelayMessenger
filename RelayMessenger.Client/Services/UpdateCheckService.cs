@@ -70,7 +70,7 @@ public sealed class UpdateCheckService
             if (!response.IsSuccessStatusCode) return;
             if (ParseVersion(await response.Content.ReadAsStringAsync()) is { } version) Compare(version);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) // a timeout too, which HttpClient reports as a cancellation
         {
             _lastCheck = null; // no network yet: the reconnect that follows must not be skipped as too soon
             _logger.LogDebug(ex, "Update check failed");

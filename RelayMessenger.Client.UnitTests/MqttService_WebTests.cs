@@ -371,7 +371,7 @@ public class MqttService_WebTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task RelaySourceAndKey_ArriveInTheMeshDelivery()
+    public async Task TheProvenKey_ArrivesInTheMeshDelivery()
     {
         var key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
         MeshDelivery? got = null;
@@ -380,8 +380,7 @@ public class MqttService_WebTests : IAsyncDisposable
         await _service.HandleIncomingAsync(Incoming("msh/US/2/e/LongFast/!1", [9],
             (RelayProperties.Source, RelayProperties.SourceWebProven), (RelayProperties.Key, Convert.ToBase64String(key))));
 
-        Assert.Equal(RelayProperties.SourceWebProven, got!.RelaySource);
-        Assert.Equal(key, got.RelayKey);
+        Assert.Equal(key, got!.ProvenKey);
     }
 
     [Theory]
@@ -396,20 +395,35 @@ public class MqttService_WebTests : IAsyncDisposable
         await _service.HandleIncomingAsync(Incoming("msh/US/2/e/LongFast/!1", [9],
             (RelayProperties.Source, RelayProperties.SourceWebProven), (RelayProperties.Key, text)));
 
-        Assert.Null(got!.RelayKey);
-        Assert.Equal(RelayProperties.SourceWebProven, got.RelaySource);
+        Assert.Null(got!.ProvenKey);
+    }
+
+    /// <summary>A key says something only beside "web-proven": the relay checked it for exactly that.</summary>
+    [Theory]
+    [InlineData(RelayProperties.SourceWeb)]
+    [InlineData(RelayProperties.SourceRadio)]
+    [InlineData(null)]
+    public async Task AKeyWithoutWebProven_ProvesNothing(string? source)
+    {
+        MeshDelivery? got = null;
+        _service.RawMessageReceived += d => got = d;
+        var props = new List<(string, string)> { (RelayProperties.Key, Convert.ToBase64String(new byte[32])) };
+        if (source is not null) props.Add((RelayProperties.Source, source));
+
+        await _service.HandleIncomingAsync(Incoming("msh/US/2/e/LongFast/!1", [9], props.ToArray()));
+
+        Assert.Null(got!.ProvenKey);
     }
 
     [Fact]
-    public async Task AMeshMessageWithoutRelayProperties_HasNoSourceAndNoKey()
+    public async Task AMeshMessageWithoutRelayProperties_ProvesNoKey()
     {
         MeshDelivery? got = null;
         _service.RawMessageReceived += d => got = d;
 
         await _service.HandleIncomingAsync(Incoming("msh/US/2/e/LongFast/!1", [9]));
 
-        Assert.Null(got!.RelaySource);
-        Assert.Null(got.RelayKey);
+        Assert.Null(got!.ProvenKey);
     }
 
     [Fact]

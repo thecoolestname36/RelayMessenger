@@ -7,7 +7,7 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.History.Controllers;
 
 /// <summary>The caller's history leases. Adding needs an approved user; listing and removing need only a proven key (a revoked user may still remove).</summary>
-public sealed class LeasesController(IHistoryService history) : HistoryControllerBase
+internal sealed class LeasesController(IHistoryService history) : HistoryControllerBase
 {
     [HttpGet(ServicesRoutes.HistoryLeases)]
     [Authorize(Policy = ServicesAuth.Proven)]

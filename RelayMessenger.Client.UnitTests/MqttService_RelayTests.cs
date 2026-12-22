@@ -63,6 +63,61 @@ public class MqttService_RelayTests
         Assert.Empty(_options.UserProperties ?? []);
     }
 
+    /// <summary>MQTTnet hands a refusal back as a result. Taken for a connection, the reason was lost and the subscriptions failed instead.</summary>
+    [Fact]
+    public async Task ARefusedConnect_SaysWhy_AndIsNoConnection()
+    {
+        var service = Create();
+        _client.Setup(c => c.ConnectAsync(It.IsAny<MqttClientOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MqttClientConnectResult { ResultCode = MqttClientConnectResultCode.QuotaExceeded, ReasonString = "too many", UserProperties = [] });
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConnectAsync());
+
+        Assert.Contains("QuotaExceeded (too many)", ex.Message);
+        Assert.False(service.IsConnected);
+        await service.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ARefusedSubscription_IsNoConnection()
+    {
+        var service = Create();
+        await service.SubscribeAsync("msh/US/2/e/#");
+        _client.Setup(c => c.SubscribeAsync(It.IsAny<MqttClientSubscribeOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MqttClientSubscribeOptions o, CancellationToken _) => new MqttClientSubscribeResult(1,
+                [new MqttClientSubscribeResultItem(o.TopicFilters[0], MqttClientSubscribeResultCode.NotAuthorized)], null, []));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConnectAsync());
+
+        Assert.False(service.IsConnected);
+        await service.DisposeAsync();
+    }
+
+    /// <summary>A key made while the connect was under way: connected as the old one, Direct messages would fail until the next disconnect.</summary>
+    [Fact]
+    public async Task AKeyChangedWhileConnecting_ConnectsAgainWithTheNewOne()
+    {
+        var service = Create();
+        service.MinReconnectDelay = TimeSpan.FromMilliseconds(10);
+        await _identity.GetAsync();
+        var hellos = new List<byte[]>();
+        _client.Setup(c => c.ConnectAsync(It.IsAny<MqttClientOptions>(), It.IsAny<CancellationToken>()))
+            .Returns(async (MqttClientOptions o, CancellationToken _) =>
+            {
+                lock (hellos) hellos.Add(o.AuthenticationData);
+                if (hellos.Count == 1) await _identity.RegenerateAsync();
+                else _client.SetupGet(c => c.IsConnected).Returns(true);
+                return new MqttClientConnectResult { UserProperties = [] };
+            });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConnectAsync());
+        for (var i = 0; i < 300 && !service.IsConnected; i++) await Task.Delay(10);
+
+        Assert.True(service.IsConnected);
+        Assert.Equal(RelayIdentityProof.CreateHello(_identity.Current!.PublicKey), hellos[^1]);
+        await service.DisposeAsync();
+    }
+
     [Fact]
     public async Task EveryConnect_GetsAFreshClientId_BoundToTheProof()
     {

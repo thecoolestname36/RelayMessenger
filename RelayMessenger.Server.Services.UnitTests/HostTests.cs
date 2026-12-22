@@ -59,7 +59,8 @@ public sealed class HostTests : IDisposable
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseEnvironment(environment);
-            b.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(all));
+            // UseSetting, not ConfigureAppConfiguration: modules read Enabled while registering, before app configuration is applied.
+            foreach (var (k, v) in all) b.UseSetting(k, v);
         });
         _factories.Add(factory);
         return factory;
@@ -68,7 +69,7 @@ public sealed class HostTests : IDisposable
     private static async Task<string> LoginAsync(HttpClient client, Identity who)
     {
         var challenge = (await client.GetFromJsonAsync<ChallengeResponse>(ServicesRoutes.AuthChallenge, ServicesJson.Options))!;
-        var answer = Convert.ToBase64String(RelayIdentityProof.Answer(who.Private, Convert.FromBase64String(challenge.Challenge), challenge.Id)!);
+        var answer = Convert.ToBase64String(RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Services, who.Private, Convert.FromBase64String(challenge.Challenge), challenge.Id)!);
         var response = await client.PostAsJsonAsync(ServicesRoutes.AuthToken, new TokenRequest(who.Key, challenge.Id, answer), ServicesJson.Options);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<TokenResponse>(ServicesJson.Options))!.Token;
@@ -133,6 +134,24 @@ public sealed class HostTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await production.GetAsync("/openapi/v1.json")).StatusCode);
     }
 
+    /// <summary>A module that is off serves nothing. Its controllers used to be found anyway and fail with a 500 for want of its services.</summary>
+    [Fact]
+    public async Task WithPushOff_ItsRoutesAreNotThere()
+    {
+        using var client = Factory(settings: new() { ["Push:Enabled"] = "false" }).CreateClient();
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(ServicesRoutes.PushVapid)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync(ServicesRoutes.PushUnsubscribe, new PushUnregisterBody("https://fcm.googleapis.com/x"), ServicesJson.Options)).StatusCode);
+    }
+
+    /// <summary>404, not "not ready": an app would ask again for ever for what never comes.</summary>
+    [Fact]
+    public async Task WithHistoryOff_ItsRoutesAreNotThere()
+    {
+        using var client = Factory(settings: new() { ["History:Enabled"] = "false" }).CreateClient();
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync(ServicesRoutes.HistorySync, new HistorySyncRequest([]), ServicesJson.Options)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(ServicesRoutes.HistoryLeases)).StatusCode);
+    }
+
     [Fact]
     public async Task ARevoke_WhileHistoryIsOff_StillRemovesTheUsersLeasesFromItsFile()
     {
@@ -142,7 +161,7 @@ public sealed class HostTests : IDisposable
             $$"""{"kept":[],"leases":[{"channel":"Hiking","hash":{{chat.Hash}},"keyId":"{{chat.Key.KeyId}}","ownerKey":"{{alice.Key}}","at":1}]}""");
         var factory = Factory(settings: new() { ["History:Enabled"] = "false" }); // Push is off by default
         foreach (var module in factory.Services.GetServices<Common.Access.IAccessSubscriber>())
-            await module.OnRevokedAsync(alice.Key, MeshNodeNumber.FromPublicKey(alice.Public));
+            await module.OnRevokedAsync(alice.Key);
 
         Assert.DoesNotContain("Hiking", await File.ReadAllTextAsync(Path.Combine(_state, "history.json")));
         Assert.False(File.Exists(Path.Combine(_state, "push.json"))); // Push holds no leases and no keys: it has no such file

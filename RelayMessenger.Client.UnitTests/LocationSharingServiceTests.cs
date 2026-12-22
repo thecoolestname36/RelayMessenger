@@ -9,11 +9,11 @@ namespace RelayMessenger.Client.UnitTests;
 
 public class LocationSharingServiceTests
 {
-    private static readonly GeoPosition Home = new(47.6000, -122.3000, 12.4, 5);
+    private static readonly GeoPosition Home = new(47.6000, -122.3000, 12.4);
     // ~111 m north of Home (0.001 deg latitude).
-    private static readonly GeoPosition North111m = new(47.6010, -122.3000, 12.4, 5);
+    private static readonly GeoPosition North111m = new(47.6010, -122.3000, 12.4);
     // ~11 m north of Home: GPS jitter, below the default 100 m threshold.
-    private static readonly GeoPosition North11m = new(47.6001, -122.3000, 12.4, 5);
+    private static readonly GeoPosition North11m = new(47.6001, -122.3000, 12.4);
 
     private readonly Mock<IMqttService> _mqtt = new();
     private readonly Mock<IStorageInterop> _storage = new();
@@ -553,6 +553,21 @@ public class LocationSharingServiceTests
 
         await _service.StopSharingAsync();
 
+        Assert.Null(_own.Current);
+    }
+
+    [Fact]
+    public async Task TurningLocationOff_Works_WhenItCannotBeSaved()
+    {
+        _js.Permission = "granted";
+        await _service.LoadAsync();
+        await _service.StartSharingAsync();
+        await _service.OnFixAsync(Home);
+        _storage.Setup(s => s.SetItemAsync(LocationSharingService.StorageKey, It.IsAny<string>())).ThrowsAsync(new Microsoft.JSInterop.JSException("quota"));
+
+        await _service.StopSharingAsync();
+
+        Assert.False(_service.IsSharing);
         Assert.Null(_own.Current);
     }
 
@@ -1217,20 +1232,19 @@ public class LocationSharingServiceTests
     }
 
     [Theory]
-    [InlineData("Location permission denied.", ShareFixFailure.Blocked, LocationHelp.BlockedText)]
-    [InlineData(LocationHelp.PositionUnavailableText, ShareFixFailure.Unavailable, LocationHelp.PositionUnavailableText)]
-    [InlineData(LocationHelp.TimedOutText, ShareFixFailure.TimedOut, LocationHelp.TimedOutText)]
-    [InlineData("Location needs a secure connection (HTTPS or localhost), and this page is not secure.", ShareFixFailure.Insecure, LocationHelp.InsecureText)]
-    [InlineData("This browser has no location support.", ShareFixFailure.NoBrowserSupport, LocationHelp.NoSupportText)]
-    [InlineData("Something odd", ShareFixFailure.Other, "Something odd")]
-    public async Task AShareFix_ThatFails_SaysWhy_AndChangesNothing(string browserSays, ShareFixFailure failure, string reason)
+    [InlineData("Location permission denied.", LocationHelp.BlockedText)]
+    [InlineData(LocationHelp.PositionUnavailableText, LocationHelp.PositionUnavailableText)]
+    [InlineData(LocationHelp.TimedOutText, LocationHelp.TimedOutText)]
+    [InlineData("Location needs a secure connection (HTTPS or localhost), and this page is not secure.", LocationHelp.InsecureText)]
+    [InlineData("This browser has no location support.", LocationHelp.NoSupportText)]
+    [InlineData("Something odd", "Something odd")]
+    public async Task AShareFix_ThatFails_SaysWhy_AndChangesNothing(string browserSays, string reason)
     {
         _js.FailWith = browserSays;
 
         var result = await _service.GetShareFixAsync();
 
         Assert.False(result.Ok);
-        Assert.Equal(failure, result.Failure);
         Assert.Equal(reason, result.Reason);
         Assert.False(_service.IsBlocked);
         Assert.Null(_service.LastError);
@@ -1274,7 +1288,7 @@ public class LocationSharingServiceTests
                     WatchError = msg => InvokeWatchError(args[0]!, msg);
             }
             if (identifier == "relayMessenger.geolocation.getCurrentPosition" && FailWith is not null)
-                throw new JSException(FailWith);
+                throw new JSException($"{FailWith}\nError: {FailWith}\n    at http://localhost/js/geolocation.js:54:54"); // as Blazor words a rejected promise
             if (identifier == "relayMessenger.geolocation.getCurrentPosition" && HoldCurrentPosition is { } hold)
                 return new ValueTask<T>(hold.ContinueWith(_ => (T)(object)Home, TaskScheduler.Default));
             object? result = identifier switch

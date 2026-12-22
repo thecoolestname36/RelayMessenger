@@ -80,7 +80,6 @@ public class TrustTests
             Assert.Equal((409, ServicesErrors.NodeBound), await TestHost.ErrorOf(await boss.ApproveAsync(asker.Key)));
             Assert.Equal(ServicesAccess.Anonymous, (await user.MeAsync()).Access);
             Assert.Single((await boss.OverviewAsync()).Requests); // still pending: the admin may deny it
-            Assert.Empty(host.Subscriber.Approved);
         }
         finally { Directory.Delete(dir, true); }
     }

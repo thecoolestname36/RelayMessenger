@@ -117,7 +117,7 @@
             _status = "Identity regenerated and announced.";
             _confirm = false;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { _error = true; _status = ex.Message; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _error = true; _status = ErrorText.Of(ex); }
         finally { _busy = false; }
     }
 
@@ -155,7 +155,7 @@
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // A rejected key is not kept around in the page: paste it again.
-            _error = true; _status = ex.Message; _pasted = string.Empty;
+            _error = true; _status = ErrorText.Of(ex); _pasted = string.Empty;
         }
         finally { _busy = false; }
     }

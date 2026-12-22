@@ -31,7 +31,7 @@ public sealed class StoreOutageTests
         Assert.Equal(503, (await f.Service.SyncAsync(who.Caller, SyncFast(who))).Failure!.Status);
         Assert.Equal(503, (await f.Service.PageAsync(who.Caller, PageFast(who))).Failure!.Status);
         Assert.Equal(503, (await f.Service.OverviewAsync()).Failure!.Status);
-        Assert.Equal(503, (await f.Service.PurgeAsync(null)).Failure!.Status);
+        Assert.Equal(503, (await f.Service.PurgeAsync(new RelayMessenger.Shared.Services.AdminPurgeBody(Everything: true))).Failure!.Status);
         f.Connect(HistoryFixture.Epoch + 25); // a relay reconnect meanwhile does not throw either
 
         f.Flaky.Down = false;
@@ -59,7 +59,7 @@ public sealed class StoreOutageTests
     public async Task TheStoreRestarts_TheNextSyncSaysNothingOlderExists()
     {
         using var f = new HistoryFixture(connected: false, repository: new MemoryHistoryRepository(10));
-        f.Relay.Connected(new Common.Relay.RelayConnected(HistoryFixture.Epoch, f.Time.GetUtcNow())); // the store came up empty after History connected
+        f.Relay.Connected(new Common.Relay.RelayConnected(HistoryFixture.Epoch, Common.Relay.Moment.Now(f.Time))); // the store came up empty after History connected
         f.Time.Advance(TimeSpan.FromMinutes(10));
         var who = Person.New();
         var sync = (await f.Service.SyncAsync(who.Caller, SyncFast(who))).Value!;

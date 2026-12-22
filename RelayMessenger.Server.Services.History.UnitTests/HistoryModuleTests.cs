@@ -120,7 +120,8 @@ public sealed class HistoryModuleTests : IDisposable
     [Fact]
     public void TheModuleHasItsControllersAsAnApplicationPart()
     {
-        var types = typeof(HistoryModule).Assembly.GetTypes().Where(t => t.Namespace == "RelayMessenger.Server.Services.History.Controllers" && t.IsPublic && !t.IsAbstract).Select(t => t.Name);
-        Assert.Equal(["HistoryAdminController", "HistoryController", "LeasesController"], types.Order());
+        var types = typeof(HistoryModule).Assembly.GetTypes().Where(t => t.Name.EndsWith("Controller", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(["HistoryAdminController", "HistoryController", "LeasesController"], types.Select(t => t.Name).Order());
+        Assert.All(types, t => Assert.False(t.IsPublic)); // MVC would serve a public one by itself (ModuleControllers)
     }
 }

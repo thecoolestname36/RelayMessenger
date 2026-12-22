@@ -17,7 +17,8 @@ using RelayMessenger.Shared.Services;
 //   keygen <dir>                                        writes <dir>/admin.key (private, base64) and <dir>/admin.pub
 //   key <seed>                                          prints "<public key base64> !<crc32 node>" for a seeded radio key
 //   nodeinfo <from> <seed> <name>                       NodeInfo on LongFast (default key) announcing the seed's key
-//   text <from> <seed> <text>                           channel text on LongFast; --reply <id> answers a message, --emoji makes it a reaction to it (dm too)
+//   text <from> <seed> <text>                           channel text on LongFast; --reply <id> answers a message, --emoji makes it a reaction to it (dm too);
+//                                                       --to <node>: addressed to one node, still under the channel's key
 //   dm <from> <seed> <toHex> <toPublicKeyBase64> <text> PKI direct message sealed with the seed's key; with --await <seconds> it asks for an
 //                                                       acknowledgment (want_ack), as radios do, listens that long and prints every one:
 //                                                       "ack N of packet N" lines, then "N acks" (exit 3 when none came)
@@ -30,6 +31,7 @@ using RelayMessenger.Shared.Services;
 //                                                       "ack ..." for each acknowledgment of its own answer, "nodeinfo ..." for each NodeInfo sent to it, then
 //                                                       "N dms, N acks, N nodeinfos"
 //   position <from> <seed> <lat> <lon>                  a position (decimal degrees) on LongFast
+//   waypoint <from> <seed> <lat> <lon> <name>           a waypoint on LongFast, any latitude and longitude the wire can hold
 //   neighbors <from> <seed> <nodeHex:snr>...            Neighbor Info: the nodes this radio hears, each with its SNR (dB)
 //   posreq <from> <seed> <toHex>                        a position request (POSITION_APP, want_response) addressed to one node
 //   inforeq <from> <seed> <toHex> <name>                a NodeInfo request (NODEINFO_APP carrying this radio's user, want_response) addressed to one node
@@ -86,7 +88,7 @@ var options = new Dictionary<string, string>();
         else if (args[i] == "--emoji") options["emoji"] = "1";
         else if (args[i] == "--noproof") options["noproof"] = "1";
         else if (args[i] == "--position" && i + 2 < args.Length) { options["position"] = args[++i]; options["positionLon"] = args[++i]; }
-        else if (args[i] is "--reply" or "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" or "--buckets" or "--dm" or "--conv" or "--member" or "--muted" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
+        else if (args[i] is "--reply" or "--to" or "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" or "--buckets" or "--dm" or "--conv" or "--member" or "--muted" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
         else rest.Add(args[i]);
     }
     args = rest.ToArray();
@@ -102,7 +104,7 @@ try
                 Console.WriteLine($"{Convert.ToBase64String(pub)} {Hex(MeshNodeNumber.FromPublicKey(pub))}");
                 return 0;
             }
-        case "nodeinfo" or "text" or "dm" or "position" or "neighbors" or "posreq" or "inforeq": return await PublishAsync(args, options);
+        case "nodeinfo" or "text" or "dm" or "position" or "waypoint" or "neighbors" or "posreq" or "inforeq": return await PublishAsync(args, options);
         case "dmwait": return await AnswerAsync(args, options);
         case "crowd" or "fill": return await PublishManyAsync(args, options);
         case "webstream":
@@ -276,6 +278,17 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
                     PrecisionBits = options.TryGetValue("precision", out var bits) ? uint.Parse(bits) : 0,
                 }.ToByteString(),
             },
+            "waypoint" => new Data
+            {
+                Portnum = PortNum.WaypointApp, Bitfield = 1,
+                Payload = new Waypoint
+                {
+                    Id = id,
+                    LatitudeI = (int)Math.Round(double.Parse(Arg(args, 3), System.Globalization.CultureInfo.InvariantCulture) * 1e7),
+                    LongitudeI = (int)Math.Round(double.Parse(Arg(args, 4), System.Globalization.CultureInfo.InvariantCulture) * 1e7),
+                    Name = Arg(args, 5), Expire = int.MaxValue,
+                }.ToByteString(),
+            },
             "neighbors" => NeighborsData(args, from),
             "posreq" => new Data
             {
@@ -297,9 +310,10 @@ static async Task<int> PublishAsync(string[] args, Dictionary<string, string> op
         byte hash = 0;
         foreach (var b in Encoding.UTF8.GetBytes(channelName)) hash ^= b;
         foreach (var b in key) hash ^= b;
+        var toNode = mode is "posreq" or "inforeq" ? Arg(args, 3) : options.GetValueOrDefault("to");
         packet = new MeshPacket
         {
-            From = from, To = mode is "posreq" or "inforeq" ? Convert.ToUInt32(Arg(args, 3).TrimStart('!'), 16) : 0xFFFFFFFF, Channel = hash, Id = id, HopLimit = 3, HopStart = 3,
+            From = from, To = toNode is null ? 0xFFFFFFFF : Convert.ToUInt32(toNode.TrimStart('!'), 16), Channel = hash, Id = id, HopLimit = 3, HopStart = 3,
             RxTime = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Encrypted = ByteString.CopyFrom(AesCtr(key, data.ToByteArray(), id, from)),
         };
         channelId = channelName;

@@ -9,8 +9,6 @@ namespace RelayMessenger.Server.Services.Push.Options;
 /// </summary>
 public sealed class PushOptions
 {
-    public const string Section = "Push";
-
     /// <summary>Off by default: the module registers nothing (no controllers, no relay connection) until a host turns it on.</summary>
     public bool Enabled { get; set; }
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using RelayMessenger.Server.Services.Common.Storage;
 using RelayMessenger.Shared;
 
 namespace RelayMessenger.Server.Services.Push.Storage;
@@ -9,7 +10,7 @@ public sealed class JsonSubscriptionRepository : MemorySubscriptionRepository
 {
     private readonly string _path;
 
-    public JsonSubscriptionRepository(string path, ILogger log)
+    public JsonSubscriptionRepository(string path, ILogger log, int maxSubscriptions = DefaultMaxSubscriptions) : base(maxSubscriptions)
     {
         _path = path;
         try

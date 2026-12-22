@@ -5,7 +5,7 @@ namespace RelayMessenger.Client.Services.Direct;
 /// with its sentence, whether the switch is on and usable, which icon is green, and the line for a connection whose key the
 /// relay could not confirm. The sentences are the plan's, kept here so a view cannot drift from them.
 /// </summary>
-public sealed record DeliveryRow(DeliveryMode Mode, bool Locked, string Text, bool SwitchOn, bool SwitchDisabled, bool ShowUnproven)
+public sealed record DeliveryRow(DeliveryMode Mode, string Text, bool SwitchOn, bool SwitchDisabled, bool ShowUnproven)
 {
     public const string DirectText = "Direct: web app to web app. Radios are left out.";
     public const string BroadcastText = "Broadcast: everyone on this server, radios included.";
@@ -23,7 +23,6 @@ public sealed record DeliveryRow(DeliveryMode Mode, bool Locked, string Text, bo
 
     public static DeliveryRow From(DeliveryMode mode, bool locked, WebDmStatus connection, string name) => new(
         mode,
-        locked,
         mode == DeliveryMode.Direct ? DirectText : locked ? LockedText(name) : BroadcastText,
         SwitchOn: mode == DeliveryMode.Direct,
         SwitchDisabled: locked,

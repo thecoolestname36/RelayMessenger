@@ -166,6 +166,20 @@ public class HubTests
     }
 
     [Fact]
+    public async Task AConnectThatFails_GivesItsSlotBack()
+    {
+        // SignalR calls no OnDisconnectedAsync for a connection whose OnConnectedAsync threw.
+        var trust = new Mock<ITrustedUsers>();
+        trust.Setup(t => t.GetTrustAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("down"));
+        var h = new Harness();
+        var failing = new RelayServicesHub(trust.Object, h.Limiter, new MembershipCache()) { Context = h.Hub.Context, Groups = h.Hub.Groups };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(failing.OnConnectedAsync);
+
+        Assert.Equal(0, h.Limiter.Count(h.Who.Key));
+    }
+
+    [Fact]
     public void TheLimiter_CountsDownToNothing()
     {
         var limiter = new HubConnectionLimiter { Max = 2 };

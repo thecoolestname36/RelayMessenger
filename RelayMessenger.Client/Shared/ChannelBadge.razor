@@ -15,16 +15,10 @@
     /// <summary>The channel's base64 PSK; decides the lock.</summary>
     [Parameter] public string? Psk { get; set; }
 
-    private LockInfo _lock => KeyLength(Psk) switch
+    private LockInfo _lock => ChannelKey.KindOf(Psk) switch
     {
-        0 => new LockInfo("bi-unlock-fill", "chan-key-none", "Not encrypted"),
-        1 => new LockInfo("bi-unlock-fill", "chan-key-default", "Default key: anyone on the mesh can read this channel"),
-        _ => new LockInfo("bi-lock-fill", "chan-key-private", "Encrypted with this channel's own key"),
+        ChannelKeyKind.Secret => new LockInfo("bi-lock-fill", "chan-key-private", "Encrypted with this channel's own key"),
+        ChannelKeyKind.Public => new LockInfo("bi-unlock-fill", "chan-key-default", "Default key: anyone on the mesh can read this channel"),
+        _ => new LockInfo("bi-unlock-fill", "chan-key-none", "Not encrypted"),
     };
-
-    private static int KeyLength(string? psk)
-    {
-        try { return string.IsNullOrWhiteSpace(psk) ? 0 : Convert.FromBase64String(psk.Trim()).Length; }
-        catch (FormatException) { return 0; }
-    }
 }

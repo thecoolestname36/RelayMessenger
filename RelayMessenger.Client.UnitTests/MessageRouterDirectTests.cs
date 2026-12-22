@@ -44,7 +44,7 @@ public class MessageRouterDirectTests
         envelope.Packet.HopStart = 3;
         envelope.Packet.HopLimit = 3;
         return new MeshDelivery(pub.Topic, envelope.ToByteArray(), relayTime, replayed,
-            RelaySource: webProven ? RelayProperties.SourceWebProven : RelayProperties.SourceRadio, RelayKey: webProven ? from.PublicKey : null);
+            webProven ? from.PublicKey : null);
     }
 
     private static void Raise(DirectPeer to, MeshDelivery d) => to.Mqtt.Raise(m => m.RawMessageReceived += null, d);
@@ -270,12 +270,12 @@ public class MessageRouterDirectTests
         var other = MeshPacketCodecTests.NewIdentity();
         var info = MeshPacketCodec.BuildChannelPacket("US", a.Me, Chan, MeshPacketCodec.NodeInfoData(a.Me));
 
-        Raise(b, new MeshDelivery(info.Topic, info.Payload, At(_relay.Next()), false, RelaySource: RelayProperties.SourceWebProven, RelayKey: other.PublicKey));
+        Raise(b, new MeshDelivery(info.Topic, info.Payload, At(_relay.Next()), false, other.PublicKey));
         Assert.Null(b.Nodes.GetWebSinceMs(a.Me.NodeNum)); // a key other than the one on record proves nothing
-        Raise(b, new MeshDelivery(info.Topic, info.Payload, At(_relay.Next()), true, RelaySource: RelayProperties.SourceWebProven, RelayKey: a.Me.PublicKey));
+        Raise(b, new MeshDelivery(info.Topic, info.Payload, At(_relay.Next()), true, a.Me.PublicKey));
         Assert.Null(b.Nodes.GetWebSinceMs(a.Me.NodeNum)); // history never counts
         var again = MeshPacketCodec.BuildChannelPacket("US", a.Me, Chan, MeshPacketCodec.NodeInfoData(a.Me));
-        Raise(b, new MeshDelivery(again.Topic, again.Payload, At(_relay.Next()), false, RelaySource: RelayProperties.SourceWebProven, RelayKey: a.Me.PublicKey));
+        Raise(b, new MeshDelivery(again.Topic, again.Payload, At(_relay.Next()), false, a.Me.PublicKey));
 
         Assert.NotNull(b.Nodes.GetWebSinceMs(a.Me.NodeNum));
         Assert.Empty(b.WebPublished); // a position or a NodeInfo showing them sends nothing

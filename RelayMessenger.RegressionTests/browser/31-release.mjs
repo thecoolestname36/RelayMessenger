@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { open, sleep, ok, done, closeAll, identity, radio, radioTry, radioAsync, pushesFor, channelSpec, radioKey, radioListen, openConversation, openCard, messageNode, approveRequest, say, thread, stubMapHost, waitSynced, A_URL, PROJECT, RUN } from './lib.mjs';
+import { RELAY_PORT, SERVICES_PORT, open, sleep, ok, done, closeAll, identity, radio, radioTry, radioAsync, pushesFor, channelSpec, radioKey, radioListen, openConversation, openCard, messageNode, approveRequest, say, thread, stubMapHost, waitSynced, A_URL, PROJECT, RUN } from './lib.mjs';
 import { person } from './direct.mjs';
 
 const REPO = path.resolve(PROJECT, '..'), DIR = path.join(RUN, 'release'), SRC = path.join(DIR, 'src'), WWW = path.join(DIR, 'out', 'wwwroot');
@@ -35,19 +35,38 @@ ok('RB.14 versioned files are cached for good: _headers has /_framework/* and /r
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 const missing = [];
+// _headers as Cloudflare Pages applies it: every rule that matches a path adds its headers. The Content-Security-Policy allows
+// encrypted addresses only, and this stack's relay and Services have none, so they are added to it here; nothing else changes.
+const rules = []; for (const line of headers.split('\n')) {
+  if (/^\//.test(line)) rules.push({ path: new RegExp('^' + line.trim().replace(/[.]/g, '[.]').replace(/\*/g, '.*') + '$'), set: {} });
+  else if (/^\s+\S/.test(line)) { const [, name, value] = line.match(/^\s+([^:]+):\s*(.*)$/); rules.at(-1).set[name] = value.replace('connect-src ', `connect-src ws://127.0.0.1:${RELAY_PORT} http://localhost:${SERVICES_PORT} ws://localhost:${SERVICES_PORT} `); }
+}
+const headersOf = name => Object.assign({}, ...rules.filter(r => r.path.test(name)).map(r => r.set));
+const csp = headersOf('/')['Content-Security-Policy'] ?? '';
+const inline = [...index.matchAll(/<script(?![^>]* src=)[^>]*>(.*?)<\/script>/gs)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
+ok('RB.16 _headers: only our own scripts run (each inline one by its hash, nothing "unsafe" but compiling the runtime), nobody frames the app', inline.length > 0 && inline.every(h => csp.includes(h)) && !/script-src[^;]*'unsafe-(inline|eval)'/.test(csp) && /frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp), csp);
+let refuse = null; // a pattern of files that "cannot be fetched"
 const server = http.createServer((req, res) => {
   const name = decodeURIComponent(new URL(req.url, URL_).pathname), f = path.join(WWW, name === '/' ? 'index.html' : name);
+  if (refuse?.test(name)) { req.socket.destroy(); return; }
   if (!f.startsWith(WWW) || !fs.existsSync(f) || !fs.statSync(f).isFile()) { missing.push(name); res.writeHead(404).end(); return; }
-  res.writeHead(200, { 'Content-Type': types[path.extname(f)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache' });
+  res.writeHead(200, { 'Content-Type': types[path.extname(f)] ?? 'application/octet-stream', ...headersOf(name) });
   fs.createReadStream(f).pipe(res);
 }).listen(PORT, '127.0.0.1');
 await new Promise((r, e) => { server.on('listening', r); server.on('error', e); });
 
-const LOCAL = `(() => { const Real = window.WebSocket; window.WebSocket = class extends Real { constructor(url, p) { if (!['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('not a local relay: ' + url); super(url, p); } }; })();`;
+const LOCAL = `(() => { window.__csp = []; document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI + ' ' + (e.sourceFile ?? ''))); })(); (() => { const Real = window.WebSocket; window.WebSocket = class extends Real { constructor(url, p) { if (!['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('not a local relay: ' + url); super(url, p); } }; })();`;
 await closeAll();
 const A = await open(A_URL); // the Debug app, another user
 const R = await open('about:blank', { app: false, init: LOCAL });
 await stubMapHost(R);
+// RB.17 first: a first visit on which a runtime file cannot be fetched says so and offers Reload, which starts it.
+refuse = /^\/_framework\/.*[.]wasm$/;
+const F = await open('about:blank', { app: false, init: LOCAL }); await F.send('Page.navigate', { url: URL_ });
+const said = await F.waitFor(`document.getElementById('boot-failed')?.hidden === false`, 30000), words = await F.ev(`document.getElementById('boot-failed')?.innerText ?? ''`);
+refuse = null; await F.ev(`document.getElementById('boot-reload')?.click(); true`);
+ok('RB.17 a start that fails says so, and Reload starts the app', said && /could not start/.test(words) && await F.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000), words);
+await F.close();
 t0 = Date.now();
 await R.send('Page.navigate', { url: URL_ });
 const tabs = await R.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
@@ -122,6 +141,12 @@ const mode = (await thread(R)).modeIcon?.mode, card = await openCard(peer, direc
 await approveRequest(peer);
 ok('RB.13 a Direct message to another web app is read there and confirmed', known && mode === 'direct' && card && await has(peer, direct) && await delivered(direct), JSON.stringify([known, mode, card]));
 await peer.close();
+await R.ev(`document.querySelector('.conv-back')?.click(); true`); await openConversation(R, PRIV);
+await R.ev(`(() => { const b = document.querySelector('.conv-thread .conv-share'); b?.focus(); b?.click(); return true; })()`); // a tap focuses the button, click() does not
+ok('RB.19 Share draws its QR code; Escape closes the dialog and the focus is back on the button', await R.waitFor(`!!document.querySelector('dialog[open] [data-testid=share-qr] svg')`, 8000) && await (async () => {
+  await R.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await R.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  return R.waitFor(`!document.querySelector('dialog') && document.activeElement?.classList.contains('conv-share')`, 5000);
+})(), await R.ev(`document.activeElement?.className + ' ' + !!document.querySelector('dialog')`));
 await R.tab('Map');
 ok('RB.7 the map starts', await R.waitFor(`!!document.querySelector('.maplibregl-canvas')`, 30000) && !(await R.ev(`/Could not load|can't show the map/.test(document.body.innerText)`)));
 
@@ -132,6 +157,8 @@ await openConversation(R, 'LongFast');
 const again = await identity(R);
 await openConversation(R, 'LongFast');
 ok('RB.8 a reload keeps the identity and the messages', again.node === who.node && await has(R, mine) && await has(R, `to the release ${TAG}`), `${who.node} ${again.node}`);
+const blocked = await R.ev(`window.__csp ?? []`);
+ok('RB.18 the security policy blocks nothing the app needs (map, history, messages, QR code)', Array.isArray(blocked) && blocked.length === 0, JSON.stringify(blocked).slice(0, 400));
 const optional = ['/favicon.ico', '/appsettings.Local.json']; // the app asks for the local settings file; a release has none (release-client.sh removes it)
 const lost = missing.filter(m => !optional.includes(m));
 const js = await R.ev(`performance.getEntriesByType('resource').map(e => new URL(e.name).pathname).filter(n => n.includes('/js/'))`);

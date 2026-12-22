@@ -22,14 +22,8 @@ public sealed class SubscriptionService(ISubscriptionRepository subscriptions, I
         var subscription = new Subscription(key, registration.Endpoint, registration.P256dh, registration.Auth,
             [.. verified.Value!.Select(c => c.ToString())], registration.AllDirects, muted, time.GetUtcNow());
         if (!await subscriptions.ReplaceAsync(subscription, ServicesLimits.MaxEndpointsPerKey, ct))
-            return PushFailure.Busy("Too many devices for this identity.");
+            return PushFailure.Busy();
         return await StatesAsync(verified.Value!, key, ct);
-    }
-
-    public async Task<PushResult<PushStatesResponse>> CheckAsync(PushCheckBody body, string key, CancellationToken ct = default)
-    {
-        var verified = Verify(body.Channels, key);
-        return verified.Failure is not null ? verified.Failure : await StatesAsync(verified.Value!, key, ct);
     }
 
     public Task UnsubscribeAsync(string key, string endpoint, CancellationToken ct = default) => subscriptions.RemoveAsync(key, endpoint, ct);

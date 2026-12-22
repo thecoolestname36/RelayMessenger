@@ -5,15 +5,13 @@
 
 @if (Contacts.Error is { } error)
 {
-    <div class="app-modal-backdrop" @onclick="Contacts.Dismiss">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="contact-error-title" @onclick:stopPropagation data-testid="contact-error">
-            <h3 id="contact-error-title">Can't open this contact</h3>
-            <p>@error</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Contacts.Dismiss">Close</button>
-            </div>
+    <Modal LabelledBy="contact-error-title" TestId="contact-error" Alert OnClose="Contacts.Dismiss">
+        <h3 id="contact-error-title">Can't open this contact</h3>
+        <p>@error</p>
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Contacts.Dismiss">Close</button>
         </div>
-    </div>
+    </Modal>
 }
 
 @code {

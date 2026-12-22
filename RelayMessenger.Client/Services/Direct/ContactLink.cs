@@ -35,7 +35,7 @@ public static class ContactLink
         ArgumentNullException.ThrowIfNull(baseUri);
         ArgumentNullException.ThrowIfNull(identity);
         var root = baseUri.Split('#', 2)[0].Split('?', 2)[0];
-        return $"{root}#{Param}={Encode(identity)}&{TokenParam}={ToBase64Url(token)}";
+        return $"{root}#{Param}={Encode(identity)}&{TokenParam}={LinkPayload.Encode(token)}";
     }
 
     /// <summary>The base64url <c>SharedContact</c> of this identity.</summary>
@@ -52,7 +52,7 @@ public static class ContactLink
                 PublicKey = ByteString.CopyFrom(identity.PublicKey),
             },
         };
-        return ToBase64Url(contact.ToByteArray());
+        return LinkPayload.Encode(contact.ToByteArray());
     }
 
     /// <summary>
@@ -118,7 +118,7 @@ public static class ContactLink
         if (string.IsNullOrEmpty(payload)) return false;
 
         SharedContact shared;
-        try { shared = SharedContact.Parser.ParseFrom(FromBase64Url(payload)); }
+        try { shared = SharedContact.Parser.ParseFrom(LinkPayload.Decode(payload)); }
         catch (Exception ex) when (ex is FormatException or InvalidProtocolBufferException)
         {
             error = ContactLinkError.Damaged;
@@ -146,19 +146,10 @@ public static class ContactLink
     private static byte[]? ParseToken(string? text)
     {
         if (string.IsNullOrEmpty(text)) return null;
-        try { return FromBase64Url(text) is { Length: TokenLength } token ? token : null; }
+        try { return LinkPayload.Decode(text) is { Length: TokenLength } token ? token : null; }
         catch (FormatException) { return null; }
     }
 
-    internal static string ToBase64Url(ReadOnlySpan<byte> bytes)
-        => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-
-    internal static byte[] FromBase64Url(string s)
-    {
-        var b = s.Trim().Replace('-', '+').Replace('_', '/').Replace(' ', '+').TrimEnd('=');
-        b += (b.Length % 4) switch { 2 => "==", 3 => "=", 1 => throw new FormatException("Bad base64 length."), _ => "" };
-        return Convert.FromBase64String(b);
-    }
 }
 
 /// <summary>What opening a link did. <see cref="Opened"/>: <see cref="ContactOpenResult.Peer"/> is the DM to open.</summary>

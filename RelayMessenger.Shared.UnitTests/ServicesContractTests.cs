@@ -45,7 +45,7 @@ public class ServicesWireTests
         foreach (var type in new[] { typeof(TokenRequest), typeof(AccessRequestBody), typeof(AdminKeyBody), typeof(HistorySyncRequest),
                      typeof(HistoryStatusRequest), typeof(HistoryPageRequest), typeof(PageConversation), typeof(LeaseBody),
                      typeof(AdminConversationBody), typeof(AdminKeepBody), typeof(AdminClearLeaseBody), typeof(PushRegistration),
-                     typeof(PushUnregisterBody), typeof(PushCheckBody), typeof(ConversationProof) })
+                     typeof(PushUnregisterBody), typeof(ConversationProof) })
         {
             var parameters = type.GetConstructors().Single().GetParameters();
             Assert.Contains(parameters, p => p.GetCustomAttributes(typeof(System.ComponentModel.DataAnnotations.ValidationAttribute), false).Length > 0);

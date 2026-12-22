@@ -14,12 +14,9 @@ public sealed class PushClient(IRelayServicesClient services, ConversationIds id
     /// <summary>Whether the channel has a key to prove membership with: an unencrypted channel has none.</summary>
     public bool CanProve(ChannelConfig channel) => ids.Channel(channel) is { IsKeyless: false };
 
-    public async Task<ServicesResult<VapidResponse>> GetVapidKeyAsync(CancellationToken ct = default)
-        => await services.SendAsync<VapidResponse>(HttpMethod.Get, ServicesRoutes.PushVapid, ct: ct).ConfigureAwait(false);
-
-    /// <summary><c>POST /push/check</c>: what a registration would answer, per requested channel and the push-enabled DMs.</summary>
-    public Task<ServicesResult<PushStatesResponse>> CheckAsync(IReadOnlyList<ChannelConfig> channels, CancellationToken ct = default)
-        => services.SendAsync<PushStatesResponse>(HttpMethod.Post, ServicesRoutes.PushCheck, new PushCheckBody(ProofsOf(channels)), ct);
+    /// <summary>The key to subscribe the browser with; 404 when the server sends no notifications.</summary>
+    public Task<ServicesResult<VapidResponse>> GetVapidKeyAsync(CancellationToken ct = default)
+        => services.SendAsync<VapidResponse>(HttpMethod.Get, ServicesRoutes.PushVapid, ct: ct);
 
     /// <summary>
     /// <c>POST /push/subscribe</c>: replaces this endpoint's whole registration; an empty channel set with no DMs removes it.

@@ -14,7 +14,7 @@
         <ChildContent>
             @if (Disabled)
             {
-                <p class="hc-disabled pref-summary notify-status" data-testid="notify-disabled">@(DisabledText ?? NotificationText.SaveFirst)</p>
+                <p class="hc-disabled pref-summary notify-status" data-testid="notify-disabled">@NotificationText.SaveFirst</p>
             }
             else if (Conversation is null)
             {
@@ -77,7 +77,6 @@
 
     /// <summary>The chat cannot be identified yet (name or key edited, new channel): nothing can be changed.</summary>
     [Parameter] public bool Disabled { get; set; }
-    [Parameter] public string? DisabledText { get; set; }
 
     // ---- Draft mode ----
     [Parameter] public bool DraftOn { get; set; }

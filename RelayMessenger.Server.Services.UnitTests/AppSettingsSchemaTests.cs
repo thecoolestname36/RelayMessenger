@@ -4,6 +4,7 @@ using RelayMessenger.Server.Services.Access.Options;
 using RelayMessenger.Server.Services.Common.Options;
 using RelayMessenger.Server.Services.History;
 using RelayMessenger.Server.Services.History.Options;
+using RelayMessenger.Server.Services.Push;
 using RelayMessenger.Server.Services.Push.Options;
 using RelayMessenger.Shared.Services;
 
@@ -26,7 +27,7 @@ public class AppSettingsSchemaTests
         (ServicesOptions.Section, typeof(ServicesOptions)),
         (AccessOptions.Section, typeof(AccessOptions)),
         (HistoryModule.Section, typeof(HistoryOptions)),
-        (PushOptions.Section, typeof(PushOptions)),
+        (PushModule.Section, typeof(PushOptions)),
         (StoreOptions.Section, typeof(StoreOptions)),
     ];
 

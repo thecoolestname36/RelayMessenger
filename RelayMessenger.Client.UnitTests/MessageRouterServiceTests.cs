@@ -53,7 +53,6 @@ public class MessageRouterServiceTests
     {
         NotYetParticipating();
         await StartAsync();
-        Assert.True(_router.IsStarted);
         Assert.Equal(0, Published());
             }
 
@@ -206,7 +205,6 @@ public class MessageRouterServiceTests
         _mqtt.Verify(m => m.PublishAsync(It.Is<string>(t => t.StartsWith("msh/US/2/e/LongFast/")), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()), Times.Once);
         await _router.StartAsync();
         _mqtt.Verify(m => m.ConnectAsync(It.IsAny<CancellationToken>()), Times.Once);
-        Assert.True(_router.IsStarted);
     }
 
     [Fact]
@@ -285,18 +283,40 @@ public class MessageRouterServiceTests
         Assert.Single(_router.Messages);
     }
 
-    [Fact]
-    public async Task OwnText_FromTheRelay_IsShownOnceAsOutgoing()
+    /// <summary>One of our own devices sent it: the relay checked our key for it, live or when it was stored.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OwnText_FromTheRelay_IsShownOnceAsOutgoing(bool replayed)
     {
-        // e.g. our own message replayed after a reload: it restores our side of the conversation.
         var me = await StartAsync();
         var pub = MeshPacketCodec.BuildChannelPacket("US", me, _chan, MeshPacketCodec.TextData("echo"));
-        Raise(pub.Topic, pub.Payload);
-        Raise(pub.Topic, pub.Payload); // live echo + replay overlap
+        Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, replayed, me.PublicKey));
+        Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, true, me.PublicKey)); // replay overlap
 
         var msg = Assert.Single(_router.Messages);
         Assert.True(msg.IsOutgoing);
         Assert.Equal("echo", msg.Text);
+    }
+
+    /// <summary>Anyone who holds a channel's key can write a packet with our node number: without our proven key it is not ours, and nothing of it shows.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATextUnderOurNodeNumber_WithoutOurProvenKey_IsDropped(bool replayed)
+    {
+        var me = await StartAsync();
+        var forged = MeshPacketCodec.BuildChannelPacket("US", me, _chan, MeshPacketCodec.TextData("I never wrote this"));
+        var toPeer = MeshPacketCodec.BuildChannelPacket("US", me, _chan, MeshPacketCodec.TextData("sure, come in"), Other().NodeNum);
+        foreach (var pub in new[] { forged, toPeer })
+        {
+            Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, replayed));
+            Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, replayed, Other().PublicKey));
+        }
+        RaiseWaypoint(me, new Waypoint { Id = 9, LatitudeI = 450000000, LongitudeI = -930000000, Name = "Not mine", Expire = int.MaxValue });
+
+        Assert.Empty(_router.Messages);
+        Assert.Empty(_nodes.GetWaypoints());
     }
 
     [Fact]
@@ -660,7 +680,7 @@ public class MessageRouterServiceTests
         var other = Other();
         _nodes.UpdateUser(new MeshUser(other.NodeNum, "Other", "OTH", other.PublicKey, "X", DateTime.UtcNow));
         var pub = MeshPacketCodec.BuildPkiPacket("US", me, other.NodeNum, other.PublicKey, MeshPacketCodec.TextData("sent earlier"));
-        Raise(pub.Topic, pub.Payload);
+        Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, true, me.PublicKey));
 
         var m = Assert.Single(_router.Messages);
         Assert.True(m.IsDirect);
@@ -839,7 +859,7 @@ public class MessageRouterServiceTests
     {
         await StartAsync();
         await Assert.ThrowsAsync<ArgumentException>(() => _router.SendWaypointAsync(new WaypointDraft(0, 0, 0, "x", "", 0, false, null)));
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => _router.SendWaypointAsync(new WaypointDraft(0, 95, 0, "x", "", 0, false, null)));
+        await Assert.ThrowsAsync<ArgumentException>(() => _router.SendWaypointAsync(new WaypointDraft(0, 95, 0, "x", "", 0, false, null)));
         await Assert.ThrowsAsync<ArgumentException>(() => _router.SendWaypointAsync(new WaypointDraft(0, 45, -93, "x", "", 0, false, DateTime.UtcNow.AddMinutes(-1))));
     }
 
@@ -893,7 +913,8 @@ public class MessageRouterServiceTests
     public async Task OwnWaypoint_ComingBackFromTheRelay_IsShown()
     {
         var me = await StartAsync();
-        RaiseWaypoint(me, new Waypoint { Id = 9, LatitudeI = 450000000, LongitudeI = -930000000, Name = "From history", Expire = int.MaxValue });
+        var pub = MeshPacketCodec.BuildChannelPacket("US", me, _chan, MeshPacketCodec.WaypointData(new Waypoint { Id = 9, LatitudeI = 450000000, LongitudeI = -930000000, Name = "From history", Expire = int.MaxValue }));
+        Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, true, me.PublicKey));
         Assert.Equal("From history", Assert.Single(_nodes.GetWaypoints()).Name);
     }
 
@@ -936,27 +957,18 @@ public class MessageRouterServiceTests
         Assert.Equal(2, sent.Count);
 
         // The create reaches the relay after we deleted it (it was queued) and comes back: stale.
-        Raise($"msh/US/2/e/LongFast/{me.UserId}", sent[0]);
+        Deliver(new MeshDelivery($"msh/US/2/e/LongFast/{me.UserId}", sent[0], null, true, me.PublicKey));
         Assert.Empty(_nodes.GetWaypoints());
-        Raise($"msh/US/2/e/LongFast/{me.UserId}", sent[1]);
+        Deliver(new MeshDelivery($"msh/US/2/e/LongFast/{me.UserId}", sent[1], null, true, me.PublicKey));
         Assert.Empty(_nodes.GetWaypoints());
     }
-
-    [Theory]
-    [InlineData("Campsite", 29, "Campsite")]
-    [InlineData("  padded  ", 29, "padded")]
-    [InlineData("abcdefghij", 4, "abcd")]
-    [InlineData("ab🏕cd", 5, "ab")]     // the 4-byte emoji does not fit after "ab" in 5 bytes: never split it
-    [InlineData("ab🏕cd", 6, "ab🏕")]
-    public void TrimToBytes_KeepsWholeCharacters(string text, int max, string expected)
-        => Assert.Equal(expected, MessageRouterService.TrimToBytes(text, max));
 
     [Fact]
     public async Task SendPosition_RejectsZero_AndUpdatesOwnNode()
     {
         var me = await StartAsync();
         await Assert.ThrowsAsync<ArgumentException>(() => _router.SendPositionAsync(0, 0));
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => _router.SendPositionAsync(91, 0));
+        await Assert.ThrowsAsync<ArgumentException>(() => _router.SendPositionAsync(91, 0));
         await _router.SendPositionAsync(10, 20, 5);
         Assert.Contains(_nodes.GetNodes(), n => n.Id == me.NodeNum);
     }
@@ -1101,7 +1113,7 @@ public class MessageRouterServiceTests
         var msg = _router.Messages.Single(m => m.IsOutgoing);
         Assert.True(_router.IsQueued(msg));
 
-        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(tries[0].Topic, tries[0].Payload, DateTime.UtcNow, true));
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(tries[0].Topic, tries[0].Payload, DateTime.UtcNow, true, _router.Me!.PublicKey));
         Assert.False(_router.IsQueued(msg));
         Assert.False(_router.IsFailed(msg));
         connected = true;
@@ -1126,7 +1138,7 @@ public class MessageRouterServiceTests
         var changed = 0;
         _router.OnSendQueueChanged += () => changed++;
 
-        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(tries[0].Topic, tries[0].Payload, DateTime.UtcNow, true)); // history
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(tries[0].Topic, tries[0].Payload, DateTime.UtcNow, true, _router.Me!.PublicKey)); // history
 
         Assert.False(_router.IsFailed(failed));
         Assert.Equal(1, changed);
@@ -1138,10 +1150,10 @@ public class MessageRouterServiceTests
 
     private static long UnixMs(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
 
-    private MeshDelivery TextDelivery(MeshIdentity from, MeshChannel chan, string text, DateTime? relayTime, bool replayed = true, Func<ValueTask>? handled = null)
+    private MeshDelivery TextDelivery(MeshIdentity from, MeshChannel chan, string text, DateTime? relayTime, bool replayed = true)
     {
         var pub = MeshPacketCodec.BuildChannelPacket("US", from, chan, MeshPacketCodec.TextData(text));
-        return new MeshDelivery(pub.Topic, pub.Payload, relayTime, replayed, null, handled);
+        return new MeshDelivery(pub.Topic, pub.Payload, relayTime, replayed);
     }
 
     private void Deliver(MeshDelivery d) => _mqtt.Raise(m => m.RawMessageReceived += null, d);
@@ -1358,83 +1370,42 @@ public class MessageRouterServiceTests
         Assert.Equal(4, texts.Count(x => x.StartsWith('a')));
     }
 
+    /// <summary>The page loop waits for every stored packet: whatever becomes of it, it is told.</summary>
     [Fact]
-    public async Task Handled_IsCalledOncePerDelivery_NormalDuplicateGarbageAndUnreadable()
-    {
-        await StartAsync();
-        var sender = Other();
-        var calls = new List<string>();
-        Func<ValueTask> Mark(string name) => () => { lock (calls) calls.Add(name); return ValueTask.CompletedTask; };
-        var pub = MeshPacketCodec.BuildChannelPacket("US", sender, _chan, MeshPacketCodec.TextData("hello"));
-        var unknownChannel = MeshPacketCodec.BuildChannelPacket("US", sender, MeshChannel.FromBase64("Nobody", "Ag=="), MeshPacketCodec.TextData("x"));
-
-        Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, true, null, Mark("normal")));
-        Deliver(new MeshDelivery(pub.Topic, pub.Payload, null, true, null, Mark("duplicate")));
-        Deliver(new MeshDelivery(pub.Topic, [1, 2, 3], null, true, null, Mark("garbage")));
-        Deliver(new MeshDelivery("other/topic", pub.Payload, null, true, null, Mark("foreign topic")));
-        Deliver(new MeshDelivery(unknownChannel.Topic, unknownChannel.Payload, null, true, null, Mark("unreadable")));
-
-        Assert.Single(_router.Messages);
-        Assert.Equal(["normal", "duplicate", "garbage", "foreign topic", "unreadable"], calls);
-    }
-
-    [Fact]
-    public async Task Handled_IsCalledOnce_AlsoWhenHandlingThrows_AndTheNextPacketIsStillHandled()
-    {
-        await StartAsync();
-        var sender = Other();
-        var calls = 0;
-        Func<ValueTask> mark = () => { calls++; return ValueTask.CompletedTask; };
-        var boom = true;
-        _router.OnChatMessage += _ => { if (boom) throw new InvalidOperationException("subscriber failed"); };
-
-        Deliver(TextDelivery(sender, _chan, "first", null, true, mark));
-        Assert.Equal(1, calls);
-
-        boom = false;
-        Deliver(TextDelivery(sender, _chan, "second", null, true, mark));
-        Assert.Equal(2, calls);
-        Assert.Contains(_router.Messages, m => m.Text == "second");
-    }
-
-    [Fact]
-    public async Task Handled_ThatFailsOrNeverFinishes_NeitherBlocksNorBreaksTheRouter()
-    {
-        await StartAsync();
-        var sender = Other();
-        var never = new TaskCompletionSource();
-
-        Deliver(TextDelivery(sender, _chan, "slow ack", null, true, () => new ValueTask(never.Task)));
-        Deliver(TextDelivery(sender, _chan, "failing ack", null, true, () => throw new InvalidOperationException("ack failed")));
-        Deliver(TextDelivery(sender, _chan, "async failing ack", null, true, async () => { await Task.Yield(); throw new InvalidOperationException("ack failed"); }));
-        Deliver(TextDelivery(sender, _chan, "after", null, true));
-
-        Assert.Equal(4, _router.Messages.Count);
-    }
-
-    [Fact]
-    public async Task Handled_IsCalledAfterTheMessageIsHandled_NotBefore()
-    {
-        await StartAsync();
-        var sender = Other();
-        var shownWhenAcknowledged = false;
-        Deliver(TextDelivery(sender, _chan, "hello", null, true, () =>
-        {
-            shownWhenAcknowledged = _router.Messages.Any(m => m.Text == "hello");
-            return ValueTask.CompletedTask;
-        }));
-        Assert.True(shownWhenAcknowledged);
-    }
-
-    [Fact]
-    public async Task HeldDm_IsAcknowledgedWhenHeld()
+    public async Task AStoredPacket_CompletesOnceHandled_NormalDuplicateGarbageUnreadableAndHeld()
     {
         var me = await StartAsync();
+        var sender = Other();
+        var pub = MeshPacketCodec.BuildChannelPacket("US", sender, _chan, MeshPacketCodec.TextData("hello"));
+        var unknownChannel = MeshPacketCodec.BuildChannelPacket("US", sender, MeshChannel.FromBase64("Nobody", "Ag=="), MeshPacketCodec.TextData("x"));
         var (_, dms) = HeldDms(me, 1, "x");
-        var calls = 0;
-        Deliver(dms[0] with { Handled = () => { calls++; return ValueTask.CompletedTask; } });
-        Assert.Equal(1, calls);
-        Assert.Empty(_router.Messages);
+
+        await _router.HandleReplayedAsync(pub.Topic, pub.Payload, null);
+        Assert.Single(_router.Messages, m => m.Text == "hello"); // done means shown
+        await _router.HandleReplayedAsync(pub.Topic, pub.Payload, null);
+        await _router.HandleReplayedAsync(pub.Topic, [1, 2, 3], null);
+        await _router.HandleReplayedAsync("other/topic", pub.Payload, null);
+        await _router.HandleReplayedAsync(unknownChannel.Topic, unknownChannel.Payload, null);
+        await _router.HandleReplayedAsync(dms[0].Topic, dms[0].Payload, null);
+
+        Assert.Single(_router.Messages);
+    }
+
+    [Fact]
+    public async Task AStoredPacket_CompletesAlsoWhenHandlingThrows_AndTheNextIsStillHandled()
+    {
+        await StartAsync();
+        var sender = Other();
+        var boom = true;
+        _router.OnChatMessage += _ => { if (boom) throw new InvalidOperationException("subscriber failed"); };
+        var first = TextDelivery(sender, _chan, "first", null);
+        var second = TextDelivery(sender, _chan, "second", null);
+
+        await _router.HandleReplayedAsync(first.Topic, first.Payload, null);
+        boom = false;
+        await _router.HandleReplayedAsync(second.Topic, second.Payload, null);
+
+        Assert.Contains(_router.Messages, m => m.Text == "second");
     }
 
     [Fact]

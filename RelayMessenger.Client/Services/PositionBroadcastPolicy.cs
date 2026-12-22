@@ -61,7 +61,7 @@ public enum PositionSendReason
 /// </summary>
 public sealed record SentPosition(string Key, double Latitude, double Longitude, int Bits, DateTimeOffset At)
 {
-    public GeoPosition Fix => new(Latitude, Longitude, null, null);
+    public GeoPosition Fix => new(Latitude, Longitude, null);
 }
 
 /// <summary>

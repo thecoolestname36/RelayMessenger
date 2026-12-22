@@ -156,6 +156,13 @@ public sealed class OutboundQueue : IDisposable
     /// <summary>Raised when a packet is queued or leaves the queue (the UI shows queued messages as pending).</summary>
     public event Action? OnChanged;
 
+    /// <summary>Never throws: a failing subscriber must not end the send loop of a lane.</summary>
+    private void RaiseChanged()
+    {
+        try { OnChanged?.Invoke(); }
+        catch (Exception ex) { _logger.LogWarning(ex, "An OnChanged handler failed"); }
+    }
+
     /// <summary>Raised after the relay confirmed a packet, with its kind (the header's location pin pulses on positions) and packet id.</summary>
     public event Action<OutboundKind, uint>? OnSent;
 
@@ -270,8 +277,24 @@ public sealed class OutboundQueue : IDisposable
             start = !_mesh.Running;
             _mesh.Running = true;
         }
-        OnChanged?.Invoke();
+        RaiseChanged();
         if (start) _ = RunAsync(_mesh, _disposeCts.Token);
+    }
+
+    /// <summary>Takes the waiting mesh packets of these kinds back; one that is on its way already cannot be. Not for texts, which report a failure.</summary>
+    public void Drop(params OutboundKind[] kinds)
+    {
+        var dropped = false;
+        lock (_gate)
+        {
+            for (var n = _mesh.Queue.First; n is not null;)
+            {
+                var next = n.Next;
+                if (Array.IndexOf(kinds, n.Value.Kind) >= 0) { _mesh.Queue.Remove(n); dropped = true; }
+                n = next;
+            }
+        }
+        if (dropped) RaiseChanged();
     }
 
     /// <summary>
@@ -295,7 +318,7 @@ public sealed class OutboundQueue : IDisposable
             start = !_web.Running;
             _web.Running = true;
         }
-        OnChanged?.Invoke();
+        RaiseChanged();
         if (start) _ = RunAsync(_web, _disposeCts.Token);
     }
 
@@ -366,7 +389,7 @@ public sealed class OutboundQueue : IDisposable
                 if (item.ExpiresUtc is { } expires && Clock() >= expires)
                 {
                     lock (_gate) { lane.InFlight = null; }
-                    OnChanged?.Invoke();
+                    RaiseChanged();
                     continue;
                 }
 
@@ -433,7 +456,7 @@ public sealed class OutboundQueue : IDisposable
                 lock (_gate) { lane.InFlight = null; }
                 try { OnSent?.Invoke(item.Kind, item.Id); }
                 catch (Exception ex) { _logger.LogWarning(ex, "An OnSent handler failed (the packet was sent)."); }
-                OnChanged?.Invoke();
+                RaiseChanged();
             }
         }
         catch (OperationCanceledException)
@@ -470,7 +493,7 @@ public sealed class OutboundQueue : IDisposable
             lane.InFlight = null;
             if (item.ReportsFailure && !item.Arrived) lane.Failed[item.Id] = item.Tries > 0 ? (object?)item.Mesh ?? item.Web : null; // the others go silently
         }
-        OnChanged?.Invoke();
+        RaiseChanged();
     }
 
     /// <summary>Waits until connected, but no longer than <paramref name="item"/> may still go out once it was tried.</summary>

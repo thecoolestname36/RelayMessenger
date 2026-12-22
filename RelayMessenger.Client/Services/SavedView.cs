@@ -17,9 +17,9 @@ public static class SavedView
     {
         ArgumentNullException.ThrowIfNull(step);
         if (step.SettingsPage != SettingsPage.Channel) return step with { EditingChannel = null, EditingInvite = null };
-        // The channel editor or an invite page: back to the tab it was opened from, else to the channel list.
+        // The channel editor or an invite page: back to the tab it was opened from (unless another tab shows), else to the channel list.
         return step.SettingsReturnTo is { } from
-            ? step with { View = from, SettingsPage = SettingsPage.Root, EditingChannel = null, EditingInvite = null, SettingsReturnTo = null }
+            ? step with { View = step.View == AppView.Settings ? from : step.View, SettingsPage = SettingsPage.Root, EditingChannel = null, EditingInvite = null, SettingsReturnTo = null }
             : step with { SettingsPage = SettingsPage.Channels, EditingChannel = null, EditingInvite = null };
     }
 

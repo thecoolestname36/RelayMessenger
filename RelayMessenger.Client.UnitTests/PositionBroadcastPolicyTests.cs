@@ -7,8 +7,8 @@ namespace RelayMessenger.Client.UnitTests;
 public class PositionBroadcastPolicyTests
 {
     private static readonly DateTimeOffset T0 = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
-    private static readonly GeoPosition A = new(47.6000, -122.3000, null, null);
-    private static readonly GeoPosition B = new(47.6010, -122.3000, null, null); // ~111 m from A
+    private static readonly GeoPosition A = new(47.6000, -122.3000, null);
+    private static readonly GeoPosition B = new(47.6010, -122.3000, null); // ~111 m from A
     private static readonly PositionBroadcastSettings Defaults = new();
 
     [Fact]

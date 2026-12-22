@@ -1,8 +1,8 @@
 @* New / edit waypoint dialog (Meshtastic-style; no geofence). The parent decides what Send and Delete do. *@
 @inject ChannelService Channels
 
-<div class="app-modal-backdrop" @onclick="CancelAsync">
-    <div class="wpe" role="dialog" aria-modal="true" aria-labelledby="wpe-title" @onclick:stopPropagation>
+<Modal LabelledBy="wpe-title" Bare OnClose="CancelAsync">
+    <div class="wpe">
         <h3 id="wpe-title" class="wpe-title">@(IsNew ? "New waypoint" : "Edit waypoint")</h3>
 
         <div class="wpe-field wpe-name">
@@ -78,7 +78,7 @@
             <button type="button" class="btn wpe-send" disabled="@(Busy || !CanSend)" @onclick="SendAsync">Send</button>
         </div>
     </div>
-</div>
+</Modal>
 
 @code {
     /// <summary>Single code points only (a waypoint icon is one Unicode code point).</summary>

@@ -13,7 +13,7 @@ namespace RelayMessenger.Client.UnitTests;
 public class MessageRouterLocationTests
 {
     private static readonly MeshChannel Chan = MeshChannel.FromBase64("LongFast", "AQ==");
-    private static readonly GeoPosition Fix = new(40.123456, -75.654321, null, 10);
+    private static readonly GeoPosition Fix = new(40.123456, -75.654321, null);
     private readonly FakeRelay _relay = new();
 
     private Task<DirectPeer> PeerAsync(string name, bool participating = true) => DirectPeer.StartAsync(_relay, name, null, null, participating);
@@ -49,7 +49,7 @@ public class MessageRouterLocationTests
     private static MeshDelivery Pki(DirectPeer from, DirectPeer to, Data data, DateTime at, bool replayed = false)
     {
         var pub = MeshPacketCodec.BuildPkiPacket("US", from.Me, to.Me.NodeNum, to.Me.PublicKey, data, wantAck: data.Portnum == PortNum.TextMessageApp);
-        return new MeshDelivery(pub.Topic, pub.Payload, at, replayed, RelaySource: RelayProperties.SourceRadio);
+        return new MeshDelivery(pub.Topic, pub.Payload, at, replayed);
     }
 
     private static List<ChannelPosition> DmPositions(DirectPeer p) => p.Nodes.GetNodesOnChannels([]);
@@ -509,7 +509,7 @@ public class MessageRouterLocationTests
         var (sam, mia) = await StrangerAsync();
         var pub = MeshPacketCodec.BuildChannelPacket("US", sam.Me, Chan, MeshPacketCodec.PositionData(Fix.Latitude, Fix.Longitude, null, DateTimeOffset.UtcNow, 13));
 
-        mia.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, DateTime.UtcNow, false, RelaySource: RelayProperties.SourceRadio));
+        mia.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, DateTime.UtcNow, false));
         await DirectPeer.UntilAsync(() => mia.Nodes.GetNodes().Count == 1);
 
         Assert.Equal("LongFast", mia.Nodes.GetPositionSource(sam.Me.NodeNum)!.Value.Channel); // the gate is for DMs only
@@ -539,7 +539,7 @@ public class MessageRouterLocationTests
         var (a, b) = await BroadcastPairAsync();
         var earlier = DateTimeOffset.FromUnixTimeMilliseconds(_relay.Next()).AddMinutes(-5); // on the relay's clock, before the share
         var onChannel = MeshPacketCodec.BuildChannelPacket("US", a.Me, Chan, MeshPacketCodec.PositionData(41, -76, null, earlier, 13));
-        b.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(onChannel.Topic, onChannel.Payload, earlier.UtcDateTime, false, RelaySource: RelayProperties.SourceRadio));
+        b.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(onChannel.Topic, onChannel.Payload, earlier.UtcDateTime, false));
         await a.Router.SendLocationAsync(b.Me.NodeNum, Fix, precise: true);
         await DirectPeer.UntilAsync(() => DmPositions(b).Count == 1);
         Assert.True(b.Nodes.GetPositionSource(a.Me.NodeNum)!.Value.InDm);

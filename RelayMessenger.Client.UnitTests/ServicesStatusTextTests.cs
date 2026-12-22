@@ -52,11 +52,13 @@ public class ServicesStatusTextTests
     [Fact]
     public void NotificationsSummary_SaysWhatThisDeviceDoes()
     {
-        Assert.Equal("Not available in this browser", ServicesStatusText.NotificationsSummary(ServicesState.Connected, false, "default", true));
-        Assert.Equal("Blocked in browser settings", ServicesStatusText.NotificationsSummary(ServicesState.Connected, true, "denied", true));
-        Assert.Equal(NotificationText.Offline, ServicesStatusText.NotificationsSummary(ServicesState.Offline, true, "granted", true));
-        Assert.Equal("On for this device", ServicesStatusText.NotificationsSummary(ServicesState.Connected, true, "granted", true));
-        Assert.Equal("Off on this device", ServicesStatusText.NotificationsSummary(ServicesState.Connected, true, "granted", false));
+        Assert.Equal("Not available in this browser", ServicesStatusText.NotificationsSummary(ServicesState.Connected, true, false, "default", true, false));
+        Assert.Equal("Blocked in browser settings", ServicesStatusText.NotificationsSummary(ServicesState.Connected, true, true, "denied", true, false));
+        Assert.Equal(NotificationText.Offline, ServicesStatusText.NotificationsSummary(ServicesState.Offline, true, true, "granted", true, false));
+        Assert.Equal("On for this device", ServicesStatusText.NotificationsSummary(ServicesState.Connected, true, true, "granted", true, false));
+        Assert.Equal("Off on this device", ServicesStatusText.NotificationsSummary(ServicesState.Connected, true, true, "granted", false, true));
+        Assert.Equal("Not registered", ServicesStatusText.NotificationsSummary(ServicesState.Connected, true, true, "granted", true, true));
+        Assert.Equal("Not offered by the server", ServicesStatusText.NotificationsSummary(ServicesState.Connected, false, false, "granted", true, false));
         Assert.Equal("bi-bell-slash", ServicesStatusText.NotificationsIcon(true, false));
     }
 }

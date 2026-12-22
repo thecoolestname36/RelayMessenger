@@ -9,8 +9,8 @@ public sealed class HistoryOptions
     public const int DefaultPingIntervalSeconds = 5;
 
     /// <summary>
-    /// False: no relay connection is made, <c>sync</c> and <c>page</c> and every write answer 503 <c>not-ready</c>, and
-    /// <c>IKeptConversations.IsEnabled</c> is false (Push then offers and alerts nothing).
+    /// False: no relay connection is made, the module's routes are 404, and <c>IKeptConversations.IsEnabled</c> is false
+    /// (Push then offers and alerts nothing).
     /// </summary>
     public bool Enabled { get; set; } = true;
 

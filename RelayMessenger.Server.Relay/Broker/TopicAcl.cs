@@ -1,33 +1,33 @@
 using RelayMessenger.Server.Relay.Access;
+using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Relay.Broker;
 
 /// <summary>
 /// Topic access control for the relay, the one place that decides it. <c>msh/</c> (the Meshtastic namespace) is open to
-/// every session for subscribing and to every session but a service account for publishing. <c>web/</c> (Direct messages,
+/// every session for subscribing; a radio may publish anything there, a web session only mesh envelopes
+/// (<see cref="MeshTopic"/>), a service account nothing. <c>web/</c> (Direct messages,
 /// docs/direct-delivery-plan.md) is for web sessions that proved their key, and only where that key stands in the topic
 /// (<see cref="WebTopic"/> is the only parser); a service account takes exactly its service filters and never publishes; a radio
 /// takes nothing there. Everything else (the old <c>relay/</c> request topics included) is refused.
 /// </summary>
-public sealed class TopicAcl
+public static class TopicAcl
 {
-    private const string AllowedPrefix = "msh/";
-
     public static bool IsAllowedTopic(string? topic) =>
-        !string.IsNullOrWhiteSpace(topic) && topic.StartsWith(AllowedPrefix, StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>True for a topic that may be published to on <c>msh/</c>: <c>msh/…</c> only.</summary>
-    public static bool IsAllowedPublish(string? topic) => IsAllowedTopic(topic);
+        !string.IsNullOrWhiteSpace(topic) && topic.StartsWith(MeshTopic.Prefix, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Whether this session may publish to <paramref name="topic"/>. On <c>web/</c> only a proven web session, only the exact
-    /// form with its own key as <c>from</c>, and at most <see cref="WebMessage.MaxPayloadLength"/> bytes.
+    /// Whether this session may publish <paramref name="payloadLength"/> bytes to <paramref name="topic"/>. On <c>msh/</c> at most
+    /// <see cref="MeshTopic.MaxPayloadLength"/> bytes, and a web session only an envelope topic: Meshtastic's JSON downlink
+    /// (<c>msh/…/2/json/mqtt/…</c>) makes older firmware send the text as its own. On <c>web/</c> only a proven web session, only the
+    /// exact form with its own key as <c>from</c>, and at most <see cref="WebMessage.MaxPayloadLength"/> bytes.
     /// </summary>
     public static bool MayPublish(ClientKind kind, RelayIdentity? identity, string? topic, long payloadLength)
     {
-        if (kind == ClientKind.Service) return false;
-        if (IsAllowedPublish(topic)) return true;
+        if (kind == ClientKind.Service || topic is null || !MeshTopic.IsPublishable(topic)) return false;
+        if (IsAllowedTopic(topic))
+            return payloadLength <= MeshTopic.MaxPayloadLength && (kind == ClientKind.Device || MeshTopic.IsEnvelope(topic));
         return kind == ClientKind.Web && identity is { Proven: true } &&
                WebTopic.TryParse(topic, out var web) && web.From == Convert.ToHexStringLower(identity.PublicKey) &&
                payloadLength <= WebMessage.MaxPayloadLength;

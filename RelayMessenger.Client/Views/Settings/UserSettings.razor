@@ -34,11 +34,13 @@
             <ChildContent>
                 <label class="pref-field">
                     <span class="pref-title">Long name</span>
-                    <input class="form-control" maxlength="39" @bind="_longName" @bind:event="oninput" />
+                    <input class="form-control" maxlength="@MeshIdentityService.MaxLongNameBytes" @bind="_longName" @bind:event="oninput" aria-describedby="user-long-count" />
+                    <span class="pref-field-foot"><NameCount Id="user-long-count" Text="@_longName" MaxBytes="MeshIdentityService.MaxLongNameBytes" /></span>
                 </label>
                 <label class="pref-field">
                     <span class="pref-title">Short name</span>
-                    <input class="form-control pref-input-short" maxlength="4" @bind="_shortName" @bind:event="oninput" />
+                    <input class="form-control pref-input-short" maxlength="@MeshIdentityService.MaxShortNameBytes" @bind="_shortName" @bind:event="oninput" aria-describedby="user-short-count" />
+                    <span class="pref-field-foot"><NameCount Id="user-short-count" Text="@_shortName" MaxBytes="MeshIdentityService.MaxShortNameBytes" /></span>
                 </label>
             </ChildContent>
         </PrefSection>
@@ -112,7 +114,7 @@
     {
         _busy = true; _error = false; _status = null;
         try { await action(); _status = ok; }
-        catch (Exception ex) when (ex is not OperationCanceledException) { _error = true; _status = ex.Message; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _error = true; _status = ErrorText.Of(ex); }
         finally { _busy = false; }
     }
 

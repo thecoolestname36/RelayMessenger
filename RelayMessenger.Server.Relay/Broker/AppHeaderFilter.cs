@@ -1,4 +1,5 @@
 using MQTTnet.Packets;
+using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Relay.Broker;
@@ -11,8 +12,6 @@ namespace RelayMessenger.Server.Relay.Broker;
 /// </summary>
 public static class AppHeaderFilter
 {
-    private const string PkiChannel = "PKI";
-
     /// <summary>
     /// The properties a publish keeps: a new list of the accepted app headers when <paramref name="accept"/> is true, else
     /// an empty one. The client's own list is never reused.
@@ -20,10 +19,8 @@ public static class AppHeaderFilter
     public static List<MqttUserProperty> Accepted(IReadOnlyList<MqttUserProperty>? sent, string topic, bool accept)
     {
         var kept = new List<MqttUserProperty>();
-        if (!accept || sent is not { Count: > 0 }) return kept;
-        var channel = ChannelOf(topic);
-        if (channel is null) return kept;
-        var pki = string.Equals(channel, PkiChannel, StringComparison.Ordinal);
+        if (!accept || sent is not { Count: > 0 } || !MeshTopic.TryParse(topic, out var channel)) return kept;
+        var pki = channel.SequenceEqual(MeshTopic.PkiChannel);
         var counts = new Dictionary<string, int>(4, StringComparer.Ordinal); // one pass: a name repeated many times costs no more
         foreach (var property in sent)
             if (BelongsOn(property.Name, pki)) counts[property.Name] = counts.GetValueOrDefault(property.Name) + 1;
@@ -47,15 +44,4 @@ public static class AppHeaderFilter
         AppHeaders.To => pki,
         _ => false,
     };
-
-    // msh/{region...}/2/e/{channel}/{gateway}
-    private static string? ChannelOf(string topic)
-    {
-        const string marker = "/2/e/";
-        var at = topic.IndexOf(marker, StringComparison.Ordinal);
-        if (at < 0) return null;
-        var rest = topic.AsSpan(at + marker.Length);
-        var end = rest.IndexOf('/');
-        return (end < 0 ? rest : rest[..end]).ToString();
-    }
 }

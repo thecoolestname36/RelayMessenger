@@ -15,20 +15,14 @@
 
 @if (_asking)
 {
-    <div class="app-modal-backdrop" @onclick="() => _asking = false">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="saved-messages-confirm-title" @onclick:stopPropagation>
-            <h3 id="saved-messages-confirm-title">Delete all saved messages?</h3>
-            <p>Every message in every conversation is deleted from this device, and direct message threads leave the list. Channels stay, empty. This can't be undone.</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _asking = false">Cancel</button>
-                <button type="button" class="btn btn-sm btn-danger" @onclick="DeleteAllAsync">Delete all</button>
-            </div>
-        </div>
-    </div>
+    <ConfirmDialog Ask="Question" OnCancel="() => _asking = false" OnConfirm="DeleteAllAsync" />
 }
 
 @code {
     private bool _asking;
+
+    private ConfirmAsk Question => new("Delete all saved messages?",
+        "Every message in every conversation is deleted from this device, and direct message threads leave the list. Channels stay, empty. This can't be undone.", "Delete all", DeleteAllAsync);
 
     private async Task DeleteAllAsync()
     {

@@ -203,7 +203,7 @@ A full controller-based ASP.NET Core Web API, not the POC's minimal API in one f
   list flags it); Push re-checks the binding when it sends, so an older colliding subscription gets nothing; and a DM whose
   `from` is a bound node alerts only if `relay-key` is the bound key or `relay-src` is `radio`.
 - `IKeptConversations` (is it kept, and an event when the last keeper goes; implemented by History, used by Push). With
-  `History:Enabled` false, Push offers and alerts nothing but keeps its leases and keys.
+  `History:Enabled` false the history routes are 404 and Push offers and alerts nothing.
 - `IAccessSubscriber` (approved, revoked; implemented by modules that react). `IAccessRequestLookup` (pending / denied for a
   key; History and Push put it in statuses).
 - `Services:AllowedOrigins`: a CORS policy, **plus** an origin middleware like the relay's `OriginCheckMiddleware` (CORS alone
@@ -285,7 +285,7 @@ A full controller-based ASP.NET Core Web API, not the POC's minimal API in one f
   `RelayConnection` resets its backoff after a clean close, to keep the gap after a relay restart short.
 
 **`Push`** (rebuild `RelayMessenger.Push/Program.cs` to the standards above)
-- `PushController` (`vapid`, `subscribe`, `unsubscribe`, `check`), `ISubscriptionService`/`SubscriptionStore`, `Alerts`,
+- `PushController` (`vapid`, `subscribe`, `unsubscribe`), `ISubscriptionService`/`SubscriptionStore`, `Alerts`,
   `EndpointPolicy`, `WebPush`, `Vapid`, hosted relay ingest and `PushSender`. Storage follows the rules
   above. Uses `RelayConnection` with a service account.
 - **A chat is push-enabled only while History keeps it** (`IKeptConversations`: a lease or an admin keep). Checked at
@@ -295,8 +295,8 @@ A full controller-based ASP.NET Core Web API, not the POC's minimal API in one f
   the history lease is the whole approval, for both members; a channel: `Enable` keeps its history when nobody does). A **trusted-only
   channel** (a public default key) also needs `Approved` at send time. `subscribe` `{endpoint, p256dh, auth, channels[{id, proof}],
   allDirects, mutedDirects[peer public key hex]}` replaces the whole registration; each channel carries its member certificate,
-  and one bad entry refuses the request. An unkept channel is stored and filtered at send time; `check` answers the same per
-  conversation. Revoke removes the key's history leases, and a chat left with none stops alerting everyone. Leaving a channel
+  and one bad entry refuses the request. An unkept channel is stored and filtered at send time; the answer says each
+  conversation's state. Revoke removes the key's history leases, and a chat left with none stops alerting everyone. Leaving a channel
   releases only your history keep.
 **Alerts**
 - *Now:* Push decrypts nothing and reads no text. A packet alerts only when `relay-src` is `web-proven` and the sending web app marked it
@@ -354,8 +354,8 @@ relay in process. New: `ServicesNeverPublish` (extend the assembly scan in `Rela
   my notification switch turns notifications off (and on again) for me while history stays kept. Removing the last history
   lease ends them for everyone. Enabling a channel's notifications turns its history on; the row says so.
 - **A DM that cannot be read yet** (the sender's key is unknown; radios included): the app already holds it. Instead of
-  showing nothing, the thread has one line, "Waiting for their node info", and the app asks the sender for it, once per
-  sender (`RequestUserInfoAsync`: a new live packet, not an answer to a stored one). It is answered when the sender is
+  showing nothing, the thread has one line, "Waiting for their node info", and the app asks the sender for it, at most once a
+  day per sender and only once this user takes part (a new live packet, not an answer to a stored one). It is answered when the sender is
   online on a shared channel. The recipient already takes part, since the sender needed their key.
 - **`NotificationAsk` popup** (Allow / Skip), following `LocationSharingService.BeforeAdding/AskIfNeeded` and
   `Shared/LocationAsk.razor`, queued after the location ask:
@@ -380,8 +380,8 @@ relay in process. New: `ServicesNeverPublish` (extend the assembly scan in `Rela
   leases and re-registers. Admin lists show which module and chat a request is for.
 - **Trusted-only channels say why:** the row (and the popup) shows, to trusted and untrusted users alike, "This channel uses
   a public key that anyone knows, so only approved users can get its notifications." (A channel with no key is not
-  trusted-only: both switches are disabled with the §0 text.) `check`
-  returns `trustedOnly` per channel so the client never guesses.
+  trusted-only: both switches are disabled with the §0 text.) The answer to
+  `subscribe` has `trustedOnly` per channel so the client never guesses.
 - The row is on the channel page and the **DM settings page**, next to History (Keeper). That page opens on a fresh DM, so
   push can be enabled **before the first message** (no lease or switch may depend on a stored message or a thread
   existing on the other side). DM mutes are stored per conversation. A **Notifications on this device**

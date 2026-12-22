@@ -19,8 +19,5 @@ public interface IRelayPacketHandler
     /// The relay answered a ping sent at <paramref name="at"/>, with no packet arriving around it: everything it sent before
     /// then has been delivered (only with a ping interval; never reported while packets are arriving, which say it themselves).
     /// </summary>
-    Task OnAliveAsync(DateTimeOffset at, CancellationToken ct) => Task.CompletedTask;
-
-    /// <summary>The link was lost; packets until the next <see cref="OnConnectedAsync"/> are not seen (logged as a gap).</summary>
-    Task OnDisconnectedAsync(DateTimeOffset at, CancellationToken ct) => Task.CompletedTask;
+    Task OnAliveAsync(Moment at, CancellationToken ct) => Task.CompletedTask;
 }

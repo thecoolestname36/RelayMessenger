@@ -1,7 +1,5 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
-using RelayMessenger.Server.Services.Common.Options;
 using RelayMessenger.Server.Services.Common.Relay;
 using RelayMessenger.Server.Services.Common.History;
 using RelayMessenger.Server.Services.Common.Trust;
@@ -16,11 +14,10 @@ namespace RelayMessenger.Server.Services.Push.Services;
 /// proved a web session sent it and the app headers say what it is (a text), with a signature of the channel's key for a
 /// channel text. A radio's packet never alerts. Nothing here reads or sends text.
 /// </summary>
-public sealed class Alerts(IOptions<ServicesOptions> services, ISubscriptionRepository subscriptions, IKeptConversations kept,
+public sealed class Alerts(ISubscriptionRepository subscriptions, IKeptConversations kept,
     ITrustedUsers trust, PushQueue queue, TimeProvider time, ILogger<Alerts> log)
 {
     private readonly SeenPackets _seen = new(time);
-    private readonly string _prefix = $"msh/{services.Value.Region}/2/e/";
 
     public async Task OnPacketAsync(RelayPacket packet, CancellationToken ct)
     {
@@ -29,14 +26,12 @@ public sealed class Alerts(IOptions<ServicesOptions> services, ISubscriptionRepo
         // One test first, for every packet: only a proven web session can cause an alert.
         if (packet.Source != RelayProperties.SourceWebProven || !TryReadKey(packet.Key, out var senderKey)) return;
         if (packet.Topic.StartsWith(WebTopic.Prefix, StringComparison.Ordinal)) { await WebDirectAsync(packet, senderKey, ct); return; }
-        if (!packet.Topic.StartsWith(_prefix, StringComparison.Ordinal)) return;
-        var rest = packet.Topic[_prefix.Length..];
-        var slash = rest.IndexOf('/');
-        var topicChannel = slash < 0 ? rest : rest[..slash];
+        if (!MeshTopic.TryParse(packet.Topic, out var level)) return;
+        var topicChannel = level.ToString();
 
         if (packet.Properties.GetValueOrDefault(AppHeaders.Kind) != AppHeaders.KindText) return;
         if (!MeshEnvelope.TryReadHeader(packet.Topic, packet.Payload.Span, out var header)) return;
-        if (topicChannel == "PKI")
+        if (topicChannel == MeshTopic.PkiChannel)
         {
             if (header.Conversation.IsDirect) await DirectAsync(packet, header, senderKey, ct);
         }
@@ -67,7 +62,7 @@ public sealed class Alerts(IOptions<ServicesOptions> services, ISubscriptionRepo
             if (subscription.Key == sender) continue;
             if (trustedOnly && await trust.GetTrustAsync(subscription.Key, ct) < TrustLevel.Approved) continue;
             if (!await IsBoundToAsync(subscription, ct)) continue;
-            if (queue.Writer.TryWrite(new PushJob(subscription, alert))) count++;
+            if (queue.Writer.TryWrite(new PushJob(subscription, alert, time.GetTimestamp()))) count++;
         }
         if (count > 0) log.LogInformation("Alert for {Count} subscription(s) on a channel", count);
     }
@@ -106,7 +101,7 @@ public sealed class Alerts(IOptions<ServicesOptions> services, ISubscriptionRepo
         {
             if (!subscription.AllDirects || Array.IndexOf(subscription.MutedDirects, sender) >= 0) continue;
             if (!await IsBoundToAsync(subscription, ct)) continue;
-            if (queue.Writer.TryWrite(new PushJob(subscription, alert))) count++;
+            if (queue.Writer.TryWrite(new PushJob(subscription, alert, time.GetTimestamp()))) count++;
         }
         if (count > 0) log.LogInformation("Direct-message alert for {Count} subscription(s)", count);
     }

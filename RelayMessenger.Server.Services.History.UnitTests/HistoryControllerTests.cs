@@ -98,14 +98,6 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Disabled_Answers503NotReady()
-    {
-        await using var off = await TestHost.StartAsync(enabled: false);
-        var r = await off.Client.SendAsync(off.Request(HttpMethod.Post, ServicesRoutes.HistoryPage, Alice, body: new HistoryPageRequest([], 0, null, 10)));
-        Assert.Equal((ServicesErrors.NotReady, 503), await ProblemAsync(r));
-    }
-
-    [Fact]
     public async Task Page_ReturnsPackets_AndRefusesADmTheCallerIsNotIn_AndAChannelWithoutACertificate()
     {
         var dm = Person.Dm(Alice, Bob);
@@ -130,7 +122,7 @@ public sealed class HistoryControllerTests : IAsyncLifetime
         await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, "admin", Chans.Keep(Alice, Fast));
         var payload = TestEnvelope.Channel(5, 6, "LongFast", Fast.ChannelHash);
         await ingest.OnPacketAsync(new Common.Relay.RelayPacket(TestEnvelope.ChannelTopic("LongFast"), payload,
-            HistoryFixture.Props(RelayProperties.SourceRadio, HistoryFixture.Epoch + 5), DateTimeOffset.UtcNow), CancellationToken.None);
+            HistoryFixture.Props(RelayProperties.SourceRadio, HistoryFixture.Epoch + 5)), CancellationToken.None);
         var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([Chans.Page(Bob, Fast)], 0, null, 10));
         var page = await ReadAsync<HistoryPageResponse>(r);
         var p = Assert.Single(page.Packets);
@@ -205,8 +197,10 @@ public sealed class HistoryControllerTests : IAsyncLifetime
 
         var cleared = await ReadAsync<CountResponse>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminClearLease, Alice, admin, new AdminClearLeaseBody(Fast.ToString(), Bob.Key)));
         Assert.Equal(1, cleared.Count);
-        var purge = await ReadAsync<CountResponse>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, admin)); // no body: everything
+        var purge = await ReadAsync<CountResponse>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, admin, new AdminPurgeBody(Everything: true)));
         Assert.Equal(0, purge.Count);
+        Assert.Equal(400, (int)(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, admin, new AdminPurgeBody())).StatusCode);
+        Assert.InRange((int)(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, admin)).StatusCode, 400, 415); // no body purges nothing
         var unkept = await ReadAsync<HistoryStatus>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminUnkeep, Alice, admin, new AdminConversationBody(Fast.ToString())));
         Assert.False(unkept.Stored);
 

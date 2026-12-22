@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RelayMessenger.Server.Services.Common.Options;
+using RelayMessenger.Shared;
 
 namespace RelayMessenger.Server.Services.Common.Origin;
 
@@ -16,7 +17,7 @@ internal sealed class OriginCheckMiddleware(RequestDelegate next, IOptions<Servi
     public Task InvokeAsync(HttpContext context)
     {
         var origin = context.Request.Headers.Origin.ToString();
-        if (origin.Length == 0 || OriginCheck.IsAllowed(origin, options.Value.AllowedOrigins)) return next(context);
+        if (origin.Length == 0 || OriginRule.IsAllowed(origin, options.Value.AllowedOrigins)) return next(context);
 
         log.LogInformation("Refused a request from origin '{Origin}' (not in Services:AllowedOrigins).", origin);
         context.Response.StatusCode = StatusCodes.Status403Forbidden;

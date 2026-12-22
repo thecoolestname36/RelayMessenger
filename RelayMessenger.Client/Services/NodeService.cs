@@ -58,6 +58,9 @@ public sealed class NodeService
     /// </summary>
     public const int MaxRemovals = 20_000;
 
+    /// <summary>The most waypoints kept: anyone on a channel can make them, each with an id of its own.</summary>
+    public const int MaxWaypoints = 500;
+
     /// <summary>"Clean node database" never goes below this many days (as in the Android app).</summary>
     public const int MinCleanDays = 7;
 
@@ -130,6 +133,13 @@ public sealed class NodeService
 
     /// <summary>Now on the relay's clock, used when an update carries no relay time. The router points this at the relay clock offset.</summary>
     internal Func<DateTime> RelayNow { get; set; } = () => DateTime.UtcNow;
+
+    /// <summary>
+    /// The nodes the user has a conversation with. Their record holds the key the conversation is pinned to, so they are never
+    /// dropped to make room, however long unheard (someone who only writes Direct messages is never heard on the mesh). Null
+    /// while the conversations are not known yet. The router sets it.
+    /// </summary>
+    internal Func<IReadOnlyCollection<uint>?> Contacts { get; set; } = () => [];
 
     /// <summary>How long a change waits before it is saved (changes in between share one save). Tests shorten it.</summary>
     internal TimeSpan SaveDelay { get; set; } = TimeSpan.FromSeconds(2);
@@ -256,8 +266,7 @@ public sealed class NodeService
 
     private void Record(NodeStateModel? updatedNode, string? channel, bool dm, DateTime? relayTimeUtc)
     {
-        if (updatedNode == null) return;
-        if (updatedNode.Latitude == 0 && updatedNode.Longitude == 0) return;
+        if (updatedNode == null || !GeoPoint.IsValid(updatedNode.Latitude, updatedNode.Longitude)) return;
         if (Suppressed(updatedNode.Id, relayTimeUtc)) return;
 
         if (string.IsNullOrWhiteSpace(updatedNode.Name) || updatedNode.Name == "Unknown")
@@ -284,7 +293,7 @@ public sealed class NodeService
 
     /// <summary>
     /// Whether a report replaces the node's overall position: by <see cref="PositionOrder"/>, so the node's page shows the
-    /// report the map and <see cref="GetPositionSource"/> name, also when two carry the same time. A report without a source
+    /// report the map and <see cref="GetPositionSources"/> name, also when two carry the same time. A report without a source
     /// (<paramref name="known"/> false) wins only by its time or a later receipt. Constant time: it runs for every position
     /// packet, and a stream of history brings thousands whose times tie.
     /// </summary>
@@ -396,11 +405,7 @@ public sealed class NodeService
     public NodeStateModel? GetSharedPosition(uint nodeNum)
         => _dmNodes.ContainsKey(nodeNum) && BestReport(nodeNum) is { InDm: true } best ? WithKnownName(best.Node) : null; // no DM position: no look at the channels
 
-    /// <summary>Where the node's newest position came from (a channel or a DM), or null when it has none.</summary>
-    public PositionSource? GetPositionSource(uint nodeNum)
-        => GetPositionSources().TryGetValue(nodeNum, out var s) ? s : null;
-
-    /// <summary>Every node's <see cref="GetPositionSource"/> in one pass (for lists).</summary>
+    /// <summary>Where each node's newest position came from (a channel or a DM), in one pass (for lists); a node without a position is not in it.</summary>
     public IReadOnlyDictionary<uint, PositionSource> GetPositionSources()
     {
         var best = new Dictionary<uint, (NodeStateModel Node, string? Channel)>();
@@ -499,6 +504,8 @@ public sealed class NodeService
         ArgumentNullException.ThrowIfNull(waypoint);
         if (waypoint.From != 0 && Suppressed(waypoint.From, relayTimeUtc)) return;
         var now = nowUtc ?? DateTime.UtcNow;
+        var ends = waypoint.ExpiresUtc is { } exp && exp <= now;
+        if (!ends && !GeoPoint.IsValid(waypoint.Latitude, waypoint.Longitude)) return;
         // Newest report per id wins whatever order they arrive in; a deletion is remembered so an older create
         // replayed after it cannot bring the waypoint back.
         var applied = false;
@@ -506,10 +513,23 @@ public sealed class NodeService
             _ => { applied = true; return waypoint.ReceivedUtc; },
             (_, seen) => { applied = waypoint.ReceivedUtc >= seen; return applied ? waypoint.ReceivedUtc : seen; });
         if (!applied) return;
-        if (waypoint.ExpiresUtc is { } exp && exp <= now) _waypoints.TryRemove(waypoint.Id, out _);
+        if (ends) _waypoints.TryRemove(waypoint.Id, out _);
         else _waypoints[waypoint.Id] = waypoint;
+        MakeRoomForWaypoints();
         MarkDirty();
         OnNodesUpdated?.Invoke();
+    }
+
+    // Over the cap the oldest waypoint of whoever made the most goes, so a flood pushes out itself.
+    private void MakeRoomForWaypoints()
+    {
+        while (_waypoints.Count > MaxWaypoints)
+        {
+            var oldest = _waypoints.Values.GroupBy(w => w.From).MaxBy(g => g.Count())!.MinBy(w => w.ReceivedUtc)!;
+            _waypoints.TryRemove(oldest.Id, out _);
+        }
+        if (_waypointStamps.Count <= 4 * MaxWaypoints) return;
+        foreach (var gone in _waypointStamps.Where(s => !_waypoints.ContainsKey(s.Key)).OrderBy(s => s.Value).Take(MaxWaypoints)) _waypointStamps.TryRemove(gone.Key, out _);
     }
 
     /// <summary>
@@ -539,6 +559,8 @@ public sealed class NodeService
     public void UpdateUser(MeshUser user, DateTime? relayTimeUtc = null, string? channel = null)
     {
         ArgumentNullException.ThrowIfNull(user);
+        // A radio never sends a longer name (its firmware could not store it), so nothing real is cut.
+        user = user with { LongName = Utf8Text.CutLine(user.LongName, MeshIdentityService.MaxLongNameBytes), ShortName = Utf8Text.CutLine(user.ShortName, MeshIdentityService.MaxShortNameBytes) };
         var t = ToMs(relayTimeUtc ?? RelayNow());
         bool accepted, applied = false, keyChanged = false, retired = false;
         lock (_db)
@@ -693,8 +715,8 @@ public sealed class NodeService
                     changed = true;
                 }
                 // GetPublicKey reads the user record, so the key goes there too, whatever names are or are not on record.
-                var cutLong = Cut(longName, MeshIdentityService.MaxLongName);
-                var cutShort = Cut(shortName, MeshIdentityService.MaxShortName);
+                var cutLong = Utf8Text.CutLine(longName, MeshIdentityService.MaxLongNameBytes);
+                var cutShort = Utf8Text.CutLine(shortName, MeshIdentityService.MaxShortNameBytes);
                 _users.TryGetValue(node, out var user);
                 var named = user is not null && (user.LongName.Length > 0 || user.ShortName.Length > 0);
                 var updated = user is null
@@ -745,14 +767,6 @@ public sealed class NodeService
         _keys[node] = s with { Offered = key, OfferedAtMs = t };
         _logger.LogWarning("Public key mismatch for {Node}: keeping the key recorded first.", $"!{node:x8}");
         return true;
-    }
-
-    private static string Cut(string? name, int max)
-    {
-        var text = (name ?? string.Empty).Trim();
-        if (text.Length <= max) return text;
-        text = text[..max];
-        return char.IsHighSurrogate(text[^1]) ? text[..^1] : text;
     }
 
     public MeshUser? GetUser(uint nodeNum) => _users.TryGetValue(nodeNum, out var u) ? u : null;
@@ -835,12 +849,13 @@ public sealed class NodeService
     /// </summary>
     public void RemoveNode(uint nodeNum) => RemoveNodes([nodeNum]);
 
-    /// <summary>The nodes "Clean node database" would remove: not heard for <paramref name="olderThanDays"/> days (at least 7), optionally only those without a name. <paramref name="keep"/> is never listed (our own node).</summary>
+    /// <summary>The nodes "Clean node database" would remove: not heard for <paramref name="olderThanDays"/> days (at least 7), optionally only those without a name. <paramref name="keep"/> (our own node) and the nodes the user has a conversation with (<see cref="Contacts"/>) are never listed.</summary>
     public IReadOnlyList<uint> FindCleanable(int olderThanDays, bool onlyUnknown, uint? keep = null)
     {
         var cutoff = RelayNow().AddDays(-Math.Max(MinCleanDays, olderThanDays));
         var ids = new HashSet<uint>(_users.Keys);
         ids.UnionWith(_nodes.Keys);
+        ids.ExceptWith(Contacts() ?? ids);
         return ids.Where(id => id != keep
                 && (GetLastHeard(id) is not { } heard || heard < cutoff)
                 && (!onlyUnknown || !IsNamed(id)))
@@ -1012,7 +1027,7 @@ public sealed class NodeService
             {
                 var wp = new MeshWaypoint(w.Id, w.From, w.Lat, w.Lon, w.Name ?? "", w.Description ?? "", w.Icon,
                     w.ExpiresMs is { } e ? FromMs(e) : null, FromMs(w.ReceivedMs), w.LockedTo, w.Channel);
-                if (wp.ExpiresUtc is { } exp && exp <= DateTime.UtcNow) continue;
+                if (wp.ExpiresUtc is { } exp && exp <= DateTime.UtcNow || !GeoPoint.IsValid(w.Lat, w.Lon)) continue;
                 if (_removed.TryGetValue(w.From, out var floor) && ToMs(wp.ReceivedUtc) <= floor) continue;
                 _waypointStamps.AddOrUpdate(wp.Id, wp.ReceivedUtc, (_, s) => s > wp.ReceivedUtc ? s : wp.ReceivedUtc);
                 _waypoints.AddOrUpdate(wp.Id, wp, (_, cur) => wp.ReceivedUtc > cur.ReceivedUtc ? wp : cur);
@@ -1043,7 +1058,7 @@ public sealed class NodeService
             Newest(_heardChannels, n.Num, new ChannelStamp(hc, FromMs(n.HeardChannelAtMs ?? 0)));
         foreach (var p in n.Positions ?? [])
         {
-            if (p.Lat == 0 && p.Lon == 0) continue;
+            if (!GeoPoint.IsValid(p.Lat, p.Lon)) continue;
             var model = new NodeStateModel
             {
                 Id = n.Num, Name = p.Name ?? "", Latitude = p.Lat, Longitude = p.Lon, AltitudeMeters = p.Alt,
@@ -1079,9 +1094,10 @@ public sealed class NodeService
             var changes = Volatile.Read(ref _changes); // before the content: a change after this is saved next time
             uint[] ids;
             ILookup<uint, (string Channel, NodeStateModel Model)> positions;
+            var contacts = Contacts(); // outside the lock: it asks the router
             lock (_db)
             {
-                EnforceCap();
+                EnforceCap(contacts);
                 var all = RecordIds();
                 all.UnionWith(_removed.Keys);
                 foreach (var gone in _savedNodes.Keys.Where(id => !all.Contains(id)).ToList()) _savedNodes.Remove(gone);
@@ -1183,12 +1199,14 @@ public sealed class NodeService
     }
 
     /// <summary>
-    /// Drops the longest-unheard node records beyond <see cref="MaxRecords"/> (a dropped node's removal time stays), then
+    /// Drops the longest-unheard node records beyond <see cref="MaxRecords"/> (a dropped node's removal time stays; never one
+    /// of <paramref name="contacts"/>, and none while those are not known), then
     /// the oldest removals beyond <see cref="MaxRemovals"/>. Call under <c>_db</c>.
     /// </summary>
-    private void EnforceCap()
+    private void EnforceCap(IReadOnlyCollection<uint>? contacts)
     {
         var ids = RecordIds();
+        ids.ExceptWith(contacts ?? ids.ToArray());
         if (ids.Count > MaxRecords)
             foreach (var id in ids.OrderBy(id => GetLastHeard(id) ?? DateTime.MinValue).Take(ids.Count - MaxRecords).ToList())
                 DropData(id);

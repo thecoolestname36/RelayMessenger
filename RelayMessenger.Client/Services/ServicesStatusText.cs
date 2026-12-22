@@ -56,11 +56,13 @@ public static class ServicesStatusText
             : sync.Icon + (sync.State == HistorySyncState.Loading ? " app-spin" : "");
 
     /// <summary>The Notifications group's header: what this device does.</summary>
-    public static string NotificationsSummary(ServicesState state, bool supported, string permission, bool deviceEnabled)
-        => !supported ? "Not available in this browser"
+    public static string NotificationsSummary(ServicesState state, bool offered, bool available, string permission, bool deviceEnabled, bool problem)
+        => !offered ? "Not offered by the server"
+            : !available ? "Not available in this browser"
             : permission == "denied" ? "Blocked in browser settings"
             : state == ServicesState.Offline ? NotificationText.Offline
-            : deviceEnabled ? "On for this device" : "Off on this device";
+            : !deviceEnabled ? "Off on this device"
+            : problem ? "Not registered" : "On for this device";
 
     public static string NotificationsIcon(bool supported, bool deviceEnabled) => supported && deviceEnabled ? "bi-bell-fill" : "bi-bell-slash";
 }

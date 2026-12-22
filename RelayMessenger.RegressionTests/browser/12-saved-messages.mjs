@@ -30,7 +30,7 @@ const send = async (p, text) => {
 };
 /** A reload, as a user does it: wait for the batched write, then a new tab. */
 const reload = async (p, url) => { await sleep(1200); await p.close(); return open(url); };
-const idb = (p, expr) => p.ev(`relayMessenger.messageStore.getAll().then(rows => ${expr})`);
+const idb = (p, expr) => p.ev(`relayMessenger.messageStore.getPage(null, 100000).then(rows => ${expr})`);
 
 await closeAll();
 let B = await open(B_URL);
@@ -345,6 +345,6 @@ await sleep(8000);
 await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
 await sleep(3000);
 const dbs = await A.ev(`indexedDB.databases().then(d => d.map(x => x.name).join(','))`);
-const left39 = await A.ev(`relayMessenger.messageStore.getAll().then(r => r.map(x => x.channel))`);
+const left39 = await A.ev(`relayMessenger.messageStore.getPage(null, 100000).then(r => r.map(x => x.channel))`);
 ok('SM.39 Reinstall the app leaves no saved messages of the old install (and the old mesh_messages_meta)', !left39.includes('Local12') && (await A.ev(`localStorage.getItem('mesh_messages_meta')`)) !== meta39, `${dbs} / rows now: ${[...new Set(left39)].join(',') || 'none'} (${left39.length})`);
 done();

@@ -43,7 +43,8 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     private bool _stateLoaded;
     private string? _sent; // what the last registration said ("" = removed); null = tell Services again
     private bool _registering, _registerAgain;
-    private bool _checking, _checkAgain;
+    private int _retries;      // registrations in a row the server could not take
+    private bool _retryWaits;
     private bool _wasTrusted;
     private Task? _start;
     private volatile bool _running; // StartCoreAsync got far enough: checks and registration may run
@@ -65,8 +66,17 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         _logger = logger;
     }
 
-    /// <summary><c>RelayServices:Url</c> is set and the browser can do Web Push.</summary>
-    public bool IsAvailable => _services.IsAvailable && IsSupported;
+    /// <summary>The wait before the n-th retry of a registration the server could not take. Tests shorten it.</summary>
+    internal Func<int, TimeSpan> RetryDelay { get; set; } = n => Backoff.Spread(TimeSpan.FromMinutes(Math.Min(60, 1 << Math.Min(n, 6))));
+
+    /// <summary><c>RelayServices:Url</c> is set, the server sends notifications and the browser can do Web Push.</summary>
+    public bool IsAvailable => _services.IsAvailable && IsSupported && IsOffered;
+
+    /// <summary>The server sends notifications; true until it says that it does not (its Push module is off).</summary>
+    public bool IsOffered { get; private set; } = true;
+
+    /// <summary>Why this device gets no notifications although it asked for them; null when all is well.</summary>
+    public string? Problem { get; private set; }
 
     /// <summary>The browser can do push (an iPhone is not supported yet).</summary>
     public bool IsSupported { get; private set; }
@@ -98,7 +108,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         _wasTrusted = Trusted;
         _running = true;
         _ = _services.StartAsync();
-        Raise();
+        Background(ReadVapidKeyAsync); // whether there is anything to offer
         Sync(); // endpoints can rotate, so every load registers again
     }
 
@@ -138,7 +148,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
 
     public ChatNotificationState GetState(string conversation)
     {
-        var hidden = new ChatNotificationState(ChatNotificationAvailability.Hidden, false, false, null, false);
+        var hidden = new ChatNotificationState(ChatNotificationAvailability.Hidden, false, false, null);
         if (!IsAvailable || !KeyedConversationId.TryParse(conversation, out var id)) return hidden;
         _sync.Statuses.TryGetValue(conversation, out var status);
         var kept = status is { Stored: true } or { Kept: true };
@@ -163,14 +173,15 @@ public sealed class NotificationService : IChatNotifications, IDisposable
             : kept && (Trusted || !trustedOnly) ? ChatNotificationAvailability.Enabled
             : Trusted ? ChatNotificationAvailability.CanEnable
             : ChatNotificationAvailability.NeedsTrust;
-        return new ChatNotificationState(availability, mine, trustedOnly, request, kept);
+        return new ChatNotificationState(availability, mine, trustedOnly, request);
     }
 
     public async Task<bool> UpdateStateAsync(string conversation)
     {
         if (!_services.IsAvailable) return false;
-        var kept = await _sync.RefreshStatusesAsync(conversation).ConfigureAwait(false);
-        return await CheckOnceAsync().ConfigureAwait(false) && kept;
+        await _channels.EnsureLoadedAsync().ConfigureAwait(false);
+        await _identity.GetAsync().ConfigureAwait(false);
+        return await _sync.RefreshStatusesAsync(conversation).ConfigureAwait(false);
     }
 
     // The saved channel this id names (name, hash and key all match).
@@ -237,7 +248,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         var label = _identity.Current?.LongName;
         var r = await _services.SendAsync(HttpMethod.Post, ServicesRoutes.AccessRequests,
             new AccessRequestBody(id.IsDirect ? ServicesModules.History : ServicesModules.Push, conversation,
-                string.IsNullOrWhiteSpace(label) ? null : label.Length <= ServicesLimits.MaxLabelLength ? label : label[..ServicesLimits.MaxLabelLength],
+                string.IsNullOrWhiteSpace(label) ? null : Utf8Text.Cut(label, ServicesLimits.MaxLabelLength),
                 _ids.ProofOf(id)?.Proof)).ConfigureAwait(false);
         await permission.ConfigureAwait(false);
         if (r.Ok)
@@ -278,6 +289,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     {
         lock (_gate) { _sent = null; }
         if (Trusted) Background(AddAskedAsync); // what an approval could not add because the connection went
+        Background(ReadVapidKeyAsync); // the server may have been set up anew
         Sync();
     }
 
@@ -292,7 +304,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         foreach (var conversation in asked)
         {
             var r = await EnableAsync(conversation).ConfigureAwait(false);
-            if (r.Unreachable) left.Add(conversation); // asked again at the next change or reconnect
+            if (r.Unreachable || r.Code is { } code && RelayHistoryService.IsTransient(code)) left.Add(conversation); // asked again at the next change or reconnect
         }
         await SaveAsync(AskedAdminKey, JsonSerializer.Serialize(left)).ConfigureAwait(false);
     }
@@ -306,50 +318,32 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     }
 
     private static ServicesResult? Failure(RelayResult result)
-        => result.Ok ? null : new ServicesResult(result.Error is "not-connected" ? 0 : 409, result.Error);
+        => result.Ok ? null : new ServicesResult(result.Error is RelayHistoryService.Unreachable ? 0 : 409, result.Error);
 
-    // ---- Checks and registration ----
+    // ---- Registration ----
 
-    // Keeps what Services say about every provable channel, and registers this browser for the ones switched on.
+    // What a chat's state is made of changed (its status, the channels, who we are): the views read it again, and this browser
+    // is registered for the chats switched on.
     private void Sync()
     {
         if (!_services.IsAvailable || !_running) return;
-        Background(CheckAsync);
+        Raise();
         Background(RegisterAsync);
     }
 
     private void OnIdentity() { lock (_gate) { _sent = null; } Sync(); }
 
-    // One check at a time, each with the state as it then is.
-    private async Task CheckAsync()
+    // The server's key, or null: it sends no notifications (404, remembered), or gave no answer now.
+    private async Task<string?> ReadVapidKeyAsync()
     {
-        lock (_gate)
+        var r = await _client.GetVapidKeyAsync().ConfigureAwait(false);
+        var offered = r.Unreachable ? IsOffered : r.Status != 404;
+        if (offered != IsOffered)
         {
-            _checkAgain = true;
-            if (_checking) return;
-            _checking = true;
+            IsOffered = offered;
+            Raise();
         }
-        while (true)
-        {
-            lock (_gate)
-            {
-                if (!_checkAgain) { _checking = false; return; }
-                _checkAgain = false;
-            }
-            try { await CheckOnceAsync().ConfigureAwait(false); }
-            catch (Exception ex) { _logger.LogDebug(ex, "Checking the notifications failed"); }
-        }
-    }
-
-    // False when Services gave no answer.
-    private async Task<bool> CheckOnceAsync()
-    {
-        await _channels.EnsureLoadedAsync().ConfigureAwait(false);
-        await _identity.GetAsync().ConfigureAwait(false);
-        var provable = _channels.Configs.Where(_client.CanProve).ToList();
-        if (provable.Count > 0 && (await _client.CheckAsync(provable).ConfigureAwait(false)).Value is null) return false;
-        Raise();
-        return true;
+        return r.Value?.PublicKey;
     }
 
     // One registration at a time, each with the state as it then is, so an older one never overwrites a newer one.
@@ -377,7 +371,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     {
         await LoadStateAsync().ConfigureAwait(false);
         await _channels.EnsureLoadedAsync().ConfigureAwait(false);
-        if (_deviceOff) { await RemoveAsync().ConfigureAwait(false); return; }
+        if (_deviceOff) { SetProblem(null); await RemoveAsync().ConfigureAwait(false); return; }
         if (Permission != "granted" || !IsSupported) return;
 
         var wanted = _channels.Configs.Where(c => c.Notify && _client.CanProve(c)).OrderBy(c => c.Name, StringComparer.Ordinal).ToList();
@@ -387,13 +381,47 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         var sent = string.Join('\n', wanted.Select(c => _ids.Channel(c)?.ToString()).Prepend(string.Join(',', muted)).Prepend(Convert.ToBase64String(me.PublicKey)));
         lock (_gate) { if (sent == _sent) return; }
 
-        var vapid = await _client.GetVapidKeyAsync().ConfigureAwait(false);
-        if (vapid.Value is not { } key) { lock (_gate) { _sent = null; } return; }
-        var subscription = await _interop.SubscribeAsync(key.PublicKey).ConfigureAwait(false);
-        if (subscription is null) return;
+        if (await ReadVapidKeyAsync().ConfigureAwait(false) is not { } key) { Registered(null, _services.IsReachable && IsOffered); return; }
+        if (await _interop.SubscribeAsync(key).ConfigureAwait(false) is not { } subscription) { SetProblem(NotificationText.NoBrowserSubscription); return; }
         var r = await _client.SubscribeAsync(subscription, wanted, allDirects: true, muted).ConfigureAwait(false);
-        lock (_gate) { _sent = r.Ok ? sent : null; }
-        if (r.Ok) Raise();
+        Registered(r.Ok ? sent : null, !r.Ok && !r.Unreachable);
+    }
+
+    // What came of a registration. Without an answer it goes again when Services are back; one they could not take is tried again.
+    private void Registered(string? sent, bool refused)
+    {
+        lock (_gate)
+        {
+            _sent = sent;
+            _retries = refused ? _retries + 1 : 0;
+        }
+        SetProblem(refused ? NotificationText.NotRegistered : null);
+        if (refused) Retry();
+    }
+
+    private void SetProblem(string? problem)
+    {
+        if (Problem == problem) return;
+        Problem = problem;
+        Raise();
+    }
+
+    private void Retry()
+    {
+        int attempt;
+        lock (_gate)
+        {
+            if (_retryWaits) return;
+            _retryWaits = true;
+            attempt = _retries;
+        }
+        _ = RetryLaterAsync();
+        async Task RetryLaterAsync()
+        {
+            await Task.Delay(RetryDelay(attempt)).ConfigureAwait(false);
+            lock (_gate) { _retryWaits = false; }
+            if (_running) Sync();
+        }
     }
 
     // The device switch is off: Services forget the endpoint, then the browser drops it.
@@ -402,6 +430,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         lock (_gate) { if (_sent == "") return; }
         if (await _interop.GetSubscriptionAsync().ConfigureAwait(false) is { } subscription)
         {
+            // The browser drops it whatever Services say: a push to a dropped endpoint is refused, and they forget it then.
             await _client.UnsubscribeAsync(subscription.Endpoint).ConfigureAwait(false);
             await _interop.UnsubscribeAsync().ConfigureAwait(false);
         }
@@ -494,6 +523,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     public void Dispose()
     {
         if (!_running) return;
+        _running = false;
         _channels.OnChannelsChanged -= Sync;
         _identity.OnIdentityChanged -= OnIdentity;
         _sync.StatusesChanged -= Sync;

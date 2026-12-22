@@ -200,7 +200,6 @@ public class LeaseAndApprovalTests
 
         Assert.Equal(ServicesAccess.Approved, (await alice.MeAsync()).Access);
         Assert.Null((await alice.MeAsync()).Request); // approval grants trust only: no lease, no request
-        Assert.Equal([(alice.Identity.Key, alice.Identity.Node)], host.Subscriber.Approved);
         Assert.Contains(alice.Identity.Key, host.Notifier.AccessChanged);
         Assert.Equal((400, ServicesErrors.BadRequest), await TestHost.ErrorOf(await boss.ApproveAsync(alice.Identity.Key)));
     }
@@ -219,7 +218,7 @@ public class LeaseAndApprovalTests
         Assert.Empty((await (await boss.RevokeAsync(alice.Identity.Key)).Content.ReadFromJsonAsync<AccessAdminOverview>(ServicesJson.Options))!.Approved);
         var subscribers = host.Services.GetServices<RelayMessenger.Server.Services.Common.Access.IAccessSubscriber>().OfType<RecordingSubscriber>().ToArray();
         Assert.Equal(3, subscribers.Length);
-        Assert.All(subscribers, s => Assert.Equal([(alice.Identity.Key, alice.Identity.Node)], s.Revoked));
+        Assert.All(subscribers, s => Assert.Equal([alice.Identity.Key], s.Revoked));
         Assert.Equal([alice.Identity.Key], host.Notifier.AccessChanged);
         Assert.Equal(ServicesAccess.Anonymous, (await alice.MeAsync()).Access);
 

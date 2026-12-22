@@ -1,9 +1,9 @@
-namespace RelayMessenger.Server.Services.Common.Origin;
+namespace RelayMessenger.Shared;
 
-/// <summary>Which web app origins may call Services (<c>Services:AllowedOrigins</c>).</summary>
-internal static class OriginCheck
+/// <summary>Which web origins an allow-list lets in: the one rule of the relay and Relay Services.</summary>
+public static class OriginRule
 {
-    /// <summary>Case-insensitive exact match, or <c>*.example.com</c> (any subdomain, any scheme/port) against the origin's host.</summary>
+    /// <summary>Case-insensitive exact match, or <c>*.example.com</c> (any subdomain, any scheme and port) against the origin's host.</summary>
     public static bool IsAllowed(string? origin, IEnumerable<string> allowed)
     {
         if (string.IsNullOrWhiteSpace(origin)) return false;

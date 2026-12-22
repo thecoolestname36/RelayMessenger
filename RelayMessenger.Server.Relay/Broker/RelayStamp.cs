@@ -1,3 +1,4 @@
+using MQTTnet.Protocol;
 using MQTTnet.Server;
 using RelayMessenger.Server.Relay.Access;
 using RelayMessenger.Shared;
@@ -7,7 +8,7 @@ namespace RelayMessenger.Server.Relay.Broker;
 
 /// <summary>
 /// What the relay tells every subscriber about a publish (docs/relay-services-plan.md section 1). Every client-sent
-/// <c>relay-*</c> property is removed first, so what a subscriber reads is the relay's own. On <c>msh/…/2/e/…</c>
+/// property is removed first, so what a subscriber reads is the relay's own. On <c>msh/…/2/e/…</c>
 /// envelopes it then sets <c>relay-time-ms</c> and <c>relay-src</c>: <c>radio</c> (a logged-in device), <c>web-proven</c>
 /// (a web session whose proven key's node equals the envelope's <c>from</c>, plus <c>relay-key</c>) or <c>web</c>.
 /// <para>
@@ -28,18 +29,23 @@ namespace RelayMessenger.Server.Relay.Broker;
 /// </summary>
 public static class RelayStamp
 {
-    /// <summary>True for the envelope topics (<c>msh/{region}/2/e/{channel}/{gateway}</c>).</summary>
-    public static bool IsEnvelopeTopic(string? topic)
-        => topic is not null && topic.StartsWith("msh/", StringComparison.Ordinal) && topic.Contains("/2/e/", StringComparison.Ordinal);
-
-    /// <summary>Removes every property a client sent (but its accepted app headers) and, for an envelope topic, adds the relay's.</summary>
+    /// <summary>
+    /// Removes everything a client sent besides topic and payload (but its accepted app headers) and, for an envelope topic,
+    /// adds the relay's. MQTTnet copies the other publish properties to every receiver as they came, so one that cannot be
+    /// encoded again would end every subscriber's connection.
+    /// </summary>
     public static void Apply(InterceptingPublishEventArgs args, RelayClock clock)
     {
         var message = args.ApplicationMessage;
         var kind = ClientKinds.Get(args.SessionItems);
         var identity = RelayIdentities.Get(args.SessionItems);
         var fromProvenWeb = kind == ClientKind.Web && identity is { Proven: true };
-        message.UserProperties = AppHeaderFilter.Accepted(message.UserProperties, message.Topic, fromProvenWeb && IsEnvelopeTopic(message.Topic));
+        message.UserProperties = AppHeaderFilter.Accepted(message.UserProperties, message.Topic, fromProvenWeb);
+        message.ContentType = null;
+        message.ResponseTopic = null;
+        message.CorrelationData = null;
+        message.MessageExpiryInterval = 0;
+        message.PayloadFormatIndicator = MqttPayloadFormatIndicator.Unspecified;
         if (TopicAcl.IsWebNamespace(message.Topic))
         {
             if (kind != ClientKind.Web || identity is not { Proven: true }) return; // the ACL has refused it already
@@ -48,7 +54,7 @@ public static class RelayStamp
             message.UserProperties.Add(RelayWire.Property(RelayProperties.Key, Convert.ToBase64String(identity.PublicKey)));
             return;
         }
-        if (!IsEnvelopeTopic(message.Topic)) return;
+        if (!MeshTopic.IsEnvelope(message.Topic)) return;
 
         message.UserProperties.Add(RelayWire.Property(RelayProperties.Time, clock.Next()));
         if (kind == ClientKind.Device)

@@ -92,13 +92,13 @@ public class RelayStampTests
         var from = fromRadio ? null : await relay.WebAsync(liar);
         var message = new MqttApplicationMessageBuilder().WithTopic(Topic).WithPayload(TestEnvelope.Build(victim.Node, 1)).WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce);
         foreach (var (name, value) in forged) message.WithUserProperty(name, (ReadOnlyMemory<byte>)Encoding.UTF8.GetBytes(value));
-        // A non-envelope topic: every property goes, and nothing is added.
+        // A non-envelope topic (a radio's only): every property goes, and nothing is added.
         var json = new MqttApplicationMessageBuilder().WithTopic("msh/US/2/json/LongFast/!gate").WithPayload("{}"u8.ToArray()).WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce);
         foreach (var (name, value) in forged) json.WithUserProperty(name, (ReadOnlyMemory<byte>)Encoding.UTF8.GetBytes(value));
         var client = fromRadio ? (await relay.RadioAsync(version: MqttProtocolVersion.V500)).Client : from!.Client;
         await client.PublishAsync(message.Build());
-        await client.PublishAsync(json.Build());
-        await sub.WaitForMeshAsync(2);
+        if (fromRadio) await client.PublishAsync(json.Build());
+        await sub.WaitForMeshAsync(fromRadio ? 2 : 1);
 
         var env = sub.Mesh().Single(m => m.Topic == Topic);
         Assert.Equal(fromRadio ? RelayProperties.SourceRadio : RelayProperties.SourceWeb, env.Source); // the liar is not proven for the victim's node
@@ -110,8 +110,7 @@ public class RelayStampTests
         Assert.Empty(env.All("x-keep")); // a client's own property no longer passes
         Assert.DoesNotContain(env.Props, p => p.Name is "relay-access" or "relay-replay" or "relay-epoch-ms" or "relay-hole" or "RELAY-SRC" or "relay-");
 
-        var plain = sub.Mesh().Single(m => m.Topic.Contains("/json/"));
-        Assert.Empty(plain.Props);
+        if (fromRadio) Assert.Empty(sub.Mesh().Single(m => m.Topic.Contains("/json/")).Props);
     }
 
     [Fact]

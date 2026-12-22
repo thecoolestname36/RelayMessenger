@@ -172,8 +172,7 @@ public static class MeshPacketCodec
     /// Parses a <c>ServiceEnvelope</c> and decrypts it if possible.
     /// A plaintext packet is read only for a channel held without a key (and never as a direct message).
     /// Channel packets are tried against every channel whose hash matches; PKI packets addressed to
-    /// <paramref name="me"/> are decrypted with the sender key from <paramref name="publicKeyLookup"/>
-    /// (or the key carried in the packet).
+    /// <paramref name="me"/> are decrypted with the sender key from <paramref name="publicKeyLookup"/>, never the one in the packet.
     /// Returns null when the bytes are not a valid envelope with a packet.
     /// </summary>
     public static DecodedMeshPacket? TryDecode(

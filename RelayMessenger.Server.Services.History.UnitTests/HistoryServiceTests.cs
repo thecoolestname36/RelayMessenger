@@ -432,7 +432,9 @@ public sealed class HistoryServiceTests
         Assert.Equal(400, (await f.Service.KeepAsync(Admin.Caller, new AdminKeepBody(dm, Alice.Key, "x"))).Failure!.Status);
         Assert.Equal(400, (await f.Service.KeepAsync(Admin.Caller, new AdminKeepBody("nonsense", Admin.Key, "x"))).Failure!.Status);
         Assert.Equal(400, (await f.Service.UnkeepAsync(Admin.Caller, dm)).Failure!.Status);
-        Assert.Equal(400, (await f.Service.PurgeAsync("nonsense")).Failure!.Status);
+        Assert.Equal(400, (await f.Service.PurgeAsync(new AdminPurgeBody("nonsense"))).Failure!.Status);
+        Assert.Equal(400, (await f.Service.PurgeAsync(new AdminPurgeBody())).Failure!.Status); // "everything" has to be said
+        Assert.Equal(400, (await f.Service.PurgeAsync(new AdminPurgeBody(Fast.Bucket.ToString(), Everything: true))).Failure!.Status);
         Assert.Equal(400, (await f.Service.ClearLeaseAsync("nonsense", null)).Failure!.Status);
         Assert.Equal(400, (await f.Service.ClearLeaseAsync(Fast.ToString(), "not-a-key")).Failure!.Status);
     }
@@ -472,12 +474,14 @@ public sealed class HistoryServiceTests
         var f = new HistoryFixture();
         await f.KeepAsync(Fast); await f.KeepAsync(Hiking);
         await f.FeedChannelAsync(Fast, 1, 1, at: 10); await f.FeedChannelAsync(Hiking, 1, 2, at: 11);
-        Assert.Equal(1, (await f.Service.PurgeAsync(Fast.ToString())).Value!.Count);
+        // The bucket as the overview lists it, which is what the admin's page sends back.
+        var listed = (await f.Service.OverviewAsync()).Value!.Usage.Single(u => u.Conversation.EndsWith("LongFast")).Conversation;
+        Assert.Equal(1, (await f.Service.PurgeAsync(new AdminPurgeBody(listed))).Value!.Count);
         Assert.Empty(await f.AllAsync(Alice, Fast));
         Assert.Single(await f.AllAsync(Alice, Hiking));
         await f.FeedChannelAsync(Fast, 1, 3, at: 12); // still kept: stored again
         Assert.Single(await f.AllAsync(Alice, Fast));
-        Assert.Equal(2, (await f.Service.PurgeAsync(null)).Value!.Count);
+        Assert.Equal(2, (await f.Service.PurgeAsync(new AdminPurgeBody(Everything: true))).Value!.Count);
         Assert.Equal(2, (await f.Service.OverviewAsync()).Value!.Kept.Length);
     }
 
@@ -491,7 +495,7 @@ public sealed class HistoryServiceTests
         await f.FeedDirectAsync(Bob.Node, Alice.Node, 2, at: 11);
         Assert.Equal(2, (await f.Repository.GetUsageAsync()).Total);
         f.Nudges.Clear();
-        Assert.Equal(2, (await f.Service.PurgeAsync(dm.ToString())).Value!.Count);
+        Assert.Equal(2, (await f.Service.PurgeAsync(new AdminPurgeBody(dm.Bucket.ToString()))).Value!.Count);
         Assert.Equal(0, (await f.Repository.GetUsageAsync()).Total);
         Assert.Equal([dm], f.Nudges);
     }
@@ -561,14 +565,12 @@ public sealed class HistoryServiceTests
     }
 
     [Fact]
-    public async Task AccessSubscriber_RevokeCallsTheService_ApproveDoesNothing()
+    public async Task AccessSubscriber_ARevokeRemovesTheLeases()
     {
         var f = new HistoryFixture();
         await LeaseAsync(f, Alice, Fast);
         var sub = new HistoryAccessSubscriber(f.Service);
-        await sub.OnApprovedAsync(Alice.Key, Alice.Node);
-        Assert.Single((await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations);
-        await sub.OnRevokedAsync(Alice.Key, Alice.Node);
+        await sub.OnRevokedAsync(Alice.Key);
         Assert.Empty((await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations);
     }
 
@@ -599,7 +601,7 @@ public sealed class HistoryServiceTests
         await LeaseAsync(f, Alice, Fast);
         Assert.Equal([Fast], f.Nudges);
         f.Nudges.Clear();
-        await f.Service.PurgeAsync(Fast.ToString());
+        await f.Service.PurgeAsync(new AdminPurgeBody(Fast.Bucket.ToString()));
         Assert.Equal([Fast], f.Nudges);
         f.Nudges.Clear();
         await f.Service.RemoveLeaseAsync(Alice.Caller, Fast.ToString());
@@ -642,24 +644,9 @@ public sealed class HistoryServiceTests
     // ---- disabled ----
 
     [Fact]
-    public async Task Disabled_EverythingAnswersNotReady_AndNothingIsKept()
-    {
-        var f = new HistoryFixture(enabled: false);
-        Assert.False(f.Kept.IsEnabled);
-        Assert.Equal(503, (await f.Service.SyncAsync(Alice.Caller, new HistorySyncRequest([]))).Failure!.Status);
-        Assert.Equal(503, (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast]))).Failure!.Status);
-        Assert.Equal(503, (await f.Service.StatusAsync(Alice.Caller, new HistoryStatusRequest([]))).Failure!.Status);
-        Assert.Equal(503, (await f.Service.AddLeaseAsync(Alice.Caller, Chans.Lease(Alice, Fast))).Failure!.Status);
-        Assert.Equal(503, (await f.Service.KeepAsync(Admin.Caller, Chans.Keep(Admin, Fast))).Failure!.Status);
-        Assert.Equal(503, (await f.Service.OverviewAsync()).Failure!.Status);
-        Assert.False(await f.Kept.IsKeptAsync(Fast));
-        Assert.Empty(await f.Kept.GetKeptDirectsAsync(Alice.PublicKey));
-    }
-
-    [Fact]
     public async Task Disabled_ARevokeStillRemovesTheLeases_SoTheyAreNotThereWhenItIsEnabledAgain()
     {
-        var f = new HistoryFixture(enabled: false, persist: true);
+        var f = new HistoryFixture(connected: false, persist: true); // off: no relay connection is ever made
         await f.Keep.AddLeaseAsync(Fast, Alice.Key, 1); // from when it was enabled
         await f.Keep.AddLeaseAsync(Hiking, Bob.Key, 2);
 

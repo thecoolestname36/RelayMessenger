@@ -12,25 +12,41 @@ namespace RelayMessenger.Server.Services.Push.Services;
 /// The typed <c>HttpClient</c> that sends Web Push (RFC 8291, VAPID RFC 8292), registered with <c>AddHttpClient</c> and a
 /// handler that does not follow redirects. Forgets the endpoints the push services say are gone.
 /// </summary>
-public sealed class WebPushClient(HttpClient http, Vapid vapid, ISubscriptionRepository subscriptions, ILogger<WebPushClient> log,
+public sealed class WebPushClient(HttpClient http, Vapid vapid, ISubscriptionRepository subscriptions, TimeProvider time, ILogger<WebPushClient> log,
     Microsoft.Extensions.Options.IOptions<Options.PushOptions>? options = null) : IWebPushClient
 {
-    public async Task SendAsync(PushJob job, CancellationToken ct)
+    public async Task<TimeSpan?> SendAsync(PushJob job, CancellationToken ct)
     {
         var host = "";
         try
         {
             var endpoint = job.To.Endpoint;
-            if (!EndpointPolicy.IsAllowed(endpoint, options?.Value.ExtraEndpointOrigins)) return; // a hand-edited store is not trusted either
+            if (!EndpointPolicy.IsAllowed(endpoint, options?.Value.ExtraEndpointOrigins)) return null; // a hand-edited store is not trusted either
             var uri = new Uri(endpoint);
             host = uri.Host;
             using var request = Request(uri, job);
             using var response = await http.SendAsync(request, ct);
-            if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone) await subscriptions.DropEndpointAsync(endpoint, ct);
-            else if (!response.IsSuccessStatusCode) log.LogWarning("Push to {Host} answered {Status}", host, (int)response.StatusCode);
+            if (response.IsSuccessStatusCode) return null;
+            if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            {
+                await subscriptions.DropEndpointAsync(endpoint, ct);
+                return null;
+            }
+            log.LogWarning("Push to {Host} answered {Status}", host, (int)response.StatusCode);
+            return response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500 ? RetryAfter(response) : null;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex) { log.LogWarning("Push to {Host} failed: {Message}", host, ex.Message); }
+        catch (Exception ex)
+        {
+            log.LogWarning("Push to {Host} failed: {Message}", host, ex.Message);
+            return ex is HttpRequestException or OperationCanceledException ? TimeSpan.Zero : null; // no connection, or no answer in time
+        }
+    }
+
+    private TimeSpan RetryAfter(HttpResponseMessage response)
+    {
+        var asked = response.Headers.RetryAfter is { } r ? r.Delta ?? r.Date - time.GetUtcNow() : null;
+        return asked > TimeSpan.Zero ? asked.Value : TimeSpan.Zero;
     }
 
     private HttpRequestMessage Request(Uri endpoint, PushJob job)

@@ -9,8 +9,14 @@ namespace RelayMessenger.Client.Services.Notifications;
 /// </summary>
 public interface IChatNotifications
 {
-    /// <summary><c>RelayServices:Url</c> is set and the browser supports Web Push.</summary>
+    /// <summary><c>RelayServices:Url</c> is set, the server sends notifications and the browser supports Web Push.</summary>
     bool IsAvailable { get; }
+
+    /// <summary>False once the server said that it sends no notifications.</summary>
+    bool IsOffered { get; }
+
+    /// <summary>Why this device gets no notifications although it asked for them; null when all is well.</summary>
+    string? Problem { get; }
 
     /// <summary>The browser's notification permission: <c>default</c>, <c>granted</c> or <c>denied</c>.</summary>
     string Permission { get; }

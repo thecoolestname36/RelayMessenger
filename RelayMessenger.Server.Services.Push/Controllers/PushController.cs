@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using RelayMessenger.Server.Services.Common.Auth;
+using RelayMessenger.Server.Services.Common.Errors;
 using RelayMessenger.Server.Services.Push.Services;
 using RelayMessenger.Shared.Services;
 
@@ -8,7 +9,7 @@ namespace RelayMessenger.Server.Services.Push.Controllers;
 
 /// <summary>Browser registration: VAPID key, subscribe, unsubscribe, check. Binds, authorises, calls a service, maps the result.</summary>
 [ApiController]
-public sealed class PushController(Vapid vapid, ISubscriptionService subscriptions) : ControllerBase
+internal sealed class PushController(Vapid vapid, ISubscriptionService subscriptions) : ControllerBase
 {
     [HttpGet(ServicesRoutes.PushVapid)]
     [AllowAnonymous]
@@ -17,7 +18,7 @@ public sealed class PushController(Vapid vapid, ISubscriptionService subscriptio
     [HttpPost(ServicesRoutes.PushSubscribe)]
     [Authorize(Policy = ServicesAuth.Proven)]
     public async Task<IActionResult> Subscribe(PushRegistration body, CancellationToken ct)
-        => this.Result(await subscriptions.RegisterAsync(body, User.GetIdentityKey()!, ct));
+        => Result(await subscriptions.RegisterAsync(body, User.GetIdentityKey()!, ct));
 
     [HttpPost(ServicesRoutes.PushUnsubscribe)]
     [Authorize(Policy = ServicesAuth.Proven)]
@@ -27,8 +28,6 @@ public sealed class PushController(Vapid vapid, ISubscriptionService subscriptio
         return NoContent();
     }
 
-    [HttpPost(ServicesRoutes.PushCheck)]
-    [Authorize(Policy = ServicesAuth.Proven)]
-    public async Task<IActionResult> Check(PushCheckBody body, CancellationToken ct)
-        => this.Result(await subscriptions.CheckAsync(body, User.GetIdentityKey()!, ct));
+    private IActionResult Result<T>(PushResult<T> result)
+        => result.Failure is { } failure ? ServicesProblems.Problem(failure.Status, failure.Code, failure.Detail) : Ok(result.Value);
 }

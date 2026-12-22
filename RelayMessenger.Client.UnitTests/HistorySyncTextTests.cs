@@ -11,11 +11,11 @@ public class HistorySyncTextTests
     public void Pending_IsLoading_AndAnErrorWinsOverIt()
     {
         Assert.Equal(HistorySyncState.Loading, HistorySyncText.Row(true, false, null, pending: true)!.State);
-        Assert.Equal(HistorySyncState.Failed, HistorySyncText.Row(true, false, "timeout", pending: true)!.State);
+        Assert.Equal(HistorySyncState.Failed, HistorySyncText.Row(true, false, "busy", pending: true)!.State);
     }
 
     [Fact]
-    public void NotConnected_HasNoRow() => Assert.Null(HistorySyncText.Row(connected: false, streaming: true, lastError: "timeout"));
+    public void NotConnected_HasNoRow() => Assert.Null(HistorySyncText.Row(connected: false, streaming: true, lastError: "busy"));
 
     [Fact]
     public void Idle_IsUpToDate_WithoutRetry()
@@ -38,21 +38,21 @@ public class HistorySyncTextTests
     [Fact]
     public void AnError_IsFailed_WithRetryAndReason()
     {
-        var row = HistorySyncText.Row(true, false, "stalled")!;
+        var row = HistorySyncText.Row(true, false, "not-connected")!;
         Assert.Equal(HistorySyncState.Failed, row.State);
         Assert.Equal("Couldn't load history.", row.Text);
-        Assert.Equal("The server stopped sending.", row.Detail);
+        Assert.Equal("The server did not answer.", row.Detail);
         Assert.True(row.CanRetry);
     }
 
     [Fact]
     public void ARunningStream_WinsOverAnOldError()
-        => Assert.Equal(HistorySyncState.Loading, HistorySyncText.Row(true, true, "timeout")!.State);
+        => Assert.Equal(HistorySyncState.Loading, HistorySyncText.Row(true, true, "busy")!.State);
 
     [Theory]
-    [InlineData("timeout", "The server did not answer.")]
+    [InlineData("not-connected", "The server did not answer.")]
     [InlineData("busy", "The server is busy.")]
-    [InlineData("no-relay-epoch", "The server does not offer history sync.")]
+    [InlineData("http-404", "The server does not offer history.")]
     [InlineData("something-new", "Error: something-new.")]
     [InlineData(null, "Unknown error.")]
     public void Reason_SaysWhatHappened(string? error, string expected) => Assert.Equal(expected, HistorySyncText.Reason(error));

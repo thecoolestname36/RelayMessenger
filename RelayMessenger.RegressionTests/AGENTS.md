@@ -96,6 +96,8 @@ build there). A full run takes about 18 minutes, about 50 with `--serial` (12 an
   `localhost:5001` joins the local relay) is removed before the map is shot. Use made-up names and places only.
 - `run/` (git-ignored): the admin key, Services' state (`state/`), logs, the browser profile, `results.log`.
 
+To test against the real firmware by hand (`meshtasticd`), see "Testing Against Real Firmware" in the root [AGENTS.md](../AGENTS.md).
+
 ## Rules
 
 - **Never against a real relay or mesh.** The fake radio refuses any non-loopback `RADIO_HOST`: a real relay's gateway

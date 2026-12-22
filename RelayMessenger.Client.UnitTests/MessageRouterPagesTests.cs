@@ -150,6 +150,81 @@ public class MessageRouterPagesTests
         await Until(() => UserInfoRequests().Count == 1);
     }
 
+    /// <summary>A request carries our NodeInfo: a browser that only looks on (history brought the DM) announces nothing by itself.</summary>
+    [Fact]
+    public async Task HeldDm_AsksNobody_UntilTheUserTakesPart()
+    {
+        _storage.Setup(s => s.GetItemAsync("mesh_participating")).ReturnsAsync((string?)null);
+        await _router.StartAsync();
+        var me = _identity.Current!;
+        var friend = Other();
+        _nodes.NoteHeardOn(friend.NodeNum, "LongFast", DateTime.UtcNow, null);
+        var dm = MeshPacketCodec.BuildPkiPacket("US", friend, me.NodeNum, me.PublicKey, MeshPacketCodec.TextData("hi"));
+
+        await _router.HandleReplayedAsync(dm.Topic, dm.Payload, DateTime.UtcNow.AddMinutes(-3));
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
+        await Task.Delay(100);
+        Assert.Equal(0, Publishes());
+        Assert.False(await _identity.IsParticipatingAsync());
+
+        await _router.SendTextAsync("here I am");
+        await Until(() => UserInfoRequests().Count == 1);
+    }
+
+    /// <summary>A request goes on the air: a page load does not repeat it, a day later one more goes.</summary>
+    [Fact]
+    public async Task HeldDm_IsNotAskedAboutAgain_ByTheNextPageLoad()
+    {
+        var saved = new Dictionary<string, string> { ["mesh_participating"] = "1" };
+        var storage = new Mock<IStorageInterop>();
+        storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string k) => { lock (saved) return saved.GetValueOrDefault(k); });
+        storage.Setup(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>())).Returns((string k, string v) => { lock (saved) saved[k] = v; return Task.CompletedTask; });
+        var friend = Other();
+        var now = DateTime.UtcNow;
+        async Task<MessageRouterService> LoadPageAsync()
+        {
+            var identity = new MeshIdentityService(storage.Object, NullLogger<MeshIdentityService>.Instance);
+            var nodes = new NodeService(NullLogger<NodeService>.Instance);
+            var router = new MessageRouterService(_mqtt.Object, nodes, identity, TestChannels.WithLongFast(storage.Object), NullLogger<MessageRouterService>.Instance,
+                new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero), storage: storage.Object) { InboundSlice = TimeSpan.MaxValue, Clock = () => now };
+            nodes.NoteHeardOn(friend.NodeNum, "LongFast", now, null);
+            await router.StartAsync();
+            return router;
+        }
+
+        var first = await LoadPageAsync();
+        var me = first.Me!;
+        var dm = MeshPacketCodec.BuildPkiPacket("US", friend, me.NodeNum, me.PublicKey, MeshPacketCodec.TextData("hi"));
+        await first.HandleReplayedAsync(dm.Topic, dm.Payload, now.AddMinutes(-3));
+        await Until(() => UserInfoRequests().Count == 1);
+        await first.SaveHeldAsync();
+
+        var second = await LoadPageAsync();
+        Assert.True(second.IsWaitingForNodeInfo(friend.NodeNum));
+        await Task.Delay(100);
+        Assert.Single(UserInfoRequests());
+
+        now = now.AddHours(25);
+        await LoadPageAsync();
+        await Until(() => UserInfoRequests().Count == 2);
+    }
+
+    [Fact]
+    public async Task DeletingAConversation_DropsWhatWaitedInIt()
+    {
+        await _router.StartAsync();
+        var me = _identity.Current!;
+        var friend = Other();
+        var dm = MeshPacketCodec.BuildPkiPacket("US", friend, me.NodeNum, me.PublicKey, MeshPacketCodec.TextData("hi"));
+        await _router.HandleReplayedAsync(dm.Topic, dm.Payload, DateTime.UtcNow.AddMinutes(-3));
+
+        _router.ForgetDelivery([friend.NodeNum]);
+        Assert.False(_router.IsWaitingForNodeInfo(friend.NodeNum));
+        KnowKeyOf(friend);
+
+        Assert.Empty(_router.Messages);
+    }
+
     [Fact]
     public async Task ALivePacket_IsReportedOnceHandled_MeshAndWeb_NeverAReplayedOrUntimedOne()
     {
@@ -157,7 +232,7 @@ public class MessageRouterPagesTests
         var friend = Other();
         var info = MeshPacketCodec.BuildChannelPacket("US", friend, _chan, MeshPacketCodec.NodeInfoData(friend));
         var reported = new List<DateTime>();
-        _router.LiveHandled += at => { lock (reported) reported.Add(at); };
+        _router.LiveHandled += d => { lock (reported) reported.Add(d.RelayTime!.Value); };
         var meshAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var webAt = new DateTime(2031, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 

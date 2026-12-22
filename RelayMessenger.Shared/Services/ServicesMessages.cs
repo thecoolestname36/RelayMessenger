@@ -26,7 +26,7 @@ public sealed record ConversationProof(
 /// <summary>A stateless identity challenge, valid one minute: <paramref name="Id"/> (also the proof's client id) and the 64-byte <paramref name="Challenge"/> (one-time X25519 public key ‖ nonce).</summary>
 public sealed record ChallengeResponse(string Id, string Challenge);
 
-/// <summary>Proves <paramref name="Key"/> (X25519 public, base64) with <c>RelayIdentityProof.Answer(identity private, challenge, ChallengeId)</c>.</summary>
+/// <summary>Proves <paramref name="Key"/> (X25519 public, base64) with <c>RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Services, identity private, challenge, ChallengeId)</c>.</summary>
 public sealed record TokenRequest(
     [Required, MaxLength(64)] string Key,
     [Required, MaxLength(128)] string ChallengeId,
@@ -131,8 +131,10 @@ public sealed record HistoryPageResponse(HistoryPacket[] Packets, bool More, lon
 /// <summary>
 /// A stored packet: its original topic (<c>msh/</c> for a mesh packet, <c>web/</c> for a Direct message), the payload
 /// (the <c>ServiceEnvelope</c> bytes, or the sealed <see cref="WebMessage"/>; base64 in JSON) and its relay time.
+/// <paramref name="Sender"/>: for a mesh packet from a web session, the public key (base64) the relay proved, as live packets
+/// carry it (<see cref="RelayProperties.Key"/>); null when the relay proved none. A Direct message's topic names it.
 /// </summary>
-public sealed record HistoryPacket(string Topic, byte[] Payload, long RelayTimeMs);
+public sealed record HistoryPacket(string Topic, byte[] Payload, long RelayTimeMs, string? Sender = null);
 
 /// <summary>
 /// The caller's device has everything of the DM <paramref name="Conversation"/> up to relay time <paramref name="UpToMs"/>: it
@@ -179,8 +181,11 @@ public sealed record AdminKeepBody(
     [Required, MaxLength(64)] string MemberKey,
     [Required, MaxLength(ChannelSignature.Base64Length)] string Proof);
 
-/// <summary>Purge one conversation, or everything when <paramref name="Conversation"/> is null.</summary>
-public sealed record AdminPurgeBody([MaxLength(KeyedConversationId.MaxLength)] string? Conversation = null);
+/// <summary>
+/// What an admin deletes: one bucket, as <see cref="StorageUsageEntry"/> names it, or everything. Everything has to be said, so
+/// that a body that arrives without its bucket deletes nothing.
+/// </summary>
+public sealed record AdminPurgeBody([MaxLength(ConversationId.MaxLength)] string? Bucket = null, bool Everything = false);
 
 /// <summary>Clear one owner's lease (<paramref name="Key"/>) or, without it, every lease on the conversation.</summary>
 public sealed record AdminClearLeaseBody(
@@ -209,10 +214,6 @@ public sealed record PushRegistration(
 
 /// <summary>Forget this endpoint (for the token's key).</summary>
 public sealed record PushUnregisterBody([Required, MaxLength(1024)] string Endpoint);
-
-/// <summary>What <c>subscribe</c> would answer for these channels, without registering; refused as <c>subscribe</c> is.</summary>
-public sealed record PushCheckBody(
-    [Required, MaxLength(ServicesLimits.MaxConversations)] ConversationProof[] Channels);
 
 /// <summary>
 /// One requested channel: its conversation id, whether it notifies now (History keeps it), and whether it is trusted-only

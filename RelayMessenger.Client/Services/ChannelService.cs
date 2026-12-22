@@ -81,7 +81,7 @@ public sealed class ChannelService
     private static List<ChannelConfig> BuiltInConfigs() => [new ChannelConfig("Default", DefaultPsk, Services.PositionPrecision.DefaultBits)];
 
     /// <summary>
-    /// The channel a browser starts with: the operator's <c>DefaultChannel</c> (a name longer than <see cref="MaxNameLength"/> is
+    /// The channel a browser starts with: the operator's <c>DefaultChannel</c> (a name longer than <see cref="MaxNameBytes"/> is
     /// cut to fit; any other invalid entry is logged and ignored), or
     /// a channel named "Default" on the default key when none is set or it is not usable. Position sharing is off either way unless the operator sets it.
     /// </summary>
@@ -98,18 +98,17 @@ public sealed class ChannelService
         return Normalize([c]);
     }
 
-    /// <summary>Meshtastic's channel name limit (<c>ChannelSettings.name max_size:12</c>, one byte of which ends the string).</summary>
-    public const int MaxNameLength = 11;
+    /// <summary>Meshtastic's channel name limit in UTF-8 bytes (<c>ChannelSettings.name max_size:12</c>, one of which ends the string).</summary>
+    public const int MaxNameBytes = 11;
 
     /// <summary>
-    /// An operator's starting channel name cut to <see cref="MaxNameLength"/>: every later save checks all channels, so a longer
-    /// one would make adding, joining or reordering channels fail. Never splits a surrogate pair.
+    /// An operator's starting channel name cut to <see cref="MaxNameBytes"/>: every later save checks all channels, so a longer
+    /// one would make adding, joining or reordering channels fail.
     /// </summary>
     private string FitName(string name)
     {
-        if (name.Length <= MaxNameLength) return name;
-        var cut = name[..(char.IsHighSurrogate(name[MaxNameLength - 1]) ? MaxNameLength - 1 : MaxNameLength)].TrimEnd();
-        _logger.LogWarning("DefaultChannel name '{Name}' is longer than {Max} characters; using '{Cut}'", name, MaxNameLength, cut);
+        var cut = Utf8Text.Cut(name, MaxNameBytes);
+        if (cut != name.Trim()) _logger.LogWarning("DefaultChannel name '{Name}' is longer than {Max} bytes; using '{Cut}'", name, MaxNameBytes, cut);
         return cut;
     }
 
@@ -344,8 +343,8 @@ public sealed class ChannelService
     /// <summary>
     /// What joining does to a saved channel: the link's key and position sharing replace the saved ones. Requests and
     /// precision come from the link (off when it carries none); broadcasting is never started by a link, kept while the
-    /// link still shares, and ends when it turns sharing off. A link's notifications key replaces the saved one and a link
-    /// without one keeps it; the switch stays. Name and slot stay; <see cref="SaveAsync(IEnumerable{ChannelConfig}, CancellationToken)"/> re-applies the key's precision cap.
+    /// link still shares, and ends when it turns sharing off. The notifications and history switches stay, name and slot too;
+    /// <see cref="SaveAsync(IEnumerable{ChannelConfig}, CancellationToken)"/> re-applies the key's precision cap.
     /// </summary>
     internal static ChannelConfig ApplyOffer(ChannelConfig saved, ChannelConfig offered)
     {
@@ -400,7 +399,8 @@ public sealed class ChannelService
         error = null;
         var name = c?.Name?.Trim();
         if (string.IsNullOrEmpty(name)) { error = "Name is required."; return false; }
-        if (name.Length > MaxNameLength) { error = $"Name must be at most {MaxNameLength} characters."; return false; }
+        if (name.Any(char.IsControl)) { error = "Name must be plain text on one line."; return false; }
+        if (Utf8Text.ByteCount(name) > MaxNameBytes) { error = $"Name must be at most {MaxNameBytes} bytes (most letters take one, an emoji four)."; return false; }
         if (name.IndexOfAny(['/', '#', '+']) >= 0) { error = "Name must not contain '/', '#' or '+'."; return false; }
         var psk = c!.Psk?.Trim() ?? string.Empty;
         if (psk.Length == 0) return true;

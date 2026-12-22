@@ -2,93 +2,18 @@
 //
 // One MapLibre map per instance, showing a single node: its chip (coloured like the main map, see meshMap.js) and,
 // when the position is approximate, the circle it could be in. Not touchable: no pan, rotate, scroll or touch zoom
-// and no clicks; the page's +/- buttons call zoomIn/zoomOut. Fully independent of meshMap.js, but it loads the
-// same vendored MapLibre (lib/maplibre-gl-6.21.0/, the same module URL, so the browser evaluates it once).
+// and no clicks; the page's +/- buttons call zoomIn/zoomOut. Independent of meshMap.js; what both maps need
+// (loading MapLibre, colours, the circle) is in mapLib.js.
 window.relayMessenger = window.relayMessenger || {};
 
 (function () {
-    const LIB_DIR = 'lib/maplibre-gl-6.21.0/';
-    const LOAD_TIMEOUT_MS = 30000;
     const DEFAULT_ZOOM = 14;
     const MAX_FIT_ZOOM = 16;
     const FIT_PADDING = 28;
     const PREC_SRC = 'mini-prec';
     const THEME_KEY = 'map_theme'; // the main map's light/dark choice (kept on this device)
 
-    // ---- MapLibre loading (same approach as meshMap.js; shared by URL) --------------------------
-    let libPromise = null, loadAttempts = 0;
-
-    function hasWebGl2() {
-        try {
-            const gl = document.createElement('canvas').getContext('webgl2');
-            if (!gl) return false;
-            const lose = gl.getExtension('WEBGL_lose_context'); // give the context back; the map makes its own
-            if (lose) lose.loseContext();
-            return true;
-        } catch { return false; }
-    }
-
-    // The stylesheet may already be on the page (the main map adds it): then it is not added twice.
-    function loadCss(href) {
-        for (const l of document.querySelectorAll('link[rel="stylesheet"]')) {
-            if (l.href === href) return Promise.resolve();
-        }
-        return new Promise((resolve, reject) => {
-            const link = document.createElement('link');
-            link.rel = 'stylesheet';
-            link.href = href;
-            link.onload = () => resolve();
-            link.onerror = () => { link.remove(); reject(new Error('css')); };
-            document.head.appendChild(link);
-        });
-    }
-
-    function loadLib() {
-        if (libPromise) return libPromise;
-        const attempt = loadAttempts++;
-        const p = (async () => {
-            if (!hasWebGl2()) throw new Error('WebGL 2 is not available.');
-            const base = new URL(LIB_DIR, document.baseURI);
-            const moduleUrl = new URL('maplibre-gl.mjs', base).href + (attempt ? '?retry=' + attempt : '');
-            let timer;
-            const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), LOAD_TIMEOUT_MS); });
-            try {
-                const [mod] = await Promise.race([
-                    Promise.all([import(moduleUrl), loadCss(new URL('maplibre-gl.css', base).href)]),
-                    timeout,
-                ]);
-                return mod.default || mod;
-            } finally {
-                clearTimeout(timer);
-            }
-        })();
-        libPromise = p;
-        p.catch(() => { if (libPromise === p) libPromise = null; });
-        return p;
-    }
-
-    // ---- Helpers (ports of the ones in meshMap.js) ------------------------------------------------
-    // Meshtastic-Android NodeColors: background = node num RGB, text black/white by perceived brightness.
-    function nodeColors(id) {
-        const n = Number(id) >>> 0;
-        const r = (n >> 16) & 0xff, g = (n >> 8) & 0xff, b = n & 0xff;
-        const brightness = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
-        return { bg: `rgb(${r},${g},${b})`, fg: brightness > 0.5 ? '#000' : '#fff' };
-    }
-
-    // Closed ring of `steps` points on the ground, `radiusM` from the centre.
-    function circleRing(lat, lng, radiusM, steps) {
-        const toRad = Math.PI / 180, d = radiusM / 6371000, la = lat * toRad;
-        const ring = [];
-        for (let i = 0; i < steps; i++) {
-            const th = (i / steps) * 2 * Math.PI;
-            const la2 = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(th));
-            const lo2 = lng * toRad + Math.atan2(Math.sin(th) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(la2));
-            ring.push([lo2 / toRad, la2 / toRad]);
-        }
-        ring.push(ring[0]);
-        return ring;
-    }
+    const { nodeColors, circleRing } = window.relayMessenger.mapLib;
 
     function create(maplibregl, host, options, view, callbacks) {
         const lightStyle = options.styleUrl || options.darkStyleUrl;
@@ -211,7 +136,7 @@ window.relayMessenger = window.relayMessenger || {};
         // IJSObjectReference because the .NET call expects one.
         // options: { styleUrl, darkStyleUrl }; view: { id, shortName, isMe, latitude, longitude, radiusMeters }
         create: async function (host, options, view, callbacks) {
-            const maplibregl = await loadLib();
+            const maplibregl = await window.relayMessenger.mapLib.load();
             if (!host || !host.isConnected) throw new Error('Map element not found.');
             return create(maplibregl, host, options || {}, view, callbacks);
         },

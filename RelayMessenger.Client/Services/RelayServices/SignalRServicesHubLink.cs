@@ -12,13 +12,26 @@ public sealed class SignalRServicesHubLink : IServicesHubLink
     {
         _hub = Configure(new HubConnectionBuilder()
             .WithUrl(origin.TrimEnd('/') + ServicesRoutes.Hub, o => o.AccessTokenProvider = token)
-            .WithAutomaticReconnect())
+            .WithAutomaticReconnect(new SpreadReconnects()))
             .Build();
         _hub.On(ServicesHub.AccessChanged, () => AccessChanged?.Invoke());
         _hub.On<int>(ServicesHub.AdminChanged, n => AdminChanged?.Invoke(n));
         _hub.On<string>(ServicesHub.StatusChanged, c => StatusChanged?.Invoke(c));
         _hub.Reconnected += _ => { Reconnected?.Invoke(); return Task.CompletedTask; };
         _hub.Closed += _ => { Closed?.Invoke(); return Task.CompletedTask; };
+    }
+
+    /// <summary>SignalR's own four tries (0, 2, 10 and 30 s), spread out: every app loses the hub in the same moment when Services restart.</summary>
+    private sealed class SpreadReconnects : IRetryPolicy
+    {
+        public TimeSpan? NextRetryDelay(RetryContext retry) => retry.PreviousRetryCount switch
+        {
+            0 => TimeSpan.FromSeconds(2 * Random.Shared.NextDouble()),
+            1 => Backoff.Spread(TimeSpan.FromSeconds(4)),
+            2 => Backoff.Spread(TimeSpan.FromSeconds(15)),
+            3 => Backoff.Spread(TimeSpan.FromSeconds(45)),
+            _ => null,
+        };
     }
 
     /// <summary>

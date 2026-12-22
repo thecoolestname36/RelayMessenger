@@ -152,25 +152,4 @@ public class MqttService_HistoryTests : IAsyncDisposable
         Assert.True(_service.IsConnected);
     }
 
-    // ---- Acknowledge after handling ----
-
-    [Fact]
-    public async Task LiveMessage_IsUnchanged_AutoAcknowledged_NothingToCall()
-    {
-        var acks = 0;
-        MeshDelivery? got = null;
-        _service.RawMessageReceived += d => got = d;
-        var args = Incoming(() => { acks++; return Task.CompletedTask; }, replayed: false);
-
-        await _service.HandleIncomingAsync(args);
-
-        Assert.True(args.AutoAcknowledge);
-        Assert.False(got!.Replayed);
-        Assert.Null(got.Handled);
-        await got.MarkHandledAsync(); // a no-op
-        Assert.Equal(0, acks); // MQTTnet's own auto-acknowledge is not ours to count
-    }
-
-    // ---- The relay's tags ----
-
 }

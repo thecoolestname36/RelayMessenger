@@ -33,8 +33,7 @@ public class MqttService_SubscriptionTests
 
         // Assert: Verify client was notified of the new subscription
         _mockClient.Verify(c => c.SubscribeAsync(It.Is<MqttClientSubscribeOptions>(o => 
-            o.TopicFilters.Exists(f => f.Topic == topic))), Times.Once);
-
+            o.TopicFilters.Exists(f => f.Topic == topic)), It.IsAny<CancellationToken>()), Times.Once);
 
         // Kept in memory only: a stored list outlived the region it was made for (and decided what was replayed).
         _mockStorage.Verify(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);

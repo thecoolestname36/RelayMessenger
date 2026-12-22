@@ -83,7 +83,7 @@ public sealed partial class MessageRouterService
 
     private bool HasConversation(uint peer)
     {
-        lock (_gate) { return _openedThreads.Contains(peer) || (_threads.TryGetValue($"d:{peer}", out var list) && HasShownLocked(list)); }
+        lock (_gate) { return _openedThreads.Contains(peer) || _messages.HasShown(DirectId(peer)); }
     }
 
     /// <summary>
@@ -93,14 +93,9 @@ public sealed partial class MessageRouterService
     private bool TakesSharesFrom(uint peer)
         => _delivery.StateOf(peer, HasConversation(peer) || _delivery.LinkOpened(peer)).Standing == Standing.Approved;
 
-    /// <summary>A thread of reactions only is no conversation: a reaction never starts one. Call under <c>_gate</c>.</summary>
-    private static bool HasShownLocked(List<Entry> list)
-    {
-        foreach (var e in list) if (!e.Message.IsReaction) return true;
-        return false;
-    }
-
     // ---- Receiving on web/ ----
+
+    private DateTime NotLaterThanNow(DateTime? relayTimeUtc) => RelayNowUtc is var now && relayTimeUtc < now ? relayTimeUtc.Value : now;
 
     private void OnWebMessage(WebDelivery d) => Enqueue(new Inbound(new MeshDelivery(d.Topic, d.Payload, d.RelayTime, false)));
 
@@ -140,7 +135,7 @@ public sealed partial class MessageRouterService
             var recorded = fromOwn ? null : _nodes.GetPublicKey(peer);
             if (recorded is not null && !recorded.AsSpan().SequenceEqual(peerKey)) return;
             if (!fromOwn && !MarkSeen(from, id)) return;
-            var when = relayTimeUtc is { } rt && rt < Clock() ? rt : Clock();
+            var when = NotLaterThanNow(relayTimeUtc);
             var given = new ChatMessage(id, from, fromOwn ? peer : me.NodeNum, fromOwn ? me.LongName : NameOf(peer, string.Empty), reaction.Emoji, null, true, fromOwn,
                 when, relayMs, DeliveryMode.Direct, ReplyId: reaction.ReplyId, IsReaction: true);
             // History comes newest first: their reaction can come before their key is on record, or while the conversation still
@@ -153,8 +148,8 @@ public sealed partial class MessageRouterService
         // Our own copy comes back (live echo, or history after a reload): AddMessage tells whether it is news.
         if (!fromOwn && !MarkSeen(from, id)) return;
 
-        var sentName = fromOwn ? string.Empty : CutName(text.Name); // our own text carries our name, which says nothing about them
-        var at = relayTimeUtc is { } r && r < Clock() ? r : Clock();
+        var sentName = fromOwn ? string.Empty : Utf8Text.CutLine(text.Name, MeshIdentityService.MaxLongNameBytes); // our own text carries our name, which says nothing about them
+        var at = NotLaterThanNow(relayTimeUtc);
         var msg = new ChatMessage(id, from, fromOwn ? peer : me.NodeNum,
             fromOwn ? me.LongName : NameOf(peer, sentName), text.Text, null, true, fromOwn, at, relayMs, DeliveryMode.Direct, ReplyId: text.ReplyId);
         if (_archive?.Tombstones.IsHidden(msg, replayed) == true) return;
@@ -222,7 +217,7 @@ public sealed partial class MessageRouterService
 
     private bool KnownMessage(uint from, uint id)
     {
-        lock (_gate) { return _messageKeys.Contains((from, id)); }
+        lock (_gate) { return _messages.Contains(from, id); }
     }
 
     /// <summary>The name a first Direct text carries is the sender's own: it stands in only where none is on record.</summary>
@@ -230,14 +225,6 @@ public sealed partial class MessageRouterService
         => _nodes.GetUser(peer)?.LongName is { Length: > 0 } recorded ? recorded
             : sealedName.Length > 0 ? sealedName
             : _nodes.DisplayName(peer);
-
-    private static string CutName(string? name)
-    {
-        var text = (name ?? string.Empty).Trim();
-        if (text.Length <= MeshIdentityService.MaxLongName) return text;
-        text = text[..MeshIdentityService.MaxLongName];
-        return char.IsHighSurrogate(text[^1]) ? text[..^1] : text;
-    }
 
     /// <summary>Their web app is seen from <paramref name="relayMs"/>. A key not yet on record is recorded first (a Direct message opened with it, so it is theirs).</summary>
     private void NoteSeen(uint peer, byte[] key, long relayMs, string? sealedName)
@@ -277,7 +264,7 @@ public sealed partial class MessageRouterService
         }
 
         var standing = MessageRequests.Classify(new RequestInput(
-            ConversationExists: HasConversation(a.Peer), UserWroteFirst: false, LinkOpened: _delivery.LinkOpened(a.Peer),
+            ConversationExists: HasConversation(a.Peer), LinkOpened: _delivery.LinkOpened(a.Peer),
             CarriesToken: a.FromPeer && await IsOurTokenAsync(a.Invite).ConfigureAwait(false),
             RequestWaiting: _delivery.IsWaiting(a.Peer), OwnText: !a.FromPeer));
         switch (standing)
@@ -310,7 +297,7 @@ public sealed partial class MessageRouterService
     private async Task<bool> IsOurTokenAsync(string? invite)
     {
         if (string.IsNullOrEmpty(invite)) return false;
-        try { return await _identity.IsContactTokenAsync(ContactLink.FromBase64Url(invite)).ConfigureAwait(false); }
+        try { return await _identity.IsContactTokenAsync(LinkPayload.Decode(invite)).ConfigureAwait(false); }
         catch (FormatException) { return false; }
     }
 
@@ -371,7 +358,7 @@ public sealed partial class MessageRouterService
     }
 
     /// <summary>A direct text on <c>msh/</c> from the peer. False when it is ignored (nothing is shown, saved or acknowledged).</summary>
-    private async Task<bool> HandleTextAsync(DecodedMeshPacket decoded, MeshIdentity? me, bool replayed, string? relaySource, byte[]? relayKey)
+    private async Task<bool> HandleTextAsync(DecodedMeshPacket decoded, MeshIdentity? me, bool replayed, byte[]? liveProvenKey)
     {
         var packet = decoded.Packet;
         var broadcast = packet.To == MeshPacketCodec.BroadcastAddress;
@@ -412,7 +399,7 @@ public sealed partial class MessageRouterService
         }
 
         var recorded = _nodes.GetPublicKey(packet.From);
-        var webProven = !replayed && relaySource == RelayProperties.SourceWebProven && relayKey is not null && recorded is not null && recorded.AsSpan().SequenceEqual(relayKey);
+        var webProven = liveProvenKey is not null && recorded is not null && recorded.AsSpan().SequenceEqual(liveProvenKey);
         var arrival = new TextArrival(packet.From, packet.From, true, ArrivalPath.Mesh, packet.Id, RelayMsOf(decoded.RelayTimeUtc) ?? RelayNowMs, replayed,
             null, null, null, decoded.IsPki, webProven);
         if (await DecideTextAsync(arrival).ConfigureAwait(false) is not { Show: true }) return false;
@@ -498,7 +485,7 @@ public sealed partial class MessageRouterService
     private WebPublish BuildWebText(MeshIdentity me, uint to, byte[] key, string text, uint id, uint replyId, WebPosition? position = null)
     {
         var topic = WebTopic.Build(WebTopic.Text, key, me.PublicKey);
-        var invite = _delivery.InviteFor(to) is { } token ? ContactLink.ToBase64Url(token) : null;
+        var invite = _delivery.InviteFor(to) is { } token ? LinkPayload.Encode(token) : null;
         var content = ServicesJson.Serialize(new WebText(text, RelayNowMs, me.LongName ?? string.Empty, invite, replyId, position));
         return new WebPublish(topic.Topic, WebMessage.Seal(me.PrivateKey, topic, id, content), id);
     }
@@ -557,10 +544,7 @@ public sealed partial class MessageRouterService
     {
         lock (_gate)
         {
-            if (!_threads.TryGetValue($"d:{peer}", out var thread)) return null;
-            for (var i = thread.Count - 1; i >= 0; i--)
-                if (thread[i].Message is { IsOutgoing: false, FromName: { Length: > 0 } name } && name != MeshPacketCodec.FormatNodeId(peer)) return name;
-            return null;
+            return _messages.In(DirectId(peer)).LastOrDefault(m => m is { IsOutgoing: false, FromName.Length: > 0 } && m.FromName != MeshPacketCodec.FormatNodeId(peer))?.FromName;
         }
     }
 
@@ -574,8 +558,8 @@ public sealed partial class MessageRouterService
     {
         await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
         if (!_delivery.IsWaiting(peer)) return;
-        ChatMessage[] held;
-        lock (_gate) { held = _threads.TryGetValue($"d:{peer}", out var thread) ? thread.Select(e => e.Message).ToArray() : []; }
+        IReadOnlyList<ChatMessage> held;
+        lock (_gate) { held = _messages.In(DirectId(peer)); }
         var key = _delivery.WaitingKey(peer);
         var since = _delivery.WaitingSinceMs(peer) ?? RelayNowMs;
         if (key is not null) _nodes.RecordContact(peer, key, RequestName(peer), null, since);
@@ -607,9 +591,7 @@ public sealed partial class MessageRouterService
             List<HeldText> held;
             lock (_gate)
             {
-                held = _threads.TryGetValue($"d:{peer}", out var thread)
-                    ? thread.Where(e => !e.Message.IsOutgoing).Select(e => new HeldText(e.Message.From, e.Message.PacketId, e.Message.RelayMs ?? 0)).ToList()
-                    : [];
+                held = _messages.In(DirectId(peer)).Where(m => !m.IsOutgoing).Select(m => new HeldText(m.From, m.PacketId, m.RelayMs ?? 0)).ToList();
             }
             var cut = MessageRequests.TextsToCut(held).Select(h => h.PacketId).ToHashSet();
             if (cut.Count > 0) RemoveMessages(m => m.IsDirect && !m.IsOutgoing && m.From == peer && cut.Contains(m.PacketId));
@@ -624,6 +606,7 @@ public sealed partial class MessageRouterService
         {
             CloseThread(peer);
             lock (_gate) { _heldReactions.RemoveAll(h => h.Peer == peer); } // a denied request's reactions go with it
+            DropHeld(peer);
             _nodes.ForgetDmPosition(peer); // and the location shared in it: no pin outlives its conversation
             _ = _delivery.ForgetAsync(peer);
         }
@@ -633,6 +616,7 @@ public sealed partial class MessageRouterService
     internal Task ForgetAllDeliveryAsync()
     {
         lock (_gate) { _openedThreads.Clear(); _heldReactions.Clear(); }
+        DropHeld(null);
         _nodes.ForgetDmPositions();
         return _delivery.ForgetAllAsync();
     }

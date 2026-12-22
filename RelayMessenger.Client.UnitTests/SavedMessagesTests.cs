@@ -611,7 +611,7 @@ public class SavedMessagesFlowTests
         second.Router.OnSendQueueChanged += () => changed++;
 
         // The relay's history has it.
-        foreach (var (topic, payload) in published) _mqtt.Raise(x => x.RawMessageReceived += null, new MeshDelivery(topic, payload, DateTime.UtcNow, true));
+        foreach (var (topic, payload) in published) _mqtt.Raise(x => x.RawMessageReceived += null, new MeshDelivery(topic, payload, DateTime.UtcNow, true, second.Router.Me!.PublicKey));
         Assert.False(second.Router.IsFailed(Assert.Single(second.Router.Messages)));
         Assert.True(changed > 0); // the bubble re-renders
         await second.Archive.FlushAsync();

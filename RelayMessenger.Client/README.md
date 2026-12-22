@@ -9,7 +9,7 @@ Blazor WebAssembly PWA client of RelayMessenger.
 
 ## Interop Service Pattern (JS interop)
 - See `RelayMessenger.Client/AGENTS.md` -> JS Interop Service Pattern.
-- Map interop: `MeshMapInterop` (Interops) with `IJSObjectReference` via JS module `wwwroot/js/meshMap.js` (MapLibre GL, vendored in `wwwroot/lib/`; OpenFreeMap tiles); JSInvokable callbacks.
+- Map interop: `MeshMapInterop` (Interops) over `wwwroot/js/meshMap.js` and `mapLib.js` (MapLibre GL, vendored in `wwwroot/lib/`; OpenFreeMap tiles); JSInvokable callbacks.
 
 ## Architecture
 - `MqttService`, `NodeService`, Map UI (MapLibre GL), interops.

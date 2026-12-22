@@ -9,49 +9,45 @@
 
 @if (Invites.Error is { } error)
 {
-    <div class="app-modal-backdrop" @onclick="Invites.Dismiss">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="invite-title" @onclick:stopPropagation data-testid="invite-error">
-            <h3 id="invite-title">Can't read this invite</h3>
-            <p>@error</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Invites.Dismiss">Close</button>
-            </div>
+    <Modal LabelledBy="invite-title" TestId="invite-error" Alert OnClose="Invites.Dismiss">
+        <h3 id="invite-title">Can't read this invite</h3>
+        <p>@error</p>
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Invites.Dismiss">Close</button>
         </div>
-    </div>
+    </Modal>
 }
 else if (Invites.Pending is { Count: > 1 } offered)
 {
     var rows = offered.Select(c => (Channel: c, Match: Channels.Match(c), Warning: ChannelInviteText.Warning(c, Channels.Find(c.Name.Trim())))).ToList();
     var replaces = rows.Count(r => r.Match == ChannelMatch.KeyDiffers);
-    <div class="app-modal-backdrop" @onclick="Invites.Dismiss">
-        <div class="app-modal invite-modal" role="alertdialog" aria-modal="true" aria-labelledby="invite-title" @onclick:stopPropagation data-testid="invite-dialog">
-            <h3 id="invite-title">Join @rows.Count channels?</h3>
-            <ul class="invite-list">
-                @foreach (var (c, match, warning) in rows)
-                {
-                    <li>
-                        <strong>@c.Name</strong> · @ChannelKey.Describe(c.Psk)
-                        @if (match == ChannelMatch.Joined) { <span class="invite-note">already joined</span> }
-                        else if (match == ChannelMatch.KeyDiffers) { <span class="invite-note invite-warn">replaces your key</span> }
-                        else if (match == ChannelMatch.PositionDiffers) { <span class="invite-note invite-warn">changes position sharing</span> }
-                        @if (warning is not null) { <div class="invite-position" data-testid="invite-position">@warning</div> }
-                    </li>
-                }
-            </ul>
-            @if (replaces > 0)
+    <Modal LabelledBy="invite-title" TestId="invite-dialog" Class="invite-modal" Alert OnClose="Invites.Dismiss">
+        <h3 id="invite-title">Join @rows.Count channels?</h3>
+        <ul class="invite-list">
+            @foreach (var (c, match, warning) in rows)
             {
-                <p>You already have @(replaces == 1 ? "a channel" : $"{replaces} channels") by these names with a different key; joining uses the key in the link.</p>
-                @if (Services.IsAvailable && History.CanLease) { <p data-testid="invite-release">@HistoryNotice.ChangeReleaseWarning</p> }
+                <li>
+                    <strong>@c.Name</strong> · @ChannelKey.Describe(c.Psk)
+                    @if (match == ChannelMatch.Joined) { <span class="invite-note">already joined</span> }
+                    else if (match == ChannelMatch.KeyDiffers) { <span class="invite-note invite-warn">replaces your key</span> }
+                    else if (match == ChannelMatch.PositionDiffers) { <span class="invite-note invite-warn">changes position sharing</span> }
+                    @if (warning is not null) { <div class="invite-position" data-testid="invite-position">@warning</div> }
+                </li>
             }
-            @if (_error is not null) { <p class="text-danger" role="alert">@_error</p> }
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Invites.Dismiss">Cancel</button>
-                <button type="button" class="btn btn-sm btn-success" disabled="@_busy" @onclick="() => JoinAsync(offered)">
-                    Join
-                </button>
-            </div>
+        </ul>
+        @if (replaces > 0)
+        {
+            <p>You already have @(replaces == 1 ? "a channel" : $"{replaces} channels") by these names with a different key; joining uses the key in the link.</p>
+            @if (Services.IsAvailable && History.CanLease) { <p data-testid="invite-release">@HistoryNotice.ChangeReleaseWarning</p> }
+        }
+        @if (_error is not null) { <p class="text-danger" role="alert">@_error</p> }
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Invites.Dismiss">Cancel</button>
+            <button type="button" class="btn btn-sm btn-success" disabled="@_busy" @onclick="() => JoinAsync(offered)">
+                Join
+            </button>
         </div>
-    </div>
+    </Modal>
 }
 
 @code {
@@ -104,14 +100,14 @@ else if (Invites.Pending is { Count: > 1 } offered)
             // effort, 5 s at most). A join that fails releases nothing. The old ids are read before the join changes the key.
             var released = offered.Where(c => Channels.Match(c) == ChannelMatch.KeyDiffers)
                 .Select(c => History.ConversationIdFor(ConversationKey.ForChannel(c.Name.Trim())))
-                .OfType<ConversationId>().ToList();
+                .OfType<KeyedConversationId>().ToList();
             Location.BeforeAdding();
             await History.ChangeThenReleaseAsync(released, () => Channels.JoinAsync(offered));
             Invites.Dismiss();
             Nav.OpenConversation(ConversationKey.ForChannel(offered[0].Name.Trim()));
             Location.AskIfNeeded(offered.Select(c => Channels.Find(c.Name.Trim())).FirstOrDefault(c => c is { SharesPosition: true }));
         }
-        catch (ArgumentException ex) { _error = ex.Message; Location.AskIfNeeded(null); }
+        catch (ArgumentException ex) { _error = ErrorText.Of(ex); Location.AskIfNeeded(null); }
         finally { _busy = false; }
     }
 

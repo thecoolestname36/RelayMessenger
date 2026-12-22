@@ -167,12 +167,17 @@ public sealed class MapLayerService
 
     private readonly HashSet<string> _loading = new(StringComparer.Ordinal);
 
+    /// <summary>The layer's file is being downloaded or parsed.</summary>
+    public bool IsLoading(string id) => _loading.Contains(id);
+
     private async Task EnsureLoadedAsync(string id)
     {
         var layer = _layers.FirstOrDefault(l => l.Id == id);
         if (layer is null || layer.IsLoaded || layer.File is null || !_loading.Add(id)) return;
         try
         {
+            LastError = null;
+            Raise();
             var url = "layers/" + Uri.EscapeDataString(layer.File);
             var version = await FileVersionAsync(url).ConfigureAwait(false); // null when offline
             var cached = await TryGetCachedInfoAsync(id).ConfigureAwait(false);
@@ -184,7 +189,9 @@ public sealed class MapLayerService
             }
             else
             {
-                await using var stream = await _http.GetStreamAsync(url).ConfigureAwait(false);
+                // The version goes with the request: the service worker keeps files too, and must not answer with an older one
+                // that would then be stored here as this version.
+                await using var stream = await _http.GetStreamAsync(version is null ? url : $"{url}?v={Uri.EscapeDataString(version)}").ConfigureAwait(false);
                 var doc = KmlParser.ParseFile(layer.File, await CopyAsync(stream).ConfigureAwait(false));
                 loaded = layer with { GeoJson = doc.GeoJson, FeatureCount = doc.FeatureCount, Overlays = doc.Overlays, IsLoaded = true };
                 try { await _store.PutCachedAsync(new CachedMapLayer(id, version ?? AppVersion.Current, new StoredMapLayer(id, layer.Name, doc.GeoJson, doc.FeatureCount, doc.Overlays))).ConfigureAwait(false); }
@@ -196,7 +203,7 @@ public sealed class MapLayerService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Packaged map layer {File} could not be loaded.", layer.File);
-            LastError = $"Could not load \"{layer.Name}\": {ex.Message}";
+            LastError = $"Could not load \"{layer.Name}\": {ErrorText.Of(ex)}";
         }
         finally
         {
@@ -249,7 +256,7 @@ public sealed class MapLayerService
         }
         catch (Exception ex)
         {
-            LastError = ex.Message;
+            LastError = ErrorText.Of(ex);
             Raise();
             throw;
         }

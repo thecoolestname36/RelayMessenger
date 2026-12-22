@@ -80,6 +80,40 @@ public class RadioSafetyTests
     }
 
     [Fact]
+    public async Task RadioSafety_ARadiosPacket_ReachesAnotherRadioAsQoS0_SoItIsNeverHandedOverAgain()
+    {
+        // The phone app publishes for its radio as QoS 1 and radios subscribe with QoS 1. A radio that never acknowledged
+        // would be handed the packet again when it comes back.
+        await using var relay = await TestRelay.StartAsync();
+        var radio = await relay.RadioAsync();
+        await radio.SubscribeAsync("msh/#", MqttQualityOfServiceLevel.AtLeastOnce);
+
+        await relay.PublishAsync(await relay.RadioAsync(), 7, 1); // QoS 1
+        await radio.WaitForMeshAsync(1);
+
+        Assert.Equal(MqttQualityOfServiceLevel.AtMostOnce, Assert.Single(radio.Mesh()).Qos);
+    }
+
+    [Fact]
+    public async Task RadioSafety_AResumedSession_HandsOverNothingThatWaitedForTheOldConnection()
+    {
+        // With clean start off, MQTT gives a new connection the old one's session. MQTTnet then drops the queue and hands over
+        // only what was sent as QoS 1 and not acknowledged, of which QoS 0 leaves nothing.
+        await using var relay = await TestRelay.StartAsync();
+        var sender = await relay.RadioAsync();
+        using var stalled = await RawMqttClient.ConnectAsync(relay.Port, "!a1b2c3d4", TestRelay.DeviceUser, TestRelay.DevicePassword, readsSlowly: true);
+        await stalled.SubscribeAsync("msh/#", qos: 1);
+        for (uint i = 0; i < 5_000; i++) // 20 MB: more than the sockets take, so the rest waits in the relay
+            await sender.Client.PublishBinaryAsync(TestRelay.TopicOf(), [.. TestEnvelope.Build(7, i), .. new byte[4_000]], MqttQualityOfServiceLevel.AtLeastOnce);
+        Assert.True((await relay.Server.GetSessionsAsync()).Single(s => s.Id == "!a1b2c3d4").PendingApplicationMessagesCount > 0);
+
+        using var resumed = await RawMqttClient.ConnectAsync(relay.Port, "!a1b2c3d4", TestRelay.DeviceUser, TestRelay.DevicePassword, cleanStart: false);
+
+        Assert.Equal([1, 0], resumed.Connack[..2]); // the old session, accepted
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => resumed.ReadAsync(700));
+    }
+
+    [Fact]
     public async Task ARadiosRepeatedPacket_IsStillPassedOn()
     {
         await using var relay = await TestRelay.StartAsync();
@@ -202,7 +236,7 @@ public class RadioSafetyTests
     }
 
     [Fact]
-    public async Task RadioSafety_AClientIdHeldByAnotherLoginOrKey_IsRefused_ItsOwnerMayTakeItOver()
+    public async Task RadioSafety_AClientIdHeldByAnotherLoginOrKey_IsRefused_ALoginMayTakeItsOwnOver()
     {
         await using var relay = await TestRelay.StartAsync();
 
@@ -220,14 +254,11 @@ public class RadioSafetyTests
         var again = new MqttClientFactory().CreateMqttClient();
         Assert.Equal(MqttClientConnectResultCode.Success, (await again.ConnectAsync(Login(relay.Port, "node-1"))).ResultCode);
 
-        // A web session's id is taken over by the same proven key only.
-        var anna = TestIdentity.Create();
+        // A web session's id is taken over by nobody while it lives (RelayLimitsTests covers its own key).
         var web = new MqttClientFactory().CreateMqttClient();
-        await web.ConnectAsync(Web(relay.Port, "web-shared", anna));
+        await web.ConnectAsync(Web(relay.Port, "web-shared", TestIdentity.Create()));
         Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid, await Refused(Web(relay.Port, "web-shared", TestIdentity.Create(), cleanStart: false)));
         Assert.True(web.IsConnected);
-        var annaAgain = new MqttClientFactory().CreateMqttClient();
-        Assert.Equal(MqttClientConnectResultCode.Success, (await annaAgain.ConnectAsync(Web(relay.Port, "web-shared", anna))).ResultCode);
     }
 
     [Fact]

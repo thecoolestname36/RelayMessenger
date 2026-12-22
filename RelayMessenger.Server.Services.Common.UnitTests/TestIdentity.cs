@@ -20,7 +20,7 @@ internal sealed class TestIdentity
     public uint Node => MeshNodeNumber.FromPublicKey(PublicKey);
 
     public string Answer(string challengeBase64, string challengeId)
-        => Convert.ToBase64String(RelayIdentityProof.Answer(PrivateKey, Convert.FromBase64String(challengeBase64), challengeId)!);
+        => Convert.ToBase64String(RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Services, PrivateKey, Convert.FromBase64String(challengeBase64), challengeId)!);
 }
 
 internal sealed class TestClock : TimeProvider

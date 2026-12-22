@@ -6,8 +6,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>RelayMessenger.RegressionTests</RootNamespace>
-    <!-- Same Meshtastic package as the client; its audit warning is the client's too. -->
-    <NoWarn>$(NoWarn);NU1903</NoWarn>
     <!-- run/ is run output: 31-release copies the whole source tree into run/release/src, which must never compile here. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);run/**</DefaultItemExcludes>
   </PropertyGroup>
@@ -15,6 +13,8 @@
   <ItemGroup>
     <PackageReference Include="Meshtastic" Version="2.0.8" />
     <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
+    <!-- Pinned as in the client: clears CVE-2026-39959 (GHSA-xrw6-gwf8-vvr9) of the version Meshtastic brings. -->
+    <PackageReference Include="Tmds.DBus" Version="0.95.2" />
   </ItemGroup>
 
   <ItemGroup>

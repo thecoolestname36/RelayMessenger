@@ -128,12 +128,15 @@ cursors computed from the book as it was read. Never before the save, and never 
 reported lost messages (`OnSavedMessagesLost`).
 
 - Sent for every DM of the last sync answer with `Stored` true, each with `HaveUpTo` of its id; an entry is left out while
-  its value is null or not above what was last sent successfully. At most `MaxConversations` per call.
+  its value is null, or not above what was last sent successfully. At most `MaxConversations` per call.
 - After every successful sync the app forgets what it sent, so the next save sends every stored DM's cursor again (the
   store may have restarted).
 - A failed post is not retried by itself: the next save sends it.
 - A DM whose load switch is off here has no hole, so it reports `LastHeardMs`: this device asks for nothing older.
 - Channels are never sent.
+- Between two syncs a DM's cursor is sent again only after a packet of that DM was handled (`DmCursors`): other traffic moves
+  `LastHeardMs` too, but says nothing new about the DM. So what this app sent to a radio stays on the server until that DM's
+  next packet or the next sync.
 
 The call goes through `IRelayServicesClient.SendAsync`, as sync, page and status do; a 204 is a success.
 

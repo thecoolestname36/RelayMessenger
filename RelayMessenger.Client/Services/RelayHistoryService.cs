@@ -2,11 +2,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 using RelayMessenger.Client.Interops;
 using System.Text.Json;
 using RelayMessenger.Client.Services.RelayServices;
-using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;
-
 
 /// <summary>How a relay call ended. Failures are results so the UI can show the reason (<see cref="Error"/>).</summary>
 /// <param name="Error">A <see cref="ServicesErrors"/> code (e.g. <c>name-taken</c>, <c>keyless</c>), <c>not-connected</c> (Services unreachable), <c>http-{status}</c> or <c>no-conversation</c>; null when Ok.</param>
@@ -46,11 +44,6 @@ public sealed class RelayHistoryService : IDisposable
     private bool _disposed;
     private bool _wasTrusted;
 
-    // Old views know a channel by its bucket (name, hash); Services by name, hash and key id. The keyed id of every bucket
-    // handed out (or listed by an admin call) is remembered here, so a view's ConversationId finds its keyed conversation.
-    private readonly Dictionary<string, string> _keyedByBucket = new(StringComparer.Ordinal);
-    private readonly object _gate = new();
-
     /// <param name="choices">Which conversations this device loads, and from when; one is made from the same services when null.</param>
     public RelayHistoryService(IRelayServicesClient services, IMqttService mqtt, ChannelService channels, MeshIdentityService identity,
         ConversationIds ids, IStorageInterop storage, ILogger<RelayHistoryService>? logger = null, HistoryChoiceService? choices = null)
@@ -67,7 +60,6 @@ public sealed class RelayHistoryService : IDisposable
         _wasTrusted = IsTrusted;
         _services.OnChanged += OnServices;
         _services.AccessChanged += OnAccessChanged;
-        _services.AdminChanged += OnAdminChanged;
         _services.Reconnected += OnReconnected;
         Choices.OnChanged += RaiseChanged;
     }
@@ -98,49 +90,16 @@ public sealed class RelayHistoryService : IDisposable
     /// <summary>What <c>/access/me</c> says: one of <see cref="ServicesAccess"/>'s values (anonymous until Services say otherwise).</summary>
     public string Access => _services.Access;
 
-    public bool IsAdmin => Access == ServicesAccess.Admin;
-
     /// <summary>True when this identity may keep conversations itself (approved or admin); anonymous users must ask.</summary>
     public bool CanLease => Access is ServicesAccess.Approved or ServicesAccess.Admin;
 
     private bool IsTrusted => CanLease;
 
     /// <summary>
-    /// The conversation id Services know a chat by (<see cref="KeyedConversationId"/>), or null when it has none: a DM whose other
+    /// The conversation id Services know a chat by, or null when it has none: a DM whose other
     /// public key is not known yet (<see cref="ConversationIds.Direct"/>). A keyless channel has one, but is never offered.
     /// </summary>
-    public KeyedConversationId? KeyedIdFor(ConversationKey key) => _ids.For(key);
-
-    /// <summary>The packet-storage bucket of a chat (<c>(name, hash)</c> or the DM pair), or null; remembers its keyed id for the calls below.</summary>
-    public ConversationId? ConversationIdFor(ConversationKey key)
-    {
-        if (KeyedIdFor(key) is not { } keyed) return null;
-        Remember(keyed);
-        return keyed.Bucket;
-    }
-
-    private void Remember(KeyedConversationId keyed)
-    {
-        if (keyed.IsDirect) return;
-        lock (_gate) { _keyedByBucket[keyed.Bucket.ToString()] = keyed.ToString(); }
-    }
-
-    // A conversation text from a view: a keyed id as it is, a bucket id through what was remembered.
-    private string? KeyedText(string conversation)
-    {
-        if (KeyedConversationId.TryParse(conversation, out var k)) return k.ToString();
-        if (!ConversationId.TryParse(conversation, out var bucket)) return null;
-        if (bucket.IsDirect) return bucket.ToString();
-        lock (_gate) { return _keyedByBucket.GetValueOrDefault(bucket.ToString()); }
-    }
-
-    // What an admin list shows: the bucket text old views parse; the keyed id is remembered.
-    private string Legacy(string keyedText)
-    {
-        if (!KeyedConversationId.TryParse(keyedText, out var k)) return keyedText;
-        Remember(k);
-        return k.Bucket.ToString();
-    }
+    public KeyedConversationId? ConversationIdFor(ConversationKey key) => _ids.For(key);
 
     // ---- The load switch ----
 
@@ -159,18 +118,12 @@ public sealed class RelayHistoryService : IDisposable
 
     private readonly SemaphoreSlim _loadGate = new(1, 1);
 
-    /// <summary>Pending access requests changed (<see cref="ServicesHub.AdminChanged"/>, admins only), with the number now pending.</summary>
-    public event Action<int>? AdminRequestsChanged;
-
-    private void OnAdminChanged(int count) => AdminRequestsChanged?.Invoke(count);
-
     // ---- Leases and access requests ----
 
     /// <summary>Keeps this conversation on Services for this identity (approved or admin). The answer's status is applied at once.</summary>
     public async Task<RelayResult> AddLeaseAsync(ConversationKey key)
     {
-        if (KeyedIdFor(key) is not { } id) return RelayResult.Failed("no-conversation");
-        Remember(id);
+        if (ConversationIdFor(key) is not { } id) return RelayResult.Failed("no-conversation");
         return await AddLeaseCoreAsync(id.ToString()).ConfigureAwait(false);
     }
 
@@ -185,22 +138,13 @@ public sealed class RelayHistoryService : IDisposable
     }
 
     /// <summary>Withdraws this identity's lease on the conversation.</summary>
-    public async Task<RelayResult> RemoveLeaseAsync(ConversationKey key)
-    {
-        if (KeyedIdFor(key) is not { } id) return RelayResult.Failed("no-conversation");
-        return await RemoveLeaseCoreAsync(id.ToString()).ConfigureAwait(false);
-    }
+    public Task<RelayResult> RemoveLeaseAsync(ConversationKey key)
+        => ConversationIdFor(key) is { } id ? RemoveLeaseAsync(id.ToString()) : Task.FromResult(RelayResult.Failed("no-conversation"));
 
-    /// <summary>Withdraws a lease by conversation id (the lease list in Settings has ids, not thread keys).</summary>
+    /// <summary>Withdraws a lease by conversation id (the lease list has ids, not thread keys).</summary>
     public async Task<RelayResult> RemoveLeaseAsync(string conversation)
     {
         ArgumentException.ThrowIfNullOrEmpty(conversation);
-        if (KeyedText(conversation) is not { } id) return RelayResult.Failed("no-conversation");
-        return await RemoveLeaseCoreAsync(id).ConfigureAwait(false);
-    }
-
-    private async Task<RelayResult> RemoveLeaseCoreAsync(string conversation)
-    {
         var r = await _services.SendAsync<HistoryStatus>(HttpMethod.Delete, ServicesRoutes.WithConversation(ServicesRoutes.HistoryLease, conversation)).ConfigureAwait(false);
         return Answered(r.Status, r.Code, r.Value);
     }
@@ -220,7 +164,7 @@ public sealed class RelayHistoryService : IDisposable
     /// releases our keep on each of them. The ids must be read before the change (<see cref="ConversationIdFor"/>): they
     /// follow the saved name and key. Nothing is released when <paramref name="change"/> throws.
     /// </summary>
-    public async Task ChangeThenReleaseAsync(IEnumerable<ConversationId> ending, Func<Task> change)
+    public async Task ChangeThenReleaseAsync(IEnumerable<KeyedConversationId> ending, Func<Task> change)
     {
         ArgumentNullException.ThrowIfNull(ending);
         ArgumentNullException.ThrowIfNull(change);
@@ -233,14 +177,14 @@ public sealed class RelayHistoryService : IDisposable
     /// After a channel is removed, renamed or re-keyed: withdraws this identity's lease on the <b>old</b> conversation. Best
     /// effort: waits at most <see cref="ReinstallTimeout"/> and never throws.
     /// </summary>
-    public async Task ReleaseForChangeAsync(ConversationId oldId)
+    public async Task ReleaseForChangeAsync(KeyedConversationId oldId)
     {
         ArgumentNullException.ThrowIfNull(oldId);
-        if (!CanLease || !_services.IsAvailable || KeyedText(oldId.ToString()) is not { } id) return;
+        if (!CanLease || !_services.IsAvailable) return;
         try
         {
             using var cts = new CancellationTokenSource(ReinstallTimeout);
-            var r = await _services.SendAsync<HistoryStatus>(HttpMethod.Delete, ServicesRoutes.WithConversation(ServicesRoutes.HistoryLease, id), ct: cts.Token).ConfigureAwait(false);
+            var r = await _services.SendAsync<HistoryStatus>(HttpMethod.Delete, ServicesRoutes.WithConversation(ServicesRoutes.HistoryLease, oldId.ToString()), ct: cts.Token).ConfigureAwait(false);
             if (r.Ok) Answered(r.Status, r.Code, r.Value);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -259,11 +203,11 @@ public sealed class RelayHistoryService : IDisposable
     /// <summary>How long "Erase and reinstall" waits for Services to withdraw the leases.</summary>
     internal TimeSpan ReinstallTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>The conversation ids this identity keeps (as bucket ids the views parse).</summary>
+    /// <summary>The conversation ids this identity keeps.</summary>
     public async Task<RelayResult<string[]>> ListLeasesAsync()
     {
         var r = await _services.SendAsync<LeaseListResponse>(HttpMethod.Get, ServicesRoutes.HistoryLeases).ConfigureAwait(false);
-        return r.Value is { } list ? RelayResult<string[]>.Success(list.Conversations.Select(Legacy).ToArray())
+        return r.Value is { } list ? RelayResult<string[]>.Success(list.Conversations)
             : RelayResult<string[]>.Failed(ErrorOf(r.Status, r.Code));
     }
 
@@ -273,19 +217,16 @@ public sealed class RelayHistoryService : IDisposable
     /// </summary>
     public async Task<RelayResult> RequestAccessAsync(ConversationKey key)
     {
-        if (KeyedIdFor(key) is not { } id) return RelayResult.Failed("no-conversation");
-        Remember(id);
+        if (ConversationIdFor(key) is not { } id) return RelayResult.Failed("no-conversation");
         var label = _identity.Current?.LongName;
         var r = await _services.SendAsync<AccessMeResponse>(HttpMethod.Post, ServicesRoutes.AccessRequests,
-            new AccessRequestBody(ServicesModules.History, id.ToString(), string.IsNullOrWhiteSpace(label) ? null : Truncate(label), _ids.ProofOf(id)?.Proof)).ConfigureAwait(false);
+            new AccessRequestBody(ServicesModules.History, id.ToString(), string.IsNullOrWhiteSpace(label) ? null : Utf8Text.Cut(label, ServicesLimits.MaxLabelLength), _ids.ProofOf(id)?.Proof)).ConfigureAwait(false);
         if (!r.Ok) return RelayResult.Failed(ErrorOf(r.Status, r.Code));
         await RememberAskedAsync(id.ToString()).ConfigureAwait(false);
         StatusStale?.Invoke(id.ToString());
         OnChanged?.Invoke();
         return RelayResult.Success;
     }
-
-    private static string Truncate(string s) => s.Length <= ServicesLimits.MaxLabelLength ? s : s[..ServicesLimits.MaxLabelLength];
 
     private RelayResult Answered(int status, string? code, HistoryStatus? value)
     {
@@ -295,7 +236,20 @@ public sealed class RelayHistoryService : IDisposable
         return RelayResult.Success;
     }
 
-    internal static string ErrorOf(int status, string? code) => code ?? (status == 0 ? "not-connected" : $"http-{status}");
+    /// <summary>The error of a call that got no answer at all.</summary>
+    internal const string Unreachable = "not-connected";
+
+    /// <summary>The error when the server has the module switched off: its routes are not there.</summary>
+    internal const string NotOffered = "http-404";
+
+    internal static string ErrorOf(int status, string? code) => code ?? (status == 0 ? Unreachable : $"http-{status}");
+
+    /// <summary>
+    /// A failure that may clear by itself (a lost or late answer, a busy or starting server): worth trying again.
+    /// Anything else (a refused request, a bug) would only fail the same way again.
+    /// </summary>
+    internal static bool IsTransient(string error)
+        => error is Unreachable or ServicesErrors.Busy or ServicesErrors.NotReady || error.StartsWith("http-5", StringComparison.Ordinal);
 
     // ---- Remembered "Ask the admin" chats ----
 
@@ -359,7 +313,7 @@ public sealed class RelayHistoryService : IDisposable
             {
                 var r = await AddLeaseCoreAsync(conversation).ConfigureAwait(false);
                 if (r.Ok) added.Add(conversation);
-                else if (r.Error is "not-connected") return; // tried again at the next change or reconnect
+                else if (r.Error is { } error && IsTransient(error)) return; // tried again at the next change or reconnect
                 // Anything else (a name taken, a channel dropped since) will not work later either: forget it.
             }
             if (list.Count > 0) await _storage.SetItemAsync(AskedKey, "[]").ConfigureAwait(false);
@@ -398,7 +352,6 @@ public sealed class RelayHistoryService : IDisposable
         _disposed = true;
         _services.OnChanged -= OnServices;
         _services.AccessChanged -= OnAccessChanged;
-        _services.AdminChanged -= OnAdminChanged;
         _services.Reconnected -= OnReconnected;
         Choices.OnChanged -= RaiseChanged;
     }

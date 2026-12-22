@@ -69,7 +69,6 @@ public class DeliveryRowTests
         var peer = other.Me.NodeNum;
 
         var locked = DeliveryRow.For(me.Delivery, WebDmStatus.Ready, peer, "Sam");
-        Assert.True(locked.Locked);
         Assert.True(locked.SwitchDisabled);
 
         me.Know(other);

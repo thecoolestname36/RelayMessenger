@@ -24,16 +24,16 @@ public sealed record KmlDocument(string Name, string GeoJson, int FeatureCount, 
 /// LinearRing, Polygon (with holes) and MultiGeometry placemarks, plus line/polygon/icon colours from
 /// styles (<c>Style</c>, <c>StyleMap</c> normal, <c>styleUrl</c>). Altitude, network links, ground overlays,
 /// models and tours are ignored. Descriptions are reduced to plain text.
-/// <c>GroundOverlay</c> images are read from the KMZ (or an http(s) href) and reported separately, since GeoJSON
-/// cannot carry them.
+/// <c>GroundOverlay</c> images are read from the KMZ and reported separately, since GeoJSON cannot carry them. One that points at
+/// a web address is left out: opening somebody's file must not tell a server of their choice that this device did.
 /// </summary>
 public static partial class KmlParser
 {
     /// <summary>Largest KMZ/KML accepted, and largest KML inside a KMZ once decompressed (zip-bomb guard).</summary>
     public const long MaxBytes = 25L * 1024 * 1024;
 
-    /// <summary>Largest single overlay image accepted from a KMZ.</summary>
-    private const long MaxImageBytes = 20L * 1024 * 1024;
+    /// <summary>The most all overlay images of a KMZ may take once decompressed.</summary>
+    private const long MaxImageBytes = 40L * 1024 * 1024;
 
     public static KmlDocument ParseFile(string fileName, Stream stream)
     {
@@ -50,7 +50,13 @@ public static partial class KmlParser
             string kml;
             using (var kmlStream = entry.Open())
                 kml = Encoding.UTF8.GetString(ReadLimited(kmlStream, MaxBytes, "The KML inside the KMZ is too large."));
-            return ParseKml(kml, fallbackName, href => ReadKmzImage(zip, entry.FullName, href));
+            var left = MaxImageBytes;
+            return ParseKml(kml, fallbackName, href =>
+            {
+                var image = ReadKmzImage(zip, entry.FullName, href, left);
+                left -= image?.Length ?? 0;
+                return image;
+            });
         }
         return ParseKml(Encoding.UTF8.GetString(bytes), fallbackName);
     }
@@ -112,16 +118,8 @@ public static partial class KmlParser
             Num(Text(box, "east")) is not { } east || Num(Text(box, "west")) is not { } west) return null;
         if (north is < -90 or > 90 || south is < -90 or > 90 || north <= south || east is < -180 or > 180 || west is < -180 or > 180) return null;
 
-        string? url = null;
-        if (href.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || href.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-        {
-            url = href;
-        }
-        else if (resolveImage?.Invoke(href) is { Length: > 0 } image && MimeFor(href) is { } mime)
-        {
-            url = $"data:{mime};base64,{Convert.ToBase64String(image)}";
-        }
-        if (url is null) return null;
+        if (MimeFor(href) is not { } mime || resolveImage?.Invoke(href) is not { Length: > 0 } image) return null;
+        var url = $"data:{mime};base64,{Convert.ToBase64String(image)}";
 
         var (_, alpha) = ParseColor(Text(go, "color"));
         var name = Text(go, "name");
@@ -137,7 +135,7 @@ public static partial class KmlParser
         _ => null,
     };
 
-    private static byte[]? ReadKmzImage(ZipArchive zip, string kmlEntryName, string href)
+    private static byte[]? ReadKmzImage(ZipArchive zip, string kmlEntryName, string href, long maxBytes)
     {
         var path = Uri.UnescapeDataString(href).Replace('\\', '/').TrimStart('/');
         while (path.StartsWith("./", StringComparison.Ordinal)) path = path[2..];
@@ -146,7 +144,7 @@ public static partial class KmlParser
             ?? zip.Entries.FirstOrDefault(e => string.Equals(e.FullName, dir + path, StringComparison.OrdinalIgnoreCase));
         if (entry is null) return null;
         using var s = entry.Open();
-        return ReadLimited(s, MaxImageBytes, "An image in the KMZ is too large.");
+        return ReadLimited(s, maxBytes, "The images in the KMZ are too large.");
     }
 
     // ---- Styles ---------------------------------------------------------------------------------
@@ -256,7 +254,6 @@ public static partial class KmlParser
         foreach (var g in all) Flatten(g, parts);
         if (parts.Count == 0) return false;
 
-        using var probe = new MemoryStream();
         var ok = new List<byte[]>();
         foreach (var part in parts)
         {

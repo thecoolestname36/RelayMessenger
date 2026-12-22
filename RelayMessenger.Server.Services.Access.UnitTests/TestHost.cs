@@ -28,26 +28,19 @@ internal sealed class RecordingNotifier : IHubNotifier
     public Task StatusChangedAsync(KeyedConversationId conversation, CancellationToken ct = default) => Task.CompletedTask;
 }
 
-/// <summary>Records who was told about an approval or a revoke; one can be made to fail.</summary>
+/// <summary>Records who was told about a revoke; one can be made to fail.</summary>
 internal sealed class RecordingSubscriber(string name, bool throws = false) : IAccessSubscriber
 {
     public string Name { get; } = name;
-    public ConcurrentQueue<(string Key, uint Node)> Approved { get; } = new();
-    public ConcurrentQueue<(string Key, uint Node)> Revoked { get; } = new();
-
-    public Task OnApprovedAsync(string key, uint node, CancellationToken ct = default)
-    {
-        Approved.Enqueue((key, node));
-        return throws ? throw new InvalidOperationException("boom") : Task.CompletedTask;
-    }
+    public ConcurrentQueue<string> Revoked { get; } = new();
 
     /// <summary>Runs inside <see cref="OnRevokedAsync"/>, with the token it was given.</summary>
     public Action<CancellationToken>? OnRevoke { get; set; }
 
-    public Task OnRevokedAsync(string key, uint node, CancellationToken ct = default)
+    public Task OnRevokedAsync(string key, CancellationToken ct = default)
     {
         OnRevoke?.Invoke(ct);
-        Revoked.Enqueue((key, node));
+        Revoked.Enqueue(key);
         return throws ? throw new InvalidOperationException("boom") : Task.CompletedTask;
     }
 }

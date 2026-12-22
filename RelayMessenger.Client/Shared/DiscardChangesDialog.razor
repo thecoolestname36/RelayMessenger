@@ -6,16 +6,14 @@
 
 @if (Nav.LeavePending)
 {
-    <div class="app-modal-backdrop" @onclick="Nav.CancelLeave">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="discard-title" data-testid="discard-changes" @onclick:stopPropagation>
-            <h3 id="discard-title">Discard changes?</h3>
-            <p>@Message</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-outline-secondary" data-testid="discard-keep-editing" @onclick="Nav.CancelLeave">Keep editing</button>
-                <button type="button" class="btn btn-danger" data-testid="discard-confirm" @onclick="Nav.ConfirmLeave">Discard</button>
-            </div>
+    <Modal LabelledBy="discard-title" TestId="discard-changes" Alert OnClose="Nav.CancelLeave">
+        <h3 id="discard-title">Discard changes?</h3>
+        <p>@Message</p>
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-outline-secondary" data-testid="discard-keep-editing" @onclick="Nav.CancelLeave">Keep editing</button>
+            <button type="button" class="btn btn-danger" data-testid="discard-confirm" @onclick="Nav.ConfirmLeave">Discard</button>
         </div>
-    </div>
+    </Modal>
 }
 
 @code {

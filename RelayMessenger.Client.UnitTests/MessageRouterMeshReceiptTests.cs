@@ -258,7 +258,7 @@ public class MessageRouterMeshReceiptTests
         b.Nodes.UpdateUser(new MeshUser(radio.NodeNum, "Radio", "RAD", radio.PublicKey, "X", DateTime.UtcNow));
         await History(b, AnswerFrom(radio, b.Me, dm.PacketId));
         Assert.Empty(b.Router.Messages);
-        await b.Router.HandleReplayedAsync(sentBytes.Topic, sentBytes.Payload, DateTime.UtcNow.AddSeconds(-10));
+        await b.Router.HandleReplayedAsync(sentBytes.Topic, sentBytes.Payload, DateTime.UtcNow.AddSeconds(-10), a.Me.PublicKey);
 
         Assert.Equal(Receipt.Delivered, Assert.Single(b.Router.Messages).Receipt);
     }

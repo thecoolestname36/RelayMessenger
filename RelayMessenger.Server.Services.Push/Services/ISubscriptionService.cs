@@ -8,8 +8,5 @@ public interface ISubscriptionService
     /// <summary>Replaces the whole registration of the endpoint for <paramref name="key"/> (the token's identity key, base64).</summary>
     Task<PushResult<PushStatesResponse>> RegisterAsync(PushRegistration registration, string key, CancellationToken ct = default);
 
-    /// <summary>What <see cref="RegisterAsync"/> would answer, registering nothing.</summary>
-    Task<PushResult<PushStatesResponse>> CheckAsync(PushCheckBody body, string key, CancellationToken ct = default);
-
     Task UnsubscribeAsync(string key, string endpoint, CancellationToken ct = default);
 }

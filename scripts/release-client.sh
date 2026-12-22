@@ -3,7 +3,8 @@
 #
 #   scripts/release-client.sh                         build, check, deploy to the production branch (asks first)
 #   scripts/release-client.sh --build-only            build and check only (upload publish/client/wwwroot by hand)
-#   scripts/release-client.sh --deploy-only           deploy the existing publish/client (checks it again, no rebuild)
+#   scripts/release-client.sh --deploy-only           deploy the existing publish/client (checks it again, no rebuild; it must
+#                                                     have been built from the commit that is checked out now)
 #   scripts/release-client.sh --branch preview        deploy as a preview (any branch other than the production one)
 #   scripts/release-client.sh --yes                   do not ask before deploying
 #   scripts/release-client.sh --allow-dirty           allow uncommitted changes in the working tree
@@ -24,6 +25,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/publish/client"
 WWW="$OUT/wwwroot"
 CLIENT="$ROOT/RelayMessenger.Client"
+BUILT="$OUT/built-from" # beside wwwroot, so it is never uploaded: what the build was made from
 
 build=1 deploy=1 yes=0 allow_dirty=0 allow_untagged=0
 branch="main"
@@ -37,7 +39,7 @@ while [ $# -gt 0 ]; do
     --yes) yes=1 ;;
     --allow-dirty) allow_dirty=1 ;;
     --allow-untagged) allow_untagged=1 ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -81,6 +83,18 @@ if [ "$build" -eq 1 ]; then
 
   echo "== Remove dev and local config (and their compressed copies)"
   rm -f "$WWW"/appsettings.Local.json* "$WWW"/appsettings.Development.json*
+
+  printf '%s\n' "$(git rev-parse HEAD) dirty=$dirty" > "$BUILT"
+else
+  # Without this an old build would go out under the name of the tag that is checked out now.
+  [ -f "$BUILT" ] || fail "no $BUILT: this build does not say what it was made from; build it again"
+  built="$(cat "$BUILT")"
+  [ "${built%% *}" = "$(git rev-parse HEAD)" ] || fail "publish/client was built from $(echo "$built" | cut -c1-7), but $commit is checked out: build again"
+  if [ "${built#*dirty=}" != 0 ]; then
+    [ "$allow_dirty" -eq 1 ] || fail "publish/client was built with uncommitted changes: build again (or pass --allow-dirty)"
+    [ "$deploy" -eq 0 ] || [ "$branch" != main ] || [ "$allow_untagged" -eq 1 ] || fail "a tagged release is built from the tag alone: build again"
+    dirty=1
+  fi
 fi
 
 echo "== Check $WWW"
@@ -101,6 +115,8 @@ for f in $own; do [ -f "$WWW/$f" ] || fail "index.html links $f, which is not in
 broker="$(grep -o '"BrokerUrl"[[:space:]]*:[[:space:]]*"[^"]*"' "$WWW/appsettings.Production.json" | sed 's/.*"\([^"]*\)"$/\1/')"
 case "$broker" in wss://*) ;; *) fail "BrokerUrl in appsettings.Production.json must be wss://..., found: ${broker:-none}" ;; esac
 [ -f "$WWW/_headers" ] || fail "_headers is missing (index.html and appsettings would be cached)"
+grep -q "^  Content-Security-Policy: .*'sha256-" "$WWW/_headers" && ! grep -q '{script-hashes}' "$WWW/_headers" \
+  || fail "_headers has no Content-Security-Policy with the hashes of index.html's scripts (build/CacheBusting.targets)"
 grep -qx '/_framework/\*' "$WWW/_headers" || fail "_headers has no /_framework/* rule (every start would revalidate the runtime)"
 grep -qx '/r/\*' "$WWW/_headers" || fail "_headers has no /r/* rule (every start would revalidate our own css/js)"
 

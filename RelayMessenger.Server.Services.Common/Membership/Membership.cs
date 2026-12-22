@@ -13,8 +13,8 @@ internal sealed class Membership : IMembership
     internal const int CacheCapacity = 4096;
 
     private readonly Lock _gate = new();
-    private readonly HashSet<string> _verified = new(StringComparer.Ordinal);
-    private readonly Queue<string> _order = new();
+    private readonly HashSet<(string Caller, string KeyId, string Name, string Proof)> _verified = [];
+    private readonly Queue<(string, string, string, string)> _order = new();
 
     /// <summary>Verified certificates held now (for tests).</summary>
     internal int CachedCount
@@ -28,7 +28,7 @@ internal sealed class Membership : IMembership
             return MembershipRule.IsMember(callerKey, conversation, proof);
 
         // What the certificate covers: the caller's key, the channel's key and name; and the certificate itself.
-        var entry = string.Join('|', Convert.ToHexStringLower(callerKey), conversation.KeyId, conversation.ChannelName, proof);
+        var entry = (Convert.ToHexStringLower(callerKey), conversation.KeyId!, conversation.ChannelName!, proof);
         lock (_gate)
         {
             if (_verified.Contains(entry)) return true;

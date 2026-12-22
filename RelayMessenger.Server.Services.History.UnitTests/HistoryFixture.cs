@@ -15,11 +15,17 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.History.UnitTests;
 
+/// <summary>A manual clock. <see cref="SetClock"/> changes the time of day, as a time sync would, <see cref="RunAhead"/> the counter, as a virtual machine's may; time passes with <see cref="Advance"/>.</summary>
 internal sealed class ManualTime(DateTimeOffset start) : TimeProvider
 {
     private DateTimeOffset _now = start;
+    private long _elapsed;
     public override DateTimeOffset GetUtcNow() => _now;
-    public void Advance(TimeSpan t) => _now += t;
+    public override long GetTimestamp() => _elapsed;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public void Advance(TimeSpan t) { _now += t; _elapsed += t.Ticks; }
+    public void SetClock(DateTimeOffset now) => _now = now;
+    public void RunAhead(TimeSpan by) => _elapsed += by.Ticks;
 }
 
 /// <summary>The whole module without a relay: the real stores, service and ingest handler, mocked trust, hub and requests.</summary>
@@ -31,7 +37,8 @@ internal sealed class HistoryFixture : IDisposable
     /// <summary>The admin who keeps channels in the tests (it is a member of the channel it keeps, with its own certificate).</summary>
     public static readonly Person Admin = Person.New();
 
-    public const long Epoch = 1_000_000;
+    /// <summary>The relay's time at the first CONNACK: zero, so the tests' small packet times come after it, as a packet's time always does.</summary>
+    public const long Epoch = 0;
 
     private readonly string? _dir;
 
@@ -46,16 +53,16 @@ internal sealed class HistoryFixture : IDisposable
 
     /// <summary>The same repository as the service and the ingest see it; <see cref="FlakyRepository.Down"/> makes it a store that does not answer.</summary>
     public FlakyRepository Flaky { get; }
-    public HistoryRelayState Relay { get; } = new();
+    public HistoryRelayState Relay { get; }
     public KeptConversations Kept { get; }
     public IMembership Membership { get; } = new ServiceCollection().AddMembership().BuildServiceProvider().GetRequiredService<IMembership>();
     public HistoryService Service { get; }
     public HistoryIngest Ingest { get; }
     public List<KeyedConversationId> Nudges { get; } = [];
 
-    public HistoryFixture(bool enabled = true, int maxPackets = 50_000, bool connected = true, bool persist = false, IHistoryRepository? repository = null)
+    public HistoryFixture(int maxPackets = 50_000, bool connected = true, bool persist = false, IHistoryRepository? repository = null)
     {
-        Options = new HistoryOptions { Enabled = enabled, MaxPackets = maxPackets };
+        Options = new HistoryOptions { MaxPackets = maxPackets };
         if (persist)
         {
             _dir = Path.Combine(Path.GetTempPath(), "history-" + Guid.NewGuid().ToString("N"));
@@ -72,7 +79,8 @@ internal sealed class HistoryFixture : IDisposable
             .Returns(Task.CompletedTask);
         Requests.Setup(r => r.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((AccessRequestState?)null);
         Trusted.Setup(t => t.GetTrustAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(TrustLevel.None);
-        Service = new HistoryService(opts, Keep, Flaky, Relay, Membership, Hub.Object, Requests.Object, Time, NullLogger<HistoryService>.Instance);
+        Relay = new HistoryRelayState(Time);
+        Service = new HistoryService(Keep, Flaky, Relay, Membership, Hub.Object, Requests.Object, Time, NullLogger<HistoryService>.Instance);
         Ingest = new HistoryIngest(Keep, Flaky, Trusted.Object, Relay, NullLogger<HistoryIngest>.Instance);
         if (connected) Connect();
     }
@@ -82,7 +90,7 @@ internal sealed class HistoryFixture : IDisposable
 
     /// <summary>A CONNACK; the first one says it is <see cref="Epoch"/> now. Synchronous: the repository answers from memory.</summary>
     public void Connect(long serverTimeMs = Epoch)
-        => Ingest.OnConnectedAsync(new RelayConnected(serverTimeMs, Time.GetUtcNow()), CancellationToken.None).GetAwaiter().GetResult();
+        => Ingest.OnConnectedAsync(new RelayConnected(serverTimeMs, Moment.Now(Time)), CancellationToken.None).GetAwaiter().GetResult();
 
     public static Dictionary<string, string> Props(string source, long? relayTime, string? key = null)
     {
@@ -93,7 +101,7 @@ internal sealed class HistoryFixture : IDisposable
     }
 
     public Task FeedAsync(string topic, byte[] payload, IReadOnlyDictionary<string, string> props)
-        => Ingest.OnPacketAsync(new RelayPacket(topic, payload, props, Time.GetUtcNow()), CancellationToken.None);
+        => Ingest.OnPacketAsync(new RelayPacket(topic, payload, props), CancellationToken.None);
 
     /// <summary>A radio's channel packet at relay time <paramref name="at"/>.</summary>
     public Task FeedChannelAsync(KeyedConversationId c, uint from, uint id, long at, string source = RelayProperties.SourceRadio, string? key = null, bool decoded = false)

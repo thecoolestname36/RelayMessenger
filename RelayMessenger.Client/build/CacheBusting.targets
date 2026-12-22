@@ -10,10 +10,34 @@
   .NET come from the same folder (js/ui.js importOwn). index.html itself must be served no-cache. Blazor's own files are
   handled by the SDK (hashed names via the import map).
 
+  It also writes the hashes of index.html's inline scripts (one of them is the import map, which every build fills anew) into the
+  Content-Security-Policy of _headers, so the browser runs exactly those and no other.
+
   The step also fails the publish if index.html would not start: the .NET 10.0.115 SDK can silently publish the raw source
   index.html, with its #[.{fingerprint}] placeholder and import map unfilled.
 -->
 <Project>
+
+  <!-- SHA-256 of every inline script of a page, as script-src sources: 'sha256-...' 'sha256-...'. -->
+  <UsingTask TaskName="RelayScriptHashes" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Page ParameterType="System.String" Required="true" />
+      <Hashes ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // The browser hashes the text between the tags with every line break as a line feed.
+        var html = System.IO.File.ReadAllText(Page).Replace("\r\n", "\n");
+        using (var sha = SHA256.Create())
+            Hashes = string.Join(" ", Regex.Matches(html, "<script(?![^>]*[ ]src=)[^>]*>(.*?)</script>", RegexOptions.Singleline).Cast<Match>()
+                .Select(m => "'sha256-" + Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(m.Groups[1].Value))) + "'"));
+      ]]></Code>
+    </Task>
+  </UsingTask>
 
   <Target Name="RelayStampAssetVersion" AfterTargets="Publish">
     <PropertyGroup>
@@ -44,6 +68,16 @@
            Text="index.html still has a {build-version} this step does not rewrite: use it only as ?v={build-version} at the end of a link or in the relay-release meta." />
 
     <WriteLinesToFile File="$(_RelayIndexHtml)" Lines="$([MSBuild]::Escape($(_RelayIndexStamped.TrimEnd())))"
+                      Overwrite="true" WriteOnlyWhenDifferent="false" />
+    <RelayScriptHashes Page="$(_RelayIndexHtml)">
+      <Output TaskParameter="Hashes" PropertyName="_RelayScriptHashes" />
+    </RelayScriptHashes>
+    <PropertyGroup>
+      <_RelayHeaders>$([System.IO.File]::ReadAllText('$(_RelayWww)_headers'))</_RelayHeaders>
+    </PropertyGroup>
+    <Error Condition="'$(_RelayScriptHashes)' == '' or !$(_RelayHeaders.Contains('{script-hashes}'))"
+           Text="The Content-Security-Policy could not be filled in: no inline script in index.html, or no {script-hashes} in _headers." />
+    <WriteLinesToFile File="$(_RelayWww)_headers" Lines="$([MSBuild]::Escape($(_RelayHeaders.Replace('{script-hashes}', '$(_RelayScriptHashes)').TrimEnd())))"
                       Overwrite="true" WriteOnlyWhenDifferent="false" />
     <!-- The SDK's precompressed copies are of the old text; hosts fall back to index.html itself. -->
     <Delete Files="$(_RelayIndexHtml).br;$(_RelayIndexHtml).gz" />

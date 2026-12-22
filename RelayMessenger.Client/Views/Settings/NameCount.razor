@@ -1,0 +1,10 @@
+@* How much of a name's room is used, in UTF-8 bytes: that is what a radio limits, so an emoji counts four. *@
+<span class="pref-count @(Used > MaxBytes ? "text-danger" : "")" id="@Id" data-testid="@Id">@Used/@MaxBytes</span>
+
+@code {
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+    [Parameter, EditorRequired] public string Text { get; set; } = "";
+    [Parameter, EditorRequired] public int MaxBytes { get; set; }
+
+    private int Used => Utf8Text.ByteCount(Text.Trim());
+}

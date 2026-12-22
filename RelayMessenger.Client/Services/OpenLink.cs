@@ -8,15 +8,6 @@ namespace RelayMessenger.Client.Services;
 /// </summary>
 public static class OpenLink
 {
-    /// <summary>
-    /// The conversation id of the thread with the sender of a <c>dm</c> push (<c>from</c> = <c>!xxxxxxxx</c>): <c>d:&lt;node number&gt;</c>,
-    /// as the service worker builds it; null when <paramref name="from"/> is not a node id.
-    /// </summary>
-    public static string? DirectId(string? from)
-        => from is { Length: > 1 and <= 9 } && from[0] == '!' && uint.TryParse(from.AsSpan(1), System.Globalization.NumberStyles.AllowHexSpecifier, null, out var node)
-            ? $"d:{node}"
-            : null;
-
     /// <summary>The fragment parameter that carries the conversation id.</summary>
     public const string Param = "open";
 

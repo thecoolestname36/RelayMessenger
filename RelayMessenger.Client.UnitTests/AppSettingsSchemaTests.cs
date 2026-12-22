@@ -36,7 +36,7 @@ public class AppSettingsSchemaTests
         AssertRange(loc, "SmartMinIntervalSeconds", PositionBroadcastSettings.MinSmartIntervalSeconds, PositionBroadcastSettings.MaxSmartIntervalSeconds);
 
         var channel = Prop(Schema, "DefaultChannel");
-        Assert.Equal(ChannelService.MaxNameLength, Prop(channel, "Name").GetProperty("maxLength").GetInt32());
+        Assert.Equal(ChannelService.MaxNameBytes, Prop(channel, "Name").GetProperty("maxLength").GetInt32());
         var precision = Prop(channel, "PositionPrecision");
         Assert.Equal(PositionPrecision.DefaultBits, precision.GetProperty("default").GetInt32());
         var range = precision.GetProperty("anyOf")[0];

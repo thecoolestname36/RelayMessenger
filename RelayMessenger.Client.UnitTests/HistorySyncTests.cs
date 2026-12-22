@@ -81,7 +81,7 @@ public class HistorySyncTests
     private HistorySync NewSync(IRelayServicesClient? services = null)
     {
         _mqtt.SetupGet(m => m.IsConnected).Returns(false); // the test connects explicitly
-        var sync = new HistorySync(_mqtt.Object, services ?? _services, async (topic, _, at) =>
+        var sync = new HistorySync(_mqtt.Object, services ?? _services, async (topic, _, at, _) =>
             {
                 if (_beforeHandled is { } gate) await gate();
                 lock (_handled) _handled.Add((topic, at));
@@ -93,6 +93,7 @@ public class HistorySyncTests
             SaveDelay = TimeSpan.FromMilliseconds(20),
             ResyncDelay = TimeSpan.FromMilliseconds(20),
             RetryDelay = _ => TimeSpan.FromMilliseconds(30),
+            ServicesBackDelay = TimeSpan.FromMilliseconds(30),
         };
         _created.Add(sync);
         return sync;
@@ -393,6 +394,77 @@ public class HistorySyncTests
         await Until(() => sync.LastError is null && sync.Statuses.Count > 0);
     }
 
+    /// <summary>
+    /// A page that is too much for the link: Services answer everything else, so they "come back" after each failure. The next
+    /// tries wait longer and longer all the same, and ask for less.
+    /// </summary>
+    [Fact]
+    public async Task APageThatDoesNotArrive_IsAskedSmaller_AndServicesComingBackDoesNotStartTheWaitsOver()
+    {
+        await _identity.GetAsync();
+        var failures = 4;
+        var waits = new List<int>();
+        var inner = _services.Handle;
+        _services.Handle = (m, r, b) => r == ServicesRoutes.HistoryPage && failures-- > 0 ? (0, null, null) : inner(m, r, b);
+        _pages = p => p.Before is null or > 9_000 ? new HistoryPageResponse([Packet(9_000)], true, _asOf, 8_999) : new HistoryPageResponse([], false, _asOf);
+        var sync = NewSync();
+        sync.RetryDelay = n => { lock (waits) waits.Add(n); _ = Task.Run(async () => { await Task.Delay(5); _services.RaiseReconnected(); }); return TimeSpan.FromMilliseconds(40); };
+        Connect();
+        await Until(() => !sync.IsPending && Pages().Count >= 6);
+
+        lock (waits) Assert.Equal([1, 2, 3, 4], waits);
+        Assert.Equal([200, 100, 50, 25, 25, 50], Pages().Select(p => p.Limit).Take(6)); // never below the least, and up again once pages arrive
+        Assert.Equal(5, Syncs().Count); // the first connect and one per retry
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(502)]
+    public async Task AServerError_IsRetried(int status)
+    {
+        await _identity.GetAsync();
+        var failures = 2;
+        var inner = _services.Handle;
+        _services.Handle = (m, r, b) => r == ServicesRoutes.HistorySync && failures-- > 0 ? (status, null, null) : inner(m, r, b);
+        var sync = NewSync();
+        Connect();
+        await Until(() => Syncs().Count >= 3 && sync.LastError is null && !sync.IsPending);
+    }
+
+    /// <summary>A server with History switched off has no such route: asking again would never help.</summary>
+    [Fact]
+    public async Task AServerWithoutHistory_IsNotAskedAgain()
+    {
+        await _identity.GetAsync();
+        _services.Handle = (_, _, _) => (404, null, null);
+        var sync = NewSync();
+        Connect();
+        await Until(() => sync.LastError is not null);
+        await Task.Delay(150);
+        Assert.Equal(RelayHistoryService.NotOffered, sync.LastError);
+        Assert.Single(Syncs());
+    }
+
+    /// <summary>Services come back as several events (an answer, the hub, often MQTT with them): one connect covers them.</summary>
+    [Fact]
+    public async Task ServicesComingBack_RunsOneConnect()
+    {
+        await _identity.GetAsync();
+        var sync = NewSync();
+        sync.ServicesBackDelay = TimeSpan.FromMilliseconds(100);
+        Connect();
+        await Until(() => Syncs().Count == 1 && !sync.IsPending);
+
+        _services.RaiseReconnected();
+        _services.RaiseReconnected();
+        Connect(); // MQTT meanwhile: that connect is the one
+        _services.RaiseReconnected();
+        await Until(() => Syncs().Count >= 2 && !sync.IsPending);
+        await Task.Delay(250);
+
+        Assert.InRange(Syncs().Count, 2, 3);
+    }
+
     [Fact]
     public async Task HiddenCancelsTheStream_VisibleResumesIt()
     {
@@ -497,6 +569,19 @@ public class HistorySyncTests
         await Until(() => _services.Watched.Any(w => w.Id == ChanId));
     }
 
+    [Fact]
+    public async Task TheSetIsWatchedBeforeItIsAsked_SoNoChangeFallsBetween()
+    {
+        await _identity.GetAsync();
+        var watched = false;
+        var inner = _services.Handle;
+        _services.Handle = (method, route, body) => { if (route == ServicesRoutes.HistorySync) watched = _services.Watched.Any(w => w.Id == ChanId); return inner(method, route, body); };
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending);
+        Assert.True(watched);
+    }
+
     // ---- Cursors of DMs (docs/dm-history-cursors-plan.md §2.5) ----
 
     private List<HistoryCursor[]> Cursors() => _services.To(ServicesRoutes.HistoryCursors).Select(c => ((HistoryCursorsRequest)c.Body!).Cursors).ToList();
@@ -558,10 +643,47 @@ public class HistorySyncTests
         await sync.SaveAsync();
         Assert.Single(Cursors());
 
-        sync.OnLiveHandled(DateTimeOffset.FromUnixTimeMilliseconds(_asOf + 5_000).UtcDateTime); // nothing is missing for the DM: it has all up to here
+        sync.OnLiveHandled(Live(DmPacket(), _asOf + 5_000)); // nothing is missing for the DM: it has all up to here
         await sync.SaveAsync();
 
         Assert.Equal([new HistoryCursor(dm, _asOf + 5_000)], Cursors()[1]);
+    }
+
+    /// <summary>A text in the DM of <see cref="ConnectedWithDmAsync"/>, from the other person.</summary>
+    private MeshPublish DmPacket() => MeshPacketCodec.BuildPkiPacket("US", TestIds.Identity(5), _identity.Current!.NodeNum, _identity.Current.PublicKey, MeshPacketCodec.TextData("hi"));
+
+    private static MeshDelivery Live(MeshPublish packet, long relayMs) => new(packet.Topic, packet.Payload, DateTimeOffset.FromUnixTimeMilliseconds(relayMs).UtcDateTime, false);
+
+    /// <summary>Every packet of the mesh moves the time this device has everything up to. That alone gives the server nothing to delete.</summary>
+    [Fact]
+    public async Task WhatArrivesElsewhere_SendsNoCursor()
+    {
+        var (sync, dm) = await ConnectedWithDmAsync();
+        await sync.SaveAsync();
+        var broadcast = MeshPacketCodec.BuildChannelPacket("US", TestIds.Identity(5), _channels.Channels[0], MeshPacketCodec.TextData("hello all"));
+        var toSomeoneElse = MeshPacketCodec.BuildPkiPacket("US", TestIds.Identity(5), TestIds.Identity(6).NodeNum, TestIds.Identity(6).PublicKey, MeshPacketCodec.TextData("not ours"));
+
+        sync.OnLiveHandled(Live(broadcast, _asOf + 5_000));
+        sync.OnLiveHandled(Live(toSomeoneElse, _asOf + 6_000));
+        await sync.SaveAsync();
+        Assert.Single(Cursors());
+
+        sync.OnLiveHandled(Live(DmPacket(), _asOf + 7_000));
+        await sync.SaveAsync();
+        Assert.Equal([new HistoryCursor(dm, _asOf + 7_000)], Cursors()[1]);
+    }
+
+    [Fact]
+    public async Task ADirectMessageOnWeb_SendsACursorToo()
+    {
+        var (sync, dm) = await ConnectedWithDmAsync();
+        await sync.SaveAsync();
+        var topic = WebTopic.Build(WebTopic.Text, _identity.Current!.PublicKey, TestIds.Identity(5).PublicKey).Topic;
+
+        sync.OnLiveHandled(new MeshDelivery(topic, [1], DateTimeOffset.FromUnixTimeMilliseconds(_asOf + 7_000).UtcDateTime, false));
+        await sync.SaveAsync();
+
+        Assert.Equal([new HistoryCursor(dm, _asOf + 7_000)], Cursors()[1]);
     }
 
     [Fact]
@@ -572,7 +694,7 @@ public class HistorySyncTests
         await sync.SaveAsync();
         Assert.Equal(_asOf, Cursors().Single().Single(c => c.Conversation == dm).UpToMs); // arriving is not enough
 
-        sync.OnLiveHandled(DateTimeOffset.FromUnixTimeMilliseconds(_asOf + 50_000).UtcDateTime);
+        sync.OnLiveHandled(Live(DmPacket(), _asOf + 50_000));
         await sync.SaveAsync();
         Assert.Equal(_asOf + 50_000, Cursors()[1].Single(c => c.Conversation == dm).UpToMs);
     }

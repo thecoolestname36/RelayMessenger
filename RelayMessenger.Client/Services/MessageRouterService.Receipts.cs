@@ -25,22 +25,18 @@ public sealed partial class MessageRouterService
         var changed = new List<(ChatMessage Message, bool Pending)>();
         lock (_gate)
         {
-            if (_threads.TryGetValue($"d:{peer}", out var thread))
+            foreach (var m in _messages.In(DirectId(peer)))
             {
-                for (var i = 0; i < thread.Count; i++)
+                if (!m.IsOutgoing || !wanted.Remove(m.PacketId)) continue;
+                if (m.Mode != mode || !receipt.Replaces(m.Receipt)) continue;
+                if (_unsent.Remove((m.From, m.PacketId)) | _outbound.MarkArrived(m.PacketId))
                 {
-                    if (thread[i].Message is not { IsOutgoing: true } m || !wanted.Remove(m.PacketId)) continue;
-                    if (m.Mode != mode || !receipt.Replaces(m.Receipt)) continue;
-                    if (_unsent.Remove((m.From, m.PacketId)) | _outbound.MarkArrived(m.PacketId))
-                    {
-                        _unsentSealed.Remove((m.From, m.PacketId));
-                        _pendingIds.Remove(m.PacketId);
-                    }
-                    var marked = m with { Receipt = receipt };
-                    thread[i] = thread[i] with { Message = marked };
-                    changed.Add((marked, _pendingIds.Contains(m.PacketId)));
+                    _unsentSealed.Remove((m.From, m.PacketId));
+                    _pending.Remove(m.PacketId);
                 }
-                if (changed.Count > 0) StaleLocked($"d:{peer}");
+                var marked = m with { Receipt = receipt };
+                _messages.Replace(m, marked);
+                changed.Add((marked, _pending.ContainsKey(m.PacketId)));
             }
             // Only a confirmation is kept: an old refusal may be about a text that was sent again since.
             if (receipt == Receipt.Delivered) foreach (var id in wanted) _earlyReceipts.Add((peer, id, mode, KeyText(key)));

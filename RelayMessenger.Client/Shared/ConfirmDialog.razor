@@ -1,0 +1,18 @@
+@* "Are you sure?" for something that deletes: the question, what it does, Cancel and the one button that does it. *@
+
+<Modal LabelledBy="confirm-title" TestId="@TestId" Alert OnClose="OnCancel">
+    <h3 id="confirm-title">@Ask.Title</h3>
+    <p>@Ask.Body</p>
+    <div class="app-modal-actions">
+        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnCancel">Cancel</button>
+        <button type="button" class="btn btn-sm btn-danger" data-testid="delete-confirm" @onclick="OnConfirm">@Ask.Action</button>
+    </div>
+</Modal>
+
+@code {
+    [Parameter, EditorRequired] public ConfirmAsk Ask { get; set; } = default!;
+    [Parameter, EditorRequired] public EventCallback OnCancel { get; set; }
+    /// <summary>The caller closes the dialog and runs <see cref="ConfirmAsk.Run"/>.</summary>
+    [Parameter, EditorRequired] public EventCallback OnConfirm { get; set; }
+    [Parameter] public string? TestId { get; set; }
+}

@@ -18,6 +18,79 @@ public class PositionRequestTests
 {
     private static readonly string PrivatePsk = Convert.ToBase64String(Enumerable.Repeat((byte)7, 32).ToArray());
 
+    /// <summary>Location switched off while the relay is away: what waited to tell our position is taken back, whatever else waits goes out.</summary>
+    [Fact]
+    public async Task APositionThatStillWaits_IsNotSent_OnceLocationIsOff()
+    {
+        var rig = new Rig();
+        await rig.StartAsync();
+        await rig.Channels.SetBroadcastAsync(0);
+        rig.Location.Set(new OwnFix(40, -75, null, rig.Now));
+        rig.Offline();
+        await rig.Router.SendPositionAsync(40, -75);
+        rig.Raise(rig.From(MeshPacketCodecTests.NewIdentity(), rig.Private, MeshPacketCodec.PositionRequestData(DateTimeOffset.UtcNow, null, 32)));
+        await rig.Router.SendTextAsync("still here");
+
+        rig.Location.Clear();
+        await rig.ReconnectAsync();
+
+        var sent = rig.Sent.Select(s => rig.Decode(s).Data!.Portnum).ToList();
+        Assert.Contains(PortNum.TextMessageApp, sent);
+        Assert.DoesNotContain(PortNum.PositionApp, sent);
+    }
+
+    /// <summary>A device clock that is wrong by hours: requests are judged by the relay's clock, so they are answered all the same, and old ones are not.</summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(-3)]
+    public async Task AWrongDeviceClock_ChangesNothingAboutWhichRequestsAreAnswered(int hoursOff)
+    {
+        var rig = new Rig();
+        await rig.StartAsync();
+        var relayNow = rig.Now;
+        rig.Now = relayNow.AddHours(hoursOff);
+        rig.Mqtt.SetupGet(m => m.RelayClockOffset).Returns(TimeSpan.FromHours(-hoursOff));
+        rig.Location.Set(new OwnFix(40, -75, null, rig.Now));
+        var request = MeshPacketCodec.PositionRequestData(DateTimeOffset.UtcNow, null, 32);
+
+        rig.Raise(rig.From(MeshPacketCodecTests.NewIdentity(), rig.Private, request), relay: relayNow.AddMinutes(-20));
+        Assert.Empty(rig.Sent);
+        rig.Raise(rig.From(MeshPacketCodecTests.NewIdentity(), rig.Private, request), relay: relayNow.AddSeconds(-2));
+        for (var i = 0; i < 200 && rig.Sent.Count == 0; i++) await Task.Delay(10);
+        Assert.Single(rig.Sent);
+    }
+
+    /// <summary>One bad coordinate must not reach the map (it refuses to draw, and stops), nor the saved database.</summary>
+    [Theory]
+    [InlineData(95.5, -105.2)]
+    [InlineData(40.0, 181.0)]
+    [InlineData(-90.1, 0)]
+    public async Task APlaceThatDoesNotExist_IsIgnored(double latitude, double longitude)
+    {
+        var rig = new Rig();
+        await rig.StartAsync();
+        var node = MeshPacketCodecTests.NewIdentity();
+        rig.Raise(rig.From(node, rig.Public, new Data { Portnum = PortNum.PositionApp, Payload = new Position { LatitudeI = (int)(latitude * 1e7), LongitudeI = (int)(longitude * 1e7) }.ToByteString() }, MeshPacketCodec.BroadcastAddress));
+        rig.Raise(rig.From(node, rig.Public, MeshPacketCodec.WaypointData(new Waypoint { Id = 5, LatitudeI = (int)(latitude * 1e7), LongitudeI = (int)(longitude * 1e7), Name = "Broken", Expire = int.MaxValue }), MeshPacketCodec.BroadcastAddress));
+
+        Assert.Empty(rig.Nodes.GetNodes());
+        Assert.Empty(rig.Nodes.GetWaypoints());
+    }
+
+    [Fact]
+    public async Task AWaypointsTexts_AreCutToWhatARadioHolds()
+    {
+        var rig = new Rig();
+        await rig.StartAsync();
+        rig.Raise(rig.From(MeshPacketCodecTests.NewIdentity(), rig.Public, MeshPacketCodec.WaypointData(new Waypoint
+        {
+            Id = 5, LatitudeI = 400000000, LongitudeI = -750000000, Name = new string('n', 900), Description = new string('d', 900), Expire = int.MaxValue,
+        }), MeshPacketCodec.BroadcastAddress));
+
+        var w = Assert.Single(rig.Nodes.GetWaypoints());
+        Assert.Equal((MessageRouterService.MaxWaypointNameBytes, MessageRouterService.MaxWaypointDescriptionBytes), (w.Name.Length, w.Description.Length));
+    }
+
     private sealed class Rig
     {
         public readonly Mock<IMqttService> Mqtt = new();
@@ -1159,6 +1232,7 @@ public class PositionRequestTests
         Assert.Equal(PositionRequestState.Requested, rig.Router.GetPositionRequestStatus(node.NodeNum).State);
 
         // The node's own periodic position, after the request, without our request id.
+        rig.Now += TimeSpan.FromSeconds(6);
         rig.Raise(rig.From(node, rig.Private, MeshPacketCodec.PositionData(40.1, -75.0, null, DateTimeOffset.UtcNow.AddSeconds(5), 11),
             to: MeshPacketCodec.BroadcastAddress), relay: DateTime.UtcNow.AddSeconds(5));
         Assert.Equal(PositionRequestState.None, rig.Router.GetPositionRequestStatus(node.NodeNum).State);

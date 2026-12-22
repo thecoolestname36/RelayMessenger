@@ -159,8 +159,8 @@ public class NodeServiceWebSinceTests
         var key = NewKey();
         nodes.RecordContact(NodeOf(key), key, new string('x', 80), "ABCDEFG", 5000);
         var user = nodes.GetUser(NodeOf(key))!;
-        Assert.Equal(MeshIdentityService.MaxLongName, user.LongName.Length);
-        Assert.Equal(MeshIdentityService.MaxShortName, user.ShortName.Length);
+        Assert.Equal(MeshIdentityService.MaxLongNameBytes, user.LongName.Length);
+        Assert.Equal(MeshIdentityService.MaxShortNameBytes, user.ShortName.Length);
     }
 
     [Fact]

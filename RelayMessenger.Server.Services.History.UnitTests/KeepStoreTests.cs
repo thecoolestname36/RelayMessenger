@@ -60,6 +60,22 @@ public sealed class KeepStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task AFileThatCannotBeRead_IsNotAnEmptyOne_AndIsReadOnceItCanBe()
+    {
+        // Empty would mean that nobody keeps anything: every stored packet would be purged, and the next change would overwrite the file.
+        await Open().AddKeptAsync(Fast, "!a", 1);
+        var store = Open();
+        using (new FileStream(Path_, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => store.GetAsync());
+            await Assert.ThrowsAnyAsync<IOException>(() => store.GetAsync()); // not once and then empty
+            await Assert.ThrowsAnyAsync<IOException>(() => store.AddKeptAsync(Hiking, "!a", 2));
+        }
+
+        Assert.True((await store.GetAsync()).IsKept(Fast));
+    }
+
+    [Fact]
     public async Task AddKept_RejectsDirectConversations()
     {
         var store = Open();

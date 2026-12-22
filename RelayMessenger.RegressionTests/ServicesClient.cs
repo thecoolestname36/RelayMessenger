@@ -43,7 +43,7 @@ internal sealed class ServicesClient : IDisposable
         var http = new HttpClient { BaseAddress = Endpoint(), Timeout = TimeSpan.FromSeconds(30) };
         var publicKey = Convert.ToBase64String(PKIEncryption.GetPublicKeyFromPrivateKey(privateKey));
         var challenge = await FetchChallengeAsync(http);
-        var answer = RelayIdentityProof.Answer(privateKey, Convert.FromBase64String(challenge.Challenge), challenge.Id)
+        var answer = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Services, privateKey, Convert.FromBase64String(challenge.Challenge), challenge.Id)
             ?? throw new InvalidOperationException("The challenge could not be answered.");
         var response = await http.PostAsJsonAsync(ServicesRoutes.AuthToken,
             new TokenRequest(publicKey, challenge.Id, Convert.ToBase64String(answer)), ServicesJson.Options);

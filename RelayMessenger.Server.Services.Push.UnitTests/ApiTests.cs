@@ -48,13 +48,10 @@ public sealed class ApiTests : IAsyncLifetime
     public async Task EveryRegistrationRoute_NeedsAProvenIdentity()
     {
         var client = _host.As();
-        foreach (var route in new[] { ServicesRoutes.PushSubscribe, ServicesRoutes.PushUnsubscribe, ServicesRoutes.PushCheck })
+        foreach (var route in new[] { ServicesRoutes.PushSubscribe, ServicesRoutes.PushUnsubscribe })
             Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync(route, new StringContent("{}", Encoding.UTF8, "application/json"))).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(ServicesRoutes.PushAdmin)).StatusCode);
     }
-
-    private async Task<HttpResponseMessage> CheckAsync(TestBrowser who, params ConversationProof[] channels)
-        => await _host.As(who).PostAsJsonAsync(ServicesRoutes.PushCheck, new PushCheckBody(channels), ServicesJson.Options);
 
     private async Task<HttpResponseMessage> RegisterAsync(TestBrowser who, params ConversationProof[] channels)
         => await _host.SubscribeAsync(who, channels);
@@ -111,25 +108,12 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Check_AnswersLikeRegister_WithoutStoring()
-    {
-        var browser = new TestBrowser();
-        var hiking = TestChannel.Hiking;
-        var states = await Body<PushStatesResponse>(await CheckAsync(browser, hiking.Proof(browser)));
-        Assert.Equal(new PushChannelState(hiking.IdText, true, false), Assert.Single(states.Channels));
-        await AssertProblem(await CheckAsync(browser, hiking.Proof(new TestBrowser())), HttpStatusCode.BadRequest, ServicesErrors.WrongKey);
-        await AssertProblem(await CheckAsync(browser, new ConversationProof(TestChannel.Open.IdText, null)), HttpStatusCode.Conflict, ServicesErrors.Keyless);
-        await AssertProblem(await CheckAsync(browser, new ConversationProof("nonsense", null)), HttpStatusCode.BadRequest, ServicesErrors.BadRequest);
-        Assert.Equal(0, await _host.Subscriptions.CountAsync()); // checking registers nothing
-    }
-
-    [Fact]
-    public async Task Check_ShowsWhetherAChannelIsEnabledNow_AndTrustedOnly()
+    public async Task Register_ShowsWhetherAChannelIsEnabledNow_AndTrustedOnly()
     {
         var medium = TestChannel.MediumFast;
         _host.Keep(medium.Id);
         var browser = new TestBrowser();
-        async Task<PushChannelState> Check(TestChannel channel) => Assert.Single((await Body<PushStatesResponse>(await CheckAsync(browser, channel.Proof(browser)))).Channels);
+        async Task<PushChannelState> Check(TestChannel channel) => Assert.Single((await Body<PushStatesResponse>(await RegisterAsync(browser, channel.Proof(browser)))).Channels);
 
         var state = await Check(medium);
         Assert.True(state.TrustedOnly);
@@ -160,17 +144,15 @@ public sealed class ApiTests : IAsyncLifetime
         var dm = KeyedConversationId.Direct(browser.PublicKey, peer.PublicKey);
         _host.Keep(dm);
         _host.Keep(KeyedConversationId.Direct(new TestBrowser().PublicKey, peer.PublicKey));
-        var checkedStates = await Body<PushStatesResponse>(await CheckAsync(browser));
-        Assert.Equal([dm.ToString()], checkedStates.EnabledDirects);
         Assert.Equal([dm.ToString()], (await Body<PushStatesResponse>(await RegisterAsync(browser))).EnabledDirects);
-        Assert.Empty((await Body<PushStatesResponse>(await CheckAsync(new TestBrowser()))).EnabledDirects);
+        Assert.Empty((await Body<PushStatesResponse>(await RegisterAsync(new TestBrowser()))).EnabledDirects);
     }
 
     [Fact]
     public async Task MalformedBodies_Are400()
     {
         var browser = new TestBrowser();
-        foreach (var path in new[] { ServicesRoutes.PushCheck, ServicesRoutes.PushSubscribe, ServicesRoutes.PushUnsubscribe })
+        foreach (var path in new[] { ServicesRoutes.PushSubscribe, ServicesRoutes.PushUnsubscribe })
         foreach (var raw in new[] { "null", "{", "[]", "{}" })
             Assert.Equal(HttpStatusCode.BadRequest, (await _host.As(browser).PostAsync(path, new StringContent(raw, Encoding.UTF8, "application/json"))).StatusCode);
     }
@@ -248,13 +230,10 @@ public sealed class ApiTests : IAsyncLifetime
         for (var i = 0; i < ServicesLimits.MaxEndpointsPerKey; i++)
             await Body<PushStatesResponse>(await _host.SubscribeAsync(browser.WithEndpoint($"https://fcm.googleapis.com/fcm/send/{i}"), TestChannel.Hiking));
 
-        var eleventh = browser.WithEndpoint("https://fcm.googleapis.com/fcm/send/10");
-        await AssertProblem(await _host.SubscribeAsync(eleventh, TestChannel.Hiking), HttpStatusCode.TooManyRequests, ServicesErrors.Busy);
+        // A new browser is never refused: the one unheard from longest makes room (a dead endpoint is dropped only when something is sent to it).
+        await Body<PushStatesResponse>(await _host.SubscribeAsync(browser.WithEndpoint("https://fcm.googleapis.com/fcm/send/10"), TestChannel.Hiking));
         Assert.Equal(10, await _host.Subscriptions.CountAsync());
-        // One it already has can still be replaced, and removed.
-        await Body<PushStatesResponse>(await _host.SubscribeAsync(browser.WithEndpoint("https://fcm.googleapis.com/fcm/send/0"), [], allDirects: true));
-        await Body<PushStatesResponse>(await _host.SubscribeAsync(browser.WithEndpoint("https://fcm.googleapis.com/fcm/send/0"), []));
-        await Body<PushStatesResponse>(await _host.SubscribeAsync(eleventh, TestChannel.Hiking));
+        Assert.Contains(await _host.Subscriptions.GetByKeyAsync(browser.Key), s => s.Endpoint.EndsWith("/10"));
     }
 
     [Theory]

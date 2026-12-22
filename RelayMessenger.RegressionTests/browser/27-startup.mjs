@@ -5,7 +5,7 @@
 import { open, A_URL, ok, done, sleep, longTasks, LONGTASK_INIT } from './lib.mjs';
 
 const PER = 1000, CONVS = 12, TOTAL = 10000; // 12,000 rows: over the total, so the limit is checked too
-const rowCount = p => p.ev(`relayMessenger.messageStore.getAll().then(r => r.length)`);
+const rowCount = p => p.ev(`relayMessenger.messageStore.getPage(null, 100000).then(r => r.length)`);
 
 // Reloads and returns when the list showed \`ready\` (ms since navigation) and the longest main-thread task until a little after.
 async function start(p, ready) {

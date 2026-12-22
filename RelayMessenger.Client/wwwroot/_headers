@@ -1,4 +1,15 @@
 # Cloudflare Pages response headers (read from the uploaded site's root; other hosts ignore this file).
+# Every page. Scripts run only from this site, and the inline ones of index.html by their hashes (publish fills them in,
+# build/CacheBusting.targets): the private key and the messages are in this origin's storage, so no other script may ever run
+# here. 'wasm-unsafe-eval' is what compiling the .NET runtime needs; styles are also set inline (map markers, QR codes). The
+# relay, Relay Services and map servers are the operator's to choose, so any encrypted address may be connected to; pictures
+# come from this site or from memory. Nobody may put the app in a frame (a tap could then be led to a button behind another page).
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' {script-hashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https: wss: data: blob:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(self), camera=(), microphone=(), payment=(), usb=()
 # These must never be served stale: they decide which build runs.
 /
   Cache-Control: no-cache
@@ -19,11 +30,8 @@
   Cache-Control: public, max-age=31536000, immutable
 /r/*
   Cache-Control: public, max-age=31536000, immutable
-# The logo of the skeleton and the app bar, as below.
-/icon-512.png
-  Cache-Control: public, max-age=2592000
-# The large icon of a notification: kept by the phone, so showing one does not wait for the network. A new drawing can take
-# this long to reach everyone.
+# The logo of the skeleton and the app bar, and the large icon of a notification: kept by the phone, so showing one does not
+# wait for the network. A new drawing can take this long to reach everyone.
 /icon-192.png
   Cache-Control: public, max-age=2592000
 # Vendored libraries live in folders named by their version (lib/maplibre-gl-6.21.0/, lib/bootstrap-5.3.3/, ...), so a file never

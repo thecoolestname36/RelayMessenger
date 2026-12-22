@@ -1,6 +1,9 @@
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using MQTTnet.AspNetCore;
+using MQTTnet.Diagnostics.Logger;
 using RelayMessenger.Server.Relay.Broker;
 using RelayMessenger.Server.Relay.Hosting;
 using RelayMessenger.Server.Relay.Settings;
@@ -39,21 +42,20 @@ public sealed class Program
                     // https radio endpoint ask Kestrel to add it now (same options it built from the configured certificate). It then
                     // sees the endpoint already has TLS and does not add it twice.
                     if (e.IsHttps) e.ListenOptions.UseHttps(e.HttpsOptions);
-                    e.ListenOptions.UseMqtt();
+                    e.ListenOptions.UsePacketSizeLimit().UseMqtt();
                 }));
         // Connections on the radio port must log in as a radio; with no radio endpoint, only a username marks one (see ClientKinds).
         var devicePort = HostingEndpoints.RadioPort(endpoints);
 
         builder.Services.AddConnections(); // the /msh MQTT-over-WebSocket endpoint is a connection handler
 
-        // Hosted MQTT broker
+        // Hosted MQTT broker (TCP keep-alive is not ours to set here: Kestrel owns the sockets, and MQTT has its own)
+        builder.Services.AddSingleton<IMqttNetLogger, MqttLibraryLog>(); // before AddHostedMqttServer, which else logs nothing
         builder.Services.AddHostedMqttServer(optionsBuilder =>
         {
             optionsBuilder
                 .WithoutDefaultEndpoint() // Kestrel manages the radio port via UseMqtt()
-                .WithTcpKeepAliveInterval(30)
-                .WithTcpKeepAliveRetryCount(5)
-                .WithTcpKeepAliveTime(60)
+                .WithDefaultCommunicationTimeout(RelayGuards.ClientTimeout)
                 .WithMaxPendingMessagesPerClient(2_000); // MQTTnet's default is 1000; a service account takes all of msh/#, and a full queue drops silently
         });
 
@@ -79,10 +81,15 @@ public sealed class Program
         // let anyone in as a device: warn instead of refusing to start.
         if (!relayAuth.Device.IsConfigured)
             app.Logger.LogWarning("No radio login configured (RelayAuth:Device): radios cannot connect.");
+        if (relayAuth.Web.AllowedOrigins.Length == 0)
+            app.Logger.LogWarning("RelayAuth:Web:AllowedOrigins is empty: any website may connect its visitors' browsers to /msh.");
         app.UseWebOriginCheck("/msh", relayAuth.Web.AllowedOrigins);
 
         // WebSocket endpoint for browser MQTT traffic
-        app.MapMqtt("/msh");
+        // (not MapMqtt: it would take long polling and server-sent events too, and has no place for the size limit)
+        var webSocketsOnly = new HttpConnectionDispatcherOptions { Transports = HttpTransportType.WebSockets };
+        webSocketsOnly.WebSockets.SubProtocolSelector = MqttSubProtocolSelector.SelectSubProtocol;
+        app.MapConnections("/msh", webSocketsOnly, connection => connection.UsePacketSizeLimit().UseMqtt());
 
         app.UseMqttServer(server =>
         {

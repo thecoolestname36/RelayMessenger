@@ -11,7 +11,7 @@ public abstract class SubscriptionRepositoryContract : IDisposable
 
     protected string Dir { get; } = Directory.CreateTempSubdirectory("push-repo-").FullName;
 
-    protected abstract ISubscriptionRepository Create();
+    protected abstract ISubscriptionRepository Create(int maxSubscriptions = MemorySubscriptionRepository.DefaultMaxSubscriptions);
 
     public void Dispose()
     {
@@ -36,7 +36,7 @@ public abstract class SubscriptionRepositoryContract : IDisposable
     }
 
     [Fact]
-    public async Task AnEndpointBelongsToOneKey_AndAKeyHasAtMostN()
+    public async Task AnEndpointBelongsToOneKey_AndANewDeviceTakesThePlaceOfTheOneUnheardLongest()
     {
         var repo = Create();
         var a = new TestBrowser("https://fcm.googleapis.com/fcm/send/1");
@@ -47,9 +47,23 @@ public abstract class SubscriptionRepositoryContract : IDisposable
         Assert.Empty(await repo.GetByKeyAsync(a.Key));
 
         await repo.ReplaceAsync(Sub(b.WithEndpoint("https://fcm.googleapis.com/fcm/send/2"), allDirects: true), 2);
-        Assert.False(await repo.ReplaceAsync(Sub(b.WithEndpoint("https://fcm.googleapis.com/fcm/send/3"), allDirects: true), 2));
-        Assert.Equal(2, await repo.CountAsync());
-        Assert.True(await repo.ReplaceAsync(Sub(b.WithEndpoint("https://fcm.googleapis.com/fcm/send/2")), 2)); // removing is always possible
+        // The first browser registers again two days later (its app started): now the second is the one unheard from longest.
+        await repo.ReplaceAsync(Sub(b, allDirects: true) with { Added = DateTimeOffset.UnixEpoch.AddDays(2) }, 2);
+        Assert.True(await repo.ReplaceAsync(Sub(b.WithEndpoint("https://fcm.googleapis.com/fcm/send/3"), allDirects: true) with { Added = DateTimeOffset.UnixEpoch.AddDays(3) }, 2));
+        Assert.Equal(["https://fcm.googleapis.com/fcm/send/1", "https://fcm.googleapis.com/fcm/send/3"], (await repo.GetByKeyAsync(b.Key)).Select(s => s.Endpoint).Order());
+    }
+
+    [Fact]
+    public async Task AFullRepository_RefusesANewEndpoint_ButNotAChangeOrARemoval()
+    {
+        var repo = Create(maxSubscriptions: 2);
+        var (a, b, c) = (new TestBrowser("https://fcm.googleapis.com/fcm/send/a"), new TestBrowser("https://fcm.googleapis.com/fcm/send/b"), new TestBrowser("https://fcm.googleapis.com/fcm/send/c"));
+        await repo.ReplaceAsync(Sub(a, allDirects: true), 10);
+        await repo.ReplaceAsync(Sub(b, allDirects: true), 10);
+        Assert.False(await repo.ReplaceAsync(Sub(c, allDirects: true), 10));
+        Assert.True(await repo.ReplaceAsync(Sub(a, [Hiking]), 10));
+        Assert.True(await repo.ReplaceAsync(Sub(b), 10));
+        Assert.True(await repo.ReplaceAsync(Sub(c, allDirects: true), 10));
     }
 
     [Fact]
@@ -76,14 +90,43 @@ public abstract class SubscriptionRepositoryContract : IDisposable
 
 public sealed class MemorySubscriptionRepositoryTests : SubscriptionRepositoryContract
 {
-    protected override ISubscriptionRepository Create() => new MemorySubscriptionRepository();
+    protected override ISubscriptionRepository Create(int maxSubscriptions) => new MemorySubscriptionRepository(maxSubscriptions);
 }
 
 public sealed class JsonSubscriptionRepositoryTests : SubscriptionRepositoryContract
 {
+    [Fact]
+    public async Task AChangeThatCannotBeSaved_ChangesNothing()
+    {
+        var repo = Create(10);
+        var browser = new TestBrowser();
+        await repo.ReplaceAsync(Whole(browser), 10);
+        Directory.CreateDirectory(File_ + ".tmp"); // the write fails, as on a full disk
+        await Assert.ThrowsAnyAsync<Exception>(() => repo.RemoveAsync(browser.Key, browser.Endpoint));
+        Assert.Equal(1, await repo.CountAsync());
+        Directory.Delete(File_ + ".tmp");
+        await repo.RemoveAsync(browser.Key, browser.Endpoint);
+        Assert.Equal(0, await Create(10).CountAsync());
+    }
+
+    [Fact]
+    public async Task TheSameRegistrationAgain_IsNotWrittenAgain_UntilADayLater()
+    {
+        var repo = Create(10);
+        var browser = new TestBrowser();
+        await repo.ReplaceAsync(Whole(browser), 10);
+        File.Delete(File_);
+        await repo.ReplaceAsync(Whole(browser) with { Added = DateTimeOffset.UnixEpoch.AddHours(3) }, 10);
+        Assert.False(File.Exists(File_));
+        await repo.ReplaceAsync(Whole(browser) with { Added = DateTimeOffset.UnixEpoch.AddDays(1) }, 10);
+        Assert.True(File.Exists(File_));
+    }
+
+    private static Subscription Whole(TestBrowser b) => new(b.Key, b.Endpoint, b.P256dh, b.Auth, [Hiking], true, [], DateTimeOffset.UnixEpoch);
+
     private string File_ => Path.Combine(Dir, "subscriptions.json");
 
-    protected override ISubscriptionRepository Create() => new JsonSubscriptionRepository(File_, NullLogger.Instance);
+    protected override ISubscriptionRepository Create(int maxSubscriptions) => new JsonSubscriptionRepository(File_, NullLogger.Instance, maxSubscriptions);
 
     [Fact]
     public async Task Subscriptions_SurviveARestart()

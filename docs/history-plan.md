@@ -123,7 +123,7 @@ CONNECT  auth method "relay-x25519"
          data = publicKey              ──▶   (always challenges, approved or not)
                                        ◀──   AUTH  ephemeralKey ‖ nonce
 AUTH  HMAC-SHA256(X25519(myPrivate, ephemeralKey),
-                  nonce ‖ clientId)    ──▶   checks with X25519(ephemeralPrivate, publicKey)
+          label ‖ nonce ‖ clientId)    ──▶   checks with X25519(ephemeralPrivate, publicKey)
                                        ◀──   CONNACK  user property relay-access = admin | approved | anonymous
 ```
 

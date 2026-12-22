@@ -39,7 +39,7 @@ public sealed class RelayDeviceAuthOptions
     public bool IsConfigured => !string.IsNullOrEmpty(Username) && !string.IsNullOrEmpty(Password);
 }
 
-/// <summary>A read-only service account (<c>RelayAuth:Services</c>): logs in on either listener, subscribes to <c>msh/</c>, never publishes.</summary>
+/// <summary>A read-only service account (<c>RelayAuth:Services</c>): logs in on either listener, subscribes to <c>msh/</c> and the <c>web/</c> service filters, never publishes.</summary>
 public sealed class ServiceAccountOptions
 {
     public string? Username { get; set; }
@@ -51,7 +51,7 @@ public sealed class ServiceAccountOptions
 
 public sealed class RelayWebAuthOptions
 {
-    /// <summary>Allowed <c>Origin</c> values for WebSocket upgrades on <c>/msh</c>; empty allows all. <c>*.example.com</c> matches subdomains.</summary>
+    /// <summary>Allowed <c>Origin</c> values on <c>/msh</c>; empty allows all. <c>*.example.com</c> matches subdomains.</summary>
     public string[] AllowedOrigins { get; set; } = [];
 }
 

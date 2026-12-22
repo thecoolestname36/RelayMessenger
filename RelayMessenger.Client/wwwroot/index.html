@@ -78,7 +78,7 @@
         <div class="app-shell" aria-hidden="true">
             <div class="app-side">
                 <div class="app-side-head">
-                    <img class="app-side-logo" src="icon-512.png" alt="" width="40" height="40" />
+                    <img class="app-side-logo" src="icon-192.png" alt="" width="40" height="40" />
                     <span class="app-side-brand"><span class="app-side-name">RelayMessenger</span><span class="app-side-sub">Meshtastic</span></span>
                     <span class="app-side-toggle"></span>
                 </div>
@@ -91,7 +91,7 @@
                 <div class="app-side-item"><span class="app-side-icon"><b class="boot-block boot-icon"></b></span><span class="app-side-label"><b class="boot-block boot-label"></b></span></div>
             </div>
             <div class="app-bar">
-                <span class="app-bar-brand"><img class="app-bar-logo" src="icon-512.png" alt="" width="31" height="31" /><span class="app-bar-title">Conversations</span></span>
+                <span class="app-bar-brand"><img class="app-bar-logo" src="icon-192.png" alt="" width="31" height="31" /><span class="app-bar-title">Conversations</span></span>
                 <span class="app-bar-status"><b class="boot-block boot-pin"></b><b class="boot-block boot-pill"></b></span>
             </div>
             <div class="app-content">
@@ -107,6 +107,19 @@
             </div>
             <div class="app-bottom-nav"><span class="boot-tab"><b class="boot-block boot-icon"></b></span><span class="boot-tab"><b class="boot-block boot-icon"></b></span><span class="boot-tab"><b class="boot-block boot-icon"></b></span><span class="boot-tab"><b class="boot-block boot-icon"></b></span><span class="boot-tab"><b class="boot-block boot-icon"></b></span></div>
         </div>
+        <div id="boot-failed" class="boot-failed" role="alert" hidden>
+            <h1>RelayMessenger could not start</h1>
+            <p id="boot-failed-why"></p>
+            <button type="button" id="boot-reload" class="btn btn-success">Reload</button>
+        </div>
+    </div>
+
+    <!-- Shown by Blazor when something in the running app failed that nobody handled. Updates and errors never reload the page by
+         themselves: the user does. -->
+    <div id="blazor-error-ui" class="app-failed-bar" role="alert">
+        <span>Something went wrong. If the app no longer reacts, reload it.</span>
+        <a class="reload btn btn-sm btn-success" href=".">Reload</a>
+        <button type="button" class="dismiss btn btn-sm btn-outline-secondary">Dismiss</button>
     </div>
 
     <script>
@@ -123,11 +136,39 @@
                 boot.classList.add('done');
                 setTimeout(function () { boot.remove(); }, 200); // not transitionend: it never comes in a hidden tab or with reduced motion
             }).observe(app, { childList: true });
+
+            // A start that fails says so. Called with the reason; an app that draws after all takes the message away with the skeleton.
+            window.relayMessengerFailed = function (why) {
+                if (app.firstElementChild) return;
+                document.getElementById('boot-failed-why').textContent = why;
+                document.getElementById('boot-failed').hidden = false;
+                boot.classList.add('failed');
+            };
+            document.getElementById('boot-reload').addEventListener('click', function () { location.reload(); });
+
+            // A runtime file that cannot be fetched leaves Blazor.start() waiting for ever; all it gives is an unhandled rejection.
+            // The wait: something else may have failed, and an app that draws meanwhile is fine.
+            window.addEventListener('unhandledrejection', function () {
+                if (!app.firstElementChild) setTimeout(function () { window.relayMessengerFailed(window.relayMessengerNoDownload); }, 3000);
+            });
+            window.relayMessengerNoDownload = 'Part of the app could not be downloaded or started. Check the internet connection, then reload.';
+
+            // One that neither draws nor downloads anything new for a minute has stopped without an error (a download that hangs).
+            if (window.performance && performance.setResourceTimingBufferSize) performance.setResourceTimingBufferSize(2000);
+            var files = 0, since = Date.now();
+            var watch = setInterval(function () {
+                if (app.firstElementChild) { clearInterval(watch); return; }
+                var now = performance.getEntriesByType('resource').length;
+                if (now !== files || document.hidden) { files = now; since = Date.now(); return; }
+                if (Date.now() - since > 60000) window.relayMessengerFailed('It takes unusually long. Check the internet connection, then reload.');
+            }, 5000);
         })();
     </script>
+    <script src="js/mapLib.js?v={build-version}"></script>
     <script src="js/meshMap.js?v={build-version}"></script>
     <script src="js/miniMap.js?v={build-version}"></script>
     <script src="js/geolocation.js?v={build-version}"></script>
+    <script src="js/idb.js?v={build-version}"></script>
     <script src="js/layerStore.js?v={build-version}"></script>
     <script src="js/messageStore.js?v={build-version}"></script>
     <script src="js/gestures.js?v={build-version}"></script>
@@ -140,7 +181,15 @@
     <script>
         // Starts the app once the release check in <head> lets it (it may reload the page instead). Meanwhile the runtime's loader
         // (dotnet.js) is already being fetched: the preload link in <head>.
-        window.relayMessengerBoot.then(function () { Blazor.start(); });
+        window.relayMessengerBoot.then(function () {
+            try { window.localStorage.getItem('mesh_identity'); }
+            catch (e) { window.relayMessengerFailed('This browser blocks storage for this site. The app keeps your key and messages there, so it needs it: allow site data (cookies) for this address, then reload.'); return; }
+            if (!window.Blazor) throw new Error('blazor.webassembly.js did not load');
+            return Blazor.start();
+        }).catch(function (e) {
+            console.error('The app did not start', e);
+            window.relayMessengerFailed(window.relayMessengerNoDownload);
+        });
     </script>
     <script>
         // Caches packaged map layers for later visits (see service-worker.js; nothing else is intercepted).

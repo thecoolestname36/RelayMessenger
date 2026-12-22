@@ -379,7 +379,7 @@ public class MqttService_ResumeTests : IAsyncDisposable
         _clients[^1].Connected = false;
         _service.OnConnectionStatusChanged += connected => { if (!connected) throw new InvalidOperationException("subscriber"); };
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => _service.HandleDisconnectedAsync(Disconnected(MqttClientDisconnectReason.UnspecifiedError)));
+        await _service.HandleDisconnectedAsync(Disconnected(MqttClientDisconnectReason.UnspecifiedError));
 
         await Eventually(() => _connects == 2);
     }

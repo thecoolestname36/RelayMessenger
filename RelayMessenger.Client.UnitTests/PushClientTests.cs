@@ -27,19 +27,21 @@ public class PushClientTests
         _client = new PushClient(_services, ids);
         _services.Handle = (_, route, _) => route switch
         {
-            ServicesRoutes.PushCheck or ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
+            ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
             _ => (200, null, null),
         };
     }
 
     private static ChannelConfig Private(string name = "Private") => new(name, PrivatePsk);
 
-    [Fact]
-    public async Task Check_SendsACertificatePerChannel_ForThisIdentity_AndLeavesAKeylessOneOut()
-    {
-        await _client.CheckAsync([Private(), new ChannelConfig("Open", "")]);
+    private Task RegisterAsync(params ChannelConfig[] channels) => _client.SubscribeAsync(new PushSubscriptionInfo("https://push/e", "p", "a"), channels, allDirects: true, mutedDirects: []);
 
-        var body = (PushCheckBody)_services.To(ServicesRoutes.PushCheck).Single().Body!;
+    [Fact]
+    public async Task Register_SendsACertificatePerChannel_ForThisIdentity_AndLeavesAKeylessOneOut()
+    {
+        await RegisterAsync(Private(), new ChannelConfig("Open", ""));
+
+        var body = (PushRegistration)_services.To(ServicesRoutes.PushSubscribe).Single().Body!;
         var entry = Assert.Single(body.Channels); // the channel with no encryption proves nothing and is left out
         Assert.Equal(TestIds.Channel("Private", PrivatePsk), entry.Id);
         AssertCertifies(entry, "Private", PrivatePsk);
@@ -75,9 +77,9 @@ public class PushClientTests
     [Fact]
     public async Task ACertificate_IsMadeOncePerChannel()
     {
-        await _client.CheckAsync([Private()]);
-        await _client.CheckAsync([Private()]);
-        var proofs = _services.To(ServicesRoutes.PushCheck).Select(c => ((PushCheckBody)c.Body!).Channels.Single().Proof).ToList();
+        await RegisterAsync(Private());
+        await RegisterAsync(Private());
+        var proofs = _services.To(ServicesRoutes.PushSubscribe).Select(c => ((PushRegistration)c.Body!).Channels.Single().Proof).ToList();
         Assert.Equal(proofs[0], proofs[1]);
     }
 

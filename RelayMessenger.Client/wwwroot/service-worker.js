@@ -1,8 +1,8 @@
 // RelayMessenger service worker. Two jobs, and nothing else:
 //  1. Caches packaged map layers (wwwroot/layers/) only.
 //     Everything else (the app, _framework, appsettings, the MQTT WebSocket) goes straight to the network untouched, so
-//     this worker can never serve a stale app build. Layers are served from the cache immediately and refreshed in the
-//     background (stale-while-revalidate): an updated KMZ shows on the next visit.
+//     this worker can never serve a stale app build. A layer file is asked for by its version and served from the cache when
+//     that very version is there; what has no version (the list of layers) comes from the network. Offline, the kept copy serves.
 //  2. Push notifications (docs/push-notifications-poc-plan.md): shows what the push service sends (`push`) and brings the
 //     app to the channel when the notification is tapped (`notificationclick`).
 const CACHE = 'relay-layers-v1';
@@ -30,24 +30,44 @@ self.addEventListener('fetch', event => {
     if (url.origin !== self.location.origin || !url.pathname.startsWith(LAYERS_PATH)) return;
 
     event.respondWith((async () => {
-        const cache = await caches.open(CACHE);
-        const cached = await cache.match(request);
-        const refresh = fetch(request).then(async response => {
+        const cache = await caches.open(CACHE).catch(() => null); // no storage: the network alone
+        // `?v=` names one version of the file (Services/MapLayerService): the copy kept under it never changes.
+        const kept = url.searchParams.has('v') ? await cache?.match(request) : undefined;
+        if (kept) return kept;
+        try {
+            const response = await fetch(request);
             // Only real files: a static host may answer a missing file with its HTML fallback page.
             const type = response.headers.get('content-type') || '';
-            if (response.ok && !type.startsWith('text/html')) await cache.put(request, response.clone());
+            if (cache && response.ok && !type.startsWith('text/html')) event.waitUntil(keep(cache, request, response.clone()));
             return response;
-        });
-        if (cached) {
-            event.waitUntil(refresh.catch(() => { })); // offline: keep the cached copy
-            return cached;
+        } catch (error) {
+            const older = await cache?.match(request, { ignoreSearch: true }); // offline: whatever version there is
+            if (older) return older;
+            throw error;
         }
-        return refresh;
     })());
 });
 
+// Keeps a file in place of its other versions. A cache that is full costs nothing but the next download.
+async function keep(cache, request, response) {
+    try {
+        const path = new URL(request.url).pathname;
+        await cache.put(request, response);
+        for (const other of await cache.keys())
+            if (other.url !== request.url && new URL(other.url).pathname === path) await cache.delete(other);
+    } catch { }
+}
+
+// Safari takes a site's push permission away when a push shows nothing, also while the app is on screen.
+async function mustShow() {
+    try {
+        const subscription = await self.registration.pushManager.getSubscription();
+        return !!subscription && new URL(subscription.endpoint).hostname.endsWith('.push.apple.com');
+    } catch { return false; }
+}
+
 // A push from the notification service: { v, kind, channel } for a channel text, { v, kind: 'dm', from: '!xxxxxxxx' } for a
-// direct message, never any message text. One entry per channel (or per sender) and kind, which alerts again (renotify). Nothing shows while a window of the app is visible (Chrome allows that): a message being read
+// direct message, never any message text. One entry per channel (or per sender) and kind, which alerts again (renotify). Nothing shows while a window of the app is visible (Chrome allows that, Safari does not: there it shows without a sound): a message being read
 // does not notify. A payload that can't be read still shows: a spare notification costs less than a hidden one.
 self.addEventListener('push', event => {
     let payload = null;
@@ -56,18 +76,21 @@ self.addEventListener('push', event => {
     const kind = payload && typeof payload.kind === 'string' ? payload.kind : '';
     const from = payload && typeof payload.from === 'string' ? payload.from : '';
     const direct = kind === 'dm';
-    // A direct message opens the sender's thread: `d:<node number>` (Services/OpenLink.DirectId does the same).
+    // A direct message opens the sender's thread: `d:<node number>`.
     const node = direct && /^![0-9a-fA-F]{1,8}$/.test(from) ? parseInt(from.slice(1), 16) : NaN;
 
     event.waitUntil((async () => {
+        let reading = false;
         try {
             const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-            if (windows.some(client => client.visibilityState === 'visible')) return;
+            reading = windows.some(client => client.visibilityState === 'visible');
         } catch { }
+        if (reading && !await mustShow()) return;
         await self.registration.showNotification(direct ? 'Direct message' : channel || 'RelayMessenger', {
             body: 'New message',
             tag: direct ? 'dm:' + from : kind + ':' + channel,
-            renotify: true,
+            renotify: !reading,
+            silent: reading,
             icon: 'icon-192.png',
             badge: BADGE,
             data: { conversation: direct ? (Number.isNaN(node) ? '' : 'd:' + node) : channel ? 'c:' + channel : '' }

@@ -6,7 +6,7 @@ namespace RelayMessenger.Server.Services.History.Storage;
 /// Memory-only <see cref="IHistoryRepository"/> (a restart empties it and starts a new epoch; kept conversations survive in
 /// History's keep store). Runs inside History, or inside the store process (docs/store-plan.md). Each
 /// bucket is a list sorted by relay time (sorted insert: two publishes can arrive swapped). When over
-/// <c>maxPackets</c> one packet goes per new one: an untrusted one first (the oldest, from the bucket with most untrusted),
+/// <c>maxPackets</c>, or over <see cref="BytesPerPacket"/> for each of them, one packet goes per new one: an untrusted one first (the oldest, from the bucket with most untrusted),
 /// otherwise the oldest of the busiest sender in the biggest bucket, so a quiet conversation is not trimmed because a busy
 /// one is busy. One lock; nothing scans all packets (only the buckets, a few hundred, and one bucket's senders).
 /// Readers' cursors are kept per bucket beside the packets (docs/dm-history-cursors-plan.md §2.2): a bucket emptied by its
@@ -14,6 +14,9 @@ namespace RelayMessenger.Server.Services.History.Storage;
 /// </summary>
 public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
 {
+    /// <summary>The memory a full store may take, per packet: a radio's packets are some 200 bytes, a sealed Direct message up to 16 KB.</summary>
+    public const long BytesPerPacket = 1024;
+
     private sealed class Entry(StoredPacket packet)
     {
         public readonly StoredPacket Packet = packet;
@@ -30,8 +33,9 @@ public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
 
     private readonly object _gate = new();
     private readonly Dictionary<ConversationId, Bucket> _buckets = new();
-    private readonly HashSet<(ConversationId, uint, uint)> _keys = new();
+    private readonly Dictionary<(ConversationId, uint, uint), Entry> _byId = new(); // packets with an id
     private int _total;
+    private long _bytes;
     private int _untrustedTotal;
     private long? _epochMs;
     private long? _newestMs; // the highest relay time ever stored, kept when that packet goes
@@ -48,10 +52,17 @@ public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
                 var cursors = CursorsLocked(packet.Bucket);
                 foreach (var reader in readers) cursors.TryAdd(reader, 0);
             }
-            if (packet.Id != 0 && !_keys.Add((packet.Bucket, packet.From, packet.Id))) return Task.FromResult(false);
+            var entry = new Entry(packet);
+            if (packet.Id != 0 && !_byId.TryAdd((packet.Bucket, packet.From, packet.Id), entry))
+            {
+                // The sender's number and id are plain to read, so anybody can send junk under them. It must not keep the real packet out.
+                var first = _byId[(packet.Bucket, packet.From, packet.Id)];
+                if (first.Packet.Trusted || !packet.Trusted) return Task.FromResult(false);
+                RemoveEntryLocked(packet.Bucket, _buckets[packet.Bucket], first);
+                _byId.Add((packet.Bucket, packet.From, packet.Id), entry);
+            }
             _newestMs = Math.Max(_newestMs ?? long.MinValue, packet.RelayTimeMs);
             if (!_buckets.TryGetValue(packet.Bucket, out var bucket)) _buckets[packet.Bucket] = bucket = new Bucket();
-            var entry = new Entry(packet);
             entry.InSender.Value = entry;
             bucket.List.Insert(UpperBound(bucket.List, packet.RelayTimeMs), entry);
             if (!bucket.Senders.TryGetValue(packet.From, out var mine)) bucket.Senders[packet.From] = mine = new LinkedList<Entry>();
@@ -63,7 +74,8 @@ public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
                 _untrustedTotal++;
             }
             _total++;
-            while (_total > maxPackets && RemoveOneLocked()) { }
+            _bytes += packet.Payload.Length;
+            while ((_total > maxPackets || _bytes > maxPackets * BytesPerPacket) && RemoveOneLocked()) { }
         }
         return Task.FromResult(true);
     }
@@ -186,7 +198,8 @@ public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
             var senders = bucket.Senders[p.From];
             senders.Remove(e.InSender);
             if (senders.Count == 0) bucket.Senders.Remove(p.From);
-            _keys.Remove((key, p.From, p.Id));
+            _byId.Remove((key, p.From, p.Id));
+            _bytes -= p.Payload.Length;
         }
         bucket.List.RemoveAll(gone.Contains);
         _total -= gone.Count;
@@ -205,7 +218,11 @@ public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
     private int DropBucketLocked(ConversationId id)
     {
         if (!_buckets.Remove(id, out var bucket)) return 0;
-        foreach (var e in bucket.List) _keys.Remove((id, e.Packet.From, e.Packet.Id));
+        foreach (var e in bucket.List)
+        {
+            _byId.Remove((id, e.Packet.From, e.Packet.Id));
+            _bytes -= e.Packet.Payload.Length;
+        }
         _total -= bucket.List.Count;
         _untrustedTotal -= bucket.Untrusted.Count;
         return bucket.List.Count;
@@ -249,7 +266,8 @@ public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
         var list = bucket.Senders[p.From];
         list.Remove(e.InSender);
         if (list.Count == 0) bucket.Senders.Remove(p.From);
-        _keys.Remove((key, p.From, p.Id));
+        _byId.Remove((key, p.From, p.Id));
+        _bytes -= p.Payload.Length;
         _total--;
         if (bucket.List.Count == 0) _buckets.Remove(key);
     }

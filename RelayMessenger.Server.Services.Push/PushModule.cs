@@ -1,23 +1,23 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using RelayMessenger.Server.Services.Common.Controllers;
 using RelayMessenger.Server.Services.Common.Membership;
 using RelayMessenger.Server.Services.Common.Options;
 using RelayMessenger.Server.Services.Common.Relay;
+using RelayMessenger.Server.Services.Common.Storage;
 using RelayMessenger.Server.Services.Push.Hosted;
 using RelayMessenger.Server.Services.Push.Options;
 using RelayMessenger.Server.Services.Push.Services;
 using RelayMessenger.Server.Services.Push.Storage;
-using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Push;
 
 /// <summary>
 /// The Push module's one registration entry point (docs/relay-services-plan.md §2): its services, hosted services, storage,
-/// options (section <see cref="Section"/>) and controllers (<c>AddApplicationPart</c>). Off unless <c>Push:Enabled</c> is true; off, it registers nothing.
+/// options (section <see cref="Section"/>) and controllers. Off unless <c>Push:Enabled</c> is true; off, it registers nothing and its routes are 404.
 /// </summary>
 public static class PushModule
 {
@@ -36,8 +36,7 @@ public static class PushModule
 
         services.AddPushServices(configuration);
         services.AddRelayConnection<PushIngestHandler>("push", RelaySection);
-        services.AddPushControllers();
-        return services;
+        return services.AddModuleControllers(typeof(PushModule).Assembly);
     }
 
     /// <summary>Everything but the relay connection and the controllers: options, storage, services, sender, ingest handler.</summary>
@@ -59,7 +58,9 @@ public static class PushModule
         services.AddSingleton<PushIngestHandler>();
 
         services.AddHttpClient<IWebPushClient, WebPushClient>(client => client.Timeout = TimeSpan.FromSeconds(10))
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+            // The dispatcher keeps its client for good, so the factory never renews the handler: the pool looks names up again itself.
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
+            .RemoveAllLoggers(); // they write whole endpoint URLs, which name one browser each
         services.AddHostedService<PushStartup>();
         services.AddHostedService<PushDispatcher>();
         return services;
@@ -70,7 +71,7 @@ public static class PushModule
     {
         services.AddOptions<ServicesOptions>().Bind(configuration.GetSection(ServicesOptions.Section));
         services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton<ISubscriptionRepository>(sp => new JsonSubscriptionRepository(StatePath(sp, SubscriptionFile), sp.GetRequiredService<ILogger<JsonSubscriptionRepository>>()));
+        services.AddSingleton<ISubscriptionRepository>(sp => new JsonSubscriptionRepository(StateFiles.PathOf(sp, SubscriptionFile), sp.GetRequiredService<ILogger<JsonSubscriptionRepository>>()));
         return services;
     }
 
@@ -81,19 +82,5 @@ public static class PushModule
         services.AddSingleton<IPostConfigureOptions<PushOptions>, VapidKeyStartup>();
         services.AddSingleton<IValidateOptions<PushOptions>, PushOptionsValidator>();
         return services;
-    }
-
-    internal static IServiceCollection AddPushControllers(this IServiceCollection services)
-    {
-        services.AddControllers()
-            .AddApplicationPart(typeof(PushModule).Assembly)
-            .AddJsonOptions(o => o.JsonSerializerOptions.TypeInfoResolverChain.Insert(0, ServicesJsonContext.Default));
-        return services;
-    }
-
-    private static string StatePath(IServiceProvider sp, string file)
-    {
-        var state = sp.GetRequiredService<IOptions<ServicesOptions>>().Value.StateDirectory;
-        return Path.GetFullPath(Path.Combine(sp.GetRequiredService<IHostEnvironment>().ContentRootPath, state, file));
     }
 }

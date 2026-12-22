@@ -115,7 +115,7 @@ public class ConversationServiceTests
     }
 
     [Fact]
-    public void InboundDirectMessage_CreatesDmThread_WithUnreadAndCanSend()
+    public void InboundDirectMessage_CreatesDmThread_WithUnread()
     {
         var me = _identityService.Current!;
         var other = MeshPacketCodecTests.NewIdentity();
@@ -126,19 +126,9 @@ public class ConversationServiceTests
         Assert.Equal("Bob", dm.Title);
         Assert.Equal("Bob: psst", dm.Subtitle);
         Assert.Equal(1, dm.UnreadCount);
-        Assert.True(dm.CanSend);
         Assert.Single(_svc.GetMessages(ConversationKey.ForDirect(other.NodeNum)));
         _svc.MarkRead(dm.Key);
         Assert.Equal(0, _svc.TotalUnread);
-    }
-
-    [Fact]
-    public void OpenedThreadWithoutKey_CannotSend()
-    {
-        var key = ConversationKey.ForDirect(0x1234);
-        _svc.EnsureThread(key);
-        var dm = Assert.Single(_svc.GetConversations(), c => c.Key.IsDirect);
-        Assert.False(dm.CanSend);
     }
 
     [Fact]

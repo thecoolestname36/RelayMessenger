@@ -196,6 +196,7 @@ public class HistoryUiTests
         var keys = ConversationId.DirectKeys(TestIds.Identity(1).PublicKey, TestIds.Identity(2).PublicKey);
         var (lo, hi) = (MeshNodeNumber.FromPublicKey(Convert.FromHexString(keys.KeyLo!)), MeshNodeNumber.FromPublicKey(Convert.FromHexString(keys.KeyHi!)));
         Assert.Equal($"DM !{lo:x8} / !{hi:x8}", HistoryNotice.ConversationLabel(keys.ToString()));
+        Assert.Equal("LongFast", HistoryNotice.ConversationLabel(TestIds.Channel("LongFast", "AQ=="))); // a kept channel, by its key id
         Assert.Equal("junk", HistoryNotice.ConversationLabel("junk"));
     }
 
@@ -377,8 +378,9 @@ public class HistoryUiTests
     [Theory]
     [InlineData(ServicesErrors.Forbidden, "not approved")]
     [InlineData(ServicesErrors.Busy, "busy")]
-    [InlineData("timeout", "in time")]
-    [InlineData("not-connected", "Not connected")]
+    [InlineData(ServicesErrors.NotReady, "starting")]
+    [InlineData("not-connected", "didn't answer")]
+    [InlineData("http-404", "does not offer")]
     [InlineData("weird", "weird")]
     public void ErrorMessage_IsSpecific(string error, string contains) => Assert.Contains(contains, HistoryNotice.ErrorMessage(error));
 

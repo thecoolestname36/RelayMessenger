@@ -1,7 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using RelayMessenger.Server.Services.Push.Storage;
+using RelayMessenger.Server.Services.Common.Storage;
 
 namespace RelayMessenger.Server.Services.Push.Options;
 

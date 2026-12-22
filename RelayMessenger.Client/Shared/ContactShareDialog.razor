@@ -1,43 +1,18 @@
-@* "Share my contact" (Settings, User): the user's contact link as a QR code and a link, as the channel share dialog gives a channel's.
+@* "Share my contact" (Settings, User): the user's contact link.
    The link carries this device's token, which lets the first text of whoever opens it in without a request; "New link" makes
-   another token, and links made with the old one then give a request. Nothing here reaches the mesh. *@
+   another token, and links made with the old one then give a request. *@
 @inject MeshIdentityService Identities
 @inject NavigationManager NavManager
-@inject IJSRuntime JS
 
-<div class="app-modal-backdrop" @onclick="OnClose">
-    <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="contact-share-title" @onclick:stopPropagation data-testid="contact-share-dialog">
-        <h3 id="contact-share-title">Share my contact</h3>
+<ShareDialog Title="Share my contact" TestIdPrefix="contact-" Url="@_url" QrLabel="QR code to write to me"
+             ShareTitle="@ContactShareText.ShareTitle(Name)" ShareBody="@ContactShareText.ShareBody(Name)" OnClose="OnClose">
+    <ChildContent>
         <p>@ContactShareText.Intro</p>
-        @if (_url is not null)
-        {
-            <div class="share-qr" data-testid="contact-share-qr">@_qr</div>
-            <button type="button" class="share-link @(_copied ? "copied" : "")" title="Copy link" aria-label="Copy link" data-testid="contact-share-link" @onclick="CopyAsync">
-                <span class="share-link-url">@_url</span>
-                <span class="share-link-copy">
-                    @if (_copied) { <i class="bi bi-check2" aria-hidden="true"></i> <span>Copied</span> }
-                    else { <i class="bi bi-copy" aria-hidden="true"></i> <span>Copy</span> }
-                </span>
-            </button>
-        }
-        @if (_copyFailed)
-        {
-            <p class="text-danger" role="alert">Couldn't copy: select the link below and copy it.</p>
-            <p class="share-link-text">@_url</p>
-        }
-        @if (_note is not null) { <p role="status">@_note</p> }
-        <div class="app-modal-actions contact-share-actions">
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="contact-new-link" disabled="@_busy" @onclick="NewLinkAsync">New link</button>
-            <span class="contact-share-end">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnClose">Close</button>
-                @if (_canShare)
-                {
-                    <button type="button" class="btn btn-sm btn-success" @onclick="ShareAsync"><i class="bi bi-share"></i> Share…</button>
-                }
-            </span>
-        </div>
-    </div>
-</div>
+    </ChildContent>
+    <Actions>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="contact-new-link" disabled="@_busy" @onclick="NewLinkAsync">New link</button>
+    </Actions>
+</ShareDialog>
 
 @code {
     /// <summary>The identity the link is made from.</summary>
@@ -45,56 +20,19 @@
 
     [Parameter, EditorRequired] public EventCallback OnClose { get; set; }
 
-    private string? _url, _note;
-    private MarkupString _qr;
-    private bool _copied, _copyFailed, _canShare, _busy;
-    private int _copyTicket;
+    private string? _url;
+    private bool _busy;
 
-    protected override async Task OnInitializedAsync()
-    {
-        await MakeLinkAsync(await Identities.GetContactTokenAsync());
-        try { _canShare = await JS.InvokeAsync<bool>("relayMessenger.ui.canShare"); }
-        catch (Microsoft.JSInterop.JSException) { _canShare = false; }
-    }
+    private string Name => ContactShareText.NameOf(Identity);
 
-    private Task MakeLinkAsync(byte[] token)
-    {
-        _url = ContactLink.ShareUrl(NavManager.BaseUri, Identity, token);
-        _qr = new MarkupString(QrSvg.Render(_url, "QR code to write to me"));
-        _copied = _copyFailed = false;
-        _note = null;
-        return Task.CompletedTask;
-    }
+    protected override async Task OnInitializedAsync() => MakeLink(await Identities.GetContactTokenAsync());
+
+    private void MakeLink(byte[] token) => _url = ContactLink.ShareUrl(NavManager.BaseUri, Identity, token);
 
     private async Task NewLinkAsync()
     {
         _busy = true;
-        try { await MakeLinkAsync(await Identities.NewContactTokenAsync()); }
+        try { MakeLink(await Identities.NewContactTokenAsync()); }
         finally { _busy = false; }
-    }
-
-    private async Task CopyAsync()
-    {
-        bool ok;
-        try { ok = await JS.InvokeAsync<bool>("relayMessenger.ui.copyText", _url); }
-        catch (Microsoft.JSInterop.JSException) { ok = false; }
-        _copyFailed = !ok;
-        if (!ok) return;
-        // "Copied" for a moment, then back to "Copy" (a later tap restarts the timer).
-        _copied = true;
-        var ticket = ++_copyTicket;
-        StateHasChanged();
-        await Task.Delay(2000);
-        if (ticket == _copyTicket) { _copied = false; StateHasChanged(); }
-    }
-
-    private async Task ShareAsync()
-    {
-        var name = ContactShareText.NameOf(Identity);
-        string result;
-        try { result = await JS.InvokeAsync<string>("relayMessenger.ui.share", ContactShareText.ShareTitle(name), ContactShareText.ShareBody(name), _url); }
-        catch (Microsoft.JSInterop.JSException) { result = "failed"; }
-        if (result == "shared") await OnClose.InvokeAsync();
-        else if (result == "failed") _note = "Couldn't open sharing here: tap the link to copy it instead.";
     }
 }

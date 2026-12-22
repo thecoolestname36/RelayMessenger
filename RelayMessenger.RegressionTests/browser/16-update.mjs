@@ -19,15 +19,9 @@ const foot = await A.all();
 ok('UP.0 the stack runs the stamped release', foot.includes(`Version ${RUNNING}`), foot.match(/Version\s+\S+/)?.[0]);
 await A.tab('Conversations');
 
-// Serve the release check (./?t=…, the page) with the chosen release stamp, and count how often the app asks.
+// Serve the release check (./?t=…) with the chosen release stamp, and count how often the app asks.
 let served = RUNNING, asked = 0;
-A.on('Fetch.requestPaused', async ({ requestId, request, resourceType, responseStatusCode, responseHeaders }) => {
-  if (resourceType === 'Document') { // UP.7: the page itself, stamped as a release build stamps it
-    const { body, base64Encoded } = await A.send('Fetch.getResponseBody', { requestId });
-    const html = (base64Encoded ? Buffer.from(body, 'base64').toString() : body).replace('<meta name="relay-release" content="{build-version}" />', `<meta name="relay-release" content="${RUNNING}" />`);
-    await A.send('Fetch.fulfillRequest', { requestId, responseCode: responseStatusCode, responseHeaders, body: Buffer.from(html).toString('base64') });
-    return;
-  }
+A.on('Fetch.requestPaused', async ({ requestId }) => {
   asked++;
   const body = `<!DOCTYPE html><html><head><meta name="relay-release" content="${served}" /></head><body></body></html>`;
   await A.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'text/html' }], body: Buffer.from(body).toString('base64') });
@@ -85,13 +79,16 @@ ok('UP.6c the app reconnects by itself: one check, and the banner appears withou
 // relay-release meta, so the page takes itself for a dev build and skips its check): from here the page is stamped as publish
 // stamps it. Whether the page came over the network or from the browser's cache is read from its navigation's transferSize,
 // which a test cannot arrange reliably, so it is set here (0: restored from cache; above 0: fresh from the network).
-await A.send('Fetch.enable', { patterns: [{ urlPattern: CHECK, requestStage: 'Request' }, { urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }] });
 let navScript = null;
-/** Makes the next pages report their navigation as restored from cache (transferSize 0) or fresh from the network. */
+/**
+ * Makes the next pages report their navigation as restored from cache (transferSize 0) or fresh from the network, and stamps them as a
+ * release build does: their start-up script finds the running release in the meta. In the page, not by rewriting the document on its
+ * way: a busy browser now and then loads one past the Fetch domain, and such a page has no stamp.
+ */
 const pageFrom = async how => {
   if (navScript) await A.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: navScript });
   const size = how === 'cache' ? 0 : 300;
-  ({ identifier: navScript } = await A.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = performance.getEntriesByType.bind(performance); performance.getEntriesByType = t => t === 'navigation' ? real(t).map(e => ({ name: e.name, type: e.type, transferSize: ${size} })) : real(t); })();` }));
+  ({ identifier: navScript } = await A.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const real = performance.getEntriesByType.bind(performance); performance.getEntriesByType = t => t === 'navigation' ? real(t).map(e => ({ name: e.name, type: e.type, transferSize: ${size} })) : real(t); const find = Document.prototype.querySelector; Document.prototype.querySelector = function (q) { const e = find.call(this, q); if (e && q === 'meta[name="relay-release"]') e.setAttribute('content', '${RUNNING}'); return e; }; })();` }));
 };
 /** Reloads and waits until a new page (not the old one, which still says Connected until it unloads) has connected. */
 const reloadAndConnect = async () => {
@@ -116,7 +113,7 @@ before = asked;
 await reloadAndConnect();
 await sleep(3000);
 const cleared = await A.ev(`sessionStorage.getItem('rm_boot_reload')`);
-ok('UP.7b a restored page, the running release served: no reload, no banner, the guard is cleared, one request (the page\'s)', asked - before === 1 && (await banner()) === '' && cleared === null, `requests ${asked - before}, guard ${cleared}`);
+ok('UP.7b a restored page, the running release served: no reload, no banner, the guard is cleared, one request (the page\'s)', asked - before === 1 && (await banner()) === '' && cleared === null, `requests ${asked - before}, guard ${cleared}, learned ${await A.ev(`window.relayMessengerServed ?? null`)}`);
 
 // A page fresh from the network is the served release: no request before the app starts, and the app does not ask either (a
 // newer release served here can only be the test's, so no banner proves nobody asked).

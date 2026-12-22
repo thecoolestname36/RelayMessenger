@@ -9,8 +9,7 @@ internal sealed class RecordingHandler(params string[] filters) : IRelayPacketHa
     public IReadOnlyList<string> TopicFilters { get; } = filters;
     public ConcurrentQueue<RelayPacket> Packets { get; } = new();
     public ConcurrentQueue<RelayConnected> Connected { get; } = new();
-    public ConcurrentQueue<DateTimeOffset> Alive { get; } = new();
-    public ConcurrentQueue<DateTimeOffset> Disconnected { get; } = new();
+    public ConcurrentQueue<Moment> Alive { get; } = new();
 
     /// <summary>Set to make the handler throw on the next packet.</summary>
     public bool ThrowOnPacket { get; set; }
@@ -31,7 +30,14 @@ internal sealed class RecordingHandler(params string[] filters) : IRelayPacketHa
         finally { Concurrent--; }
     }
 
-    public Task OnConnectedAsync(RelayConnected connected, CancellationToken ct) { Connected.Enqueue(connected); return Task.CompletedTask; }
-    public Task OnAliveAsync(DateTimeOffset at, CancellationToken ct) { Alive.Enqueue(at); return Task.CompletedTask; }
-    public Task OnDisconnectedAsync(DateTimeOffset at, CancellationToken ct) { Disconnected.Enqueue(at); return Task.CompletedTask; }
+    /// <summary>Set to make every connection fail after its subscriptions.</summary>
+    public bool ThrowOnConnected { get; init; }
+
+    public Task OnConnectedAsync(RelayConnected connected, CancellationToken ct)
+    {
+        Connected.Enqueue(connected);
+        return ThrowOnConnected ? throw new InvalidOperationException("boom") : Task.CompletedTask;
+    }
+
+    public Task OnAliveAsync(Moment at, CancellationToken ct) { Alive.Enqueue(at); return Task.CompletedTask; }
 }

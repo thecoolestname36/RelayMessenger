@@ -12,6 +12,7 @@ public interface IHistoryRepository
 {
     /// <summary>
     /// Stores the packet unless its bucket already holds <c>(From, Id)</c> (id 0 is never a duplicate). False when it was a duplicate.
+    /// A trusted packet takes the place of an untrusted one with its number and id.
     /// Each of <paramref name="readers"/> (public identity keys, base64) that is not yet a reader of the bucket becomes one with
     /// cursor 0, duplicate or not. An add deletes nothing.
     /// </summary>

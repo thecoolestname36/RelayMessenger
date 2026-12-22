@@ -31,7 +31,7 @@
 <div class="app-shell @SidebarClass">
     <nav class="app-side" aria-label="Main">
         <div class="app-side-head">
-            <img class="app-side-logo" src="icon-512.png" alt="" width="40" height="40" />
+            <img class="app-side-logo" src="icon-192.png" alt="" width="40" height="40" />
             <span class="app-side-brand">
                 <span class="app-side-name">RelayMessenger</span>
                 <span class="app-side-sub">Meshtastic · @Mqtt.Region</span>
@@ -68,7 +68,7 @@
 
     <header class="app-bar">
         <span class="app-bar-brand">
-            <img class="app-bar-logo" src="icon-512.png" alt="RelayMessenger" width="31" height="31" />
+            <img class="app-bar-logo" src="icon-192.png" alt="RelayMessenger" width="31" height="31" />
             <span class="app-bar-title">@Title(Nav.CurrentView)</span>
         </span>
         <span class="app-bar-status">
@@ -375,6 +375,7 @@
         // The phone's Back button steps back through tabs, threads and screens instead of leaving the app. Started before the
         // invite opens its page, so Back from there (and from the joined channel) shows the app's first screen.
         Back.LinkArrived += OnLinkArrived;
+        Back.ThreadExists = ThreadExists;
         await Back.StartAsync();
         // Push notifications (does nothing in a build without a push service): first, because an invite page's switch reads
         // the permission as it opens.
@@ -397,10 +398,13 @@
     private async Task RestoreViewAsync()
     {
         await Router.WhenRestoredAsync(); // never fails: it also completes when loading did
-        Back.RestoreView(key => key.Channel is { } name
-            ? Channels.Configs.Any(c => c.Name == name)
-            : Conversations.GetConversations().Any(c => c.Key == key));
+        Back.RestoreView();
     }
+
+    // Until the threads kept on this device are back, nothing counts as gone.
+    private bool ThreadExists(ConversationKey key)
+        => !Router.WhenRestoredAsync().IsCompleted
+           || (key.Channel is { } name ? Channels.Find(name) is not null : Conversations.GetConversations().Any(c => c.Key == key));
 
     [JSInvokable]
     public Task OnAppVisible() => Task.WhenAll(Mqtt.ResumeAsync(), Updates.CheckAgainAsync(), Location.CheckNowAsync(), Notifications.RefreshAsync());

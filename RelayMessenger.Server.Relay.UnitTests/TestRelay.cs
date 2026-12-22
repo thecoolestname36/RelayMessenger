@@ -20,7 +20,7 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Relay.UnitTests;
 
-// Self-contained test support for the relay: copy this one file into another test project to run the relay in process
+// Self-contained test support for the relay, linked into Services.UnitTests, which runs the relay in process too
 // (an in-process MQTT broker wired exactly like Program.cs, on free ports, with a radio login and one service account).
 
 /// <summary>An X25519 identity like the one every web client has. Its node number is its key's.</summary>
@@ -201,7 +201,7 @@ internal sealed class TestRelay : IAsyncDisposable
         relay.Clock = new RelayClock(relay.Time);
         relay.Server = new MqttServerFactory().CreateMqttServer(new MqttServerOptionsBuilder()
             .WithDefaultEndpoint().WithDefaultEndpointBoundIPAddress(IPAddress.Loopback).WithDefaultEndpointPort(relay.Port)
-            .WithMaxPendingMessagesPerClient(maxPendingMessagesPerClient).Build());
+            .WithDefaultCommunicationTimeout(RelayGuards.ClientTimeout).WithMaxPendingMessagesPerClient(maxPendingMessagesPerClient).Build());
         // The publish limit is off unless a test asks.
         RelayGuards.Attach(relay.Server, new PublishRateLimiter(Options.Create(limits ?? new RateLimitOptions { Enabled = false })),
             auth ?? DefaultAuth(), relay.Clock, asDevicePort ? relay.Port : -1, relay.Log);

@@ -7,7 +7,7 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.History.Controllers;
 
 /// <summary>Sync, status, paging and cursors (any proven identity). Binds, authorises, calls the service, maps the result.</summary>
-public sealed class HistoryController(IHistoryService history) : HistoryControllerBase
+internal sealed class HistoryController(IHistoryService history) : HistoryControllerBase
 {
     [HttpPost(ServicesRoutes.HistorySync)]
     [Authorize(Policy = ServicesAuth.Proven)]

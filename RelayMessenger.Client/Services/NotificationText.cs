@@ -5,7 +5,7 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Client.Services;
 
 /// <summary>What a chat's notification row offers when its action is tapped.</summary>
-public enum NotificationRowAction { None, Enable, AskAdmin, RequestPermission }
+public enum NotificationRowAction { None, Enable, AskAdmin }
 
 /// <summary>
 /// What <c>Shared/NotificationRow</c> shows for one chat: the bell, the status line, the switch (my own, once enabled), the one
@@ -30,6 +30,10 @@ public static class NotificationText
     /// <summary>Connection → Relay Services → Notifications: only a web app's message tells the server to alert (no server holds a key to read the rest).</summary>
     public const string RadioNoteTitle = "Messages from radios";
     public const string RadioNote = "A message sent from a radio does not notify. You see it when you open the app.";
+    public const string NotOffered = "The server does not send notifications.";
+    public const string NotSupported = "This browser cannot receive notifications from Relay Services.";
+    public const string NotRegistered = "The server could not register this device. It is tried again.";
+    public const string NoBrowserSubscription = "The browser did not allow a push subscription, so nothing arrives here while the app is closed.";
     public const string DeviceTitle = "Notifications on this device";
     public const string DeviceSummary = "Off stops every notification here and removes this device's registration.";
     public const string EnablesHistoryNote = "Enabling notifications also keeps this channel's history on the server.";

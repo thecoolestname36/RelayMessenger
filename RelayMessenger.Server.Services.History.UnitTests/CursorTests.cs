@@ -172,10 +172,9 @@ public sealed class CursorTests
     }
 
     [Fact]
-    public async Task BeforeTheFirstConnack_OrWithHistoryOff_Is503()
+    public async Task BeforeTheFirstConnack_Is503()
     {
         Assert.Equal(503, (await MoveAsync(new HistoryFixture(connected: false), Alice, (AliceBob, 1))).Failure?.Status);
-        Assert.Equal(503, (await MoveAsync(new HistoryFixture(enabled: false), Alice, (AliceBob, 1))).Failure?.Status);
     }
 
     [Fact]

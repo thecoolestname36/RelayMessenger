@@ -100,21 +100,3 @@ public class OpenLinkTests
         Assert.Equal("c:X", id);
     }
 }
-
-public class OpenLinkDirectTests
-{
-    [Theory]
-    [InlineData("!00000001", "d:1")]
-    [InlineData("!a1b2c3d4", "d:2712847316")]
-    [InlineData("!FFFFFFFF", "d:4294967295")]
-    public void DirectId_IsTheSendersThread(string from, string id) => Assert.Equal(id, OpenLink.DirectId(from));
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("!")]
-    [InlineData("a1b2c3d4")]
-    [InlineData("!zzzz")]
-    [InlineData("!123456789")]
-    public void DirectId_IsNullForAnythingElse(string? from) => Assert.Null(OpenLink.DirectId(from));
-}

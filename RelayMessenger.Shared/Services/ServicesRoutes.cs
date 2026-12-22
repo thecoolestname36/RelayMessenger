@@ -93,7 +93,7 @@ public static class ServicesRoutes
     /// <summary>POST <see cref="AdminConversationBody"/> (<c>Admin</c>, a channel) → <see cref="HistoryStatus"/>.</summary>
     public const string HistoryAdminUnkeep = Base + "/history/admin/unkeep";
 
-    /// <summary>POST <see cref="AdminPurgeBody"/> (<c>Admin</c>; no conversation = everything) → <see cref="CountResponse"/> packets deleted.</summary>
+    /// <summary>POST <see cref="AdminPurgeBody"/> (<c>Admin</c>) → <see cref="CountResponse"/> packets deleted.</summary>
     public const string HistoryAdminPurge = Base + "/history/admin/purge";
 
     /// <summary>POST <see cref="AdminClearLeaseBody"/> (<c>Admin</c>) → <see cref="CountResponse"/>.</summary>
@@ -113,9 +113,6 @@ public static class ServicesRoutes
 
     /// <summary>POST <see cref="PushUnregisterBody"/> (<c>Proven</c>) → 204.</summary>
     public const string PushUnsubscribe = Base + "/push/unsubscribe";
-
-    /// <summary>POST <see cref="PushCheckBody"/> (<c>Proven</c>) → <see cref="PushStatesResponse"/>, refused as <see cref="PushSubscribe"/>; stores nothing.</summary>
-    public const string PushCheck = Base + "/push/check";
 
     /// <summary>GET (<c>Admin</c>) → <see cref="PushAdminOverview"/>.</summary>
     public const string PushAdmin = Base + "/push/admin";

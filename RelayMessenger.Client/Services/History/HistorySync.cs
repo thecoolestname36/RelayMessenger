@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services.RelayServices;
+using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services.History;
@@ -23,7 +24,7 @@ public sealed class HistorySync : IDisposable
 
     private readonly IMqttService _mqtt;
     private readonly IRelayServicesClient _services;
-    private readonly Func<string, byte[], DateTime?, Task> _handle;
+    private readonly Func<string, byte[], DateTime?, byte[]?, Task> _handle;
     private readonly RelayHistoryService? _history;
     private readonly ChannelService _channels;
     private readonly ConversationService _conversations;
@@ -62,19 +63,23 @@ public sealed class HistorySync : IDisposable
     private CancellationTokenSource? _connCts;
     private Dictionary<string, SetEntry> _set = new(StringComparer.Ordinal);
     private readonly HashSet<string> _added = new(StringComparer.Ordinal);   // DMs the relay added to the set
-    private IReadOnlyDictionary<string, ConversationStatus> _statuses = new Dictionary<string, ConversationStatus>();
-    private readonly Dictionary<string, long> _cursorsSent = new(StringComparer.Ordinal);   // per DM, what the server last took
+    private readonly DmCursors _cursors = new();
+    private bool _servicesBack;              // Services came back and the connect for it has not started
+    private int _pageLimit = PageLimit;
 
+    private readonly ConversationStatuses _statuses;
     private readonly SemaphoreSlim _gate = new(1, 1);   // one send sequence at a time (connect, resync, stream switches)
     private int _saveScheduled;
     private int _resyncScheduled;
+    private int _backScheduled;
     private bool _disposed;
 
     /// <summary>One conversation of the sync set, with the key the app knows it by.</summary>
     private sealed record SetEntry(string Id, ConversationKey Key, bool Load, long? FromMs);
 
-    /// <summary>The newest page size asked for.</summary>
+    /// <summary>The page size on a good link. Halved after a page that did not arrive, doubled again by each one that does.</summary>
     internal const int PageLimit = 200;
+    internal const int MinPageLimit = 25;
 
     /// <param name="setStreaming">Tells the router a stream is running (<see cref="MessageRouterService.SetStreaming"/>).</param>
     /// <param name="addPageHideFlush">Registers the save on the archive's page-hide hook (<see cref="MessageArchive.AddPageHideFlush"/>).</param>
@@ -83,10 +88,10 @@ public sealed class HistorySync : IDisposable
     /// Saves the DMs the router holds for a missing key (<see cref="MessageRouterService.SaveHeldAsync"/>), before every save
     /// of the book: their holes have moved past them, so the book must never be saved without them.
     /// </param>
-    /// <param name="handle">Hands one stored packet (topic, payload, relay time) to the router as replayed; completes once handled (<see cref="MessageRouterService.HandleReplayedAsync"/>).</param>
+    /// <param name="handle">Hands one stored packet (topic, payload, relay time, the sender's proven key) to the router as replayed; completes once handled (<see cref="MessageRouterService.HandleReplayedAsync"/>).</param>
     /// <param name="history">The keeper controls: its answers carry statuses, which are applied here at once.</param>
     /// <param name="flushArchive">Writes the saved messages now (<see cref="MessageArchive.FlushAsync"/>): a cursor is sent only once what it covers is on disk.</param>
-    public HistorySync(IMqttService mqtt, IRelayServicesClient services, Func<string, byte[], DateTime?, Task> handle, ChannelService channels,
+    public HistorySync(IMqttService mqtt, IRelayServicesClient services, Func<string, byte[], DateTime?, byte[]?, Task> handle, ChannelService channels,
         ConversationService conversations, HistoryChoiceService choices,
         MeshIdentityService identity, ConversationIds ids, IStorageInterop storage, Action<bool>? setStreaming = null,
         Action<Func<Task>>? addPageHideFlush = null, IPageVisibility? visibility = null, ILogger<HistorySync>? logger = null,
@@ -107,13 +112,14 @@ public sealed class HistorySync : IDisposable
         _saveHeld = saveHeld;
         _flushArchive = flushArchive;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
+        _statuses = new ConversationStatuses(_services, ProofsOf, _logger);
         _hidden = visibility is { IsVisible: false };
 
         _mqtt.OnConnectionStatusChanged += OnConnection;
         _services.Reconnected += OnServicesBack;
         _services.StatusChanged += OnStatusChanged;
         _services.AccessChanged += OnAccessChanged;
-        if (_history is not null) { _history.StatusAnswered += ApplyStatus; _history.StatusStale += OnStatusStale; }
+        if (_history is not null) { _history.StatusAnswered += _statuses.Apply; _history.StatusStale += OnStatusStale; }
         _channels.OnChannelsChanged += ScheduleResync;
         _choices.OnChanged += ScheduleResync;
         _conversations.OnChanged += ScheduleResync;
@@ -126,20 +132,19 @@ public sealed class HistorySync : IDisposable
     // ---- State for the UI ----
 
     /// <summary>
-    /// Wait before the n-th automatic retry (1-based) after a transient failure (<see cref="IsTransient"/>): 5 s, 15 s,
-    /// 30 s, then every 60 s while connected. A successful set starts it over. Tests shorten it.
+    /// Wait before the n-th automatic retry (1-based) after a transient failure (<see cref="RelayHistoryService.IsTransient"/>): 5 s, 15 s,
+    /// 30 s, then every 60 s while connected, each a little less at random. History that arrived starts it over. Tests shorten it.
     /// </summary>
-    internal Func<int, TimeSpan> RetryDelay { get; set; } = attempt => TimeSpan.FromSeconds(attempt switch { 1 => 5, 2 => 15, 3 => 30, _ => 60 });
-
-    private int _retryAttempt;   // automatic retries since the last successful set
-    private int _retryScheduled; // 1 while one is waiting
+    internal Func<int, TimeSpan> RetryDelay { get; set; } = attempt => Backoff.Spread(TimeSpan.FromSeconds(attempt switch { 1 => 5, 2 => 15, 3 => 30, _ => 60 }));
 
     /// <summary>
-    /// A failure that may clear by itself (a lost or late answer, a busy or stalled relay): retried automatically.
-    /// Anything else (a refused or unknown request, no relay epoch, a bug) would only fail the same way again, so it
-    /// waits for the next connect or <see cref="RetryAsync"/>.
+    /// How long after Services came back the connect sequence runs: it comes back as several events in a row (an answer, the
+    /// hub, often MQTT too), and one sequence covers them all. Tests shorten it.
     /// </summary>
-    internal static bool IsTransient(string error) => error is "not-connected" or ServicesErrors.Busy or ServicesErrors.NotReady;
+    internal TimeSpan ServicesBackDelay { get; set; } = Backoff.Spread(TimeSpan.FromSeconds(2));
+
+    private int _retryAttempt;   // automatic retries since history last arrived
+    private int _retryScheduled; // 1 while one is waiting
 
     /// <summary>The longest a change waits before it is saved (a burst becomes one write). Tests shorten it.</summary>
     internal TimeSpan SaveDelay { get; set; } = TimeSpan.FromSeconds(2);
@@ -154,7 +159,7 @@ public sealed class HistorySync : IDisposable
     public event Action? OnChanged;
 
     /// <summary>Raised when <see cref="Statuses"/> changed (an answer to <c>/history/sync</c>, or a hub <c>StatusChanged</c> fetch).</summary>
-    public event Action? StatusesChanged;
+    public event Action? StatusesChanged { add => _statuses.Changed += value; remove => _statuses.Changed -= value; }
 
     /// <summary>A stream of history holes is running (false while the page is hidden, before the first answer and once every hole is done).</summary>
     public bool IsStreaming { get { lock (_lock) { return _streamActive; } } }
@@ -176,7 +181,7 @@ public sealed class HistorySync : IDisposable
     /// What the relay last said about each conversation of the set (keyed by the conversation id's text form): from the
     /// answer to <c>/history/sync</c>, then each <c>StatusChanged</c>.
     /// </summary>
-    public IReadOnlyDictionary<string, ConversationStatus> Statuses { get { lock (_lock) { return _statuses; } } }
+    public IReadOnlyDictionary<string, ConversationStatus> Statuses => _statuses.All;
 
     /// <summary>The relay's last word on a conversation, or null.</summary>
     public ConversationStatus? GetStatus(ConversationKey key)
@@ -196,8 +201,6 @@ public sealed class HistorySync : IDisposable
     /// two public keys), or null when it has none: a DM whose other key is not known yet.
     /// </summary>
     public KeyedConversationId? ConversationIdFor(ConversationKey key) => _ids.For(key);
-
-    // ---- Commands ----
 
     // ---- Commands ----
 
@@ -221,7 +224,7 @@ public sealed class HistorySync : IDisposable
         {
             var (ct, gen) = Token();
             await _gate.WaitAsync(ct).ConfigureAwait(false);
-            try { if (gen == _gen) await SendStreamAsync(ct).ConfigureAwait(false); }
+            try { if (gen == _gen) StartStream(ct); }
             finally { _gate.Release(); }
         }
         catch (OperationCanceledException) { }
@@ -252,7 +255,7 @@ public sealed class HistorySync : IDisposable
                     _scrolls.RemoveAll(s => s.Conversation == id);
                     _scrolls.Add(new ArchiveScroll(id, relayMs));
                 }
-                await SendStreamAsync(ct).ConfigureAwait(false);
+                StartStream(ct);
                 return true; // remembered: if this stream is stopped or interrupted, the next one resumes it
             }
             finally { _gate.Release(); }
@@ -280,12 +283,12 @@ public sealed class HistorySync : IDisposable
     public async Task SaveAsync()
     {
         string json;
-        (string Conversation, long UpToMs)[] cursors;
+        HistoryCursor[] cursors;
         lock (_lock)
         {
             if (_book is null) return;
             json = _book.ToJson(allMissing: _savedMessagesLost);
-            cursors = CursorsDueLocked();
+            cursors = _cursors.Due(_statuses.All.Values, _book.HaveUpTo);
         }
         try
         {
@@ -304,35 +307,19 @@ public sealed class HistorySync : IDisposable
     }
 
     /// <summary>
-    /// What the book says this device has of each stored DM, for the DMs whose value is known and above what the server last
-    /// took. Channels never get one. Call under the lock.
-    /// </summary>
-    private (string Conversation, long UpToMs)[] CursorsDueLocked()
-    {
-        var book = _book!;
-        return _statuses.Values
-            .Where(s => s.Stored && KeyedConversationId.TryParse(s.Conversation, out var id) && id.IsDirect)
-            .Select(s => (s.Conversation, UpToMs: book.HaveUpTo(s.Conversation)))
-            .Where(c => c.UpToMs is { } up && (!_cursorsSent.TryGetValue(c.Conversation, out var sent) || up > sent))
-            .Select(c => (c.Conversation, c.UpToMs!.Value))
-            .ToArray();
-    }
-
-    /// <summary>
     /// Posts the cursors, <see cref="ServicesLimits.MaxConversations"/> to a call. Not after the archive lost messages in this
     /// page load. A failed call is not retried: the next save sends it again.
     /// </summary>
-    private async Task SendCursorsAsync((string Conversation, long UpToMs)[] cursors)
+    private async Task SendCursorsAsync(HistoryCursor[] cursors)
     {
         foreach (var part in cursors.Chunk(ServicesLimits.MaxConversations))
         {
             lock (_lock) { if (_savedMessagesLost) return; }
             try
             {
-                var r = await _services.SendAsync(HttpMethod.Post, ServicesRoutes.HistoryCursors,
-                    new HistoryCursorsRequest(part.Select(c => new HistoryCursor(c.Conversation, c.UpToMs)).ToArray())).ConfigureAwait(false);
+                var r = await _services.SendAsync(HttpMethod.Post, ServicesRoutes.HistoryCursors, new HistoryCursorsRequest(part)).ConfigureAwait(false);
                 if (!r.Ok) continue;
-                lock (_lock) { foreach (var c in part) _cursorsSent[c.Conversation] = c.UpToMs; }
+                lock (_lock) { _cursors.Taken(part); }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -341,7 +328,18 @@ public sealed class HistorySync : IDisposable
         }
     }
 
-    // ---- Connection ----
+    // A handled packet of one of our DMs: the server may still hold it for us.
+    private void NoteDmPacket(string topic, ReadOnlySpan<byte> payload, long relayTimeMs)
+    {
+        if (_identity.Current is not { } me) return;
+        uint from, to;
+        if (WebTopic.TryParse(topic, out var web)) (from, to) = (web.FromNode, web.ToNode);
+        else if (MeshEnvelope.TryReadHeader(topic, payload, out var header) && header.Conversation.IsDirect) (from, to) = (header.From, header.To);
+        else return;
+        if (from != me.NodeNum && to != me.NodeNum) return;
+        if (_ids.Direct(from == me.NodeNum ? to : from)?.ToString() is not { } dm) return;
+        lock (_lock) { _cursors.PacketHandled(dm, relayTimeMs); }
+    }
 
     // ---- Connection ----
 
@@ -393,6 +391,7 @@ public sealed class HistorySync : IDisposable
             _ready = false;
             _setBroken = false;
             _refused = false;
+            _servicesBack = false; // this sequence is the one for it
             _lastError = null;
         }
         old?.Cancel();
@@ -415,15 +414,14 @@ public sealed class HistorySync : IDisposable
             var answer = await SyncAsync(entries, ct).ConfigureAwait(false);
             if (gen != _gen) return;
             if (answer.Error is not null) { SetError(answer.Error); return; }
-            Interlocked.Exchange(ref _retryAttempt, 0);
-            AbsorbStatuses(answer.Statuses);
+            Absorb(answer);
             var epoch = answer.EpochMs;
 
             var loaded = entries.Where(e => e.Load).Select(e => e.Id).ToList();
             var keys = entries.ToDictionary(e => e.Id, e => e.Key, StringComparer.Ordinal);
             var added = new List<string>();
             // The relay adds every stored DM of a proven identity that we did not name: a first DM from someone new.
-            foreach (var st in answer.Statuses ?? [])
+            foreach (var st in answer.Statuses)
             {
                 if (!KeyedConversationId.TryParse(st.Conversation, out var cid) || _ids.PeerNodeOf(cid) is not { } peerNode) continue;
                 var id = cid.ToString();
@@ -436,10 +434,8 @@ public sealed class HistorySync : IDisposable
 
             ConnectResult result;
             var now = RelayNowMs();
-            bool wasStreaming;
             lock (_lock)
             {
-                wasStreaming = _streamActive; // only when this connection was set up again (Retry): the relay still streams
                 result = _book!.Connect(epoch, loaded, now, id => _choices.FromMs(keys[id]));
                 _set = entries.ToDictionary(e => e.Id, StringComparer.Ordinal);
                 _added.Clear();
@@ -456,7 +452,7 @@ public sealed class HistorySync : IDisposable
             MarkDirty();
             ApplyRouter();
             RaiseChanged();
-            await SendStreamAsync(ct, stopRunning: wasStreaming).ConfigureAwait(false);
+            StartStream(ct);
         }
         finally { _gate.Release(); }
         ScheduleResync(); // anything that changed while the set was in flight
@@ -524,17 +520,26 @@ public sealed class HistorySync : IDisposable
     }
 
     /// <summary>The answer of <c>/history/sync</c>, or its failure as an <see cref="SyncAnswer.Error"/>.</summary>
-    private sealed record SyncAnswer(string? Error, HistoryStatus[]? Statuses = null, long EpochMs = 0);
+    private sealed record SyncAnswer(string? Error, HistoryStatus[] Statuses, long EpochMs, long Asked);
+
+    private void Absorb(SyncAnswer answer)
+    {
+        lock (_lock) { _cursors.Reset(); } // the store may have started over
+        _statuses.Replace(answer.Statuses, answer.Asked);
+    }
 
     private async Task<SyncAnswer> SyncAsync(IEnumerable<SetEntry> entries, CancellationToken ct)
     {
         var ids = entries.Select(e => e.Id).ToArray();
+        // The hub tells which of these change (sent again after every reconnect by the client). It is told first, so that no change
+        // falls between the answer and the watch.
+        _ = _services.WatchAsync(ProofsOf(ids), CancellationToken.None);
+        var asked = _statuses.Ask();
         var r = await _services.SendAsync<HistorySyncResponse>(HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest(ProofsOf(ids)), ct).ConfigureAwait(false);
-        if (r.Value is not { } v) return new SyncAnswer(RelayHistoryService.ErrorOf(r.Status, r.Code));
-        // The hub tells which of these change: sent again after every reconnect by the client.
-        var watched = ids.Concat(v.Statuses.Select(s => s.Conversation)).Distinct(StringComparer.Ordinal).ToArray();
-        _ = _services.WatchAsync(ProofsOf(watched), CancellationToken.None);
-        return new SyncAnswer(null, v.Statuses, v.EpochMs);
+        if (r.Value is not { } v) return new SyncAnswer(RelayHistoryService.ErrorOf(r.Status, r.Code), [], 0, asked);
+        var more = v.Statuses.Select(s => s.Conversation).Except(ids, StringComparer.Ordinal).ToArray(); // stored DMs we did not name
+        if (more.Length > 0) _ = _services.WatchAsync(ProofsOf(ids.Concat(more)), CancellationToken.None);
+        return new SyncAnswer(null, v.Statuses, v.EpochMs, asked);
     }
 
     // The conversations with what proves we are in them (a channel's certificate); one that is not ours cannot be proved and is left out.
@@ -592,17 +597,14 @@ public sealed class HistorySync : IDisposable
                 SetError(answer.Error);
                 return;
             }
-            Interlocked.Exchange(ref _retryAttempt, 0);
-            AbsorbStatuses(answer.Statuses);
+            Absorb(answer);
             // Services started over (a new epoch): everything is connected again from the book's point of view.
             if (_book is { } known && known.EpochMs is { } before && before != answer.EpochMs) { _ = RunConnectAsync(); return; }
 
             var joined = new List<(SetEntry Entry, long ReadMarkerMs)>();
             var holesChanged = false;
-            bool wasStreaming;
             lock (_lock)
             {
-                wasStreaming = _streamActive; // the relay streams on whatever the set says, until told otherwise
                 var book = _book!;
                 var now = RelayNowMs();
                 foreach (var (id, o) in old)
@@ -630,7 +632,7 @@ public sealed class HistorySync : IDisposable
             MarkDirty();
             RaiseChanged();
             ApplyRouter();
-            if (holesChanged) await SendStreamAsync(ct, stopRunning: wasStreaming).ConfigureAwait(false);
+            if (holesChanged) StartStream(ct);
         }
         finally { _gate.Release(); }
     }
@@ -658,11 +660,10 @@ public sealed class HistorySync : IDisposable
     // ---- Streams ----
 
     /// <summary>
-    /// Asks the relay for the book's holes in priority order, replacing any stream running (call under the gate). An
-    /// empty list is sent only to stop a stream that is running (<paramref name="stopRunning"/>: one that the caller's own
-    /// change has already ended here). Nothing is sent while the page is hidden.
+    /// Reads the book's holes in priority order, replacing any stream running (call under the gate). Nothing is read while
+    /// the page is hidden.
     /// </summary>
-    private async Task SendStreamAsync(CancellationToken ct, bool stopRunning = false)
+    private void StartStream(CancellationToken connectionToken)
     {
         StreamRequest request;
         lock (_lock)
@@ -673,20 +674,10 @@ public sealed class HistorySync : IDisposable
             _book.CloseStaleTops(RelayNowMs());
             var scroll = _scrolls.Count > 0 ? _scrolls[^1] : null;
             request = _book.BuildStream(scroll);
-            if (request.Holes.Length == 0 && !_streamActive && !stopRunning) { AfterBookChangeLocked(); return; }
             _streamActive = request.Holes.Length > 0;
             if (_streamActive) { _lastError = null; _refused = false; } // whatever failed before, it is being tried again
             _scrollHole = scroll is not null && request.Holes.Length > 0 && _book.Holes.All(h => h.Id != request.Holes[0].Id) ? request.Holes[0].Id : null;
         }
-        ApplyRouter();
-        RaiseChanged();
-        StartStream(request, ct);
-        await Task.CompletedTask.ConfigureAwait(false);
-    }
-
-    // Replaces the stream running (its loop is cancelled) with one that reads these holes, in order.
-    private void StartStream(StreamRequest request, CancellationToken connectionToken)
-    {
         CancellationTokenSource? previous;
         CancellationTokenSource cts;
         lock (_lock)
@@ -695,8 +686,9 @@ public sealed class HistorySync : IDisposable
             cts = _streamCts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
         }
         previous?.Cancel();
-        if (request.Holes.Length == 0) return;
-        _ = Task.Run(() => RunStreamAsync(request, cts));
+        ApplyRouter();
+        RaiseChanged();
+        if (request.Holes.Length > 0) _ = Task.Run(() => RunStreamAsync(request, cts));
     }
 
     /// <summary>Reads the holes of one stream one after the other, each as a loop of pages, newest first. Never throws.</summary>
@@ -709,7 +701,7 @@ public sealed class HistorySync : IDisposable
             var finished = true;
             foreach (var spec in request.Holes)
             {
-                if (!await ReadHoleAsync(request.StreamId, spec, ct).ConfigureAwait(false)) { finished = false; break; }
+                if (!await ReadHoleAsync(request.Stream, spec, ct).ConfigureAwait(false)) { finished = false; break; }
             }
             if (ct.IsCancellationRequested) return;
             lock (_lock)
@@ -729,14 +721,13 @@ public sealed class HistorySync : IDisposable
     }
 
     /// <summary>
-    /// One hole: pages of <see cref="PageLimit"/>, the next one asked only after the last was handled, with
+    /// One hole: pages of at most <see cref="PageLimit"/>, the next one asked only after the last was handled, with
     /// <c>Before</c> = the page's <c>NextBeforeMs</c>: where History says the next page starts (the oldest relay time it gave, minus 1).
     /// After each page the hole's
     /// top moves there, so a closed page resumes below it. False when it stopped on a failure (set as <see cref="LastError"/>).
     /// </summary>
-    private async Task<bool> ReadHoleAsync(string stream, HoleSpec spec, CancellationToken ct)
+    private async Task<bool> ReadHoleAsync(int stream, HoleSpec spec, CancellationToken ct)
     {
-        var tag = HoleTag.Format(stream, spec.Id);
         var before = spec.Before;
         var started = false;
         long asOf = 0;
@@ -745,23 +736,33 @@ public sealed class HistorySync : IDisposable
             ct.ThrowIfCancellationRequested();
             if (_hidden) return false;
             PageConversation[] conversations;
+            int limit;
             lock (_lock)
             {
+                limit = _pageLimit;
                 conversations = spec.Conversations
                     .Select(c => new PageConversation(c, _set.TryGetValue(c, out var e) ? e.FromMs : null, _ids.ProofOf(c)?.Proof))
                     .ToArray();
             }
             var r = await _services.SendAsync<HistoryPageResponse>(HttpMethod.Post, ServicesRoutes.HistoryPage,
-                new HistoryPageRequest(conversations, spec.After, before, PageLimit), ct).ConfigureAwait(false);
+                new HistoryPageRequest(conversations, spec.After, before, limit), ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if (r.Value is not { } page)
             {
                 var error = RelayHistoryService.ErrorOf(r.Status, r.Code);
-                lock (_lock) { _streamActive = false; _scrollHole = null; _refused = !IsTransient(error); }
+                lock (_lock)
+                {
+                    _streamActive = false;
+                    _scrollHole = null;
+                    _refused = !RelayHistoryService.IsTransient(error);
+                    if (r.Unreachable) _pageLimit = Math.Max(MinPageLimit, limit / 2); // a bad link: less to lose at a time
+                }
                 ApplyRouter();
                 SetError(error);
                 return false;
             }
+            lock (_lock) { _pageLimit = Math.Min(PageLimit, limit * 2); }
+            Interlocked.Exchange(ref _retryAttempt, 0); // history arrives
             asOf = page.AsOfMs;
             if (!started)
             {
@@ -773,9 +774,10 @@ public sealed class HistorySync : IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 var at = DateTimeOffset.FromUnixTimeMilliseconds(packet.RelayTimeMs).UtcDateTime;
-                try { await _handle(packet.Topic, packet.Payload, at).ConfigureAwait(false); }
+                try { await _handle(packet.Topic, packet.Payload, at, KeyOf(packet.Sender)).ConfigureAwait(false); }
                 catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "A stored packet could not be handled"); }
-                if (PacketHandled(tag, spec.Id, packet.RelayTimeMs)) return true; // the hole closed on its own
+                NoteDmPacket(packet.Topic, packet.Payload, packet.RelayTimeMs);
+                if (PacketHandled(stream, spec.Id, packet.RelayTimeMs)) return true; // the hole closed on its own
             }
             if (!page.More)
             {
@@ -784,26 +786,32 @@ public sealed class HistorySync : IDisposable
             }
             // The loop always ends: a start that does not go down (or none, from a Services that does not say) would ask the same page again.
             if (page.NextBeforeMs is not { } next || next >= (before ?? long.MaxValue)) return true;
-            if (PacketHandled(tag, spec.Id, next + 1)) return true; // the hole's top is (From, next], so it closed on its own
+            if (PacketHandled(stream, spec.Id, next + 1)) return true; // the hole's top is (From, next], so it closed on its own
             before = next;
             if (before <= spec.After) { CloseHole(stream, spec.Id, asOf); return true; }
         }
     }
 
+    private static byte[]? KeyOf(string? sender)
+    {
+        var key = new byte[RelayIdentityProof.KeyLength];
+        return sender is not null && Convert.TryFromBase64String(sender, key, out var length) && length == key.Length ? key : null;
+    }
+
     // The first page tells History's clock: it fixes an open top. False when the hole turned out empty.
-    private bool StartHole(string stream, HoleSpec spec, long asOfMs)
+    private bool StartHole(int stream, HoleSpec spec, long asOfMs)
     {
         lock (_lock)
         {
             if (_book is null) return false;
             if (_scrollHole == spec.Id) return true; // the archive scroll lives outside the book
-            _book.OnMarker(new StreamMarker(stream, spec.Id, asOfMs));
+            _book.StartHole(stream, spec.Id, asOfMs);
             return _book.Holes.Any(h => h.Id == spec.Id);
         }
     }
 
     /// <summary>A stored packet was handled: its hole's top moves below it. True when the hole is closed now.</summary>
-    private bool PacketHandled(string tag, string holeId, long relayMs)
+    private bool PacketHandled(int stream, string holeId, long relayMs)
     {
         PacketOutcome outcome;
         lock (_lock)
@@ -814,20 +822,19 @@ public sealed class HistorySync : IDisposable
                 _scrolls[^1] = _scrolls[^1] with { BelowMs = Math.Min(_scrolls[^1].BelowMs, relayMs) };
                 return false;
             }
-            outcome = _book.OnPacketHandled(tag, relayMs);
+            outcome = _book.OnPacketHandled(stream, holeId, relayMs);
             if (outcome == PacketOutcome.Ignored) return false;
             if (outcome == PacketOutcome.HoleClosed) AfterBookChangeLocked();
         }
         MarkDirty();
         if (outcome != PacketOutcome.HoleClosed) return false;
-        Interlocked.Exchange(ref _retryAttempt, 0);
         ApplyRouter();
         RaiseChanged();
         return true;
     }
 
     // The hole was read to its end. Never closes a hole above what History knows (asOfMs): that part may be incomplete.
-    private void CloseHole(string stream, string holeId, long asOfMs)
+    private void CloseHole(int stream, string holeId, long asOfMs)
     {
         bool closed = false, above = false;
         lock (_lock)
@@ -842,11 +849,10 @@ public sealed class HistorySync : IDisposable
             else if (_book.Holes.FirstOrDefault(h => h.Id == holeId) is { } hole)
             {
                 if ((hole.ToMs ?? long.MaxValue) > asOfMs) above = true;
-                else closed = _book.OnMarker(new StreamMarker(stream, holeId, Done: true)) == MarkerOutcome.HoleClosed;
+                else closed = _book.CloseHole(stream, holeId);
             }
             if (closed) AfterBookChangeLocked();
         }
-        if (closed) Interlocked.Exchange(ref _retryAttempt, 0);
         MarkDirty();
         ApplyRouter();
         RaiseChanged();
@@ -863,7 +869,7 @@ public sealed class HistorySync : IDisposable
             {
                 var (ct, gen) = Token();
                 await _gate.WaitAsync(ct).ConfigureAwait(false);
-                try { if (gen == _gen) await ApplyVisibilityAsync(ct).ConfigureAwait(false); }
+                try { if (gen == _gen) ApplyVisibility(ct); }
                 finally { _gate.Release(); }
             }
             catch (OperationCanceledException) { }
@@ -871,7 +877,7 @@ public sealed class HistorySync : IDisposable
         });
     }
 
-    private async Task ApplyVisibilityAsync(CancellationToken ct)
+    private void ApplyVisibility(CancellationToken ct)
     {
         var resume = false;
         CancellationTokenSource? stopped = null;
@@ -891,15 +897,32 @@ public sealed class HistorySync : IDisposable
             else resume = (_book.IsPending || _scrolls.Count > 0) && !_streamActive;
         }
         if (stopped is not null) { stopped.Cancel(); RaiseChanged(); return; }
-        if (resume) await SendStreamAsync(ct).ConfigureAwait(false);
+        if (resume) StartStream(ct);
     }
 
-    // ---- Inbound: markers, statuses, live packets ----
+    // ---- Inbound: Services back, statuses, live packets ----
 
+    /// <summary>
+    /// Services restarted or came back while MQTT stayed up. When history itself failed before, its retry is waiting: that one
+    /// connects again, so a server that comes and goes is not asked more often than the backoff allows.
+    /// </summary>
     private void OnServicesBack()
     {
         if (_disposed || !_services.IsAvailable || !_mqtt.IsConnected) return;
-        _ = RunConnectAsync(); // Services restarted or came back while MQTT stayed up
+        lock (_lock)
+        {
+            if (Volatile.Read(ref _retryScheduled) != 0) { _setBroken = true; return; }
+            _servicesBack = true;
+        }
+        if (Interlocked.Exchange(ref _backScheduled, 1) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(ServicesBackDelay).ConfigureAwait(false);
+            Interlocked.Exchange(ref _backScheduled, 0);
+            bool due;
+            lock (_lock) { due = _servicesBack && !_disposed; } // MQTT may have connected meanwhile, and that ran it
+            if (due && _mqtt.IsConnected) await RunConnectAsync().ConfigureAwait(false);
+        });
     }
 
     // A watched conversation's status changed (no body): fetch it.
@@ -907,8 +930,8 @@ public sealed class HistorySync : IDisposable
 
     private void OnStatusStale(string conversation)
     {
-        if (conversation != "*") { _ = FetchStatusesAsync([conversation]); return; }
-        OnAccessChanged();
+        if (conversation != "*") OnStatusChanged(conversation);
+        else OnAccessChanged();
     }
 
     // Trust changed: a status's Request and Mine are per key, so every watched status is fetched again.
@@ -918,22 +941,12 @@ public sealed class HistorySync : IDisposable
     public Task<bool> RefreshStatusesAsync(string? first = null)
     {
         string[] ids;
-        lock (_lock) { ids = (first is null ? [] : new[] { first }).Concat(_set.Keys).Concat(_statuses.Keys).Distinct(StringComparer.Ordinal).Take(ServicesLimits.MaxConversations).ToArray(); }
-        return ids.Length > 0 ? FetchStatusesAsync(ids) : Task.FromResult(true);
+        lock (_lock) { ids = (first is null ? [] : new[] { first }).Concat(_set.Keys).Concat(_statuses.All.Keys).ToArray(); }
+        return FetchStatusesAsync(ids);
     }
 
-    private async Task<bool> FetchStatusesAsync(string[] conversations)
-    {
-        if (_disposed) return false;
-        try
-        {
-            var r = await _services.SendAsync<HistoryStatusResponse>(HttpMethod.Post, ServicesRoutes.HistoryStatus, new HistoryStatusRequest(ProofsOf(conversations))).ConfigureAwait(false);
-            if (r.Value is not { } v) return false;
-            foreach (var st in v.Statuses) ApplyStatus(st);
-            return true;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Fetching statuses failed"); return false; }
-    }
+    private Task<bool> FetchStatusesAsync(string[] conversations)
+        => _disposed ? Task.FromResult(false) : _statuses.FetchAsync(conversations);
 
     /// <summary>
     /// The stream has done what it was asked, but there is more to ask for: another thread scrolled below its archive, or
@@ -952,7 +965,7 @@ public sealed class HistorySync : IDisposable
             {
                 bool due;
                 lock (_lock) { due = gen == _gen && NextStreamDueLocked(); } // another sequence may have sent it meanwhile
-                if (due) await SendStreamAsync(ct).ConfigureAwait(false);
+                if (due) StartStream(ct);
             }
             finally { _gate.Release(); }
         }
@@ -964,40 +977,20 @@ public sealed class HistorySync : IDisposable
     /// The router finished handling a live packet (<see cref="MessageRouterService.LiveHandled"/>): its relay time is the newest
     /// this device has. Only counted once the connect hole is open.
     /// </summary>
-    public void OnLiveHandled(DateTime relayTime)
+    public void OnLiveHandled(MeshDelivery live)
     {
+        ArgumentNullException.ThrowIfNull(live);
+        if (live.RelayTime is not { } relayTime) return;
+        var at = ToMs(relayTime);
         bool moved;
         lock (_lock)
         {
             if (!_ready || _book is null) return;
-            moved = _book.Heard(ToMs(relayTime));
+            moved = _book.Heard(at);
         }
+        NoteDmPacket(live.Topic, live.Payload, at);
         if (moved) MarkDirty();
     }
-
-    private void ApplyStatus(HistoryStatus status)
-    {
-        var converted = ToStatus(status);
-        lock (_lock)
-        {
-            var copy = new Dictionary<string, ConversationStatus>(_statuses, StringComparer.Ordinal) { [converted.Conversation] = converted };
-            _statuses = copy;
-        }
-        StatusesChanged?.Invoke();
-    }
-
-    private void AbsorbStatuses(HistoryStatus[]? statuses)
-    {
-        if (statuses is null) return;
-        lock (_lock)
-        {
-            _cursorsSent.Clear(); // a sync answered: the store may have started over, so every cursor goes again
-            _statuses = statuses.Select(ToStatus).GroupBy(s => s.Conversation).ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
-        }
-        StatusesChanged?.Invoke();
-    }
-
-    private static ConversationStatus ToStatus(HistoryStatus s) => new(s.Conversation, s.Stored, s.Kept, s.Mine, s.Request);
 
     // ---- Bookkeeping ----
 
@@ -1046,7 +1039,7 @@ public sealed class HistorySync : IDisposable
         lock (_lock) { changed = _lastError != error; _lastError = error; }
         _logger.LogDebug("History sync: {Error}", error);
         if (changed) RaiseChanged();
-        if (IsTransient(error)) ScheduleRetry();
+        if (RelayHistoryService.IsTransient(error)) ScheduleRetry();
     }
 
     /// <summary>One automatic retry at a time, for this connection only (a reconnect starts over anyway).</summary>
@@ -1062,7 +1055,7 @@ public sealed class HistorySync : IDisposable
                 await Task.Delay(delay, ct).ConfigureAwait(false);
                 Interlocked.Exchange(ref _retryScheduled, 0);
                 bool still;
-                lock (_lock) { still = gen == _gen && _lastError is not null; }
+                lock (_lock) { still = gen == _gen && (_lastError is not null || _setBroken); }
                 if (still && _mqtt.IsConnected) await RetryAsync().ConfigureAwait(false);
             }
             catch (OperationCanceledException) { Interlocked.Exchange(ref _retryScheduled, 0); }
@@ -1094,7 +1087,7 @@ public sealed class HistorySync : IDisposable
         _services.Reconnected -= OnServicesBack;
         _services.StatusChanged -= OnStatusChanged;
         _services.AccessChanged -= OnAccessChanged;
-        if (_history is not null) { _history.StatusAnswered -= ApplyStatus; _history.StatusStale -= OnStatusStale; }
+        if (_history is not null) { _history.StatusAnswered -= _statuses.Apply; _history.StatusStale -= OnStatusStale; }
         _channels.OnChannelsChanged -= ScheduleResync;
         _choices.OnChanged -= ScheduleResync;
         _conversations.OnChanged -= ScheduleResync;

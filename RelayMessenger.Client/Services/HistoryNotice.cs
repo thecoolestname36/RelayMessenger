@@ -23,22 +23,17 @@ public static class HistoryNotice
         return KeepWarning(defaultKey);
     }
 
-    /// <summary>True for a PSK that decodes to one byte (the well-known default keys, as in Meshtastic's "AQ==").</summary>
-    public static bool IsDefaultKey(string? psk)
-    {
-        if (string.IsNullOrWhiteSpace(psk)) return false;
-        try { return Convert.FromBase64String(psk.Trim()).Length == 1; }
-        catch (FormatException) { return false; }
-    }
+    /// <summary>True for one of the well-known default keys (as Meshtastic's "AQ==").</summary>
+    public static bool IsDefaultKey(string? psk) => ChannelKey.KindOf(psk) == ChannelKeyKind.Public;
 
     /// <summary>Short reason for an error code.</summary>
     public static string Describe(string? error) => error switch
     {
-        "timeout" => "timeout",
-        "not-connected" => "not connected",
-        "busy" => "server busy",
-        "forbidden" => "not allowed",
-        "no-conversation" => "unknown conversation",
+        RelayHistoryService.Unreachable => "no answer",
+        RelayHistoryService.NotOffered => "history is off there",
+        ServicesErrors.NotReady => "server starting",
+        ServicesErrors.Busy => "server busy",
+        ServicesErrors.Forbidden => "not allowed",
         null or "" => "unknown error",
         _ => error,
     };
@@ -210,10 +205,10 @@ public static class HistoryNotice
         ServicesErrors.Forbidden => "The server refused: you are not approved for this. Ask the admin.",
         ServicesErrors.Busy => "The server is busy or its list is full. Try again later.",
         ServicesErrors.BadRequest => "The server didn't understand that request.",
-                "timeout" => "The server didn't answer in time.",
-        "not-connected" => "Not connected to the server.",
+        ServicesErrors.NotReady => "The server is starting. Try again in a moment.",
+        RelayHistoryService.Unreachable => "The server didn't answer.",
+        RelayHistoryService.NotOffered => "The server does not offer history.",
         "no-conversation" => "This conversation has no id yet.",
-        "cancelled" => "Cancelled.",
         null or "" => "Unknown error.",
         _ => $"The server said: {error}.",
     };
@@ -249,10 +244,15 @@ public static class HistoryNotice
         _ => "No key on record — confirm the last characters with them",
     };
 
-    /// <summary>A conversation id as people read it: the channel name, or a DM with node ids.</summary>
+    /// <summary>
+    /// A conversation id as people read it: the channel name, or a DM with its two nodes. Reads the id a channel is kept by and
+    /// the storage bucket the admin's usage list names; anything else is shown as it is.
+    /// </summary>
     public static string ConversationLabel(string conversation, Func<uint, string>? nodeName = null)
     {
-        if (!ConversationId.TryParse(conversation, out var id)) return conversation;
+        ConversationId id;
+        if (KeyedConversationId.TryParse(conversation, out var keyed)) id = keyed.Bucket;
+        else if (!ConversationId.TryParse(conversation, out id)) return conversation;
         if (!id.IsDirect) return id.ChannelName!;
         nodeName ??= n => $"!{n:x8}";
         // A DM is filed by its two public keys (a web app's) or by node numbers (a radio's); the node a key makes only names it here.

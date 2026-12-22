@@ -25,11 +25,19 @@ internal sealed class RelayServicesHub(ITrustedUsers trust, HubConnectionLimiter
             Context.Abort();
             return;
         }
-        Context.Items[CountedItem] = true;
-        await Groups.AddToGroupAsync(Context.ConnectionId, ServicesHub.KeyGroup(key));
-        if (await trust.GetTrustAsync(key, Context.ConnectionAborted) == TrustLevel.Admin)
-            await Groups.AddToGroupAsync(Context.ConnectionId, ServicesHub.AdminsGroup);
-        await base.OnConnectedAsync();
+        try
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, ServicesHub.KeyGroup(key));
+            if (await trust.GetTrustAsync(key, Context.ConnectionAborted) == TrustLevel.Admin)
+                await Groups.AddToGroupAsync(Context.ConnectionId, ServicesHub.AdminsGroup);
+            await base.OnConnectedAsync();
+            Context.Items[CountedItem] = true;
+        }
+        catch
+        {
+            limiter.Leave(key); // SignalR reports no disconnect for a connection that failed here
+            throw;
+        }
     }
 
     public override Task OnDisconnectedAsync(Exception? exception)

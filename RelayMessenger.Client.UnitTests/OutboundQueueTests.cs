@@ -48,6 +48,19 @@ public class OutboundQueueTests
         Assert.All(plain, h => Assert.Empty(h)); // and another packet's own (none) are its own
     }
 
+    [Fact]
+    public async Task AFailingSubscriber_DoesNotStopTheLane()
+    {
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
+        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero);
+        queue.OnChanged += () => throw new InvalidOperationException("a broken subscriber");
+
+        queue.Enqueue(Text("one"), OutboundKind.Text);
+        queue.Enqueue(Text("two"), OutboundKind.Text);
+
+        await Until(() => queue.Count == 0 && _mqtt.Invocations.Count(i => i.Method.Name == nameof(IMqttService.PublishAsync)) == 2);
+    }
+
     private static async Task Until(Func<bool> condition, int timeoutMs = 3000)
     {
         var waited = 0;

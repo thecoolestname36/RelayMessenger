@@ -19,7 +19,8 @@ public sealed class RemoteHistoryRepository : IHistoryRepository
 
     private readonly HttpClient _http;
     private readonly TimeProvider _time;
-    private long _failedAtTicks = long.MinValue;
+    private long _failedAt = NotFailed; // a timestamp: this machine's clock can be set
+    private const long NotFailed = long.MinValue;
 
     /// <param name="http">Its <see cref="HttpClient.BaseAddress"/> is the store; a short timeout is the caller's to set.</param>
     /// <param name="key">The store's shared secret (<c>Store:Key</c> there); empty when the store asks for none.</param>
@@ -84,8 +85,8 @@ public sealed class RemoteHistoryRepository : IHistoryRepository
 
     private async Task<T> SendAsync<T>(Func<Task<HttpResponseMessage>> send, CancellationToken ct) where T : class
     {
-        var failedAt = Interlocked.Read(ref _failedAtTicks);
-        if (failedAt != long.MinValue && _time.GetUtcNow().UtcTicks - failedAt < RetryAfter.Ticks)
+        var failedAt = Interlocked.Read(ref _failedAt);
+        if (failedAt != NotFailed && _time.GetElapsedTime(failedAt) < RetryAfter)
             throw new StoreUnavailableException("The store did not answer a moment ago; not asked again yet.");
         try
         {
@@ -94,13 +95,13 @@ public sealed class RemoteHistoryRepository : IHistoryRepository
                 throw new StoreUnavailableException($"The store answered {(int)response.StatusCode}.");
             var value = await response.Content.ReadFromJsonAsync<T>(Json, ct).ConfigureAwait(false)
                 ?? throw new StoreUnavailableException("The store answered nothing.");
-            Interlocked.Exchange(ref _failedAtTicks, long.MinValue);
+            Interlocked.Exchange(ref _failedAt, NotFailed);
             return value;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or IOException)
         {
-            Interlocked.Exchange(ref _failedAtTicks, _time.GetUtcNow().UtcTicks);
+            Interlocked.Exchange(ref _failedAt, _time.GetTimestamp());
             throw new StoreUnavailableException("The store cannot be reached.", ex);
         }
     }

@@ -4,7 +4,7 @@ namespace RelayMessenger.Server.Services.History.Services;
 
 /// <summary>
 /// History's rules, transport-free: what the controllers call. Conversations come as their text form
-/// (<see cref="KeyedConversationId"/>). With <c>History:Enabled</c> false every call answers 503 <c>not-ready</c>.
+/// (<see cref="KeyedConversationId"/>).
 /// </summary>
 public interface IHistoryService
 {
@@ -43,8 +43,8 @@ public interface IHistoryService
 
     Task<HistoryResult<HistoryStatus>> UnkeepAsync(HistoryCaller admin, string conversation, CancellationToken ct = default);
 
-    /// <summary>Deletes a conversation's packets (its whole bucket), or everything when null.</summary>
-    Task<HistoryResult<CountResponse>> PurgeAsync(string? conversation, CancellationToken ct = default);
+    /// <summary>Deletes the packets of one bucket, as the overview lists it (a DM by keys: with the bucket of its two nodes), or everything.</summary>
+    Task<HistoryResult<CountResponse>> PurgeAsync(AdminPurgeBody body, CancellationToken ct = default);
 
     Task<HistoryResult<CountResponse>> ClearLeaseAsync(string conversation, string? key, CancellationToken ct = default);
 

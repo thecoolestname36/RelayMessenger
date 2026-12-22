@@ -12,7 +12,6 @@
 @inject ChannelInvites Invites
 @inject RelayMessenger.Client.Services.Direct.ContactInvites Contacts
 @inject RelayMessenger.Client.Services.Direct.DeliveryModeService Delivery
-@inject NavigationManager NavManager
 @inject IJSRuntime JS
 @inject LocationSharingService Sharing
 @inject RelayMessenger.Client.Services.Notifications.IChatNotifications ChatNotes
@@ -58,7 +57,7 @@
             {
                 @* Channel slot numbers start at 0 (primary), as on the radio and in Settings → Channels. *@
                 var channelIndex = ChannelIndex(c.Key);
-                <li class="app-list-item conv-card @(Equals(c.Key, open) ? "conv-active" : "") @(c.UnreadCount > 0 ? "unread" : "") @(_selConvs.Contains(c.Key) ? "selected" : "")" role="button" tabindex="0" aria-current="@(Equals(c.Key, open) ? "true" : null)"
+                <li @key="c.Key" class="app-list-item conv-card @(Equals(c.Key, open) ? "conv-active" : "") @(c.UnreadCount > 0 ? "unread" : "") @(_selConvs.Contains(c.Key) ? "selected" : "")" role="button" tabindex="0" aria-current="@(Equals(c.Key, open) ? "true" : null)"
                     data-g="@GestureId(c.Key)" data-swipe="@(SelectingConversations ? null : "")" aria-pressed="@(SelectingConversations ? (_selConvs.Contains(c.Key) ? "true" : "false") : null)"
                     @onclick="() => CardClick(c.Key)" @onkeydown="e => OnRowKey(e, c.Key)" @oncontextmenu="() => SelectConversation(c.Key)" @oncontextmenu:preventDefault>
                     <div class="conv-card-top">
@@ -83,7 +82,7 @@
                 {
                     var peer = c.Key.DirectNode!.Value;
                     var known = HasShortName(peer);
-                    <li class="app-list-item conv-card @(Equals(c.Key, open) ? "conv-active" : "") @(c.UnreadCount > 0 ? "unread" : "") @(_selConvs.Contains(c.Key) ? "selected" : "")" role="button" tabindex="0" aria-current="@(Equals(c.Key, open) ? "true" : null)"
+                    <li @key="c.Key" class="app-list-item conv-card @(Equals(c.Key, open) ? "conv-active" : "") @(c.UnreadCount > 0 ? "unread" : "") @(_selConvs.Contains(c.Key) ? "selected" : "")" role="button" tabindex="0" aria-current="@(Equals(c.Key, open) ? "true" : null)"
                     data-g="@GestureId(c.Key)" data-swipe="@(SelectingConversations ? null : "")" aria-pressed="@(SelectingConversations ? (_selConvs.Contains(c.Key) ? "true" : "false") : null)"
                     @onclick="() => CardClick(c.Key)" @onkeydown="e => OnRowKey(e, c.Key)" @oncontextmenu="() => SelectConversation(c.Key)" @oncontextmenu:preventDefault>
                         <div class="conv-card-top">
@@ -181,7 +180,7 @@
                 var cfg = Channels.Configs[ci];
                 var label = $"{PositionChannelText.SettingsLabel(cfg)}{extra}";
                 @* Cloud (history), then the pin: filled = broadcasts our position here (crosshair = precise), outline = answers position requests only, crossed out = both off. *@
-                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(ci)">@if (services) { <i class="@historyCloud" aria-hidden="true"></i> }<i class="bi @PositionChannelText.HeaderPinClass(cfg)" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : cfg.PositionRequests ? "channel-requests-pin" : "channel-off-pin")" aria-hidden="true"></i>@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
+                <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" @onclick="() => Nav.OpenChannelEditor(cfg.Name)">@if (services) { <i class="@historyCloud" aria-hidden="true"></i> }<i class="bi @PositionChannelText.HeaderPinClass(cfg)" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : cfg.PositionRequests ? "channel-requests-pin" : "channel-off-pin")" aria-hidden="true"></i>@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
             }
         </div>
 
@@ -396,16 +395,7 @@
 
 @if (_confirmDelete is { } del)
 {
-    <div class="app-modal-backdrop" @onclick="CancelDelete">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="del-title" @onclick:stopPropagation data-testid="delete-dialog">
-            <h3 id="del-title">@del.Title</h3>
-            <p>@del.Body</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelDelete">Cancel</button>
-                <button type="button" class="btn btn-sm btn-danger" data-testid="delete-confirm" @onclick="ConfirmDelete">Delete</button>
-            </div>
-        </div>
-    </div>
+    <ConfirmDialog Ask="del" TestId="delete-dialog" OnCancel="CancelDelete" OnConfirm="ConfirmDelete" />
 }
 
 @if (_statusMessage is { } shown)
@@ -414,110 +404,62 @@
     var status = SendStatusText.Of(Router.IsQueued(current), Router.IsFailed(current), current.Receipt);
     var peerNode = current.IsDirect ? current.To : (uint?)null;
     var tooLong = peerNode is { } toPeer && SendStatusText.IsFailure(status) && SendStatusText.TooLongForBroadcast(current.Text, Delivery.ModeOf(toPeer));
-    <div class="app-modal-backdrop" @onclick="CloseStatus">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="msg-status-title" @onclick:stopPropagation>
-            <h3 id="msg-status-title">@SendStatusText.Title(status, current.IsDirect, current.Mode)</h3>
-            @foreach (var line in SendStatusText.Lines(status, current.IsDirect, current.Mode, peerNode is { } named ? Conversations.TitleFor(named) : "", peerNode is { } own && Delivery.IsOff(own), tooLong, current.Receipt))
+    <Modal LabelledBy="msg-status-title" Alert OnClose="CloseStatus">
+        <h3 id="msg-status-title">@SendStatusText.Title(status, current.IsDirect, current.Mode)</h3>
+        @foreach (var line in SendStatusText.Lines(status, current.IsDirect, current.Mode, peerNode is { } named ? Conversations.TitleFor(named) : "", peerNode is { } own && Delivery.IsOff(own), tooLong, current.Receipt))
+        {
+            <p>@line</p>
+        }
+        @if (_resendError is not null) { <p class="text-danger" role="alert">@_resendError</p> }
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseStatus">Close</button>
+            @if (SendStatusText.CanResend(status, tooLong))
             {
-                <p>@line</p>
+                <button type="button" class="btn btn-sm btn-primary" disabled="@_resending" @onclick="() => ResendAsync(current)">Resend</button>
             }
-            @if (_resendError is not null) { <p class="text-danger" role="alert">@_resendError</p> }
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseStatus">Close</button>
-                @if (SendStatusText.CanResend(status, tooLong))
-                {
-                    <button type="button" class="btn btn-sm btn-primary" disabled="@_resending" @onclick="() => ResendAsync(current)">Resend</button>
-                }
-            </div>
         </div>
-    </div>
+    </Modal>
 }
 
 @if (_whoFor is { } whoMsg)
 {
     var whoChips = _reactions.ChipsOf(whoMsg);
     var meNode = Identity.Current?.NodeNum;
-    <div class="app-modal-backdrop" @onclick="CloseWho">
-        <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="who-title" @onclick:stopPropagation data-testid="who-sheet">
-            <h3 id="who-title">Reactions</h3>
-            <ul class="conv-who">
-                @foreach (var c in whoChips)
+    <Modal LabelledBy="who-title" TestId="who-sheet" OnClose="CloseWho">
+        <h3 id="who-title">Reactions</h3>
+        <ul class="conv-who">
+            @foreach (var c in whoChips)
+            {
+                foreach (var from in c.From)
                 {
-                    foreach (var from in c.From)
-                    {
-                        <li><span class="conv-who-emoji">@c.Emoji</span><span>@(from == meNode ? "You" : Nodes.DisplayName(from))</span></li>
-                    }
+                    <li><span class="conv-who-emoji">@c.Emoji</span><span>@(from == meNode ? "You" : Nodes.DisplayName(from))</span></li>
                 }
-            </ul>
-            <p class="conv-who-note">Meshtastic has no way to take a reaction back.</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseWho">Close</button>
-            </div>
+            }
+        </ul>
+        <p class="conv-who-note">Meshtastic has no way to take a reaction back.</p>
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseWho">Close</button>
         </div>
-    </div>
+    </Modal>
 }
 
 @if (_sharing is { } sharing)
 {
-    <div class="app-modal-backdrop" @onclick="CloseShare">
-        <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="share-title" @onclick:stopPropagation data-testid="share-dialog">
-            <h3 id="share-title">Share "@sharing.Name"</h3>
-            @if (HasSecretKey(sharing.Psk))
-            {
-                @* Its own key: the link and the code are the key. The app's danger look (prefs.css .pref-danger, #ff6b6b). *@
-                <div class="share-danger" role="alert" data-testid="share-danger">
-                    <i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i>
-                    <span><strong>This link and QR code contain the channel's key.</strong> Anyone who has either one can read and send on this channel. Share them only with people you want in it.</span>
-                </div>
-            }
-            else
-            {
-                @* A default key or none: nothing secret to give away, so a plain note. *@
-                <p>@OpenChannelNote(sharing.Psk)</p>
-            }
-            <p class="share-position" data-testid="share-position">@ChannelInviteText.Includes(sharing)</p>
-            @* Scanning it with a phone camera opens the link, which asks to join. *@
-            <div class="share-qr" data-testid="share-qr">@_shareQr</div>
-            @* The link is not a text box (nothing to edit): one tap anywhere on it copies it. *@
-            <button type="button" class="share-link @(_copied ? "copied" : "")" title="Copy link" aria-label="Copy link" data-testid="share-link" @onclick="CopyShareAsync">
-                <span class="share-link-url">@_shareUrl</span>
-                <span class="share-link-copy">
-                    @if (_copied) { <i class="bi bi-check2" aria-hidden="true"></i> <span>Copied</span> }
-                    else { <i class="bi bi-copy" aria-hidden="true"></i> <span>Copy</span> }
-                </span>
-            </button>
-            @if (_copyFailed)
-            {
-                @* No clipboard here: show the whole link as text to select by hand. *@
-                <p class="text-danger" role="alert">Couldn't copy: select the link below and copy it.</p>
-                <p class="share-link-text">@_shareUrl</p>
-            }
-            @if (_shareNote is not null) { <p role="status">@_shareNote</p> }
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseShare">Close</button>
-                @if (_canShare)
-                {
-                    <button type="button" class="btn btn-sm btn-success" @onclick="() => ShareAsync(sharing)"><i class="bi bi-share"></i> Share…</button>
-                }
-            </div>
-        </div>
-    </div>
+    <ChannelShareDialog Channel="sharing" OnClose="CloseShare" />
 }
 
 @if (_importOpen)
 {
-    <div class="app-modal-backdrop" @onclick="CloseImport">
-        <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="import-title" @onclick:stopPropagation data-testid="import-dialog">
-            <h3 id="import-title">Join from a link</h3>
-            <p>@ThreadText.JoinPrompt</p>
-            <textarea class="form-control settings-mono" rows="3" aria-label="@ThreadText.JoinLabel" @bind="_importText" @bind:event="oninput"></textarea>
-            @if (_importError is not null) { <p class="text-danger mt-2" role="alert">@_importError</p> }
-            <div class="app-modal-actions mt-3">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseImport">Cancel</button>
-                <button type="button" class="btn btn-sm btn-success" disabled="@(string.IsNullOrWhiteSpace(_importText) || _importing)" @onclick="ImportLink">Continue</button>
-            </div>
+    <Modal LabelledBy="import-title" TestId="import-dialog" OnClose="CloseImport">
+        <h3 id="import-title">Join from a link</h3>
+        <p>@ThreadText.JoinPrompt</p>
+        <textarea class="form-control settings-mono" rows="3" aria-label="@ThreadText.JoinLabel" @bind="_importText" @bind:event="oninput"></textarea>
+        @if (_importError is not null) { <p class="text-danger mt-2" role="alert">@_importError</p> }
+        <div class="app-modal-actions mt-3">
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseImport">Cancel</button>
+            <button type="button" class="btn btn-sm btn-success" disabled="@(string.IsNullOrWhiteSpace(_importText) || _importing)" @onclick="ImportLink">Continue</button>
         </div>
-    </div>
+    </Modal>
 }
 
 @code {
@@ -529,66 +471,16 @@
     // ---- Share a channel (thread header) and join from a pasted link (the "+" menu) ----
 
     private ChannelConfig? _sharing;
-    private string _shareUrl = "";
-    private MarkupString _shareQr;
-    private string? _shareNote;
-    private bool _copied, _copyFailed;
-    private int _copyTicket;
-    private bool _canShare;
     private bool _importOpen;
     private string _importText = "";
     private string? _importError;
 
-    private async Task OpenShare(int index)
+    private void OpenShare(int index)
     {
-        if (index >= Channels.Configs.Count) return;
-        _sharing = Channels.Configs[index];
-        _shareUrl = ChannelLink.ShareUrl(NavManager.BaseUri, _sharing);
-        _shareQr = new MarkupString(QrSvg.Render(_shareUrl, $"QR code to join {_sharing.Name}"));
-        _shareNote = null;
-        _copied = _copyFailed = false;
-        try { _canShare = await JS.InvokeAsync<bool>("relayMessenger.ui.canShare"); }
-        catch (Microsoft.JSInterop.JSException) { _canShare = false; }
+        if (index < Channels.Configs.Count) _sharing = Channels.Configs[index];
     }
 
     private void CloseShare() => _sharing = null;
-
-    private static int KeyLength(string psk)
-    {
-        try { return string.IsNullOrWhiteSpace(psk) ? 0 : Convert.FromBase64String(psk.Trim()).Length; }
-        catch (FormatException) { return 0; }
-    }
-
-    /// <summary>A key of the channel's own (16 or 32 bytes), not a one-byte default or none.</summary>
-    private static bool HasSecretKey(string psk) => KeyLength(psk) > 1;
-
-    private static string OpenChannelNote(string psk) => KeyLength(psk) == 0
-        ? "This channel is not encrypted: anyone on the mesh can read it. The link adds it in one tap."
-        : "This channel uses a default key, so anyone on the mesh can already read it. The link adds it in one tap.";
-
-    private async Task CopyShareAsync()
-    {
-        bool ok;
-        try { ok = await JS.InvokeAsync<bool>("relayMessenger.ui.copyText", _shareUrl); }
-        catch (Microsoft.JSInterop.JSException) { ok = false; }
-        _copyFailed = !ok;
-        if (!ok) return;
-        // "Copied" for a moment, then back to "Copy" (a later tap restarts the timer).
-        _copied = true;
-        var ticket = ++_copyTicket;
-        StateHasChanged();
-        await Task.Delay(2000);
-        if (ticket == _copyTicket) _copied = false;
-    }
-
-    private async Task ShareAsync(ChannelConfig channel)
-    {
-        string result;
-        try { result = await JS.InvokeAsync<string>("relayMessenger.ui.share", $"Join {channel.Name}", $"Join the \"{channel.Name}\" channel on RelayMessenger", _shareUrl); }
-        catch (Microsoft.JSInterop.JSException) { result = "failed"; }
-        if (result == "shared") _sharing = null;
-        else if (result == "failed") _shareNote = "Couldn't open sharing here: tap the link to copy it instead.";
-    }
 
     private void OpenImport()
     {
@@ -629,13 +521,11 @@
 
     // ---- Selecting and deleting (as in the Meshtastic app): long-press or right-click, tap to add, then Delete ----
 
-    private sealed record DeleteAsk(string Title, string Body, Func<Task> Run);
-
     private ElementReference _root;
     private DotNetObjectReference<ConversationsView>? _self;
     private readonly HashSet<ConversationKey> _selConvs = new();
     private readonly HashSet<(uint From, uint Id)> _selMsgs = new();
-    private DeleteAsk? _confirmDelete;
+    private ConfirmAsk? _confirmDelete;
 
     private bool SelectingConversations => _selConvs.Count > 0;
 
@@ -732,10 +622,10 @@
     {
         var keys = _selConvs.ToList();
         if (keys.Count == 0) return;
-        _confirmDelete = new DeleteAsk(
+        _confirmDelete = new ConfirmAsk(
             keys.Count == 1 ? "Delete conversation?" : $"Delete {keys.Count} conversations?",
-            "Its messages are deleted from this device. A direct message thread leaves the list; a channel stays, empty. Messages the server keeps are not brought back.",
-            () =>
+            (keys.Count == 1 ? $"The messages of \"{Conversations.TitleFor(keys[0])}\"" : "Their messages") + " are deleted from this device. A direct message thread leaves the list; a channel stays, empty. Messages the server keeps are not brought back.",
+            "Delete", () =>
             {
                 Conversations.DeleteConversations(keys);
                 _selConvs.Clear();
@@ -750,10 +640,10 @@
         if (lastOpen is not { } key || _selMsgs.Count == 0) return;
         var picked = Conversations.GetMessages(key).Where(m => _selMsgs.Contains((m.From, m.PacketId))).ToList();
         if (picked.Count == 0) { _selMsgs.Clear(); return; }
-        _confirmDelete = new DeleteAsk(
+        _confirmDelete = new ConfirmAsk(
             picked.Count == 1 ? "Delete message?" : $"Delete {picked.Count} messages?",
             "They are deleted from this device only. Messages the server keeps are not brought back.",
-            () =>
+            "Delete", () =>
             {
                 Conversations.DeleteMessages(picked);
                 _selMsgs.Clear();
@@ -899,7 +789,7 @@
             await Router.ResendAsync(message);
             CloseStatus(); // as Android: the dialog closes and the bubble shows queued again
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { _resendError = ex.Message; }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { _resendError = ErrorText.Of(ex); }
         finally { _resending = false; }
     }
 
@@ -937,7 +827,7 @@
 
     private void OnRowKey(KeyboardEventArgs e, ConversationKey key)
     {
-        if (e.Key is "Enter" or " ") Open(key);
+        if (e.Key is "Enter" or " ") CardClick(key); // as a tap: it selects while a selection is made
     }
 
     private void AddChannel() => Nav.OpenChannelEditor(null);
@@ -1039,7 +929,7 @@
     private async Task OnKeyDown(KeyboardEventArgs e)
     {
         if (e.Key == "Escape" && _replyTo is not null) { CancelReply(); return; }
-        enterPressed = e.Key == "Enter" && !e.ShiftKey;
+        enterPressed = e.Key == "Enter" && !e.ShiftKey && !e.IsComposing; // Enter that ends a composition (Japanese, Chinese, ...) picks a word
         if (enterPressed) await SendAsync();
     }
 
@@ -1137,7 +1027,7 @@
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            _share = _share.Failed(attempt, ex.Message);
+            _share = _share.Failed(attempt, ErrorText.Of(ex));
         }
     }
 
@@ -1157,7 +1047,7 @@
         }
         catch (Exception ex)
         {
-            sendError = ex.Message;
+            sendError = ErrorText.Of(ex);
         }
         finally
         {
@@ -1281,7 +1171,7 @@
         _selMsgs.Clear();
         sendError = null;
         try { await Router.SendReactionAsync(target, emoji); }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { sendError = ex.Message; }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { sendError = ErrorText.Of(ex); }
     }
 
     /// <summary>

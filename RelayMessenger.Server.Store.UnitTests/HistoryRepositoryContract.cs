@@ -34,6 +34,34 @@ public abstract class HistoryRepositoryContract
     }
 
     [Fact]
+    public async Task ATrustedPacket_TakesThePlaceOfAnUntrustedOneUnderItsIds()
+    {
+        // Anybody can send junk under a radio's number and its next id, before the radio does.
+        var r = Create();
+        Assert.True(await r.AddAsync(Pkt(1, 100, 10, trusted: false) with { Payload = [9] }));
+        Assert.False(await r.AddAsync(Pkt(1, 100, 11, trusted: false)));
+        Assert.True(await r.AddAsync(Pkt(1, 100, 12)));
+        Assert.False(await r.AddAsync(Pkt(1, 100, 13, trusted: false)));
+        Assert.False(await r.AddAsync(Pkt(1, 100, 14)));
+
+        var stored = Assert.Single((await r.GetPageAsync([new PageSource(Fast, 0)], null, 10)).Packets);
+        Assert.Equal((12L, true, 3), (stored.RelayTimeMs, stored.Trusted, stored.Payload.Length));
+        var usage = await r.GetUsageAsync();
+        Assert.Equal((1, 0), (usage.Total, usage.Buckets.Single().Untrusted));
+    }
+
+    [Fact]
+    public async Task AFullStore_CountsBytesToo()
+    {
+        var r = Create(maxPackets: 10); // 10 KB
+        for (uint i = 1; i <= 5; i++) await r.AddAsync(Pkt(1, i, i) with { Payload = new byte[4096] });
+        Assert.Equal(new uint[] { 5, 4 }, await IdsAsync(r, Fast));
+        await r.PurgeAsync(Fast);
+        for (uint i = 1; i <= 10; i++) await r.AddAsync(Pkt(1, i, i)); // what went no longer counts
+        Assert.Equal(10, (await r.GetUsageAsync()).Total);
+    }
+
+    [Fact]
     public async Task GetPage_IsNewestFirst_AndSortedByRelayTimeWhateverTheArrivalOrder()
     {
         var r = Create();

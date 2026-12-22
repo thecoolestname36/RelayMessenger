@@ -1,13 +1,14 @@
+using RelayMessenger.Server.Services.Common.Auth;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
-using RelayMessenger.Server.Services.Access.Services;
+using RelayMessenger.Server.Services.Common.Storage;
 
 namespace RelayMessenger.Server.Services.Access.Storage;
 
 /// <summary>
 /// Approved users in <c>access.json</c> (<c>{"approved":[{key,label,by,at}]}</c>, no secrets). Loaded once at start-up, rewritten
-/// atomically (temp file then move) on every change, so a crash never leaves half a file. A corrupt file is moved to
+/// whole on every change (<see cref="AtomicFile"/>), so a crash never leaves half a file. A corrupt file is moved to
 /// <c>access.json.bad</c> and the repository starts empty; one bad entry is skipped.
 /// </summary>
 internal sealed class JsonAccessRepository : MemoryAccessRepository
@@ -52,23 +53,17 @@ internal sealed class JsonAccessRepository : MemoryAccessRepository
         user = null!;
         try
         {
-            if (node is not JsonObject o || Keys.Normalize(o["key"]?.GetValue<string>()) is not { } key || o["at"]?.GetValue<long>() is not { } at) return false;
+            if (node is not JsonObject o || IdentityKeys.Normalize(o["key"]?.GetValue<string>()) is not { } key || o["at"]?.GetValue<long>() is not { } at) return false;
             user = new ApprovedUser(key, o["label"]?.GetValue<string>() ?? "", o["by"]?.GetValue<string>() ?? "", at);
             return true;
         }
         catch (Exception ex) when (ex is InvalidOperationException or FormatException) { return false; }
     }
 
-    protected override async Task PersistAsync(IReadOnlyList<ApprovedUser> approved)
+    protected override void Persist(IReadOnlyList<ApprovedUser> approved)
     {
         var array = new JsonArray();
         foreach (var a in approved) array.Add(new JsonObject { ["key"] = a.Key, ["label"] = a.Label, ["by"] = a.By, ["at"] = a.AtMs });
-        var json = new JsonObject { ["approved"] = array }.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-
-        var dir = Path.GetDirectoryName(Path.GetFullPath(_path));
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        var tmp = _path + ".tmp";
-        await File.WriteAllTextAsync(tmp, json);
-        File.Move(tmp, _path, overwrite: true);
+        AtomicFile.Write(_path, new JsonObject { ["approved"] = array }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 }

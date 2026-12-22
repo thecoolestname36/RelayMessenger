@@ -17,7 +17,7 @@ public class PublishRateLimiterTests
 {
     private static PublishRateLimiter Make(RateLimitOptions? o = null) => new(Options.Create(o ?? new RateLimitOptions()));
 
-    private static bool Allowed(PublishRateLimiter l, string? clientId, ClientKind kind) => l.Check(clientId, kind) == PublishRateLimiter.Decision.Allowed;
+    private static bool Allowed(PublishRateLimiter l, string clientId, ClientKind kind) => l.Check(clientId, kind) == PublishRateLimiter.Decision.Allowed;
 
     [Fact]
     public void Web_AcceptsTheBurst_ThenRejects()
@@ -51,13 +51,12 @@ public class PublishRateLimiterTests
     }
 
     [Fact]
-    public void FirstExceed_IsReportedOnce_AndServerInjectedAndDisabledAreNeverLimited()
+    public void FirstExceed_IsReportedOnce_AndDisabledIsNeverLimited()
     {
         var l = Make();
         for (var i = 0; i < 3; i++) l.Check("c", ClientKind.Web);
         Assert.Equal(PublishRateLimiter.Decision.ExceededFirstTime, l.Check("c", ClientKind.Web));
         Assert.Equal(PublishRateLimiter.Decision.Exceeded, l.Check("c", ClientKind.Web));
-        for (var i = 0; i < 100; i++) Assert.True(Allowed(l, "", ClientKind.Web));
         var off = Make(new RateLimitOptions { Enabled = false });
         for (var i = 0; i < 100; i++) Assert.True(Allowed(off, "c", ClientKind.Web));
     }
@@ -110,11 +109,9 @@ public class OriginCheckTests
         Assert.Equal(200, await RunAsync(["*.example.com"], "https://a.example.com:8443"));
         Assert.Equal(403, await RunAsync(["*.example.com"], "https://badexample.com"));
     }
-    [Fact] public async Task NonUpgradeRequests_AndOtherPaths_AreNotChecked()
-    {
-        Assert.Equal(200, await RunAsync(["https://a.test"], "https://x.test", upgrade: false));
-        Assert.Equal(200, await RunAsync(["https://a.test"], "https://x.test", path: "/"));
-    }
+    // Over HTTP/2 a WebSocket has no Upgrade header.
+    [Fact] public async Task ARequestWithoutAnUpgradeHeader_IsCheckedToo() => Assert.Equal(403, await RunAsync(["https://a.test"], "https://x.test", upgrade: false));
+    [Fact] public async Task OtherPaths_AreNotChecked() => Assert.Equal(200, await RunAsync(["https://a.test"], "https://x.test", path: "/"));
 }
 
 /// <summary>
@@ -151,7 +148,7 @@ public class RelayGuardsEndToEndTests
     [Fact]
     public async Task ARefusedPublish_IsNeverAcknowledgedAsAccepted()
     {
-        var one = new RateLimitOptions { Web = new RateLimitRule { PermitsPerSecond = 0.05, Burst = 2 } };
+        var one = new RateLimitOptions { Web = new RateLimitRule { PermitsPerSecond = 0.05, Burst = 3 } };
         await using var relay = await TestRelay.StartAsync(limits: one);
         var pub = await relay.WebAsync();
         Task<MqttClientPublishResult> Send(string topic, uint id) => pub.Client.PublishBinaryAsync(topic, TestEnvelope.Build(id, id), MqttQualityOfServiceLevel.AtLeastOnce);
@@ -159,7 +156,7 @@ public class RelayGuardsEndToEndTests
         Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, (await Send("other/topic", 1)).ReasonCode);
         Assert.True((await Send(Topic, 2)).IsSuccess);
         Assert.True((await Send(Topic, 3)).IsSuccess);
-        // Over the limit: refused and disconnected. Whichever the client hears first, it is not "accepted".
+        // Over the limit (the refused one counted too): refused and disconnected. Whichever the client hears first, it is not "accepted".
         MqttClientPublishResult? over = null;
         try { over = await Send(Topic, 4); } catch (Exception) { /* the disconnect came first */ }
         Assert.True(over is null or { ReasonCode: MqttClientPublishReasonCode.QuotaExceeded });

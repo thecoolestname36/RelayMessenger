@@ -117,8 +117,10 @@ public class WebPushTests
         var pushes = new FakePushService();
         var store = new MemorySubscriptionRepository();
         var vapid = Vapid.Load(Vapid.GeneratePrivateKey(), "mailto:test@example.com")!;
-        return (new WebPushClient(new HttpClient(pushes), vapid, store, NullLogger<WebPushClient>.Instance), pushes, store);
+        return (new WebPushClient(new HttpClient(pushes), vapid, store, TimeProvider.System, NullLogger<WebPushClient>.Instance), pushes, store);
     }
+
+    private static PushJob Job(Subscription to, PushAlert alert) => new(to, alert, TimeProvider.System.GetTimestamp());
 
     private static Subscription Sub(TestBrowser b) => new(b.Key, b.Endpoint, b.P256dh, b.Auth, [], true, [], DateTimeOffset.UnixEpoch);
 
@@ -127,7 +129,7 @@ public class WebPushTests
     {
         var (client, pushes, _) = Sender();
         var browser = new TestBrowser();
-        await client.SendAsync(new PushJob(Sub(browser), new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None);
+        await client.SendAsync(Job(Sub(browser), new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None);
 
         var request = Assert.Single(pushes.Requests);
         Assert.Equal(new Uri(browser.Endpoint), request.Uri);
@@ -144,7 +146,7 @@ public class WebPushTests
     {
         var (client, pushes, _) = Sender();
         var browser = new TestBrowser();
-        await client.SendAsync(new PushJob(Sub(browser), new PushAlert(1, PushKinds.Direct, From: "!0bad0001")), CancellationToken.None);
+        await client.SendAsync(Job(Sub(browser), new PushAlert(1, PushKinds.Direct, From: "!0bad0001")), CancellationToken.None);
         Assert.Equal("""{"v":1,"kind":"dm","from":"!0bad0001"}""", Encoding.UTF8.GetString(browser.Decrypt(Assert.Single(pushes.Requests).Body)));
     }
 
@@ -159,7 +161,7 @@ public class WebPushTests
         var browser = new TestBrowser();
         await store.ReplaceAsync(Sub(browser), 10);
         pushes.Status = status;
-        await client.SendAsync(new PushJob(Sub(browser), new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None);
+        await client.SendAsync(Job(Sub(browser), new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None);
         Assert.Equal(forgotten ? 0 : 1, await store.CountAsync());
     }
 
@@ -168,11 +170,71 @@ public class WebPushTests
     {
         var (client, pushes, _) = Sender();
         var evil = new TestBrowser("https://internal.example/push");
-        await client.SendAsync(new PushJob(Sub(evil), new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None);
+        await client.SendAsync(Job(Sub(evil), new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None);
         Assert.Empty(pushes.Requests);
         var broken = Sub(new TestBrowser()) with { Auth = "!" };
-        await client.SendAsync(new PushJob(broken, new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None); // unusable keys are logged, not thrown
+        await client.SendAsync(Job(broken, new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None); // unusable keys are logged, not thrown
         Assert.Empty(pushes.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Created, null, false)]
+    [InlineData(HttpStatusCode.Gone, null, false)]
+    [InlineData(HttpStatusCode.BadRequest, null, false)]      // it would be refused again
+    [InlineData(HttpStatusCode.TooManyRequests, 30, true)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, null, true)]
+    public async Task ThePushServicesAnswer_SaysWhetherToTryAgain(HttpStatusCode status, int? retryAfter, bool again)
+    {
+        var (client, pushes, _) = Sender();
+        (pushes.Status, pushes.RetryAfter) = (status, retryAfter is { } s ? TimeSpan.FromSeconds(s) : null);
+        var wait = await client.SendAsync(Job(Sub(new TestBrowser()), new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None);
+        Assert.Equal(again ? TimeSpan.FromSeconds(retryAfter ?? 0) : null, wait);
+    }
+
+    [Fact]
+    public async Task APushServiceThatCannotBeReached_IsWorthAnotherTry()
+    {
+        var (client, pushes, _) = Sender();
+        pushes.Fails = new HttpRequestException("refused");
+        Assert.NotNull(await client.SendAsync(Job(Sub(new TestBrowser()), new PushAlert(1, PushKinds.Text, Channel: "Hiking")), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task AFailedPush_IsTriedAgain_ALimitedNumberOfTimes_AndHoldsUpNoOther()
+    {
+        var queue = new PushQueue();
+        var sent = new System.Collections.Concurrent.ConcurrentQueue<PushJob>();
+        var client = new Moq.Mock<IWebPushClient>();
+        client.Setup(c => c.SendAsync(Moq.It.IsAny<PushJob>(), Moq.It.IsAny<CancellationToken>()))
+            .Returns((PushJob job, CancellationToken _) => { sent.Enqueue(job); return Task.FromResult<TimeSpan?>(job.Alert.Channel == "Down" ? TimeSpan.Zero : null); });
+        using var dispatcher = new PushDispatcher(queue, client.Object, TimeProvider.System, NullLogger<PushDispatcher>.Instance) { FirstWait = TimeSpan.FromMilliseconds(100) };
+        await dispatcher.StartAsync(CancellationToken.None);
+        var browser = Sub(new TestBrowser());
+        for (var i = 0; i < 8; i++) queue.Writer.TryWrite(Job(browser, new PushAlert(1, PushKinds.Text, Channel: "Down"))); // more than there are workers
+        queue.Writer.TryWrite(Job(browser, new PushAlert(1, PushKinds.Text, Channel: "Up")));
+        for (var i = 0; i < 200 && !sent.Any(j => j.Alert.Channel == "Up"); i++) await Task.Delay(5);
+        Assert.Equal(8, sent.Count(j => j.Alert.Channel == "Down")); // "Up" did not wait for their next try
+
+        for (var i = 0; i < 300 && sent.Count < 1 + 8 * PushDispatcher.MaxAttempts; i++) await Task.Delay(20);
+        await Task.Delay(300);
+        await dispatcher.StopAsync(CancellationToken.None);
+        Assert.Equal(1 + 8 * PushDispatcher.MaxAttempts, sent.Count);
+        Assert.Equal([1, 2, 3, 4], sent.Where(j => j.Alert.Channel == "Down").Select(j => j.Attempt).Distinct().Order());
+    }
+
+    [Fact]
+    public async Task AnAlertThatIsNoNewsAnyMore_IsDropped()
+    {
+        var clock = new TestClock();
+        var queue = new PushQueue();
+        var client = new Moq.Mock<IWebPushClient>();
+        using var dispatcher = new PushDispatcher(queue, client.Object, clock, NullLogger<PushDispatcher>.Instance);
+        queue.Writer.TryWrite(new PushJob(Sub(new TestBrowser()), new PushAlert(1, PushKinds.Text, Channel: "Hiking"), clock.GetTimestamp()));
+        clock.Now += PushDispatcher.MaxAge + TimeSpan.FromSeconds(1);
+        await dispatcher.StartAsync(CancellationToken.None);
+        for (var i = 0; i < 100 && queue.Reader.Count > 0; i++) await Task.Delay(10);
+        await dispatcher.StopAsync(CancellationToken.None);
+        client.Verify(c => c.SendAsync(Moq.It.IsAny<PushJob>(), Moq.It.IsAny<CancellationToken>()), Moq.Times.Never);
     }
 
     [Fact]
@@ -182,11 +244,11 @@ public class WebPushTests
         var sent = new System.Collections.Concurrent.ConcurrentQueue<PushJob>();
         var client = new Moq.Mock<IWebPushClient>();
         client.Setup(c => c.SendAsync(Moq.It.IsAny<PushJob>(), Moq.It.IsAny<CancellationToken>()))
-            .Callback((PushJob job, CancellationToken _) => sent.Enqueue(job)).Returns(Task.CompletedTask);
-        using var dispatcher = new PushDispatcher(queue, client.Object, NullLogger<PushDispatcher>.Instance);
+            .Returns((PushJob job, CancellationToken _) => { sent.Enqueue(job); return Task.FromResult<TimeSpan?>(null); });
+        using var dispatcher = new PushDispatcher(queue, client.Object, TimeProvider.System, NullLogger<PushDispatcher>.Instance);
         await dispatcher.StartAsync(CancellationToken.None);
         var browser = new TestBrowser();
-        for (var i = 0; i < 5; i++) queue.Writer.TryWrite(new PushJob(Sub(browser), new PushAlert(1, PushKinds.Text, Channel: "Hiking" + i)));
+        for (var i = 0; i < 5; i++) queue.Writer.TryWrite(Job(Sub(browser), new PushAlert(1, PushKinds.Text, Channel: "Hiking" + i)));
         for (var i = 0; i < 200 && sent.Count < 5; i++) await Task.Delay(10);
         await dispatcher.StopAsync(CancellationToken.None);
         Assert.Equal(5, sent.Count);

@@ -17,16 +17,14 @@ public class MessageRequestsTests
 
     [Theory]
     [InlineData("conversation")]
-    [InlineData("wrote")]
     [InlineData("link")]
     [InlineData("token")]
     [InlineData("own")]
-    public void NoRequest_WhenTheConversationExists_TheUserWroteFirst_TheirLinkWasOpened_TheTextCarriesTheToken_OrItIsTheUsers(string why)
+    public void NoRequest_WhenTheConversationExists_TheirLinkWasOpened_TheTextCarriesTheToken_OrItIsTheUsers(string why)
     {
         var input = why switch
         {
             "conversation" => None with { ConversationExists = true },
-            "wrote" => None with { UserWroteFirst = true },
             "link" => None with { LinkOpened = true },
             "token" => None with { CarriesToken = true },
             _ => None with { OwnText = true },

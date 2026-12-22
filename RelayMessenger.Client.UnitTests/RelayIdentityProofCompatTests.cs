@@ -12,13 +12,13 @@ public class RelayIdentityProofCompatTests
     {
         var (priv, pub) = MeshCrypto.GenerateKeyPair();
         var (oneTimePriv, challenge) = RelayIdentityProof.CreateChallenge();
-        var answer = RelayIdentityProof.Answer(priv, challenge, "web-abc");
+        var answer = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Relay, priv, challenge, "web-abc");
 
         Assert.NotNull(answer);
-        Assert.True(RelayIdentityProof.Verify(oneTimePriv, pub, challenge, "web-abc", answer!));
-        Assert.False(RelayIdentityProof.Verify(oneTimePriv, pub, challenge, "web-other", answer!)); // bound to the client id
+        Assert.True(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTimePriv, pub, challenge, "web-abc", answer!));
+        Assert.False(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTimePriv, pub, challenge, "web-other", answer!)); // bound to the client id
         var (_, otherPub) = MeshCrypto.GenerateKeyPair();
-        Assert.False(RelayIdentityProof.Verify(oneTimePriv, otherPub, challenge, "web-abc", answer!)); // another key cannot be proved
+        Assert.False(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTimePriv, otherPub, challenge, "web-abc", answer!)); // another key cannot be proved
     }
 
     [Fact]

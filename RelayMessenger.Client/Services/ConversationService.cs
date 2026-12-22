@@ -6,9 +6,7 @@ public sealed record ConversationSummary(
     string Title,
     string? Subtitle,
     DateTime? LastMessageUtc,
-    int UnreadCount,
-    bool CanSend,
-    bool IsRequest = false);
+    int UnreadCount);
 
 /// <summary>
 /// Builds the conversation list (channels + direct-message threads) from <see cref="MessageRouterService"/>
@@ -134,7 +132,7 @@ public sealed class ConversationService : IDisposable
         foreach (var cfg in _channels.Configs)
         {
             var key = ConversationKey.ForChannel(cfg.Name);
-            result.Add(Summarize(key, cfg.Name, _router.MessagesIn(key), canSend: true));
+            result.Add(Summarize(key, cfg.Name, _router.MessagesIn(key)));
         }
 
         var nodes = new HashSet<uint>(_router.OpenedThreads);
@@ -143,7 +141,7 @@ public sealed class ConversationService : IDisposable
         var dms = nodes.Select(n =>
         {
             var key = ConversationKey.ForDirect(n);
-            return Summarize(key, TitleFor(n), _router.MessagesIn(key), _nodes.GetPublicKey(n) is not null, _router.IsRequest(n));
+            return Summarize(key, TitleFor(n), _router.MessagesIn(key));
         }).OrderByDescending(s => s.LastMessageUtc ?? DateTime.MinValue).ThenBy(s => s.Title, StringComparer.Ordinal);
 
         result.AddRange(dms);
@@ -174,7 +172,12 @@ public sealed class ConversationService : IDisposable
     public int DeleteConversations(IEnumerable<ConversationKey> keys)
     {
         ArgumentNullException.ThrowIfNull(keys);
-        var set = keys.ToHashSet();
+        return RemoveConversations(keys.ToHashSet(), remember: true);
+    }
+
+    /// <param name="remember">The user deleted them, so stored history must not bring them back. That list is bounded: what the app drops by itself stays out of it.</param>
+    private int RemoveConversations(HashSet<ConversationKey> set, bool remember)
+    {
         if (set.Count == 0) return 0;
         var removed = _router.RemoveMessages(m => set.Contains(KeyOf(m)));
         var upTo = _router.RelayNowUtc;
@@ -189,7 +192,7 @@ public sealed class ConversationService : IDisposable
         _router.ForgetDelivery(set.Where(k => k.DirectNode.HasValue).Select(k => k.DirectNode!.Value));
         if (_archive is not null)
         {
-            foreach (var k in set) _archive.Tombstones.DeleteConversation(k, upTo);
+            if (remember) foreach (var k in set) _archive.Tombstones.DeleteConversation(k, upTo);
             SaveReadMarkers();
         }
         OnChanged?.Invoke();
@@ -255,7 +258,8 @@ public sealed class ConversationService : IDisposable
         OnChanged?.Invoke();
     }
 
-    private void DropRequest(uint peer) => DeleteConversations([ConversationKey.ForDirect(peer)]);
+    // Too many requests wait: the oldest gives way. Not remembered, or a flood of them would push out what the user deleted.
+    private void DropRequest(uint peer) => RemoveConversations([ConversationKey.ForDirect(peer)], remember: false);
 
     public string TitleFor(ConversationKey key) => key.DirectNode is { } n ? TitleFor(n) : key.Channel ?? "";
 
@@ -287,7 +291,7 @@ public sealed class ConversationService : IDisposable
     public string ShownText(ChatMessage m)
         => ShownText(m, MentionName, _nodes.GetUser(m.From)?.LongName is { Length: > 0 } n ? n : m.FromName);
 
-    private ConversationSummary Summarize(ConversationKey key, string title, IReadOnlyList<ChatMessage> msgs, bool canSend, bool isRequest = false)
+    private ConversationSummary Summarize(ConversationKey key, string title, IReadOnlyList<ChatMessage> msgs)
     {
         DateTime marker;
         lock (_gate) { _readMarkers.TryGetValue(key, out marker); }
@@ -300,7 +304,7 @@ public sealed class ConversationService : IDisposable
                 : IsShare(last) ? LocationShare.Words(who, last.IsOutgoing)
                 : $"{who}: {Mentions.Replace(last.Text, MentionName)}";
         }
-        return new ConversationSummary(key, title, subtitle, last?.TimestampUtc, unread, canSend, isRequest);
+        return new ConversationSummary(key, title, subtitle, last?.TimestampUtc, unread);
     }
 
     /// <summary>

@@ -1,3 +1,5 @@
+using RelayMessenger.Shared.Services;
+
 namespace RelayMessenger.Client.Services;
 
 /// <summary>What the Connection tab's history row shows.</summary>
@@ -36,17 +38,15 @@ public static class HistorySyncText
         return new(HistorySyncState.UpToDate, UpToDate, null, "bi-check2-circle");
     }
 
-    /// <summary>A short reason for <c>HistorySync.LastError</c> (a relay error, a stream end, or a client-side code).</summary>
+    /// <summary>A short reason for <c>HistorySync.LastError</c> (a <see cref="ServicesErrors"/> code or one of the client's own).</summary>
     public static string Reason(string? error) => error switch
     {
-        "timeout" => "The server did not answer.",
-        "stalled" => "The server stopped sending.",
-        "not-connected" => "Not connected.",
-        "no-relay-epoch" => "The server does not offer history sync.",
-        "unknown-op" => "The server does not offer history sync.",
-        "forbidden" => "Not allowed.",
-        "busy" => "The server is busy.",
-        "bad-request" => "The server refused the request.",
+        RelayHistoryService.Unreachable => "The server did not answer.",
+        RelayHistoryService.NotOffered => "The server does not offer history.",
+        ServicesErrors.NotReady => "The server is starting. It is tried again.",
+        ServicesErrors.Forbidden => "Not allowed.",
+        ServicesErrors.Busy => "The server is busy.",
+        ServicesErrors.BadRequest => "The server refused the request.",
         null or "" => "Unknown error.",
         _ => $"Error: {error}.",
     };

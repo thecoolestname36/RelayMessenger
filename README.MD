@@ -58,8 +58,8 @@ orange. An orange dashed outline marks traffic from the web to the air: the one 
 packet it sends, relayed live like any MQTT downlink. A black dashed outline marks traffic from the air to the web: a radio's
 packet reaching the web clients, whether the radio is online through the phone app or by itself. Red pills end in a cross: those paths do not exist.
 
-On `web/` there are three kinds of message, all sealed the same way: a `text`, a `mode` (a text was dropped because the app is on Direct)
-and an `ack` (these texts arrived). A DM to a radio asks for an acknowledgment; the radio's answer comes back as any other live packet.
+On `web/` there are four kinds of message, all sealed the same way: a `text`, a `mode` (a text was dropped because the app is on Direct),
+an `ack` (these texts arrived) and a `react` (an emoji on a message). A DM to a radio asks for an acknowledgment; the radio's answer comes back as any other live packet.
 
 ![Traffic between web clients, the relay, Relay Services and radios: the web client connects to the relay, proves its key, subscribes to msh/{region}/2/e/# and publishes packets it builds, which the broker relays live and a gateway radio transmits; radios uplink what they hear and the broker relays it live to the web clients; Relay Services subscribes with a read-only account and stores the packets of kept conversations; two web clients send each other Direct messages and their confirmations on web/ topics, which the broker hands only to the recipient and to the sender's other devices, and which no radio can subscribe to or publish on; the web client asks Relay Services for history over HTTPS and gets it in the response; a SignalR connection tells it when a chat's status changed and never carries packets; Relay Services sends notifications through the browser's push service; Relay Services can never publish, and nothing stored reaches a radio](docs/images/mqtt-flows.svg)
 
@@ -138,7 +138,7 @@ with fake radios; see `RelayMessenger.RegressionTests/AGENTS.md`.
 
 ## Configuration (for operators)
 
-All three parts are configured with `appsettings` JSON. Nothing is needed to try it locally (the Development files are
+All four parts are configured with `appsettings` JSON. Nothing is needed to try it locally (the Development files are
 committed); a deployment adds its own values in a git-ignored `appsettings.Local.json`, so secrets and hostnames stay out
 of the repository.
 
@@ -199,8 +199,8 @@ start-up with a message.
 | `Services:StateDirectory` | `.` | Where `access.json`, `history.json` and `subscriptions.json` are saved. Back them up |
 | `Access:AdminKeys` | `[]` | Admins: base64 X25519 **public** keys (see below) |
 | `Access:MaxAccessRequests` | `100` | Most access requests waiting for an admin at once |
-| `History:Enabled` | `true` | Turn history (and with it notifications) off |
-| `History:MaxPackets` | `50000` | Most packets kept in memory for all kept conversations; when full, one is dropped for each new one. It counts packets, not bytes: a mesh packet is about 300 bytes, a Direct message up to 16 KB, so set it for the memory you have. With a store, its own setting counts |
+| `History:Enabled` | `true` | Turn history (and with it notifications) off: its routes answer 404 and the apps hide it |
+| `History:MaxPackets` | `50000` | Most packets kept in memory for all kept conversations; when full, one is dropped for each new one. It also bounds the bytes, at 1 KB for each packet of the limit (50 MB by default): a mesh packet is about 300 bytes, a Direct message up to 16 KB, so many large ones push others out sooner. With a store, its own setting counts |
 | `Store:Url` | empty | The optional [store](#store-relaymessengerserverstore), e.g. `http://192.168.1.13:5200`. Empty keeps packets in this process, and a restart empties them |
 | `Store:Key` | empty | The store's shared secret, the same value as in its settings |
 | `History:PingIntervalSeconds` | `5` | How often History pings the relay (1 to 60), so that it knows on a quiet link that nothing was missed |
@@ -259,7 +259,7 @@ apply as for the relay. The design is in [docs/store-plan.md](docs/store-plan.md
 |---|---|---|
 | `Kestrel:Endpoints:Store:Url` | `http://localhost:5200` | Where it listens: its LAN address, e.g. `http://192.168.1.13:5200` |
 | `Store:Key` | empty | A shared secret Relay Services must send (`Store:Key` in its settings). Empty lets in whoever reaches the port |
-| `History:MaxPackets` | `50000` | Most packets kept; when full, one is dropped for each new one. Full of mesh packets, the process uses about 180 MB; Direct messages can be up to 16 KB each |
+| `History:MaxPackets` | `50000` | Most packets kept; when full, one is dropped for each new one. It also bounds the bytes, at 1 KB for each packet of the limit. Full of mesh packets, the process uses about 180 MB |
 
 ### Client (`RelayMessenger.Client`)
 
@@ -271,7 +271,7 @@ Pages) so a new release is picked up on the next visit.
 
 To release, `scripts/release-client.sh` builds a clean Release into `publish/client`, removes the dev and local config,
 checks the result (one release stamp, no leftover placeholders, a filled import map, a `wss://` relay address in
-`appsettings.Production.json`, `_headers` present) and, after asking, uploads it to Cloudflare Pages with `npx wrangler`
+`appsettings.Production.json`, `_headers` present with its Content-Security-Policy filled in) and, after asking, uploads it to Cloudflare Pages with `npx wrangler`
 (no global install). Deploying needs `CLOUDFLARE_API_TOKEN` (a token with only Account → Cloudflare Pages → Edit),
 `CLOUDFLARE_ACCOUNT_ID` and `CF_PAGES_PROJECT` in your shell, never in the repo. `--build-only` stops before the upload,
 `--branch <name>` deploys a preview, `--help` lists the rest. Production gets a `v*` tag on `main` only, as the servers do:

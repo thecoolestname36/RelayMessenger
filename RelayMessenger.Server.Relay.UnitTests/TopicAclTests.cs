@@ -8,11 +8,7 @@ public sealed class TopicAclTests
     [InlineData("msh/US/2/e/LongFast/!abcd")]
     [InlineData("MSH/US/2/e/LongFast/!abcd")]
     [InlineData("msh/#")]
-    public void AllowedTopics(string topic)
-    {
-        Assert.True(TopicAcl.IsAllowedTopic(topic));
-        Assert.True(TopicAcl.IsAllowedPublish(topic));
-    }
+    public void AllowedTopics(string topic) => Assert.True(TopicAcl.IsAllowedTopic(topic));
 
     [Theory]
     [InlineData("log/x")]
@@ -28,6 +24,6 @@ public sealed class TopicAclTests
     public void DeniedTopics_ForSubscribingAndPublishing(string? topic)
     {
         Assert.False(TopicAcl.IsAllowedTopic(topic));
-        Assert.False(TopicAcl.IsAllowedPublish(topic));
+        foreach (var kind in Enum.GetValues<ClientKind>()) Assert.False(TopicAcl.MayPublish(kind, null, topic, 1));
     }
 }

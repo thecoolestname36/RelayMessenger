@@ -183,6 +183,89 @@ public class RelayServicesClientTests
         Assert.Equal(ServicesErrors.NameTaken, r.Code);
     }
 
+    /// <summary>An answer in pieces, one every <paramref name="gap"/>; <see cref="Timeout.InfiniteTimeSpan"/> stops after the first.</summary>
+    private sealed class SlowBody(byte[] bytes, int pieces, TimeSpan gap) : Stream
+    {
+        private int _at, _piece;
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (_at >= bytes.Length) return 0;
+            if (_piece++ > 0) await Task.Delay(gap, ct);
+            var n = Math.Min(Math.Min(buffer.Length, bytes.Length / pieces + 1), bytes.Length - _at);
+            bytes.AsMemory(_at, n).CopyTo(buffer);
+            _at += n;
+            return n;
+        }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _at; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    /// <summary>A large history page over a slow link takes longer than Services may stay silent. As long as it keeps coming, it is waited for.</summary>
+    [Fact]
+    public async Task ASlowAnswer_ThatKeepsComing_IsRead_AndOneThatStopsIsNot()
+    {
+        var client = Client();
+        client.SilenceTimeout = TimeSpan.FromMilliseconds(400);
+        var body = ServicesJson.Serialize(new AccessMeResponse("approved"));
+        var gap = TimeSpan.FromMilliseconds(100);
+        _server.Override = path => path == ServicesRoutes.AccessMe ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new SlowBody(body, 8, gap)) } : null;
+
+        var slow = await client.SendAsync<AccessMeResponse>(HttpMethod.Get, ServicesRoutes.AccessMe);
+        Assert.Equal("approved", slow.Value?.Access);
+
+        gap = Timeout.InfiniteTimeSpan;
+        var stopped = await client.SendAsync<AccessMeResponse>(HttpMethod.Get, ServicesRoutes.AccessMe);
+        Assert.True(stopped.Unreachable);
+    }
+
+    /// <summary>Services that accept the hub and close it again (a restart, a full server) must not be asked in a loop.</summary>
+    [Fact]
+    public async Task HubsThatCloseAtOnce_AreStartedFurtherAndFurtherApart()
+    {
+        var client = Client();
+        var waits = new List<int>();
+        client.RetryDelay = n => { lock (waits) waits.Add(n); return TimeSpan.FromMilliseconds(5); };
+        await client.StartAsync();
+
+        for (var i = 1; i <= 3; i++)
+        {
+            await Until(() => _hubs.Count == i && _hub.IsConnected);
+            await Task.Delay(30);
+            _hub.RaiseClosed();
+        }
+        await Until(() => _hubs.Count == 4 && _hub.IsConnected);
+        lock (waits) Assert.Equal([1, 2, 3], waits);
+
+        await Task.Delay(30);
+        _now += TimeSpan.FromMinutes(5); // this one lasted
+        _hub.RaiseClosed();
+        await Until(() => _hubs.Count == 5);
+        lock (waits) Assert.Equal([1, 2, 3], waits);
+        client.Dispose();
+    }
+
+    /// <summary>Two calls were refused with the same token: the second must not throw away the one the first just got.</summary>
+    [Fact]
+    public async Task TwoRefusedCalls_ProveTheKeyOnce()
+    {
+        var client = Client();
+        await client.SendAsync<AccessMeResponse>(HttpMethod.Get, ServicesRoutes.AccessMe);
+        var refused = 0;
+        _server.Override = path => path == ServicesRoutes.AccessMe && _server.Token == 1 && Interlocked.Increment(ref refused) <= 2 ? new HttpResponseMessage(HttpStatusCode.Unauthorized) : null;
+
+        await Task.WhenAll(client.SendAsync<AccessMeResponse>(HttpMethod.Get, ServicesRoutes.AccessMe), client.SendAsync<AccessMeResponse>(HttpMethod.Get, ServicesRoutes.AccessMe));
+
+        Assert.Equal(2, _server.Token);
+    }
+
     [Fact]
     public async Task Unreachable_IsStatusZero_AndComingBackRaisesReconnected()
     {

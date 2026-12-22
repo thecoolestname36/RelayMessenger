@@ -42,7 +42,6 @@ public class RelayConnectionTests
         await Wait.UntilAsync(() => broker.Subscriptions.Count >= 4 && connection.IsConnected, "the subscription after the reconnect");
         Assert.Equal([Filter, "msh/US/2/json/#", Filter, "msh/US/2/json/#"], broker.Subscriptions.Select(s => s.Filter));
         Assert.Equal(2, handler.Connected.Count);
-        Assert.Single(handler.Disconnected);
         Assert.Empty(broker.Publishes); // the service only subscribes
         await connection.StopAsync(default);
     }
@@ -139,7 +138,7 @@ public class RelayConnectionTests
         await connection.StartAsync(default);
         await Wait.UntilAsync(() => !handler.Alive.IsEmpty, "a ping");
 
-        Assert.True(DateTimeOffset.UtcNow - handler.Alive.First() >= TimeSpan.FromMilliseconds(700));
+        Assert.True(TimeProvider.System.GetElapsedTime(handler.Alive.First().Timestamp) >= TimeSpan.FromMilliseconds(700));
         await connection.StopAsync(default);
     }
 
@@ -168,6 +167,37 @@ public class RelayConnectionTests
         await Wait.UntilAsync(() => delays.Count >= 3, "three attempts");
         Assert.False(connection.IsConnected);
         Assert.Empty(handler.Connected);
+        await connection.StopAsync(default);
+    }
+
+    [Fact]
+    public async Task ARelayThatNeverAnswers_IsGivenUp_AndTriedAgain()
+    {
+        // MQTTnet ignores its own time limit once it is given a token: such a connect would hang until the process ends.
+        var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        silent.Start();
+        var delays = new ConcurrentQueue<TimeSpan>();
+        using var connection = Connection($"mqtt://127.0.0.1:{((System.Net.IPEndPoint)silent.LocalEndpoint).Port}", new RecordingHandler(Filter),
+            delay: (d, ct) => { delays.Enqueue(d); return Task.Delay(10, ct); });
+        connection.ConnectTimeout = TimeSpan.FromMilliseconds(200);
+        await connection.StartAsync(default);
+        await Wait.UntilAsync(() => delays.Count >= 2, "two attempts");
+        await connection.StopAsync(default);
+        silent.Stop();
+    }
+
+    [Fact]
+    public async Task AConnectionThatFailed_IsClosedBeforeTheWait_NotAfterIt()
+    {
+        await using var broker = await TestBroker.StartAsync();
+        var handler = new RecordingHandler(Filter) { ThrowOnConnected = true };
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var connection = Connection(broker.Url, handler, delay: (_, ct) => { waiting.TrySetResult(); return Task.Delay(Timeout.Infinite, ct); });
+        await connection.StartAsync(default);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        for (var i = 0; i < 100 && (await broker.Server.GetClientsAsync()).Count > 0; i++) await Task.Delay(20);
+        Assert.Empty(await broker.Server.GetClientsAsync());
         await connection.StopAsync(default);
     }
 

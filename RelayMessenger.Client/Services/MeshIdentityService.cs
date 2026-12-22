@@ -19,8 +19,13 @@ public sealed record ChannelNames(string Names, long? Epoch);
 public sealed class MeshIdentityService
 {
     private const string StorageKey = "mesh_identity";
-    public const int MaxLongName = 39;
-    public const int MaxShortName = 4;
+
+    /// <summary>
+    /// The firmware's name limits, in UTF-8 bytes (<c>User.long_name</c> 40 and <c>short_name</c> 5, one of which ends the text).
+    /// A radio drops the whole NodeInfo when a name does not fit, and our public key with it.
+    /// </summary>
+    public const int MaxLongNameBytes = 39;
+    public const int MaxShortNameBytes = 4;
 
     private readonly IStorageInterop _storage;
     private readonly ILogger<MeshIdentityService> _logger;
@@ -221,17 +226,22 @@ public sealed class MeshIdentityService
     public async Task<MeshIdentity> UpdateNamesAsync(string longName, string shortName, CancellationToken ct = default)
     {
         var current = await GetAsync(ct).ConfigureAwait(false);
-        longName = (longName ?? string.Empty).Trim();
-        shortName = (shortName ?? string.Empty).Trim();
-        if (longName.Length == 0 || longName.Length > MaxLongName)
-            throw new ArgumentException($"Long name must be 1-{MaxLongName} characters.", nameof(longName));
-        if (shortName.Length == 0 || shortName.Length > MaxShortName)
-            throw new ArgumentException($"Short name must be 1-{MaxShortName} characters.", nameof(shortName));
+        longName = CheckName(longName, "Long name", MaxLongNameBytes);
+        shortName = CheckName(shortName, "Short name", MaxShortNameBytes);
 
         var updated = current with { LongName = longName, ShortName = shortName };
         await PersistAsync(updated);
         SetCurrent(updated);
         return updated;
+    }
+
+    private static string CheckName(string? name, string what, int maxBytes)
+    {
+        name = name?.Trim() ?? string.Empty;
+        if (name.Length == 0) throw new ArgumentException($"{what} is required.");
+        if (name.Any(char.IsControl)) throw new ArgumentException($"{what} must be plain text on one line.");
+        if (Utf8Text.ByteCount(name) > maxBytes) throw new ArgumentException($"{what} is too long: at most {maxBytes} bytes (most letters take one, an emoji four).");
+        return name;
     }
 
     /// <summary>
@@ -272,7 +282,8 @@ public sealed class MeshIdentityService
                 var s = JsonSerializer.Deserialize<StoredIdentity>(json);
                 if (s is not null)
                 {
-                    var loaded = MeshIdentity.FromPrivateKey(ParsePrivateKey(s.PrivateKey), s.LongName, s.ShortName);
+                    var loaded = MeshIdentity.FromPrivateKey(ParsePrivateKey(s.PrivateKey),
+                        Utf8Text.CutLine(s.LongName, MaxLongNameBytes), Utf8Text.CutLine(s.ShortName, MaxShortNameBytes));
                     if (MeshNodeNumber.IsUsable(loaded.NodeNum))
                     {
                         SetCurrent(loaded, raise: false);
@@ -287,7 +298,8 @@ public sealed class MeshIdentityService
         }
 
         var identity = Generate();
-        await PersistAsync(identity).ConfigureAwait(false);
+        try { await PersistAsync(identity).ConfigureAwait(false); }
+        catch (Microsoft.JSInterop.JSException ex) { _logger.LogWarning(ex, "The new identity could not be saved; it lasts for this visit"); }
         SetCurrent(identity, raise: false);
         return identity;
     }

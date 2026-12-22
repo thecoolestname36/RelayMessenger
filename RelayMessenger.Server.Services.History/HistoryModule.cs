@@ -1,29 +1,28 @@
-using System.Text.Json.Serialization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RelayMessenger.Server.Services.Common.Access;
+using RelayMessenger.Server.Services.Common.Controllers;
 using RelayMessenger.Server.Services.Common.History;
 using RelayMessenger.Server.Services.Common.Membership;
 using RelayMessenger.Server.Services.Common.Options;
 using RelayMessenger.Server.Services.Common.Relay;
+using RelayMessenger.Server.Services.Common.Storage;
 using RelayMessenger.Server.Services.History.Hosted;
 using RelayMessenger.Server.Services.History.Options;
 using RelayMessenger.Server.Services.History.Services;
 using RelayMessenger.Server.Services.History.Storage;
 using RelayMessenger.Server.Services.History.Storage.Remote;
-using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.History;
 
 /// <summary>
 /// The History module's one registration entry point (docs/relay-services-plan.md §2): its services, hosted services, storage,
-/// options (section <see cref="Section"/>) and controllers (<c>AddApplicationPart</c>). <see cref="IKeptConversations"/> and
-/// the access subscriber are always registered; with <c>History:Enabled</c> false there is no relay connection and every
-/// call answers 503 <c>not-ready</c>.
+/// options (section <see cref="Section"/>) and controllers. <see cref="IKeptConversations"/> and
+/// the access subscriber are always registered; with <c>History:Enabled</c> false there is no relay connection and the
+/// routes are 404, as an app is told of every module that is off.
 /// </summary>
 public static class HistoryModule
 {
@@ -44,20 +43,21 @@ public static class HistoryModule
         ArgumentNullException.ThrowIfNull(configuration);
 
         services.AddOptions<HistoryOptions>().Bind(configuration.GetSection(Section)).ValidateOnStart();
+        services.AddOptions<ServicesOptions>().Bind(configuration.GetSection(ServicesOptions.Section)); // the state directory
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<HistoryOptions>, HistoryOptionsValidator>());
         services.TryAddSingleton(TimeProvider.System);
         services.AddMembership();
 
         services.TryAddSingleton<IKeepStore>(sp => new JsonKeepStore(
-            Path.Combine(sp.GetRequiredService<IHostEnvironment>().ContentRootPath, configuration[$"{ServicesOptions.Section}:StateDirectory"] ?? ".", StateFileName),
-            sp.GetRequiredService<ILogger<JsonKeepStore>>()));
+            StateFiles.PathOf(sp, StateFileName), sp.GetRequiredService<ILogger<JsonKeepStore>>()));
         services.AddStoreOptions(configuration);
         var remote = !string.IsNullOrEmpty(configuration[$"{StoreOptions.Section}:Url"]);
         services.TryAddSingleton<IHistoryRepository>(sp =>
         {
             if (!remote) return new MemoryHistoryRepository(sp.GetRequiredService<IOptions<HistoryOptions>>().Value.MaxPackets);
             var store = sp.GetRequiredService<IOptions<StoreOptions>>().Value;
-            return new RemoteHistoryRepository(new HttpClient { BaseAddress = new Uri(store.Url), Timeout = StoreTimeout }, store.Key,
+            var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) }; // one client for good: look its name up again now and then
+            return new RemoteHistoryRepository(new HttpClient(handler) { BaseAddress = new Uri(store.Url), Timeout = StoreTimeout }, store.Key,
                 sp.GetRequiredService<TimeProvider>());
         });
         services.TryAddSingleton<HistoryRelayState>();
@@ -66,21 +66,12 @@ public static class HistoryModule
         services.TryAddSingleton<IHistoryService, HistoryService>();
         services.AddSingleton<IAccessSubscriber, HistoryAccessSubscriber>();
 
-        if (configuration.GetSection(Section).GetValue("Enabled", true))
-        {
-            services.TryAddSingleton<HistoryIngest>();
-            services.AddRelayConnection<HistoryIngest>("history", RelaySection,
-                TimeSpan.FromSeconds(configuration.GetSection(Section).GetValue("PingIntervalSeconds", HistoryOptions.DefaultPingIntervalSeconds)));
-            if (remote) services.AddHostedService<HistoryTidy>();
-        }
+        if (!configuration.GetSection(Section).GetValue(nameof(HistoryOptions.Enabled), true)) return services;
 
-        services.AddControllers()
-            .AddApplicationPart(typeof(HistoryModule).Assembly)
-            .AddJsonOptions(o =>
-            {
-                o.JsonSerializerOptions.TypeInfoResolverChain.Insert(0, ServicesJsonContext.Default);
-                o.JsonSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull; // as ServicesJson.Options: nulls are left out
-            });
-        return services;
+        services.TryAddSingleton<HistoryIngest>();
+        services.AddRelayConnection<HistoryIngest>("history", RelaySection,
+            TimeSpan.FromSeconds(configuration.GetSection(Section).GetValue(nameof(HistoryOptions.PingIntervalSeconds), HistoryOptions.DefaultPingIntervalSeconds)));
+        if (remote) services.AddHostedService<HistoryTidy>();
+        return services.AddModuleControllers(typeof(HistoryModule).Assembly);
     }
 }

@@ -2,7 +2,7 @@ using Microsoft.JSInterop;
 
 namespace RelayMessenger.Client.Interops;
 
-public sealed record GeoPosition(double Latitude, double Longitude, double? Altitude, double? Accuracy);
+public sealed record GeoPosition(double Latitude, double Longitude, double? Altitude);
 
 /// <summary>Wrapper over <c>window.relayMessenger.geolocation</c> (browser Geolocation API).</summary>
 public sealed class GeolocationInterop : IAsyncDisposable
@@ -84,8 +84,8 @@ public sealed class GeolocationInterop : IAsyncDisposable
     private sealed class WatchCallback(Func<GeoPosition, Task> onPosition, Action<string>? onError)
     {
         [JSInvokable]
-        public Task OnPosition(double latitude, double longitude, double? altitude, double accuracy)
-            => onPosition(new GeoPosition(latitude, longitude, altitude, accuracy));
+        public Task OnPosition(double latitude, double longitude, double? altitude)
+            => onPosition(new GeoPosition(latitude, longitude, altitude));
 
         [JSInvokable]
         public void OnPositionError(string message) => onError?.Invoke(message);

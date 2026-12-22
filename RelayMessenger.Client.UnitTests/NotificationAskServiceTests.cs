@@ -18,7 +18,7 @@ public class NotificationAskServiceTests
     private readonly Mock<IStorageInterop> _storage = new();
     private bool _locationOpen;
     private Action? _locationChanged;
-    private ChatNotificationState _state = new(ChatNotificationAvailability.CanEnable, true, false, null, false);
+    private ChatNotificationState _state = new(ChatNotificationAvailability.CanEnable, true, false, null);
 
     public NotificationAskServiceTests()
     {
@@ -163,7 +163,7 @@ public class NotificationAskServiceTests
     [Fact]
     public async Task OnOpeningADm_OnlyAPushEnabledOne_WhilePermissionIsDefault()
     {
-        _state = new ChatNotificationState(ChatNotificationAvailability.Enabled, true, false, null, true);
+        _state = new ChatNotificationState(ChatNotificationAvailability.Enabled, true, false, null);
         var service = Service();
         service.AskOnOpenDirect(Dm, "Ann");
         await Until(() => service.Current is not null);
@@ -179,7 +179,7 @@ public class NotificationAskServiceTests
     [Fact]
     public async Task PermissionGrantedAndNothingElseNeeded_AsksNothing_JustRegisters()
     {
-        _state = new ChatNotificationState(ChatNotificationAvailability.Enabled, true, false, null, true);
+        _state = new ChatNotificationState(ChatNotificationAvailability.Enabled, true, false, null);
         _notifications.SetupGet(n => n.Permission).Returns("granted");
         var service = Service();
         service.AskAfterJoin(Chat, "Hike");

@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Cors.Infrastructure;
-using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -18,6 +17,7 @@ using RelayMessenger.Server.Services.Common.Options;
 using RelayMessenger.Server.Services.Common.Origin;
 using RelayMessenger.Server.Services.Common.Relay;
 using RelayMessenger.Server.Services.Common.Trust;
+using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Common;
@@ -66,27 +66,16 @@ public static class ServicesCommonExtensions
         // CORS from Services:AllowedOrigins (the origin middleware is what refuses; CORS answers the preflight).
         services.AddCors();
         services.AddOptions<CorsOptions>().Configure<IOptions<ServicesOptions>>((cors, options) => cors.AddPolicy(CorsPolicy, policy => policy
-            .SetIsOriginAllowed(origin => OriginCheck.IsAllowed(origin, options.Value.AllowedOrigins))
+            .SetIsOriginAllowed(origin => OriginRule.IsAllowed(origin, options.Value.AllowedOrigins))
             .AllowAnyHeader()
-            .WithMethods("GET", "POST", "DELETE", "OPTIONS")));
+            .WithMethods("GET", "POST", "DELETE", "OPTIONS")
+            .SetPreflightMaxAge(TimeSpan.FromHours(2)))); // the longest Chromium keeps one; without it nearly every request is asked for twice
 
         services.AddSignalR(o => o.MaximumReceiveMessageSize = ServicesLimits.MaxBodyBytes);
-        services.AddControllers()
-            .AddJsonOptions(o =>
-            {
-                o.JsonSerializerOptions.TypeInfoResolverChain.Insert(0, ServicesJsonContext.Default);
-                o.JsonSerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
-            })
-            .ConfigureApplicationPartManager(manager =>
-            {
-                if (!manager.ApplicationParts.OfType<AssemblyPart>().Any(p => p.Assembly == typeof(ServicesCommonExtensions).Assembly))
-                    manager.ApplicationParts.Add(new AssemblyPart(typeof(ServicesCommonExtensions).Assembly));
-                manager.FeatureProviders.Add(new InternalControllers());
-            });
-        return services;
+        return services.AddModuleControllers(typeof(ServicesCommonExtensions).Assembly);
     }
 
-    /// <summary>The middleware order and endpoints: origin check, CORS, exception handler, auth, controllers, hub, health.</summary>
+    /// <summary>The middleware order and endpoints: exception handler, origin check, CORS, body limit, auth, controllers, hub, health.</summary>
     public static WebApplication UseServicesCommon(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);

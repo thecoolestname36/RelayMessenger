@@ -10,7 +10,7 @@ namespace RelayMessenger.Client.UnitTests;
 public class NotificationTextTests
 {
     private static ChatNotificationState S(ChatNotificationAvailability a, bool mine = false, bool trustedOnly = false, string? request = null)
-        => new(a, mine, trustedOnly, request, HistoryKept: a == ChatNotificationAvailability.Enabled);
+        => new(a, mine, trustedOnly, request);
 
     [Fact]
     public void Texts_AreTheDecidedOnes()
@@ -110,7 +110,7 @@ public class NotificationTextTests
     public void Popup_AllowOrAskTheAdmin()
     {
         var allow = NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.Allow));
-        var ask = NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.AskAdmin, NotificationText.TrustedOnlyReason));
+        var ask = NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.AskAdmin));
         Assert.Equal("Allow", allow.Allow);
         Assert.Equal("Ask the admin", ask.Allow);
         Assert.Contains("Ops", allow.Title);

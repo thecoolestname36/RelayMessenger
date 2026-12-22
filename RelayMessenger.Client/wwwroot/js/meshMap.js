@@ -1,7 +1,6 @@
 // Map module for the Map tab (.NET side: Interops/MeshMapInterop.cs), built on MapLibre GL with OpenFreeMap tiles.
 //
-// MapLibre is not part of the startup download: it is loaded on first use (lib/maplibre-gl-6.21.0/, a folder
-// named by version so browsers keep it cached across our releases). Node chips and waypoints are DOM markers
+// MapLibre is loaded on first use (mapLib.js, shared with miniMap.js). Node chips and waypoints are DOM markers
 // (always above the map's own layers); KML layers, precision circles, neighbour links and the heatmap are
 // GeoJSON sources with layers. A style switch (light/dark) drops every custom source and layer, so all of them
 // are rebuilt from the data kept here after each style load.
@@ -14,73 +13,13 @@ window.relayMessenger = window.relayMessenger || {};
     const FOCUS_ZOOM = 14;
     const SINGLE_NODE_ZOOM = 12;
     const FIT_PADDING = 48;
-    const LOAD_TIMEOUT_MS = 30000;
     const ME_KEY = 'me';
     // Crowded pins, as in the Meshtastic Android app (NodeStack.kt, NodeClusterMarkers.kt).
     const STACK_M = 5;            // nodes closer than this share one pin with a count
     const CLUSTER_PX = 50;        // pins within this many pixels...
     const CLUSTER_MIN = 10;       // ...become one bubble when there are at least this many
     const CLUSTER_MAX_ZOOM = 20;  // and not when zoomed in further than this
-    const LIB_DIR = 'lib/maplibre-gl-6.21.0/';
-
-    // ---- MapLibre loading ----------------------------------------------------------------------
-    // Loaded lazily and shared: concurrent callers wait on one load, and a failed load can be retried.
-    let libPromise = null, cssPromise = null, loadAttempts = 0;
-
-    function hasWebGl2() {
-        try {
-            const gl = document.createElement('canvas').getContext('webgl2');
-            if (!gl) return false;
-            const lose = gl.getExtension('WEBGL_lose_context'); // give the context back; the map makes its own
-            if (lose) lose.loseContext();
-            return true;
-        } catch { return false; }
-    }
-
-    function loadCss(href) {
-        if (cssPromise) return cssPromise;
-        // The node mini map (miniMap.js) loads the same stylesheet; never add it twice.
-        if ([...document.querySelectorAll('link[rel=stylesheet]')].some(l => l.href === href)) return (cssPromise = Promise.resolve());
-        cssPromise = new Promise((resolve, reject) => {
-            const link = document.createElement('link');
-            link.rel = 'stylesheet';
-            link.href = href;
-            link.onload = () => resolve();
-            link.onerror = () => { link.remove(); cssPromise = null; reject(new Error('css')); };
-            document.head.appendChild(link);
-        });
-        return cssPromise;
-    }
-
-    function loadLib() {
-        if (libPromise) return libPromise;
-        const attempt = loadAttempts++;
-        const p = (async () => {
-            if (!hasWebGl2()) throw new Error("This browser can't show the map: WebGL 2 is turned off or not supported.");
-            const base = new URL(LIB_DIR, document.baseURI);
-            // A failed import() may be remembered by the browser, so a retry asks for a different URL.
-            const moduleUrl = new URL('maplibre-gl.mjs', base).href + (attempt ? '?retry=' + attempt : '');
-            let timer;
-            const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), LOAD_TIMEOUT_MS); });
-            try {
-                const [mod] = await Promise.race([
-                    Promise.all([import(moduleUrl), loadCss(new URL('maplibre-gl.css', base).href)]),
-                    timeout,
-                ]);
-                return mod.default || mod;
-            } catch (err) {
-                console.warn('MapLibre could not be loaded', err);
-                throw new Error(err && err.message === 'timeout'
-                    ? 'Timed out loading the map (offline?).'
-                    : 'Could not load the map (offline?).');
-            } finally {
-                clearTimeout(timer);
-            }
-        })();
-        libPromise = p;
-        p.catch(() => { if (libPromise === p) libPromise = null; });
-        return p;
-    }
+    const { nodeColors, circleRing } = window.relayMessenger.mapLib;
 
     // ---- Helpers -----------------------------------------------------------------------------
     const hexId = (id) => '!' + (Number(id) >>> 0).toString(16).padStart(8, '0');
@@ -100,15 +39,6 @@ window.relayMessenger = window.relayMessenger || {};
         if (s < 3600) return Math.floor(s / 60) + 'm';
         if (s < 86400) return Math.floor(s / 3600) + 'h';
         return Math.floor(s / 86400) + 'd';
-    }
-
-    // Port of Meshtastic-Android core/model NodeColors.nodeColorsFromNum: background = node num RGB,
-    // foreground black/white by perceived brightness.
-    function nodeColors(id) {
-        const n = Number(id) >>> 0;
-        const r = (n >> 16) & 0xff, g = (n >> 8) & 0xff, b = n & 0xff;
-        const brightness = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
-        return { bg: `rgb(${r},${g},${b})`, fg: brightness > 0.5 ? '#000' : '#fff' };
     }
 
     function ago(ms) {
@@ -134,20 +64,6 @@ window.relayMessenger = window.relayMessenger || {};
         return (Math.atan2(y, x) / toRad + 360) % 360;
     }
     const fmtDistance = (m) => m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 10000 ? 2 : 1)} km`;
-
-    // Closed ring of `steps` points on the ground, `radiusM` from the centre (spherical destination point).
-    function circleRing(lat, lng, radiusM, steps) {
-        const toRad = Math.PI / 180, d = radiusM / 6371000, la = lat * toRad;
-        const ring = [];
-        for (let i = 0; i < steps; i++) {
-            const th = (i / steps) * 2 * Math.PI;
-            const la2 = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(th));
-            const lo2 = lng * toRad + Math.atan2(Math.sin(th) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(la2));
-            ring.push([lo2 / toRad, la2 / toRad]);
-        }
-        ring.push(ring[0]);
-        return ring;
-    }
 
     // KML LatLonBox: the corners [TL, TR, BR, BL] of the north/south/east/west box turned counter-clockwise by
     // `rotation` degrees about its centre. Turned in ground-equal units (longitude scaled by cos(latitude)).
@@ -1045,7 +961,7 @@ window.relayMessenger = window.relayMessenger || {};
         // .NET call expects one (wrapping it here too would hand .NET a reference to the wrapper).
         // options: { styleUrl, darkStyleUrl, startView: { latitude, longitude, zoom } | null }
         initSafe: async function (options) {
-            const maplibregl = await loadLib();
+            const maplibregl = await window.relayMessenger.mapLib.load();
             const mapElement = document.getElementById('map');
             if (!mapElement) throw new Error('Map element not found.');
             return createMapModule(maplibregl, mapElement, options || {});

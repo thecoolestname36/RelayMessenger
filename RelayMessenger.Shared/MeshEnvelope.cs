@@ -5,8 +5,8 @@ namespace RelayMessenger.Shared;
 
 /// <summary>
 /// Which conversation a mesh envelope belongs to, read from its plaintext headers only (topic, <c>ServiceEnvelope</c>
-/// channel id, <c>MeshPacket</c> from/to/channel/id). The relay files stored packets by it and the web client uses the
-/// same rule to tell which conversation a live packet is in, so both agree on conversation ids.
+/// channel id, <c>MeshPacket</c> from/to/channel/id). History files stored packets by it, the relay reads the sender with it and
+/// the web client uses the same rule to tell which conversation a live packet is in, so all agree on conversation ids.
 /// </summary>
 public static class MeshEnvelope
 {
@@ -20,12 +20,7 @@ public static class MeshEnvelope
         header = null!;
         uint from = 0, id = 0;
         var encrypted = false;
-        if (topic is null || !topic.StartsWith("msh/", StringComparison.Ordinal)) return false;
-        var marker = topic.IndexOf("/2/e/", StringComparison.Ordinal);
-        if (marker < 0) return false;
-        var rest = topic.AsSpan(marker + 5);
-        var slash = rest.IndexOf('/');
-        var topicChannel = slash < 0 ? rest : rest[..slash];
+        if (!MeshTopic.TryParse(topic, out var topicChannel)) return false;
 
         // ServiceEnvelope: packet (1), channel_id (2); MeshPacket: from (1), to (2), channel (3), id (6).
         ReadOnlySpan<byte> packet = default;
@@ -84,7 +79,7 @@ public static class MeshEnvelope
         try { name = Encoding.UTF8.GetString(channelId); }
         catch (ArgumentException) { return false; }
 
-        if (topicChannel.SequenceEqual("PKI") || name == "PKI")
+        if (topicChannel.SequenceEqual(MeshTopic.PkiChannel) || name == MeshTopic.PkiChannel)
         {
             if (to == 0 || to == uint.MaxValue || to == from || from == uint.MaxValue) return false;
             header = new MeshEnvelopeHeader(ConversationId.Direct(from, to), from, to, id, encrypted);

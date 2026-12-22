@@ -18,7 +18,7 @@ public enum ClientKind
 
     /// <summary>
     /// A read-only service account (<c>RelayAuth:Services</c>), e.g. a module of the Services host. It subscribes to
-    /// <c>msh/</c> and never publishes: a publishing account would reach radios.
+    /// <c>msh/</c> and the <c>web/</c> service filters and never publishes: a publishing account would reach radios.
     /// </summary>
     Service = 2,
 }

@@ -1,3 +1,4 @@
+using RelayMessenger.Server.Services.Common.Auth;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -40,7 +41,7 @@ internal sealed class AccessService : IAccessService, ITrustedUsers, IAccessRequ
         _membership = membership;
         _time = time;
         _log = log;
-        _admins = [.. options.Value.AdminKeys.Select(Keys.Normalize).OfType<string>()];
+        _admins = [.. options.Value.AdminKeys.Select(IdentityKeys.Normalize).OfType<string>()];
         _requests = new AccessRequestList(options.Value.MaxAccessRequests);
     }
 
@@ -57,7 +58,7 @@ internal sealed class AccessService : IAccessService, ITrustedUsers, IAccessRequ
     public async Task<string?> GetBoundKeyAsync(uint node, CancellationToken ct = default)
     {
         foreach (var admin in _admins)
-            if (Keys.NodeOf(admin) == node) return admin;
+            if (IdentityKeys.NodeOf(admin) == node) return admin;
         return (await _repository.GetApprovedAsync(ct)).FirstOrDefault(a => a.Node == node)?.Key;
     }
 
@@ -103,15 +104,15 @@ internal sealed class AccessService : IAccessService, ITrustedUsers, IAccessRequ
         foreach (var r in _requests.List())
         {
             var bound = await GetBoundKeyAsync(r.Node, ct);
-            requests.Add(new PendingAccessRequest(r.Key, Keys.NodeText(r.Node), r.Label, r.Module, r.Subject, r.AtMs, bound is not null && bound != r.Key, r.Proof));
+            requests.Add(new PendingAccessRequest(r.Key, IdentityKeys.NodeText(r.Node), r.Label, r.Module, r.Subject, r.AtMs, bound is not null && bound != r.Key, r.Proof));
         }
-        var approved = (await _repository.GetApprovedAsync(ct)).Select(a => new TrustedUser(a.Key, Keys.NodeText(a.Node), a.Label, a.By, a.AtMs));
+        var approved = (await _repository.GetApprovedAsync(ct)).Select(a => new TrustedUser(a.Key, IdentityKeys.NodeText(a.Node), a.Label, a.By, a.AtMs));
         return new AccessAdminOverview([.. requests], [.. approved]);
     }
 
     public async Task<Outcome<AccessAdminOverview>> ApproveAsync(uint adminNode, string key, CancellationToken ct = default)
     {
-        if (Keys.Normalize(key) is not { } canonical) return BadRequest();
+        if (IdentityKeys.Normalize(key) is not { } canonical) return BadRequest();
         await _gate.WaitAsync(ct);
         try
         {
@@ -120,10 +121,8 @@ internal sealed class AccessService : IAccessService, ITrustedUsers, IAccessRequ
             if (await GetBoundKeyAsync(request.Node, ct) is { } bound && bound != canonical)
                 return Outcome<AccessAdminOverview>.Fail(StatusCodes.Status409Conflict, ServicesErrors.NodeBound);
 
-            await _repository.AddApprovedAsync(new ApprovedUser(canonical, request.Label, Keys.NodeText(adminNode), NowMs), ct);
+            await _repository.AddApprovedAsync(new ApprovedUser(canonical, request.Label, IdentityKeys.NodeText(adminNode), NowMs), ct);
             _requests.Take(canonical);
-            foreach (var subscriber in _services.GetServices<IAccessSubscriber>())
-                await Guard(() => subscriber.OnApprovedAsync(canonical, request.Node, CancellationToken.None), "OnApprovedAsync");
             await _notifier.AccessChangedAsync(canonical, CancellationToken.None);
             await _notifier.AdminChangedAsync(_requests.Count, CancellationToken.None);
         }
@@ -133,7 +132,7 @@ internal sealed class AccessService : IAccessService, ITrustedUsers, IAccessRequ
 
     public async Task<Outcome<AccessAdminOverview>> DenyAsync(string key, CancellationToken ct = default)
     {
-        if (Keys.Normalize(key) is not { } canonical) return BadRequest();
+        if (IdentityKeys.Normalize(key) is not { } canonical) return BadRequest();
         await _gate.WaitAsync(ct);
         try
         {
@@ -148,14 +147,14 @@ internal sealed class AccessService : IAccessService, ITrustedUsers, IAccessRequ
     public async Task<Outcome<AccessAdminOverview>> RevokeAsync(string key, CancellationToken ct = default)
     {
         // An admin key comes from configuration: it is not revoked here.
-        if (Keys.Normalize(key) is not { } canonical || _admins.Contains(canonical)) return BadRequest();
+        if (IdentityKeys.Normalize(key) is not { } canonical || _admins.Contains(canonical)) return BadRequest();
         await _gate.WaitAsync(ct);
         try
         {
-            if (await _repository.FindApprovedAsync(canonical, ct) is not { } user || !await _repository.RemoveApprovedAsync(canonical, ct)) return BadRequest();
+            if (!await _repository.RemoveApprovedAsync(canonical, ct)) return BadRequest();
             var pendingChanged = _requests.Forget(canonical);
             foreach (var subscriber in _services.GetServices<IAccessSubscriber>())
-                await Guard(() => subscriber.OnRevokedAsync(canonical, user.Node, CancellationToken.None), "OnRevokedAsync");
+                await Guard(() => subscriber.OnRevokedAsync(canonical, CancellationToken.None));
             await _notifier.AccessChangedAsync(canonical, CancellationToken.None);
             if (pendingChanged) await _notifier.AdminChangedAsync(_requests.Count, CancellationToken.None);
         }
@@ -179,9 +178,9 @@ internal sealed class AccessService : IAccessService, ITrustedUsers, IAccessRequ
     private static Outcome<AccessAdminOverview> BadRequest() => Outcome<AccessAdminOverview>.Fail(StatusCodes.Status400BadRequest, ServicesErrors.BadRequest);
 
     /// <summary>One module's failing reaction must not stop the others or undo the change.</summary>
-    private async Task Guard(Func<Task> call, string what)
+    private async Task Guard(Func<Task> call)
     {
         try { await call(); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { _log.LogWarning(ex, "An access subscriber failed in {Call}.", what); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _log.LogWarning(ex, "An access subscriber failed on a revoke."); }
     }
 }

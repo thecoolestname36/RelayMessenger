@@ -19,6 +19,8 @@ internal sealed class TestClock : TimeProvider
 {
     public DateTimeOffset Now { get; set; } = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
     public override DateTimeOffset GetUtcNow() => Now;
+    public override long GetTimestamp() => Now.UtcTicks;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 }
 
 internal sealed class LogCapture : ILoggerProvider, ILogger
@@ -39,12 +41,17 @@ internal sealed class FakePushService : HttpMessageHandler
 
     public ConcurrentQueue<Request> Requests { get; } = new();
     public HttpStatusCode Status { get; set; } = HttpStatusCode.Created;
+    public TimeSpan? RetryAfter { get; set; }
+    public Exception? Fails { get; set; }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var headers = request.Headers.Concat(request.Content!.Headers).ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase);
         Requests.Enqueue(new Request(request.RequestUri!, headers, await request.Content.ReadAsByteArrayAsync(cancellationToken)));
-        return new HttpResponseMessage(Status);
+        if (Fails is not null) throw Fails;
+        var response = new HttpResponseMessage(Status);
+        if (RetryAfter is { } wait) response.Headers.RetryAfter = new(wait);
+        return response;
     }
 }
 
@@ -157,7 +164,7 @@ internal static class Mesh
         var properties = new Dictionary<string, string>(headers ?? new Dictionary<string, string>());
         if (source is not null) properties[RelayProperties.Source] = source;
         if (key is not null) properties[RelayProperties.Key] = key;
-        return new RelayPacket(topic, payload, properties, DateTimeOffset.UnixEpoch);
+        return new RelayPacket(topic, payload, properties);
     }
 
     /// <summary>The headers of a signed channel text: kind, the channel's key id and the signature for (sender, id, name).</summary>

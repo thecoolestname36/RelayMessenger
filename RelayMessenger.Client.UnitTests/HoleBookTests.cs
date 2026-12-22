@@ -11,11 +11,10 @@ public class HoleBookTests
     private const long Epoch = 1_000;
     private const long Overlap = HoleBook.OverlapMs;
 
-    private static HoleBook NewBook() => new("relay.example", "!node", "t");
+    private static HoleBook NewBook() => new("relay.example", "!node");
 
     private static HoleState Hole(HoleBook b, string? id) => b.Holes.Single(h => h.Id == id);
 
-    private static string Tag(StreamRequest s, string hole) => HoleTag.Format(s.StreamId, hole);
 
     /// <summary>First run, connect hole started by a stream: returns (book, stream, connect hole id).</summary>
     private static (HoleBook book, StreamRequest stream, string hole) Started(long asOf = 500_000, params string[] convs)
@@ -23,7 +22,7 @@ public class HoleBookTests
         var b = NewBook();
         var r = b.Connect(Epoch, convs.Length == 0 ? new[] { A } : convs, asOf);
         var s = b.BuildStream();
-        b.OnMarker(new StreamMarker(s.StreamId, r.ConnectHoleId, AsOfMs: asOf));
+        b.StartHole(s.Stream, r.ConnectHoleId!, asOf);
         return (b, s, r.ConnectHoleId!);
     }
 
@@ -73,7 +72,7 @@ public class HoleBookTests
         var r = b.Connect(Epoch, new[] { A }, 400_000);
         var s = b.BuildStream();
 
-        Assert.Equal(MarkerOutcome.HoleStarted, b.OnMarker(new StreamMarker(s.StreamId, r.ConnectHoleId, AsOfMs: 500_000)));
+        b.StartHole(s.Stream, r.ConnectHoleId!, 500_000);
 
         Assert.Equal(500_000, Hole(b, r.ConnectHoleId).ToMs);
         Assert.Equal(500_000, b.LastHeardMs);   // no live packet arrived, yet we are current up to asOf
@@ -86,7 +85,7 @@ public class HoleBookTests
         var r = b.Connect(Epoch, new[] { A }, 400_000);
         b.Heard(600_000);
         var s = b.BuildStream();
-        b.OnMarker(new StreamMarker(s.StreamId, r.ConnectHoleId, AsOfMs: 500_000));
+        b.StartHole(s.Stream, r.ConnectHoleId!, 500_000);
         Assert.Equal(600_000, b.LastHeardMs);
     }
 
@@ -105,7 +104,7 @@ public class HoleBookTests
     public void ReconnectAfterSeconds_ConnectHoleIsTheOverlapPlusTheGap()
     {
         var (b, s, first) = Started(500_000);
-        b.OnMarker(new StreamMarker(s.StreamId, first, Done: true));
+        b.CloseHole(s.Stream, first!);
         b.Heard(505_000);
 
         var r = b.Connect(Epoch, new[] { A }, 509_000);
@@ -123,7 +122,7 @@ public class HoleBookTests
     public void AwayForDays_OneHoleForTheWholeAbsence()
     {
         var (b, s, first) = Started(500_000);
-        b.OnMarker(new StreamMarker(s.StreamId, first, Done: true));
+        b.CloseHole(s.Stream, first!);
         b.Heard(500_000);
         var days = 3L * 24 * 3600 * 1000;
 
@@ -163,7 +162,7 @@ public class HoleBookTests
     public void AddedWhileNotConnected_GetsOneHoleUpToTheConnectHole_FromItsStart()
     {
         var (b, s, first) = Started(500_000);
-        b.OnMarker(new StreamMarker(s.StreamId, first, Done: true));
+        b.CloseHole(s.Stream, first!);
 
         var r = b.Connect(Epoch, new[] { A, B, C }, 600_000, id => id == C ? 590_000 : null); // C loads only from after that
 
@@ -234,7 +233,7 @@ public class HoleBookTests
     {
         var (b, s, first) = Started(500_000);
         b.Heard(500_000);
-        b.OnPacketHandled(Tag(s, first), 400_000);       // hole (999, 399_999]
+        b.OnPacketHandled(s.Stream, first, 400_000);       // hole (999, 399_999]
         Assert.Equal(399_999, Hole(b, first).ToMs);
 
         var r = b.Connect(900_000, new[] { A }, 910_000);   // restarted at 900_000, everything older is gone
@@ -253,7 +252,7 @@ public class HoleBookTests
         // A saved hole (0, 5000] (made by a join before any epoch was known), same relay process, epoch 2000.
         var snap = new HoleBookSnapshot("relay.example", "!node", 2_000, 10_000_000,
             3, new[] { new HoleState("h1", 0, 5_000, new[] { A }) });
-        var b = HoleBook.Restore(snap, "relay.example", "!node", "t");
+        var b = HoleBook.Restore(snap, "relay.example", "!node");
 
         b.Connect(2_000, new[] { A }, 11_000);
 
@@ -267,7 +266,7 @@ public class HoleBookTests
     {
         var snap = new HoleBookSnapshot("relay.example", "!node", 2_000, 10_000_000,
             3, new[] { new HoleState("h1", 0, 1_500, new[] { A }) });
-        var b = HoleBook.Restore(snap, "relay.example", "!node", "t");
+        var b = HoleBook.Restore(snap, "relay.example", "!node");
         b.Connect(2_000, new[] { A }, 11_000);
         Assert.DoesNotContain(b.Holes, h => h.Id == "h1");
     }
@@ -277,7 +276,7 @@ public class HoleBookTests
     {
         var (b, s, first) = Started(500_000);
         b.Heard(800_000);
-        b.OnPacketHandled(Tag(s, first), 450_000);
+        b.OnPacketHandled(s.Stream, first, 450_000);
 
         var r = b.Connect(300_000, new[] { A }, 310_000);   // new epoch is before what we heard
 
@@ -305,7 +304,7 @@ public class HoleBookTests
         b.Connect(Epoch, new[] { A, B }, 10_000);
         b.Heard(1_000_000);
         var s = b.BuildStream();
-        b.OnMarker(new StreamMarker(s.StreamId, b.Holes[0].Id, AsOfMs: 900_000));
+        b.StartHole(s.Stream, b.Holes[0].Id!, 900_000);
 
         b.Connect(Epoch, new[] { B }, 1_010_000);   // A was removed while the page was closed
 
@@ -337,7 +336,7 @@ public class HoleBookTests
     public void FixedTopHole_StaysAsSaved_EvenWhenItOverlapsTheConnectHole()
     {
         var (b, s, hole) = Started(500_000);
-        b.OnPacketHandled(Tag(s, hole), 480_000);
+        b.OnPacketHandled(s.Stream, hole, 480_000);
         b.Heard(500_000);
 
         b.Connect(Epoch, new[] { A }, 510_000);
@@ -353,10 +352,10 @@ public class HoleBookTests
     {
         var (b, s, hole) = Started(500_000);
 
-        Assert.Equal(PacketOutcome.Moved, b.OnPacketHandled(Tag(s, hole), 499_000));
+        Assert.Equal(PacketOutcome.Moved, b.OnPacketHandled(s.Stream, hole, 499_000));
         Assert.Equal(498_999, Hole(b, hole).ToMs);   // (999, 498_999]: the handled packet itself is not in the hole
 
-        Assert.Equal(PacketOutcome.Moved, b.OnPacketHandled(Tag(s, hole), 400_000));
+        Assert.Equal(PacketOutcome.Moved, b.OnPacketHandled(s.Stream, hole, 400_000));
         Assert.Equal(399_999, Hole(b, hole).ToMs);
         Assert.Equal(Epoch - 1, Hole(b, hole).FromMs);
     }
@@ -365,10 +364,10 @@ public class HoleBookTests
     public void HandledPacket_NeverMovesTheTopUp()
     {
         var (b, s, hole) = Started(500_000);
-        b.OnPacketHandled(Tag(s, hole), 400_000);
+        b.OnPacketHandled(s.Stream, hole, 400_000);
 
-        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(Tag(s, hole), 450_000));
-        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(Tag(s, hole), 400_000));   // a repeat
+        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(s.Stream, hole, 450_000));
+        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(s.Stream, hole, 400_000));   // a repeat
         Assert.Equal(399_999, Hole(b, hole).ToMs);
     }
 
@@ -378,7 +377,7 @@ public class HoleBookTests
         var b = NewBook();
         var r = b.Connect(Epoch, new[] { A }, 10_000);
         var s = b.BuildStream();   // start marker lost
-        b.OnPacketHandled(Tag(s, r.ConnectHoleId!), 7_000);
+        b.OnPacketHandled(s.Stream, r.ConnectHoleId!, 7_000);
         Assert.Equal(6_999, Hole(b, r.ConnectHoleId).ToMs);
     }
 
@@ -386,7 +385,7 @@ public class HoleBookTests
     public void HandledPacket_AtTheBottom_EmptiesAndRemovesTheHole()
     {
         var (b, s, hole) = Started(500_000);
-        Assert.Equal(PacketOutcome.HoleClosed, b.OnPacketHandled(Tag(s, hole), Epoch));   // (999, 999] is empty
+        Assert.Equal(PacketOutcome.HoleClosed, b.OnPacketHandled(s.Stream, hole, Epoch));   // (999, 999] is empty
         Assert.False(b.IsPending);
     }
 
@@ -397,33 +396,21 @@ public class HoleBookTests
         var r = b.Connect(Epoch, new[] { A }, 10_000);
         var j = b.Join(B, null, 10_000);
         var s = b.BuildStream();
-        b.OnMarker(new StreamMarker(s.StreamId, r.ConnectHoleId, AsOfMs: 500_000));
-        b.OnMarker(new StreamMarker(s.StreamId, j.HoleId, AsOfMs: 500_000));
+        b.StartHole(s.Stream, r.ConnectHoleId!, 500_000);
+        b.StartHole(s.Stream, j.HoleId!, 500_000);
 
-        b.OnPacketHandled(Tag(s, j.HoleId!), 300_000);
+        b.OnPacketHandled(s.Stream, j.HoleId!, 300_000);
 
         Assert.Equal(299_999, Hole(b, j.HoleId).ToMs);
         Assert.Equal(500_000, Hole(b, r.ConnectHoleId).ToMs);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("nocolon")]
-    [InlineData("t1:nope")]      // unknown hole
-    [InlineData("other:h1")]     // another stream
-    public void PacketsWithoutAMatchingTag_AreIgnored(string? tag)
-    {
-        var (b, _, hole) = Started(500_000);
-        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(tag, 300_000));
-        Assert.Equal(500_000, Hole(b, hole).ToMs);
-    }
-
     [Fact]
-    public void PacketWithoutRelayTime_IsIgnored()
+    public void PacketsOfAnUnknownHole_OrAnotherStream_AreIgnored()
     {
         var (b, s, hole) = Started(500_000);
-        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(Tag(s, hole), null));
+        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(s.Stream, "nope", 300_000));
+        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(s.Stream + 1, hole, 300_000));
         Assert.Equal(500_000, Hole(b, hole).ToMs);
     }
 
@@ -431,7 +418,7 @@ public class HoleBookTests
     public void DoneMarker_ClosesTheHole()
     {
         var (b, s, hole) = Started(500_000);
-        Assert.Equal(MarkerOutcome.HoleClosed, b.OnMarker(new StreamMarker(s.StreamId, hole, Done: true)));
+        Assert.True(b.CloseHole(s.Stream, hole!));
         Assert.False(b.IsPending);
         Assert.False(b.HasHole(A));
     }
@@ -442,7 +429,7 @@ public class HoleBookTests
         var b = NewBook();
         var r = b.Connect(Epoch, new[] { A }, 10_000);
         var s = b.BuildStream();
-        b.OnMarker(new StreamMarker(s.StreamId, r.ConnectHoleId, AsOfMs: Epoch - 1));
+        b.StartHole(s.Stream, r.ConnectHoleId!, Epoch - 1);
         Assert.False(b.IsPending);
     }
 
@@ -450,12 +437,12 @@ public class HoleBookTests
     public void StartMarker_OfAHoleWithAFixedTop_KeepsItsTop()
     {
         var (b, s0, hole) = Started(500_000);
-        b.OnPacketHandled(Tag(s0, hole), 400_000);
+        b.OnPacketHandled(s0.Stream, hole, 400_000);
         b.Heard(500_000);
         var r = b.Connect(Epoch, new[] { A }, 510_000);
         var s = b.BuildStream();
 
-        b.OnMarker(new StreamMarker(s.StreamId, hole, AsOfMs: 399_999));
+        b.StartHole(s.Stream, hole!, 399_999);
         Assert.Equal(399_999, Hole(b, hole).ToMs);
         Assert.NotNull(r.ConnectHoleId);
     }
@@ -466,12 +453,12 @@ public class HoleBookTests
     public void StreamInterrupted_ThenResumedExactlyAtTheSavedTop()
     {
         var (b, s, hole) = Started(500_000);
-        b.OnPacketHandled(Tag(s, hole), 480_000);
-        b.OnPacketHandled(Tag(s, hole), 470_000);   // handled down to 470_000; the disconnect loses what was in flight
+        b.OnPacketHandled(s.Stream, hole, 480_000);
+        b.OnPacketHandled(s.Stream, hole, 470_000);   // handled down to 470_000; the disconnect loses what was in flight
         b.Heard(500_000);
 
         // Page closed: save, reload, restore.
-        var restored = HoleBook.RestoreJson(b.ToJson(), "relay.example", "!node", "u");
+        var restored = HoleBook.RestoreJson(b.ToJson(), "relay.example", "!node");
         var r = restored.Connect(Epoch, new[] { A }, 520_000);
         var resumed = restored.BuildStream();
 
@@ -490,22 +477,22 @@ public class HoleBookTests
         var b = NewBook();
         var r = b.Connect(Epoch, new[] { A }, 10_000);
         var s1 = b.BuildStream();
-        b.OnMarker(new StreamMarker(s1.StreamId, r.ConnectHoleId, AsOfMs: 500_000));
-        b.OnPacketHandled(Tag(s1, r.ConnectHoleId!), 450_000);
+        b.StartHole(s1.Stream, r.ConnectHoleId!, 500_000);
+        b.OnPacketHandled(s1.Stream, r.ConnectHoleId!, 450_000);
 
         var j = b.Join(B, null, 20_000);
         var s2 = b.BuildStream();   // replaces s1
-        Assert.NotEqual(s1.StreamId, s2.StreamId);
+        Assert.NotEqual(s1.Stream, s2.Stream);
 
         // What s1 still had queued, and its end marker, arrive now.
-        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(Tag(s1, r.ConnectHoleId!), 300_000));
-        Assert.Equal(MarkerOutcome.Ignored, b.OnMarker(new StreamMarker(s1.StreamId, r.ConnectHoleId, Done: true)));
+        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(s1.Stream, r.ConnectHoleId!, 300_000));
+        Assert.False(b.CloseHole(s1.Stream, r.ConnectHoleId!));
         Assert.Equal(449_999, Hole(b, r.ConnectHoleId).ToMs);   // not moved, not closed
 
         // The new stream books normally, including for the same hole.
-        Assert.Equal(PacketOutcome.Moved, b.OnPacketHandled(Tag(s2, r.ConnectHoleId!), 400_000));
+        Assert.Equal(PacketOutcome.Moved, b.OnPacketHandled(s2.Stream, r.ConnectHoleId!, 400_000));
         Assert.Equal(399_999, Hole(b, r.ConnectHoleId).ToMs);
-        Assert.Equal(MarkerOutcome.HoleStarted, b.OnMarker(new StreamMarker(s2.StreamId, j.HoleId, AsOfMs: 600_000)));
+        b.StartHole(s2.Stream, j.HoleId!, 600_000);
     }
 
     [Fact]
@@ -515,7 +502,7 @@ public class HoleBookTests
         var r = b.Connect(Epoch, new[] { A }, 10_000);
         var s1 = b.BuildStream();
         b.BuildStream();
-        b.OnMarker(new StreamMarker(s1.StreamId, r.ConnectHoleId, AsOfMs: 500_000));
+        b.StartHole(s1.Stream, r.ConnectHoleId!, 500_000);
         Assert.Null(b.LastHeardMs);
         Assert.Null(Hole(b, r.ConnectHoleId).ToMs);
     }
@@ -524,10 +511,8 @@ public class HoleBookTests
     public void Stop_MakesTheOldStreamStale()
     {
         var (b, s, hole) = Started(500_000);
-        var stop = b.Stop();
-        Assert.Empty(stop.Holes);
-        Assert.NotEqual(s.StreamId, stop.StreamId);
-        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(Tag(s, hole), 300_000));
+        b.Stop();
+        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(s.Stream, hole, 300_000));
         Assert.Equal(500_000, Hole(b, hole).ToMs);
     }
 
@@ -536,10 +521,10 @@ public class HoleBookTests
     {
         var b = NewBook();
         b.Connect(Epoch, new[] { A }, 10_000);
-        Assert.Equal(MarkerOutcome.Ignored, b.OnMarker(new StreamMarker("t1", "h1", AsOfMs: 5)));
+        b.StartHole(1, "h1", 5);
         var s = b.BuildStream();
-        Assert.Equal(MarkerOutcome.Ignored, b.OnMarker(new StreamMarker(s.StreamId, "nope", AsOfMs: 5)));
-        Assert.Equal(MarkerOutcome.Ignored, b.OnMarker(new StreamMarker(s.StreamId, "nope", Done: true)));
+        b.StartHole(s.Stream, "nope", 5);
+        Assert.False(b.CloseHole(s.Stream, "nope"));
     }
 
     [Fact]
@@ -547,7 +532,41 @@ public class HoleBookTests
     {
         var (b, s, hole) = Started(500_000);
         b.Connect(Epoch, new[] { A }, 510_000);
-        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(Tag(s, hole), 300_000));
+        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(s.Stream, hole, 300_000));
+    }
+
+    // ---- what waited while the page was hidden ----
+
+    /// <summary>
+    /// The connection died without a word while the page was hidden: the connect hole's top was fixed where live packets should
+    /// have taken over, and nothing above it was ever received. Its first page (much later) proves only what is below that top.
+    /// </summary>
+    [Fact]
+    public void AHoleThatWaited_ProvesNothingAboveItsOwnTop()
+    {
+        var b = NewBook();
+        var r = b.Connect(Epoch, new[] { A, C }, 100_000);
+        b.CloseStaleTops(900_000);
+        var s = b.BuildStream();
+
+        b.StartHole(s.Stream, r.ConnectHoleId!, 900_000);   // History's clock now, long after the link died
+        Assert.Equal(100_000 + Overlap, b.LastHeardMs);
+        b.CloseHole(s.Stream, r.ConnectHoleId!);
+        Assert.Equal(100_000 + Overlap, b.HaveUpTo(C));      // the cursor: the server keeps what came after
+
+        b.Connect(Epoch, new[] { A, C }, 1_000_000);         // the next connect asks for exactly that
+        Assert.Equal(100_000, b.Holes.Single().FromMs);
+    }
+
+    [Fact]
+    public void AHoleThatWaited_NeverMovesTheTimeHeardBack()
+    {
+        var b = NewBook();
+        var r = b.Connect(Epoch, new[] { A }, 100_000);
+        b.Heard(500_000);
+        b.CloseStaleTops(900_000);
+        b.StartHole(b.BuildStream().Stream, r.ConnectHoleId!, 900_000);
+        Assert.Equal(500_000, b.LastHeardMs);
     }
 
     // ---- joining and leaving ----
@@ -602,8 +621,8 @@ public class HoleBookTests
         var b = NewBook();
         var r = b.Connect(Epoch, new[] { A }, 10_000);
         var s1 = b.BuildStream();
-        b.OnMarker(new StreamMarker(s1.StreamId, r.ConnectHoleId, AsOfMs: 500_000));
-        b.OnPacketHandled(Tag(s1, r.ConnectHoleId!), 450_000);
+        b.StartHole(s1.Stream, r.ConnectHoleId!, 500_000);
+        b.OnPacketHandled(s1.Stream, r.ConnectHoleId!, 450_000);
 
         var j = b.Join(B, null, 600_000);
         var s2 = b.BuildStream();
@@ -643,8 +662,8 @@ public class HoleBookTests
     {
         var (b, s, hole) = Started(500_000);
         b.Leave(A);
-        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(Tag(s, hole), 400_000));
-        Assert.Equal(MarkerOutcome.Ignored, b.OnMarker(new StreamMarker(s.StreamId, hole, Done: true)));
+        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(s.Stream, hole, 400_000));
+        Assert.False(b.CloseHole(s.Stream, hole!));
     }
 
     [Fact]
@@ -666,7 +685,7 @@ public class HoleBookTests
         var b = NewBook();
         var r = b.Connect(Epoch, new[] { A, B }, 10_000);
         var s0 = b.BuildStream();
-        b.OnMarker(new StreamMarker(s0.StreamId, r.ConnectHoleId, AsOfMs: 500_000));
+        b.StartHole(s0.Stream, r.ConnectHoleId!, 500_000);
         b.Heard(500_000);
 
         var r2 = b.Connect(Epoch, new[] { A, B }, 10_000);   // the old connect hole keeps its fixed top, the new one is open
@@ -692,9 +711,9 @@ public class HoleBookTests
         var j1 = b.Join(B, null, 10_000);
         var j2 = b.Join(C, null, 10_000);
         var s = b.BuildStream();
-        b.OnMarker(new StreamMarker(s.StreamId, r.ConnectHoleId, AsOfMs: 300_000));
-        b.OnMarker(new StreamMarker(s.StreamId, j1.HoleId, AsOfMs: 900_000));
-        b.OnMarker(new StreamMarker(s.StreamId, j2.HoleId, AsOfMs: 600_000));
+        b.StartHole(s.Stream, r.ConnectHoleId!, 300_000);
+        b.StartHole(s.Stream, j1.HoleId!, 900_000);
+        b.StartHole(s.Stream, j2.HoleId!, 600_000);
 
         var next = b.BuildStream();
 
@@ -708,28 +727,18 @@ public class HoleBookTests
         var s = b.BuildStream(new ArchiveScroll(A, 200_000));
         var scrollId = s.Holes[0].Id;
 
-        Assert.Equal(MarkerOutcome.Ignored, b.OnMarker(new StreamMarker(s.StreamId, scrollId, AsOfMs: 199_999)));
-        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(Tag(s, scrollId), 150_000));
-        Assert.Equal(MarkerOutcome.Ignored, b.OnMarker(new StreamMarker(s.StreamId, scrollId, Done: true)));
+        b.StartHole(s.Stream, scrollId!, 199_999);
+        Assert.Equal(PacketOutcome.Ignored, b.OnPacketHandled(s.Stream, scrollId, 150_000));
+        Assert.False(b.CloseHole(s.Stream, scrollId!));
         Assert.Single(b.Holes);
     }
 
     [Fact]
-    public void BuildStream_EveryTimeANewStreamId_ContainingNoColon()
+    public void BuildStream_EveryTimeANewStreamNumber()
     {
         var (b, _, _) = Started(500_000);
-        var ids = Enumerable.Range(0, 5).Select(_ => b.BuildStream().StreamId).ToList();
+        var ids = Enumerable.Range(0, 5).Select(_ => b.BuildStream().Stream).ToList();
         Assert.Equal(5, ids.Distinct().Count());
-        Assert.All(ids, id => Assert.DoesNotContain(':', id));
-    }
-
-    [Fact]
-    public void RandomStreamPrefix_DiffersBetweenInstances()
-    {
-        var a = new HoleBook("r", "n").BuildStream().StreamId;
-        var b = new HoleBook("r", "n").BuildStream().StreamId;
-        Assert.NotEqual(a, b);
-        Assert.DoesNotContain(':', a);
     }
 
     [Fact]
@@ -755,7 +764,7 @@ public class HoleBookTests
         Assert.True(b.HasHole(A));
         Assert.False(b.HasHole(B));
         var s = b.BuildStream();
-        b.OnMarker(new StreamMarker(s.StreamId, r.ConnectHoleId, Done: true));
+        b.CloseHole(s.Stream, r.ConnectHoleId!);
         Assert.False(b.IsPending);
         Assert.False(b.HasHole(A));
     }
@@ -767,11 +776,11 @@ public class HoleBookTests
     {
         var (b, s, hole) = Started(500_000, A, B);
         b.Heard(520_000);
-        b.OnPacketHandled(Tag(s, hole), 480_000);
+        b.OnPacketHandled(s.Stream, hole, 480_000);
         b.Join(C, 77, 600_000);
 
         var json = b.ToJson();
-        var r = HoleBook.RestoreJson(json, "relay.example", "!node", "x");
+        var r = HoleBook.RestoreJson(json, "relay.example", "!node");
 
         Assert.Equal(Epoch, r.EpochMs);
         Assert.Equal(520_000, r.LastHeardMs);
@@ -791,7 +800,7 @@ public class HoleBookTests
         var b = NewBook();
         b.Connect(Epoch, new[] { A }, 1);
         b.Join(B, null, 1);
-        var r = HoleBook.Restore(b.Snapshot(), "relay.example", "!node", "x");
+        var r = HoleBook.Restore(b.Snapshot(), "relay.example", "!node");
         var n1 = r.Join(C, null, 5).HoleId;
         var n2 = r.Connect(Epoch, new[] { A, B, C }, 5).ConnectHoleId;
         var all = r.Holes.Select(h => h.Id).ToList();
@@ -836,7 +845,7 @@ public class HoleBookTests
         foreach (var holes in new[]
                  {
                      new[] { good, good },                                              // duplicate ids
-                     new[] { new HoleState("h:1", 1, 10, new[] { A }) },                // colon
+                     new[] { new HoleState("", 1, 10, new[] { A }) },                   // no id
                      new[] { new HoleState("h1", 1, 10, Array.Empty<string>()) },       // no conversations
                      new[] { new HoleState("h1", 10, 5, new[] { A }) },                 // empty range
                  })
@@ -927,7 +936,7 @@ public class HoleBookTests
     public void HaveUpTo_WithoutAHole_IsLastHeard()
     {
         var (b, s, hole) = Started(500_000, A, B);
-        b.OnMarker(new StreamMarker(s.StreamId, hole, Done: true));
+        b.CloseHole(s.Stream, hole!);
         b.Heard(505_000);
         Assert.Equal(505_000, b.HaveUpTo(A));
         Assert.Equal(505_000, b.HaveUpTo("dm:unknown"));

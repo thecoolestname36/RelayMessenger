@@ -32,7 +32,13 @@ internal sealed class RelayConnection : BackgroundService
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly SemaphoreSlim _handlerGate = new(1, 1);
     private volatile bool _connected;
+    private long? _lostAt; // when the link went, until it is back
     private long _received; // packets taken off the link; only ever compared with an earlier reading
+
+    /// <summary>One CONNECT with its login and its subscriptions; leaves room for the relay's own 10 s limits.</summary>
+    internal TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(20);
+
+    private static readonly TimeSpan PingTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>How long after a ping's answer the link must stay quiet for the ping to count (see <see cref="PingLoopAsync"/>).</summary>
     internal TimeSpan PingSettle { get; set; } = TimeSpan.FromMilliseconds(250);
@@ -65,7 +71,7 @@ internal sealed class RelayConnection : BackgroundService
             .WithProtocolVersion(MqttProtocolVersion.V500)
             .WithCleanSession()
             .WithKeepAlivePeriod(KeepAlive)
-            .WithTimeout(TimeSpan.FromSeconds(10))
+            .WithTimeout(TimeSpan.FromSeconds(10)) // for closing; the calls get theirs from WithinAsync
             .WithCredentials(_account.Username, _account.Password);
         switch (_url.Scheme)
         {
@@ -79,74 +85,81 @@ internal sealed class RelayConnection : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         var backoff = FirstBackoff;
-        long? lostAt = null;
         while (!ct.IsCancellationRequested)
         {
-            using var client = new MqttClientFactory().CreateMqttClient();
-            var wasConnected = false;
-            try
-            {
-                var lost = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-                client.ApplicationMessageReceivedAsync += e => OnMessageAsync(e, ct);
-                client.DisconnectedAsync += e => { lost.TrySetResult(e.Reason.ToString()); return Task.CompletedTask; };
-
-                var ack = await client.ConnectAsync(BuildOptions(), ct);
-                if (ack.ResultCode != MqttClientConnectResultCode.Success) throw new InvalidOperationException("the relay refused the connection: " + ack.ResultCode);
-                var subscribe = new MqttClientSubscribeOptionsBuilder();
-                foreach (var filter in _handler.TopicFilters) subscribe.WithTopicFilter(f => f.WithTopic(filter).WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce));
-                var granted = await client.SubscribeAsync(subscribe.Build(), ct);
-                if (granted.Items.Any(i => i.ResultCode > MqttClientSubscribeResultCode.GrantedQoS2))
-                    throw new InvalidOperationException("the relay refused a subscription");
-
-                wasConnected = true;
-                _connected = true;
-                backoff = FirstBackoff;
-                if (lostAt is { } since)
-                    _log.LogWarning("{Module} connected to the relay again after {Seconds:0.0} s; packets sent in that gap are lost.", Module, _time.GetElapsedTime(since).TotalSeconds);
-                _log.LogInformation("{Module} subscribed on {Url}: {Filters}", Module, _url, string.Join(", ", _handler.TopicFilters));
-                lostAt = null;
-
-                await InGate(() => _handler.OnConnectedAsync(new RelayConnected(ServerTimeOf(ack.UserProperties), _time.GetUtcNow()), ct), ct);
-
-                var connectedAt = _time.GetTimestamp();
-                using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var ping = _pingInterval is { } every ? PingLoopAsync(client, every, pingCts.Token) : Task.Delay(Timeout.Infinite, pingCts.Token);
-                string reason;
-                try
-                {
-                    var first = await Task.WhenAny(lost.Task, ping).WaitAsync(ct);
-                    if (first == ping) await ping; // a failed ping throws: reconnect
-                    reason = await lost.Task;
-                }
-                finally { await pingCts.CancelAsync(); }
-                lostAt = _time.GetTimestamp();
-                _log.LogWarning("{Module} disconnected from the relay after {Seconds:0} s ({Reason}).", Module, _time.GetElapsedTime(connectedAt).TotalSeconds, reason);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                _connected = false;
-                try { await client.DisconnectAsync(); }
-                catch (Exception ex) { _log.LogDebug("Disconnecting failed: {Message}", ex.Message); }
-                break;
-            }
-            catch (Exception ex)
-            {
-                lostAt ??= _time.GetTimestamp();
-                _log.LogWarning("{Module} relay connection failed: {Message}", Module, ex.Message);
-            }
-
-            _connected = false;
-            if (wasConnected)
-            {
-                backoff = FirstBackoff; // it was up: the next attempt starts again at the shortest wait
-                try { await InGate(() => _handler.OnDisconnectedAsync(_time.GetUtcNow(), ct), ct); }
-                catch (OperationCanceledException) { break; }
-            }
+            if (await RunOnceAsync(ct)) backoff = FirstBackoff; // it was up: the next attempt starts again at the shortest wait
+            if (ct.IsCancellationRequested) return;
             try { await _delay(backoff, ct); }
-            catch (OperationCanceledException) { break; }
+            catch (OperationCanceledException) { return; }
             backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, MaxBackoff.Ticks));
         }
+    }
+
+    /// <summary>One connection from its CONNECT to its end; true when it was up. Its client is closed when this returns, so nothing arrives between two connections.</summary>
+    private async Task<bool> RunOnceAsync(CancellationToken ct)
+    {
+        using var client = new MqttClientFactory().CreateMqttClient();
+        try
+        {
+            var lost = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.ApplicationMessageReceivedAsync += e => OnMessageAsync(e, ct);
+            client.DisconnectedAsync += e => { lost.TrySetResult(e.Reason.ToString()); return Task.CompletedTask; };
+
+            var serverTimeMs = await WithinAsync(ConnectTimeout, token => ConnectAsync(client, token), ct);
+            _connected = true;
+            if (_lostAt is { } since)
+                _log.LogWarning("{Module} connected to the relay again after {Seconds:0.0} s; packets sent in that gap are lost.", Module, _time.GetElapsedTime(since).TotalSeconds);
+            _log.LogInformation("{Module} subscribed on {Url}: {Filters}", Module, _url, string.Join(", ", _handler.TopicFilters));
+            _lostAt = null;
+
+            var connectedAt = Moment.Now(_time);
+            await InGate(() => _handler.OnConnectedAsync(new RelayConnected(serverTimeMs, connectedAt), ct), ct);
+
+            using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var ping = _pingInterval is { } every ? PingLoopAsync(client, every, pingCts.Token) : Task.Delay(Timeout.Infinite, pingCts.Token);
+            string reason;
+            try
+            {
+                var first = await Task.WhenAny(lost.Task, ping).WaitAsync(ct);
+                if (first == ping) await ping; // a failed ping throws: reconnect
+                reason = await lost.Task;
+            }
+            finally { await pingCts.CancelAsync(); }
+            _log.LogWarning("{Module} disconnected from the relay after {Seconds:0} s ({Reason}).", Module, _time.GetElapsedTime(connectedAt.Timestamp).TotalSeconds, reason);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { await client.DisconnectAsync(); }
+            catch (Exception ex) { _log.LogDebug("Disconnecting failed: {Message}", ex.Message); }
+        }
+        catch (Exception ex) { _log.LogWarning("{Module} relay connection failed: {Message}", Module, ex.Message); }
+
+        var wasUp = _connected;
         _connected = false;
+        _lostAt ??= _time.GetTimestamp();
+        return wasUp;
+    }
+
+    /// <summary>Connects and subscribes; the relay's clock from the CONNACK. Throws when the relay refuses either.</summary>
+    private async Task<long> ConnectAsync(IMqttClient client, CancellationToken ct)
+    {
+        var ack = await client.ConnectAsync(BuildOptions(), ct);
+        if (ack.ResultCode != MqttClientConnectResultCode.Success) throw new InvalidOperationException("the relay refused the connection: " + ack.ResultCode);
+        var subscribe = new MqttClientSubscribeOptionsBuilder();
+        foreach (var filter in _handler.TopicFilters) subscribe.WithTopicFilter(f => f.WithTopic(filter).WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce));
+        var granted = await client.SubscribeAsync(subscribe.Build(), ct);
+        if (granted.Items.Any(i => i.ResultCode > MqttClientSubscribeResultCode.GrantedQoS2))
+            throw new InvalidOperationException("the relay refused a subscription");
+        return ServerTimeOf(ack.UserProperties);
+    }
+
+    /// <summary>A time limit of our own: MQTTnet drops its own (<c>WithTimeout</c>) for a call that is given a token.</summary>
+    private static async Task<T> WithinAsync<T>(TimeSpan time, Func<CancellationToken, Task<T>> call, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(time);
+        try { return await call(limit.Token).WaitAsync(limit.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException($"the relay did not answer within {time.TotalSeconds:0} s"); }
     }
 
     private async Task PingLoopAsync(IMqttClient client, TimeSpan every, CancellationToken ct)
@@ -159,8 +172,8 @@ internal sealed class RelayConnection : BackgroundService
             // up to when it was sent has arrived" only on a quiet link: no packet from when it was sent until a moment
             // after its answer. On a busy link the packets themselves say how far we are.
             var before = Interlocked.Read(ref _received);
-            var sent = _time.GetUtcNow();
-            await client.PingAsync(ct);
+            var sent = Moment.Now(_time);
+            await WithinAsync(PingTimeout, async token => { await client.PingAsync(token); return true; }, ct);
             await Task.Delay(PingSettle, ct);
             if (Interlocked.Read(ref _received) != before) continue;
             await InGate(() => _handler.OnAliveAsync(sent, ct), ct);
@@ -174,7 +187,7 @@ internal sealed class RelayConnection : BackgroundService
         {
             var properties = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var p in e.ApplicationMessage.UserProperties ?? []) properties[p.Name] = p.ReadValueAsString();
-            var packet = new RelayPacket(e.ApplicationMessage.Topic, e.ApplicationMessage.Payload.ToArray(), properties, _time.GetUtcNow());
+            var packet = new RelayPacket(e.ApplicationMessage.Topic, e.ApplicationMessage.Payload.ToArray(), properties);
             await InGate(() => _handler.OnPacketAsync(packet, ct), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

@@ -8,5 +8,5 @@ public sealed record PushFailure(int Status, string Code, string Detail)
     public static PushFailure BadRequest(string detail) => new(400, ServicesErrors.BadRequest, detail);
     public static PushFailure WrongKey(string detail) => new(400, ServicesErrors.WrongKey, detail);
     public static PushFailure Keyless() => new(409, ServicesErrors.Keyless, "A channel with no encryption has no notifications.");
-    public static PushFailure Busy(string detail) => new(429, ServicesErrors.Busy, detail);
+    public static PushFailure Busy() => new(429, ServicesErrors.Busy, "Too many devices are registered here.");
 }

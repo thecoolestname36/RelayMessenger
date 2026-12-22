@@ -1,4 +1,4 @@
-# Sourced by release-relay.sh, release-services.sh and release-store.sh: what a server release builds.
+# Sourced by release-server.sh (release-relay.sh, release-services.sh, release-store.sh): what a server release builds.
 #
 # A server releases tags, never a branch: the newest version tag (v*) on GitHub's main, checked out detached. The clone keeps
 # no branch of its own, so a main that was rewritten can never block a release (pull --ff-only did), and what is live is

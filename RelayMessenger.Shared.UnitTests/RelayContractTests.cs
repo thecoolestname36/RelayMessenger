@@ -20,9 +20,9 @@ public class RelayIdentityProofTests
     {
         var (priv, pub) = NewIdentity();
         var (oneTime, challenge) = RelayIdentityProof.CreateChallenge();
-        var answer = RelayIdentityProof.Answer(priv, challenge, "client-1");
+        var answer = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Relay, priv, challenge, "client-1");
         Assert.NotNull(answer);
-        Assert.True(RelayIdentityProof.Verify(oneTime, pub, challenge, "client-1", answer));
+        Assert.True(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTime, pub, challenge, "client-1", answer));
     }
 
     [Fact]
@@ -31,8 +31,8 @@ public class RelayIdentityProofTests
         var (priv, _) = NewIdentity();
         var (_, victimPub) = NewIdentity();
         var (oneTime, challenge) = RelayIdentityProof.CreateChallenge();
-        var answer = RelayIdentityProof.Answer(priv, challenge, "c")!;
-        Assert.False(RelayIdentityProof.Verify(oneTime, victimPub, challenge, "c", answer));
+        var answer = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Relay, priv, challenge, "c")!;
+        Assert.False(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTime, victimPub, challenge, "c", answer));
     }
 
     [Fact]
@@ -40,11 +40,28 @@ public class RelayIdentityProofTests
     {
         var (priv, pub) = NewIdentity();
         var (oneTime, challenge) = RelayIdentityProof.CreateChallenge();
-        var answer = RelayIdentityProof.Answer(priv, challenge, "a")!;
-        Assert.False(RelayIdentityProof.Verify(oneTime, pub, challenge, "b", answer));
+        var answer = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Relay, priv, challenge, "a")!;
+        Assert.False(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTime, pub, challenge, "b", answer));
 
         var (oneTime2, challenge2) = RelayIdentityProof.CreateChallenge();
-        Assert.False(RelayIdentityProof.Verify(oneTime2, pub, challenge2, "a", answer)); // replayed answer
+        Assert.False(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTime2, pub, challenge2, "a", answer)); // replayed answer
+    }
+
+    /// <summary>
+    /// A dishonest Relay Services asks the relay for a challenge in the user's name and gives it to the user's app as its own, with
+    /// the client id it connected with as the challenge's id. The answer the app gives must not open the relay.
+    /// </summary>
+    [Fact]
+    public void AnAnswerForOneServer_DoesNotLogInToTheOther()
+    {
+        var (priv, pub) = NewIdentity();
+        var (oneTime, challenge) = RelayIdentityProof.CreateChallenge();
+        foreach (var (asked, used) in new[] { (RelayIdentityProof.LoginTo.Services, RelayIdentityProof.LoginTo.Relay), (RelayIdentityProof.LoginTo.Relay, RelayIdentityProof.LoginTo.Services) })
+        {
+            var answer = RelayIdentityProof.Answer(asked, priv, challenge, "web-0123456789abcdef")!;
+            Assert.True(RelayIdentityProof.Verify(asked, oneTime, pub, challenge, "web-0123456789abcdef", answer));
+            Assert.False(RelayIdentityProof.Verify(used, oneTime, pub, challenge, "web-0123456789abcdef", answer));
+        }
     }
 
     [Fact]
@@ -52,9 +69,9 @@ public class RelayIdentityProofTests
     {
         var (oneTime, challenge) = RelayIdentityProof.CreateChallenge();
         var zeroKey = new byte[32];
-        Assert.False(RelayIdentityProof.Verify(oneTime, zeroKey, challenge, "c", new byte[32]));
+        Assert.False(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTime, zeroKey, challenge, "c", new byte[32]));
         var badChallenge = new byte[RelayIdentityProof.ChallengeLength]; // one-time key all zeros
-        Assert.Null(RelayIdentityProof.Answer(NewIdentity().Priv, badChallenge, "c"));
+        Assert.Null(RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Relay, NewIdentity().Priv, badChallenge, "c"));
     }
 
     [Fact]

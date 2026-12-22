@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
 using RelayMessenger.Client.Services.Mesh;
@@ -64,5 +65,20 @@ public class MeshIdentityServiceTests
         Assert.Equal(created.NodeNum, reloaded.NodeNum);
         Assert.Equal(created.PublicKey, reloaded.PublicKey);
         Assert.Equal(MeshNodeNumber.FromPublicKey(MeshCrypto.PublicKeyFromPrivate(reloaded.PrivateKey)), reloaded.NodeNum);
+    }
+
+    /// <summary>A radio's name fields hold 39 and 4 bytes. One byte more and it drops the whole NodeInfo, our key with it.</summary>
+    [Theory]
+    [InlineData("ééééééééééééééééééé", "🏕", true)]     // 38 and 4 bytes
+    [InlineData("éééééééééééééééééééé", "AB", false)]   // 20 characters, 40 bytes
+    [InlineData("Camp", "🏕A", false)]                  // 2 characters, 5 bytes
+    [InlineData("Ca\nmp", "AB", false)]
+    [InlineData("", "AB", false)]
+    [InlineData("Camp", " ", false)]
+    public async Task Names_AreLimitedInBytes(string longName, string shortName, bool fits)
+    {
+        var identity = new MeshIdentityService(new Mock<IStorageInterop>().Object, NullLogger<MeshIdentityService>.Instance);
+        if (fits) Assert.Equal((longName, shortName), (await identity.UpdateNamesAsync(longName, shortName)) is var me ? (me.LongName, me.ShortName) : default);
+        else await Assert.ThrowsAsync<ArgumentException>(() => identity.UpdateNamesAsync(longName, shortName));
     }
 }

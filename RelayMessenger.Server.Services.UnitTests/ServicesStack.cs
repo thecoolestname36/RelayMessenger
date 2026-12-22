@@ -1,3 +1,4 @@
+using RelayMessenger.Server.Relay.UnitTests;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -130,7 +131,7 @@ internal sealed class ServicesStack : IAsyncDisposable
     {
         if (_tokens.TryGetValue(who, out var token)) return token;
         var challenge = (await Http.GetFromJsonAsync<ChallengeResponse>(ServicesRoutes.AuthChallenge, ServicesJson.Options))!;
-        var answer = Convert.ToBase64String(RelayIdentityProof.Answer(who.PrivateKey, Convert.FromBase64String(challenge.Challenge), challenge.Id)!);
+        var answer = Convert.ToBase64String(RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Services, who.PrivateKey, Convert.FromBase64String(challenge.Challenge), challenge.Id)!);
         var response = await Http.PostAsJsonAsync(ServicesRoutes.AuthToken, new TokenRequest(who.PublicKeyBase64, challenge.Id, answer), ServicesJson.Options);
         response.EnsureSuccessStatusCode();
         return _tokens[who] = (await response.Content.ReadFromJsonAsync<TokenResponse>(ServicesJson.Options))!.Token;

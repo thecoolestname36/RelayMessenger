@@ -13,6 +13,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
 using RelayMessenger.Server.Services.Common.Auth;
+using RelayMessenger.Server.Services.Common.Controllers;
 using RelayMessenger.Server.Services.Common.History;
 using RelayMessenger.Server.Services.Common.Relay;
 using RelayMessenger.Server.Services.Common.Trust;
@@ -126,7 +127,7 @@ internal sealed class PushHost : IAsyncDisposable
         services.AddSingleton(keptMock.Object);
         services.AddSingleton(trustMock.Object);
         services.AddPushServices(builder.Configuration);
-        services.AddPushControllers();
+        services.AddModuleControllers(typeof(PushModule).Assembly);
         // Tests read the queue themselves.
         services.RemoveAll<IHostedService>();
         if (startHosted) services.AddHostedService<PushStartup>();

@@ -6,7 +6,7 @@
             "type": "blazorwasm",
             "request": "launch",
             "cwd": "${workspaceFolder}/RelayMessenger.Client",
-            "url": "https://localhost:7268",
+            "url": "http://localhost:5001",
             "browser": "edge"
         },
         {
@@ -18,7 +18,10 @@
             "args": [],
             "cwd": "${workspaceFolder}/RelayMessenger.Server.Relay",
             "stopAtEntry": false,
-            "console": "internalConsole"
+            "console": "internalConsole",
+            "env": {
+                "ASPNETCORE_ENVIRONMENT": "Development"
+            }
         },
         {
             "name": "Launch Relay Services",
@@ -29,40 +32,10 @@
             "args": [],
             "cwd": "${workspaceFolder}/RelayMessenger.Server.Services",
             "stopAtEntry": false,
-            "console": "internalConsole"
-        },
-        {
-            "name": "Run Relay Unit Tests",
-            "type": "coreclr",
-            "request": "launch",
-            "preLaunchTask": "build-all",
-            "program": "${workspaceFolder}/RelayMessenger.Server.Relay.UnitTests/bin/Debug/net10.0/RelayMessenger.Server.Relay.UnitTests.dll",
-            "args": [],
-            "cwd": "${workspaceFolder}",
-            "stopAtEntry": false,
-            "console": "internalConsole"
-        },
-        {
-            "name": "Run Client Unit Tests",
-            "type": "coreclr",
-            "request": "launch",
-            "preLaunchTask": "build-all",
-            "program": "${workspaceFolder}/RelayMessenger.Client.UnitTests/bin/Debug/net10.0/RelayMessenger.Client.UnitTests.dll",
-            "args": [],
-            "cwd": "${workspaceFolder}",
-            "stopAtEntry": false,
-            "console": "internalConsole"
-        },
-        {
-            "name": "Run Shared Unit Tests",
-            "type": "coreclr",
-            "request": "launch",
-            "preLaunchTask": "build-all",
-            "program": "${workspaceFolder}/RelayMessenger.Shared.UnitTests/bin/Debug/net10.0/RelayMessenger.Shared.UnitTests.dll",
-            "args": [],
-            "cwd": "${workspaceFolder}",
-            "stopAtEntry": false,
-            "console": "internalConsole"
+            "console": "internalConsole",
+            "env": {
+                "ASPNETCORE_ENVIRONMENT": "Development"
+            }
         }
     ]
 }

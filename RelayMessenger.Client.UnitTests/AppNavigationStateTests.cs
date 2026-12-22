@@ -118,7 +118,6 @@ public class AppNavigationStateTests
 
         Assert.True(nav.IsSettingsGroupOpen(SettingsGroup.Position));
         Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.User));
-        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.Channels));
     }
 
     [Fact]
@@ -141,9 +140,9 @@ public class AppNavigationStateTests
         var nav = new AppNavigationState();
         nav.OpenChannelList();
 
-        nav.OpenChannelEditor(1);
+        nav.OpenChannelEditor("Hike");
         Assert.Equal(SettingsPage.Channel, nav.SettingsPage);
-        Assert.Equal(1, nav.EditingChannel);
+        Assert.Equal("Hike", nav.EditingChannel);
 
         nav.CloseSettingsPage();
         Assert.Equal(SettingsPage.Channels, nav.SettingsPage);
@@ -209,7 +208,7 @@ public class AppNavigationStateTests
 
         nav.OpenDirectSettings(9);
         nav.Navigate(AppView.Conversations);
-        nav.OpenChannelEditor(0);
+        nav.OpenChannelEditor("LongFast");
         Assert.Equal((SettingsPage.Channel, (uint?)null), (nav.SettingsPage, nav.EditingDirect));
     }
 
@@ -218,25 +217,33 @@ public class AppNavigationStateTests
     {
         var nav = new AppNavigationState();
         nav.OpenChannelList();
-        nav.OpenChannelEditor(0);
+        nav.OpenChannelEditor("LongFast");
 
         nav.Navigate(AppView.Map);
         nav.Navigate(AppView.Settings);
 
-        Assert.Equal((SettingsPage.Channel, (int?)0), (nav.SettingsPage, nav.EditingChannel));
+        Assert.Equal((SettingsPage.Channel, "LongFast"), (nav.SettingsPage, nav.EditingChannel));
     }
 
     [Fact]
-    public void CloseConversationIfChannel_ClosesOnlyThatChannelsThread()
+    public void CloseRemovedChannel_ClosesItsPage_AndOnlyItsOwnThread_InOneChange()
     {
         var nav = new AppNavigationState();
-        nav.OpenConversation(ConversationKey.ForChannel("Hike"));
+        foreach (var (removed, stays) in new[] { ("Other", true), ("Hike", false) })
+        {
+            nav.OpenConversation(ConversationKey.ForChannel("Hike"));
+            nav.OpenChannelEditor(removed);
+            var changes = 0;
+            void Count() => changes++;
+            nav.OnChanged += Count;
 
-        nav.CloseConversationIfChannel("Other");
-        Assert.NotNull(nav.OpenThread);
+            nav.CloseRemovedChannel(removed);
 
-        nav.CloseConversationIfChannel("Hike");
-        Assert.Null(nav.OpenThread);
+            nav.OnChanged -= Count;
+            Assert.Equal((AppView.Conversations, SettingsPage.Root), (nav.CurrentView, nav.SettingsPage));
+            Assert.Equal(stays, nav.OpenThread is not null);
+            Assert.Equal(1, changes);
+        }
     }
 
     [Fact]
@@ -384,13 +391,13 @@ public class AppNavigationStateTests
     {
         var nav = new AppNavigationState();
         nav.OpenChannelList();
-        nav.OpenChannelEditor(0);
+        nav.OpenChannelEditor("LongFast");
         var changes = 0;
         nav.OnChanged += () => changes++;
 
         nav.SelectTab(AppView.Settings);
 
-        Assert.Equal((AppView.Settings, SettingsPage.Root, (int?)null, (AppView?)null), (nav.CurrentView, nav.SettingsPage, nav.EditingChannel, nav.SettingsReturnTo));
+        Assert.Equal((AppView.Settings, SettingsPage.Root, (string?)null, (AppView?)null), (nav.CurrentView, nav.SettingsPage, nav.EditingChannel, nav.SettingsReturnTo));
         Assert.Equal(1, changes);
         nav.SelectTab(AppView.Settings); // already at the root
         Assert.Equal(1, changes);
@@ -416,12 +423,12 @@ public class AppNavigationStateTests
     {
         var nav = new AppNavigationState();
         nav.OpenChannelList();
-        nav.OpenChannelEditor(2);
+        nav.OpenChannelEditor("Camp");
 
         nav.SelectTab(AppView.Map);
         nav.SelectTab(AppView.Settings);
 
-        Assert.Equal((AppView.Settings, SettingsPage.Channel, (int?)2), (nav.CurrentView, nav.SettingsPage, nav.EditingChannel));
+        Assert.Equal((AppView.Settings, SettingsPage.Channel, "Camp"), (nav.CurrentView, nav.SettingsPage, nav.EditingChannel));
     }
 
     [Fact]

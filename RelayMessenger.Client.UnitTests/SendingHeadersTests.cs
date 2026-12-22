@@ -122,7 +122,7 @@ public class SendingHeadersTests
         await a.Router.SendDirectTextAsync(radio.NodeNum, "psst");
         var dm = a.Router.Messages.Single(m => m.IsOutgoing && m.Text == "psst");
         await a.Router.SendReactionAsync(dm, "👍");
-        await a.Router.SendLocationAsync(radio.NodeNum, new GeoPosition(47.0, 8.0, null, null), precise: true);
+        await a.Router.SendLocationAsync(radio.NodeNum, new GeoPosition(47.0, 8.0, null), precise: true);
         // A radio's text asks us for an acknowledgment: our answer is a PKI packet too.
         var ask = MeshPacketCodec.BuildPkiPacket("US", radio, a.Me.NodeNum, a.Me.PublicKey, MeshPacketCodec.TextData("ping"), wantAck: true);
         a.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(ask.Topic, ask.Payload, null, false));
@@ -217,7 +217,7 @@ public class SendingHeadersTests
         await a.Router.SendTextAsync("hello all", "LongFast", replyId: 7);
         await a.Router.SendDirectTextAsync(radio.NodeNum, "psst");
         await a.Router.SendReactionAsync(a.Router.Messages.Single(m => m.Text == "hello"), "👍");
-        await a.Router.SendLocationAsync(radio.NodeNum, new GeoPosition(47.0, 8.0, null, null), precise: true);
+        await a.Router.SendLocationAsync(radio.NodeNum, new GeoPosition(47.0, 8.0, null), precise: true);
         await a.Router.SendPositionAsync(47.0, 8.0);
         var ask = MeshPacketCodec.BuildPkiPacket("US", radio, a.Me.NodeNum, a.Me.PublicKey, MeshPacketCodec.TextData("ping"), wantAck: true);
         a.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(ask.Topic, ask.Payload, null, false));
@@ -237,19 +237,18 @@ public class SendingHeadersTests
         var services = new FakeRelayServices { Access = ServicesAccess.Admin };
         services.Handle = (_, route, _) => route switch
         {
-            ServicesRoutes.PushCheck or ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
+            ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
             _ => (200, new HistoryStatus("x", true, true), null),
         };
         var ids = new ConversationIds(a.Channels, a.Identity, a.Nodes, new ChannelKeyring());
         var push = new PushClient(services, ids);
         var configs = a.Channels.Configs;
-        await push.CheckAsync(configs);
         await push.SubscribeAsync(new PushSubscriptionInfo("https://push.example/e", "p", "a"), configs, allDirects: true, [Hex(radio.PublicKey)]);
         var history = new RelayHistoryService(services, new Mock<IMqttService>().Object, a.Channels, a.Identity, ids, new Mock<IStorageInterop>().Object);
         await history.AddLeaseAsync(ConversationKey.ForChannel("Private"));
         await history.RequestAccessAsync(ConversationKey.ForChannel("Private"));
         await history.RequestAccessAsync(ConversationKey.ForDirect(radio.NodeNum));
-        var keep = history.OwnKeepBody(history.KeyedIdFor(ConversationKey.ForChannel("Private"))!.ToString())!;
+        var keep = history.OwnKeepBody(history.ConversationIdFor(ConversationKey.ForChannel("Private"))!.ToString())!;
         captured.Add(("admin keep body", System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(ServicesJson.Serialize(keep)))));
         await services.SendAsync(HttpMethod.Post, ServicesRoutes.HistoryCursors, new HistoryCursorsRequest([new HistoryCursor(TestIds.Dm(1, 2), 1_000)]));
         await services.WatchAsync(configs.Select(c => ids.ProofOf(ids.Channel(c)!)).OfType<ConversationProof>().ToArray());

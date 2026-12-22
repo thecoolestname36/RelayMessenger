@@ -1,3 +1,4 @@
+using RelayMessenger.Server.Services.Common.Controllers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
@@ -56,7 +57,7 @@ internal sealed class TestHost : IAsyncDisposable
         Client = app.GetTestClient();
     }
 
-    public static async Task<TestHost> StartAsync(bool enabled = true, bool connected = true)
+    public static async Task<TestHost> StartAsync(bool connected = true)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -68,8 +69,9 @@ internal sealed class TestHost : IAsyncDisposable
             ["Services:StateDirectory"] = stateDir,
         }).Build();
         builder.Services.AddHistoryModule(config);
-        // the module was registered "disabled" so no relay connection starts; turn it on for the requests
-        builder.Services.Configure<HistoryOptions>(o => o.Enabled = enabled);
+        // registered as if off, so no relay connection starts: the rest is turned on here
+        builder.Services.AddModuleControllers(typeof(HistoryModule).Assembly);
+        builder.Services.Configure<HistoryOptions>(o => o.Enabled = true);
 
         var hub = new Mock<IHubNotifier>();
         hub.Setup(h => h.StatusChangedAsync(It.IsAny<KeyedConversationId>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
@@ -92,7 +94,7 @@ internal sealed class TestHost : IAsyncDisposable
         await app.StartAsync();
         var started = new TestHost(app, hub, stateDir);
         if (connected) await app.Services.GetRequiredService<HistoryIngest>()
-            .OnConnectedAsync(new Common.Relay.RelayConnected(HistoryFixture.Epoch, DateTimeOffset.UtcNow), CancellationToken.None);
+            .OnConnectedAsync(new Common.Relay.RelayConnected(HistoryFixture.Epoch, Common.Relay.Moment.Now(TimeProvider.System)), CancellationToken.None);
         return started;
     }
 

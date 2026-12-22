@@ -109,7 +109,7 @@ service accounts only (2.6). A radio speaks MQTT 3.1.1 and can neither send nor 
 | `ConversationProof` | `(Id, Proof)`: a conversation id and, for a channel, the member certificate (null for a DM). The one shape every request uses |
 | History records | `HistorySyncRequest`, `HistoryStatusRequest` and the hub's `Watch` take `ConversationProof[]`; `PageConversation` gains `Proof`; `LeaseBody` gains `Proof`; new `AdminKeepBody(Conversation, MemberKey, Proof)` |
 | Access records | `AccessRequestBody` gains `Proof`; `PendingAccessRequest` gains `Proof` |
-| Push records | `PushRegistration(Endpoint, P256dh, Auth, ConversationProof[] Channels, AllDirects, string[] MutedDirects)`: no `ChallengeId`, mutes are peer public keys (hex). `PushCheckBody(ConversationProof[] Channels)`. `PushChannelState(Conversation, Enabled, TrustedOnly)`. `PushAdminOverview(Subscriptions)` |
+| Push records | `PushRegistration(Endpoint, P256dh, Auth, ConversationProof[] Channels, AllDirects, string[] MutedDirects)`: no `ChallengeId`, mutes are peer public keys (hex). `PushChannelState(Conversation, Enabled, TrustedOnly)`. `PushAdminOverview(Subscriptions)` |
 | Limits | `ServicesLimits.MaxBodyBytes` 64 KB (200 conversations with proofs do not fit 32 KB) |
 | Removed | `SealedPsk`, `ChannelKeyProof`, `PushChannelEntry`, `PushLeaseBody`, `PushLeaseStatus`, the routes `PushLeases`, `PushLease`, `PushAdminClearLease`, `ServicesErrors.NotKept`, `ServicesLimits.MaxPushLeasesPerIdentity`, their entries in `ServicesJson` and the route comments |
 | Kept | `ServicesErrors.WrongKey` (now: a certificate that does not verify), `Keyless`, `NotReady`, `Busy`, `Forbidden` |
@@ -214,7 +214,7 @@ One test first, for every packet: `relay-src` is `web-proven`, or nothing alerts
 
 **`web/1/text`:** the same four steps with the topic's two keys in place of `relay-key` and `app-to`.
 
-**Subscribing** (`subscribe` and `check`): each channel is a `ConversationProof`. One bad entry **refuses the whole
+**Subscribing** (`subscribe`): each channel is a `ConversationProof`. One bad entry **refuses the whole
 request**: `bad-request` (400) for one that does not parse, `keyless` (409) for a keyless channel, `wrong-key` (400) for a
 certificate that does not verify. An unkept channel is not an error: it is stored and filtered at send time, as today.
 `TrustedOnly` is `PublicChannelKeys.Contains(key)`. `EnabledDirects` is the kept DMs that name the caller's key.
@@ -450,7 +450,7 @@ code against section 2. Send it back with the exact failure, or merge.
   `APkiText_AlertsTheKeyInAppTo_AndNoOtherKeyWithThatNodeNumber`, `APkiPacketWithoutKindText_NeverAlerts`,
   `APkiText_WhoseAppToIsNotThePacketsNode_NeverAlerts`, `ARadiosPkiPacket_NeverAlerts`, `AMutedSendersKey_NeverAlerts`,
   `ADirectText_AlertsTheTopicsKeyOnly`, `Register_NeedsACertificatePerChannel`,
-  `Register_WithAKeylessOrBadEntry_IsRefusedWhole`, `Check_AnswersLikeRegister_WithoutStoring`,
+  `Register_WithAKeylessOrBadEntry_IsRefusedWhole`,
   `EnabledDirects_AreTheKeptDmsOfTheCallersKey`, `ASubscriptionFile_HoldsNoKeyButPublicOnes`. Remove `PushLeaseTests`,
   `ProofTests` and the decrypting half of `AlertTests`; keep and adapt `DirectMessageAlertTests`, `ApiTests`,
   `ConfigTests`, `RepositoryContractTests`, `WebPushTests`, `ModuleTests`.

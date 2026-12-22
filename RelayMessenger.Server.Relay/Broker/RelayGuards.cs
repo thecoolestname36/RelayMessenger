@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using MQTTnet.Exceptions;
@@ -7,6 +6,7 @@ using MQTTnet.Protocol;
 using MQTTnet.Server;
 using MQTTnet.Server.EnhancedAuthentication;
 using RelayMessenger.Server.Relay.Access;
+using RelayMessenger.Server.Relay.Hosting;
 using RelayMessenger.Server.Relay.Settings;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
@@ -20,13 +20,24 @@ namespace RelayMessenger.Server.Relay.Broker;
 /// </summary>
 public static class RelayGuards
 {
-    /// <summary>How long the identity check waits for the client's AUTH answer before treating the session as unproven.</summary>
+    /// <summary>The most topic filters one web session holds; the app uses three. Each is matched against every publish.</summary>
+    public const int MaxWebSubscriptions = 16;
+
+    private const int MaxWebClientIdLength = 64;
+    private const string SubscriptionsKey = "relay-subscriptions";
+
+    /// <summary>How long the identity check waits for the client's AUTH answer before it gives the connection up.</summary>
     private static readonly TimeSpan IdentityAnswerTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How long the relay waits for a CONNECT, and for a client to take a DISCONNECT when its session is taken over. That one
+    /// holds the lock every connect needs, so MQTTnet's 100 s would let one dead link shut everybody out.
+    /// </summary>
+    public static readonly TimeSpan ClientTimeout = TimeSpan.FromSeconds(10);
 
     public static void Attach(MqttServer server, PublishRateLimiter limiter, RelayAuthOptions auth, RelayClock clock, int devicePort, ILogger logger)
     {
         var services = auth.ValidateServices(logger); // throws: a service named like the device login stops start-up
-        var serviceClients = new ConcurrentDictionary<string, byte>();
         logger.LogInformation("Relay service accounts loaded: {Count}.", services.Count);
 
         server.ValidatingConnectionAsync += async e =>
@@ -44,11 +55,11 @@ public static class RelayGuards
                 else if (auth.Device.IsConfigured && hasUser && Matches(auth.Device, e.UserName, e.RawPassword)) login = ClientKind.Device;
                 else
                 {
-                    logger.LogInformation("Refused device connection {Client} from {Remote}: bad username or password (username '{User}').", e.ClientId, e.RemoteEndPoint, e.UserName);
+                    logger.LogInformation("Refused device connection {Client} from {Remote}: bad username or password (username '{User}').", ForLog(e.ClientId), e.RemoteEndPoint, ForLog(e.UserName));
                     e.ReasonCode = MqttConnectReasonCode.BadUserNameOrPassword;
                     return;
                 }
-                if (IsWebClientId(e.ClientId) || await IsHeldByAnotherAsync(server, e.ClientId, login, e.UserName, null))
+                if (IsWebClientId(e.ClientId) || await IsHeldByAnotherLoginAsync(server, e.ClientId, login, e.UserName))
                 {
                     RefuseClientId(e, logger);
                     return;
@@ -56,7 +67,6 @@ public static class RelayGuards
                 // Stored only for a connection that passed its login.
                 e.SessionItems[ClientKinds.SessionKey] = login;
                 e.SessionItems[ClientKinds.LoginKey] = e.UserName;
-                if (login == ClientKind.Service) serviceClients[e.ClientId] = 0;
                 AddServerTime(e, clock);
                 return; // a device: no publish limit, no rate properties (logged-in radios are relayed as they send)
             }
@@ -66,7 +76,7 @@ public static class RelayGuards
             // for both "no method" and "unknown method".
             if (e.AuthenticationMethod != RelayProtocol.AuthMethod)
             {
-                logger.LogInformation("Refused connection {Client} from {Remote}: no login and no/unknown authentication method.", e.ClientId, e.RemoteEndPoint);
+                logger.LogInformation("Refused connection {Client} from {Remote}: no login and no/unknown authentication method.", ForLog(e.ClientId), e.RemoteEndPoint);
                 e.ReasonCode = MqttConnectReasonCode.BadAuthenticationMethod;
                 return;
             }
@@ -74,14 +84,16 @@ public static class RelayGuards
             // RADIO SAFETY: MQTT lets a CONNECT take over, and with clean start off resume, the session of the client id it
             // names, with everything stored for it: a web client naming a radio's id (a radio's id is its node id, in every
             // topic) would be relayed as that radio. So a web session never has a login's client id, nor a login a web one.
-            if (!IsWebClientId(e.ClientId))
+            if (!IsWebClientId(e.ClientId) || e.ClientId.Length > MaxWebClientIdLength || !e.ClientId.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
             {
                 RefuseClientId(e, logger);
                 return;
             }
 
             var identity = await CheckIdentityAsync(e, logger);
-            if (await IsHeldByAnotherAsync(server, e.ClientId, ClientKind.Web, null, identity))
+            // A live web session is taken over by nobody, its own key included: the app names each connection anew, and MQTTnet
+            // waits for the old connection under the one lock every connect needs.
+            if (await SessionAsync(server, e.ClientId) is not null)
             {
                 RefuseClientId(e, logger);
                 return;
@@ -114,12 +126,26 @@ public static class RelayGuards
 
             // The kind belongs to the session, the login to this connection. They agree unless a connection came to hold a
             // session another one made (two CONNECTs for one client id crossing): nothing it sends is passed on.
-            if (!string.IsNullOrEmpty(args.ClientId) && !string.Equals(ClientKinds.LoginOf(args.SessionItems), args.UserName ?? "", StringComparison.Ordinal))
+            if (!string.Equals(ClientKinds.LoginOf(args.SessionItems), args.UserName ?? "", StringComparison.Ordinal))
             {
                 args.ProcessPublish = false;
                 args.Response.ReasonCode = MqttPubAckReasonCode.NotAuthorized;
                 logger.LogWarning("Client {Client} holds a session made with another login; its publish is dropped and it is disconnected.", args.ClientId);
                 Disconnect(server, args.ClientId, MqttDisconnectReasonCode.NotAuthorized, "Not authorized", logger);
+                return Task.CompletedTask;
+            }
+
+            // First the limit: a publish we refuse costs us as much as one we take.
+            var decision = limiter.Check(args.ClientId, kind, TopicAcl.IsWebNamespace(topic));
+            if (decision != PublishRateLimiter.Decision.Allowed)
+            {
+                args.ProcessPublish = false; // dropped: not delivered
+                args.Response.ReasonCode = MqttPubAckReasonCode.QuotaExceeded; // so the client knows this one did not get through
+                if (decision == PublishRateLimiter.Decision.ExceededFirstTime)
+                {
+                    logger.LogWarning("Client {Client} exceeded its publish rate limit; disconnecting it.", args.ClientId);
+                    Disconnect(server, args.ClientId, MqttDisconnectReasonCode.MessageRateTooHigh, "Message rate too high", logger);
+                }
                 return Task.CompletedTask;
             }
 
@@ -129,54 +155,56 @@ public static class RelayGuards
             {
                 args.ProcessPublish = false;
                 args.Response.ReasonCode = MqttPubAckReasonCode.NotAuthorized; // a refused publish is never acknowledged as accepted
-                logger.LogWarning("Blocked unauthorized publish attempt by {Kind} {Client} on topic: {Topic}", kind, args.ClientId, topic);
+                logger.LogWarning("Blocked unauthorized publish attempt by {Kind} {Client} on topic: {Topic} ({Length} bytes)", kind, args.ClientId, ForLog(topic), args.ApplicationMessage.Payload.Length);
                 return Task.CompletedTask;
             }
 
             // RADIO SAFETY: never keep a retained message. The broker would hand it to every later subscriber, e.g. a
             // radio when it next connects, putting an old packet on the air. Live delivery is unchanged.
             args.ApplicationMessage.Retain = false;
+            // RADIO SAFETY: a sender's QoS 1 is between it and us (it learns that we have the packet). Radios subscribe with QoS 1,
+            // and nothing may wait for a radio or be handed to it again, so every packet goes on as QoS 0, and as a first copy:
+            // receivers drop one that still carries the sender's duplicate flag.
+            args.ApplicationMessage.QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce;
+            args.ApplicationMessage.Dup = false;
 
-            var decision = limiter.Check(args.ClientId, kind, TopicAcl.IsWebNamespace(topic));
-            if (decision == PublishRateLimiter.Decision.Allowed)
+            // RADIO SAFETY: a packet a web client sends again because our acknowledgment got lost is acknowledged, but not passed on again.
+            if (kind == ClientKind.Web && !forwarded.TryAdd(topic, args.ApplicationMessage.Payload))
             {
-                if (kind == ClientKind.Web)
-                {
-                    // A web client sends mesh packets as QoS 1, to know that we have them. That is between it and us: radios
-                    // subscribe with QoS 1, and nothing may wait for (or be repeated to) a radio, so it goes on as QoS 0.
-                    args.ApplicationMessage.QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce;
-                    // RADIO SAFETY: a packet sent again because our acknowledgment got lost is acknowledged, but not passed on again.
-                    if (!forwarded.TryAdd(topic, args.ApplicationMessage.Payload))
-                    {
-                        args.ProcessPublish = false;
-                        logger.LogDebug("Client {Client} sent a packet again that was already passed on.", args.ClientId);
-                        return Task.CompletedTask;
-                    }
-                }
-                if (!string.IsNullOrEmpty(args.ClientId)) RelayStamp.Apply(args, clock); // server-injected publishes carry no client
+                args.ProcessPublish = false;
+                logger.LogDebug("Client {Client} sent a packet again that was already passed on.", args.ClientId);
                 return Task.CompletedTask;
             }
-
-            args.ProcessPublish = false; // dropped: not delivered
-            args.Response.ReasonCode = MqttPubAckReasonCode.QuotaExceeded; // so the client knows this one did not get through
-            if (decision == PublishRateLimiter.Decision.ExceededFirstTime)
-            {
-                logger.LogWarning("Client {Client} exceeded its publish rate limit; disconnecting it.", args.ClientId);
-                Disconnect(server, args.ClientId, MqttDisconnectReasonCode.MessageRateTooHigh, "Message rate too high", logger);
-            }
+            RelayStamp.Apply(args, clock);
             return Task.CompletedTask;
         };
 
-        // Nobody may subscribe outside msh/, but for the web/ filters of a proven key (a service account: its two).
+        // Nobody may subscribe outside msh/, but for the web/ filters of a proven key (a service account: its four).
         server.InterceptingSubscriptionAsync += args =>
         {
             var topic = args.TopicFilter?.Topic;
-            if (!TopicAcl.MaySubscribe(ClientKinds.Get(args.SessionItems), RelayIdentities.Get(args.SessionItems), topic))
-            {
-                logger.LogWarning("Blocked unauthorized subscription attempt on topic filter: {Topic}", topic);
-                args.ProcessSubscription = false;
-                args.CloseConnection = true;
-            }
+            var kind = ClientKinds.Get(args.SessionItems);
+            var allowed = TopicAcl.MaySubscribe(kind, RelayIdentities.Get(args.SessionItems), topic);
+            if (allowed && (kind != ClientKind.Web || SubscriptionsOf(args.SessionItems).TryHold(topic!))) return Task.CompletedTask;
+
+            logger.LogWarning("Blocked a subscription of {Client} ({Why}): {Topic}", args.ClientId, allowed ? "too many" : "not authorized", ForLog(topic));
+            args.ProcessSubscription = false;
+            args.CloseConnection = true;
+            return Task.CompletedTask;
+        };
+        server.InterceptingUnsubscriptionAsync += args =>
+        {
+            if (ClientKinds.Get(args.SessionItems) == ClientKind.Web) SubscriptionsOf(args.SessionItems).Release(args.Topic);
+            return Task.CompletedTask;
+        };
+
+        // MQTTnet keeps every topic alias a client names (up to 64 KB each, 65,535 of them): we offer none in the CONNACK, so
+        // one that comes anyway is a broken client.
+        server.InterceptingInboundPacketAsync += args =>
+        {
+            if (args.Packet is not MqttPublishPacket { TopicAlias: > 0 }) return Task.CompletedTask;
+            args.ProcessPacket = false;
+            Disconnect(server, args.ClientId, MqttDisconnectReasonCode.TopicAliasInvalid, "Topic aliases are not supported", logger);
             return Task.CompletedTask;
         };
 
@@ -187,9 +215,15 @@ public static class RelayGuards
         // MQTTnet builds per receiver share one property list, so a receiver gets a new list, never an edited one.
         server.InterceptingOutboundPacketAsync += args =>
         {
-            if (args.Packet is MqttPublishPacket { UserProperties: { Count: > 0 } props } publish && !serviceClients.ContainsKey(args.ClientId))
+            var kind = ClientKinds.Get(args.SessionItems);
+            if (args.Packet is MqttPublishPacket { UserProperties: { Count: > 0 } props } publish && kind != ClientKind.Service)
                 publish.UserProperties = AppHeaderFilter.WithoutAppHeaders(props);
-            if (ClientKinds.Get(args.SessionItems) != ClientKind.Web) return Task.CompletedTask;
+            if (args.Packet is MqttConnAckPacket connack)
+            {
+                connack.TopicAliasMaximum = 0;
+                connack.MaximumPacketSize = PacketSizeLimit.MaxPacketLength;
+            }
+            if (kind != ClientKind.Web) return Task.CompletedTask;
             switch (args.Packet)
             {
                 case MqttPubAckPacket { ReasonCode: MqttPubAckReasonCode.NoMatchingSubscribers } ack:
@@ -203,17 +237,15 @@ public static class RelayGuards
         };
 
         // A service account takes all of msh/#: a full queue drops the oldest message without a sound unless we log it.
-        server.QueuedApplicationMessageOverwrittenAsync += args =>
+        server.QueuedApplicationMessageOverwrittenAsync += async args =>
         {
-            if (serviceClients.ContainsKey(args.ReceiverClientId))
+            if (await SessionAsync(server, args.ReceiverClientId) is { } session && ClientKinds.Get(session.Items) == ClientKind.Service)
                 logger.LogWarning("The queue of service account session {Client} is full: the oldest queued message was overwritten (it is not catching up).", args.ReceiverClientId);
-            return Task.CompletedTask;
         };
 
         server.ClientDisconnectedAsync += args =>
         {
             limiter.Remove(args.ClientId);
-            serviceClients.TryRemove(args.ClientId, out _);
             return Task.CompletedTask;
         };
     }
@@ -232,24 +264,47 @@ public static class RelayGuards
 
     private static void RefuseClientId(ValidatingConnectionEventArgs e, ILogger logger)
     {
-        logger.LogInformation("Refused connection {Client} from {Remote}: the client id is not its to use.", e.ClientId, e.RemoteEndPoint);
+        logger.LogInformation("Refused connection {Client} from {Remote}: the client id is not its to use.", ForLog(e.ClientId), e.RemoteEndPoint);
         e.ReasonCode = MqttConnectReasonCode.ClientIdentifierNotValid;
     }
 
     /// <summary>
-    /// True when the client id names a live session that another kind of client, another login or (web) another key made: the
-    /// CONNECT is then refused, where MQTT would cut that client off and, with clean start off, hand over its session. The
-    /// same login, or the same proven key, may take its own id over (a radio whose link died reconnects under its node id).
+    /// True when the client id names a live session that another kind of client or another login made: the CONNECT is then
+    /// refused, where MQTT would cut that client off. The same login may take its own id over (a radio whose link died
+    /// reconnects under its node id).
     /// </summary>
-    private static async Task<bool> IsHeldByAnotherAsync(MqttServer server, string clientId, ClientKind kind, string? login, RelayIdentity? identity)
+    private static async Task<bool> IsHeldByAnotherLoginAsync(MqttServer server, string clientId, ClientKind kind, string? login)
+        => await SessionAsync(server, clientId) is { } held &&
+           (ClientKinds.Get(held.Items) != kind || !string.Equals(ClientKinds.LoginOf(held.Items), login ?? "", StringComparison.Ordinal));
+
+    /// <summary>The live session by that client id, or null.</summary>
+    private static async Task<MqttSessionStatus?> SessionAsync(MqttServer server, string clientId)
     {
-        System.Collections.IDictionary held;
-        try { held = (await server.GetSessionAsync(clientId)).Items; }
-        catch (InvalidOperationException) { return false; } // no session by that id
-        if (ClientKinds.Get(held) != kind || !string.Equals(ClientKinds.LoginOf(held), login ?? "", StringComparison.Ordinal)) return true;
-        if (kind != ClientKind.Web) return false;
-        return !(identity is { Proven: true } && RelayIdentities.Get(held) is { Proven: true } owner && owner.PublicKey.AsSpan().SequenceEqual(identity.PublicKey));
+        try { return await server.GetSessionAsync(clientId); }
+        catch (InvalidOperationException) { return null; }
     }
+
+    /// <summary>The filters a web session holds, counted.</summary>
+    private sealed class HeldSubscriptions
+    {
+        private readonly HashSet<string> _filters = new(StringComparer.Ordinal);
+        public bool TryHold(string filter) { lock (_filters) return _filters.Contains(filter) || (_filters.Count < MaxWebSubscriptions && _filters.Add(filter)); }
+        public void Release(string filter) { lock (_filters) _filters.Remove(filter); }
+    }
+
+    private static HeldSubscriptions SubscriptionsOf(System.Collections.IDictionary items)
+    {
+        if (items[SubscriptionsKey] is HeldSubscriptions held) return held;
+        items[SubscriptionsKey] = held = new HeldSubscriptions();
+        return held;
+    }
+
+    /// <summary>What a client named (a topic, an id) as it may stand in the log: short, and on one line.</summary>
+    private static string ForLog(string? named)
+        => string.Create(Math.Min(named?.Length ?? 0, 120), named, (to, from) =>
+        {
+            for (var i = 0; i < to.Length; i++) to[i] = char.IsControl(from![i]) ? '?' : from[i];
+        });
 
     /// <summary>MQTT 5 clients learn the relay's clock from the CONNACK, so their time handling does not depend on their own clock.</summary>
     private static void AddServerTime(ValidatingConnectionEventArgs e, RelayClock clock)
@@ -260,9 +315,9 @@ public static class RelayGuards
 
     /// <summary>
     /// The identity check (MQTT 5 enhanced authentication, see <see cref="RelayIdentityProof"/>). A failed proof never
-    /// refuses a connection: a malformed hello, a wrong or missing answer, or an exchange error gives an unproven session.
-    /// Only a client that has gone away stops the connect (the exception propagates; nobody is left to answer). The relay
-    /// challenges every key, so the answer reveals nothing.
+    /// refuses a connection: a malformed hello, a wrong answer or an exchange error gives an unproven session. Only a client
+    /// that has gone away or does not answer stops the connect (the exception propagates: MQTTnet closes the channel when a
+    /// read on it is given up). The relay challenges every key, so the answer reveals nothing.
     /// <para>
     /// The session's node is never a claim: it is derived from the key (<see cref="MeshNodeNumber.FromPublicKey"/>, as
     /// Meshtastic firmware 2.8 numbers nodes), so a proven key always comes with its own node. A key whose number is
@@ -283,12 +338,13 @@ public static class RelayGuards
         try
         {
             var result = await e.ExchangeEnhancedAuthenticationAsync(new ExchangeEnhancedAuthenticationOptions { AuthenticationData = challenge }, timeout.Token);
-            proven = result.AuthenticationData is { } answer && RelayIdentityProof.Verify(oneTimePrivateKey, publicKey, challenge, e.ClientId, answer);
+            proven = result.AuthenticationData is { } answer && RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTimePrivateKey, publicKey, challenge, e.ClientId, answer);
         }
         catch (MqttCommunicationException) { throw; } // the client closed the connection
         catch (OperationCanceledException) when (!e.CancellationToken.IsCancellationRequested)
         {
-            logger.LogInformation("Identity check for {Client} timed out; treating it as unproven.", e.ClientId);
+            logger.LogInformation("Identity check for {Client} timed out; closing the connection.", e.ClientId);
+            throw;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

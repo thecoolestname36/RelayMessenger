@@ -45,7 +45,7 @@ internal class MemoryAccessRepository : IAccessRepository
             List<ApprovedUser> now;
             lock (_gate) now = _approved;
             if (next(now) is not { } changed) return false;
-            await PersistAsync(changed); // not cancellable: a caller that goes away must not leave half a change
+            Persist(changed);
             lock (_gate) _approved = changed;
             return true;
         }
@@ -53,5 +53,5 @@ internal class MemoryAccessRepository : IAccessRepository
     }
 
     /// <summary>Saves the whole list before a change takes effect; memory has nothing to do.</summary>
-    protected virtual Task PersistAsync(IReadOnlyList<ApprovedUser> approved) => Task.CompletedTask;
+    protected virtual void Persist(IReadOnlyList<ApprovedUser> approved) { }
 }

@@ -4,45 +4,43 @@
 @inject ChannelService Channels
 @inject AppNavigationState Nav
 
-<div class="app-modal-backdrop" @onclick="Close">
-    <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="poschan-pick-title" @onclick:stopPropagation data-testid="position-channel-picker">
-        <h3 id="poschan-pick-title">@PositionChannelText.PickerTitle</h3>
-        <p>@PositionChannelText.PickerIntro</p>
-        @if (_notice is not null)
+<Modal LabelledBy="poschan-pick-title" TestId="position-channel-picker" OnClose="Close">
+    <h3 id="poschan-pick-title">@PositionChannelText.PickerTitle</h3>
+    <p>@PositionChannelText.PickerIntro</p>
+    @if (_notice is not null)
+    {
+        <p class="pos-notice" role="status" data-testid="position-picker-notice">@_notice</p>
+    }
+    <div class="pos-radio-list" role="radiogroup" aria-label="@PositionChannelText.PickerTitle">
+        @for (var i = 0; i < Channels.Configs.Count; i++)
         {
-            <p class="pos-notice" role="status" data-testid="position-picker-notice">@_notice</p>
-        }
-        <div class="pos-radio-list" role="radiogroup" aria-label="@PositionChannelText.PickerTitle">
-            @for (var i = 0; i < Channels.Configs.Count; i++)
-            {
-                var idx = i;
-                var ch = Channels.Configs[idx];
-                <label class="pos-radio">
-                    <input type="radio" name="position-channel" checked="@(Channels.BroadcastIndex == idx)" data-testid="@($"position-pick-{idx}")" @onchange="() => ChooseAsync(idx)" />
-                    <span class="pref-text">
-                        <span class="pref-title">@ch.Name@if (idx == 0) { <span class="pref-primary">Primary</span> }</span>
-                        <span class="pref-summary">@PositionChannelText.PickerRow(ch)</span>
-                    </span>
-                </label>
-                @if (Channels.BroadcastIndex == idx)
-                {
-                    @* Precision is set in the editor (Android), so only the broadcasting channel offers it. *@
-                    <button type="button" class="btn btn-sm btn-link pos-precision-link" data-testid="@($"position-precision-{idx}")" @onclick="() => Precision(idx)">Change precision…</button>
-                }
-            }
+            var idx = i;
+            var ch = Channels.Configs[idx];
             <label class="pos-radio">
-                <input type="radio" name="position-channel" checked="@(Channels.BroadcastIndex is null)" data-testid="position-pick-none" @onchange="ChooseNoneAsync" />
+                <input type="radio" name="position-channel" checked="@(Channels.BroadcastIndex == idx)" data-testid="@($"position-pick-{idx}")" @onchange="() => ChooseAsync(idx)" />
                 <span class="pref-text">
-                    <span class="pref-title">None</span>
-                    <span class="pref-summary">@PositionChannelText.PickerNone</span>
+                    <span class="pref-title">@ch.Name@if (idx == 0) { <span class="pref-primary">Primary</span> }</span>
+                    <span class="pref-summary">@PositionChannelText.PickerRow(ch)</span>
                 </span>
             </label>
-        </div>
-        <div class="app-modal-actions">
-            <button type="button" class="btn btn-sm btn-success" data-testid="position-picker-done" @onclick="Close">Done</button>
-        </div>
+            @if (Channels.BroadcastIndex == idx)
+            {
+                @* Precision is set in the editor (Android), so only the broadcasting channel offers it. *@
+                <button type="button" class="btn btn-sm btn-link pos-precision-link" data-testid="@($"position-precision-{idx}")" @onclick="() => Precision(idx)">Change precision…</button>
+            }
+        }
+        <label class="pos-radio">
+            <input type="radio" name="position-channel" checked="@(Channels.BroadcastIndex is null)" data-testid="position-pick-none" @onchange="ChooseNoneAsync" />
+            <span class="pref-text">
+                <span class="pref-title">None</span>
+                <span class="pref-summary">@PositionChannelText.PickerNone</span>
+            </span>
+        </label>
     </div>
-</div>
+    <div class="app-modal-actions">
+        <button type="button" class="btn btn-sm btn-success" data-testid="position-picker-done" @onclick="Close">Done</button>
+    </div>
+</Modal>
 
 @code {
     [Parameter] public EventCallback OnClose { get; set; }
@@ -72,7 +70,7 @@
     private async Task Precision(int index)
     {
         await Close();
-        Nav.OpenChannelEditor(index, focusPosition: true);
+        Nav.OpenChannelEditor(Channels.Configs[index].Name, focusPosition: true);
     }
 
     public void Dispose() => Channels.OnChannelsChanged -= Changed;

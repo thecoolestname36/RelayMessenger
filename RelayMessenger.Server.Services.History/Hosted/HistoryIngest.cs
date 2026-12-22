@@ -34,6 +34,8 @@ public sealed class HistoryIngest(
     {
         ArgumentNullException.ThrowIfNull(packet);
         if (packet.RelayTimeMs is not { } relayTime) return; // not stamped by the relay: not stored
+        if (packet.Payload.Length > WebMessage.MaxPayloadLength) return; // more than the relay takes on any topic
+        long? filed = null;
         try
         {
             if (!TryRead(packet, out var from, out var id, out var conversation, out var readers)) return;
@@ -45,6 +47,10 @@ public sealed class HistoryIngest(
             var sender = packet.Source == RelayProperties.SourceWebProven && !string.IsNullOrEmpty(packet.Key) ? packet.Key : null; // the relay stamps it
             await repository.AddAsync(new StoredPacket(packet.Topic, packet.Payload.ToArray(), stamp, from, id, conversation, isTrusted, sender), readers, ct)
                 .ConfigureAwait(false);
+            filed = stamp;
+            // The last keeper went while the packet was on its way in, so its purge has already been: this one must not stay.
+            var after = await keepStore.GetAsync(ct).ConfigureAwait(false);
+            if (!ReferenceEquals(after, snapshot) && !after.IsBucketStored(conversation)) await repository.PurgeAsync(conversation, ct).ConfigureAwait(false);
             if (Interlocked.Exchange(ref _storeDown, 0) == 1) logger.LogInformation("The store answers again; packets are stored.");
         }
         catch (StoreUnavailableException ex)
@@ -54,7 +60,7 @@ public sealed class HistoryIngest(
         }
         finally
         {
-            relay.PacketSeen(relayTime); // after the packet is stored: "as of" never runs ahead of what is in the store
+            relay.PacketSeen(relayTime, filed); // after the packet is stored: "as of" never runs ahead of what is in the store
         }
     }
 
@@ -128,7 +134,7 @@ public sealed class HistoryIngest(
         }
     }
 
-    public Task OnAliveAsync(DateTimeOffset at, CancellationToken ct)
+    public Task OnAliveAsync(Moment at, CancellationToken ct)
     {
         relay.Alive(at);
         return Task.CompletedTask;
@@ -147,7 +153,10 @@ public sealed class HistoryIngest(
         }
     }
 
-    /// <summary><c>max(relay time, newest stored + 1)</c>: unique and increasing even after a relay restart with its clock stepped back.</summary>
+    /// <summary>
+    /// <c>max(relay time, newest stored + 1, as-of + 1)</c>: unique and increasing even after a relay restart with its clock
+    /// stepped back, and never in the time a client was already told is complete.
+    /// </summary>
     private async Task<long> NextStampAsync(long relayTime, CancellationToken ct)
     {
         if (Interlocked.Read(ref _lastStamp) < 0)
@@ -159,7 +168,7 @@ public sealed class HistoryIngest(
         do
         {
             last = Interlocked.Read(ref _lastStamp);
-            next = Math.Max(relayTime, last + 1);
+            next = Math.Max(relayTime, Math.Max(last, relay.AsOfMs) + 1);
         } while (Interlocked.CompareExchange(ref _lastStamp, next, last) != last);
         return next;
     }

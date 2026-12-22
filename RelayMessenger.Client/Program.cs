@@ -101,7 +101,7 @@ builder.Services.AddScoped<HistorySync>(sp =>
     var sync = new HistorySync(
         sp.GetRequiredService<IMqttService>(),
         sp.GetRequiredService<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient>(),
-        router.HandleReplayedAsync,
+        (topic, payload, at, sender) => router.HandleReplayedAsync(topic, payload, at, sender),
         sp.GetRequiredService<ChannelService>(),
         sp.GetRequiredService<ConversationService>(),
         sp.GetRequiredService<HistoryChoiceService>(),

@@ -25,24 +25,12 @@ public enum LocationStatus
     Blocked,
 }
 
-/// <summary>Why a share could not get a position.</summary>
-public enum ShareFixFailure
-{
-    Blocked,
-    Unavailable,
-    TimedOut,
-    Insecure,
-    NoBrowserSupport,
-    /// <summary>Anything else the browser said.</summary>
-    Other,
-}
-
 /// <summary>A position for a share, or the reason there is none (<see cref="Reason"/> is the sentence to show).</summary>
-public sealed record ShareFixResult(GeoPosition? Fix, ShareFixFailure? Failure, string? Reason)
+public sealed record ShareFixResult(GeoPosition? Fix, string? Reason)
 {
     public bool Ok => Fix is not null;
-    public static ShareFixResult Success(GeoPosition fix) => new(fix, null, null);
-    public static ShareFixResult Failed(ShareFixFailure failure, string reason) => new(null, failure, reason);
+    public static ShareFixResult Success(GeoPosition fix) => new(fix, null);
+    public static ShareFixResult Failed(string reason) => new(null, reason);
 }
 
 /// <summary>Whether geolocation can work on this page at all.</summary>
@@ -68,8 +56,6 @@ public static class LocationHelp
 
     /// <summary>The error for geolocation code 3. Must match <c>_message</c> in <c>wwwroot/js/geolocation.js</c> exactly.</summary>
     public const string TimedOutText = "Timed out waiting for a location fix. Try again, or move somewhere with a clearer view of the sky.";
-    /// <summary>The fixed error for a denial (code 1), as <c>_message</c> in <c>geolocation.js</c> words it.</summary>
-    public const string DeniedText = "Location permission denied.";
     /// <summary>What to tell someone whose browser blocks location (<see cref="BlockedSteps"/> says how to allow it again).</summary>
     public const string BlockedText = "Your browser blocks location for this site. Allow it in the browser's settings, then try again.";
 
@@ -391,7 +377,7 @@ public sealed class LocationSharingService : IAsyncDisposable
         var changed = state != PermissionState || blocked != IsBlocked;
         PermissionState = state;
         IsBlocked = blocked;
-        if (blocked) _own.Clear(); // the browser no longer allows location: our own pin goes
+        if (blocked) ClearOwn(); // the browser no longer allows location: our own pin goes
         if (changed) Raise();
     }
 
@@ -436,19 +422,15 @@ public sealed class LocationSharingService : IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "No position for a share");
-            return ShareFailure(ex.Message);
+            return ShareFixResult.Failed(ShareFailure(ErrorText.Of(ex)));
         }
     }
 
-    private static ShareFixResult ShareFailure(string message)
-    {
-        if (message.Contains("denied", StringComparison.OrdinalIgnoreCase)) return ShareFixResult.Failed(ShareFixFailure.Blocked, LocationHelp.BlockedText);
-        if (message.Contains(LocationHelp.PositionUnavailableText, StringComparison.Ordinal)) return ShareFixResult.Failed(ShareFixFailure.Unavailable, LocationHelp.PositionUnavailableText);
-        if (message.Contains("Timed out", StringComparison.OrdinalIgnoreCase)) return ShareFixResult.Failed(ShareFixFailure.TimedOut, LocationHelp.TimedOutText);
-        if (message.Contains("secure connection", StringComparison.OrdinalIgnoreCase)) return ShareFixResult.Failed(ShareFixFailure.Insecure, LocationHelp.InsecureText);
-        if (message.Contains("no location support", StringComparison.OrdinalIgnoreCase)) return ShareFixResult.Failed(ShareFixFailure.NoBrowserSupport, LocationHelp.NoSupportText);
-        return ShareFixResult.Failed(ShareFixFailure.Other, message);
-    }
+    private static string ShareFailure(string message)
+        => message.Contains("denied", StringComparison.OrdinalIgnoreCase) ? LocationHelp.BlockedText
+            : message.Contains("secure connection", StringComparison.OrdinalIgnoreCase) ? LocationHelp.InsecureText
+            : message.Contains("no location support", StringComparison.OrdinalIgnoreCase) ? LocationHelp.NoSupportText
+            : message; // already a sentence to show (unavailable, timed out)
 
     /// <summary>
     /// The user switches sharing on: asks the browser for the location and broadcasts per <see cref="Settings"/>. Until the first
@@ -485,7 +467,7 @@ public sealed class LocationSharingService : IAsyncDisposable
             if (_quietSaved) SaveQuiet(false);
             _startFailed = true;
             IsSharing = false;
-            _own.Clear();
+            ClearOwn();
             await StopLoopAsync().ConfigureAwait(false);
             Raise();
             return;
@@ -527,10 +509,11 @@ public sealed class LocationSharingService : IAsyncDisposable
         catch (Exception ex) { _logger.LogDebug(ex, "Stopping geolocation watch failed"); }
         IsSharing = false;
         LastError = null;
-        _own.Clear(); // the user turned location off: our own pin goes, including a previous fix
+        ClearOwn(); // the user turned location off: our own pin goes, including a previous fix
         OptedOut = true;
         _enabledSaved = false;
-        await PersistAsync().ConfigureAwait(false);
+        try { await PersistAsync().ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogWarning(ex, "Saving that location is off failed"); }
         Raise();
     }
 
@@ -632,9 +615,23 @@ public sealed class LocationSharingService : IAsyncDisposable
     /// </summary>
     private void PublishOwnLocation(GeoPosition fix)
     {
-        if (!IsSharing || IsBlocked) { _own.Clear(); return; }
+        if (!IsSharing || IsBlocked) { ClearOwn(); return; }
         var alt = fix.Altitude is { } a && !double.IsNaN(a) ? a : (double?)null;
         _own.Set(new OwnFix(fix.Latitude, fix.Longitude, alt, _time.GetUtcNow().UtcDateTime));
+    }
+
+    /// <summary>
+    /// Our location is off: nothing tells it any more. A broadcast still waiting for the relay goes with it (the router drops it),
+    /// so the rules forget it too: when location is on again, only what the relay has counts as sent.
+    /// </summary>
+    private void ClearOwn()
+    {
+        _own.Clear();
+        lock (_gate)
+        {
+            _sent.Clear();
+            foreach (var (key, sent) in _confirmed) _sent[key] = sent;
+        }
     }
 
     private static TaskCompletionSource NewWake() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -798,7 +795,7 @@ public sealed class LocationSharingService : IAsyncDisposable
     {
         _logger.LogWarning(ex, "Location sharing failed");
         _geoError = false;
-        NoteError(ex.Message);
+        NoteError(ErrorText.Of(ex));
     }
 
     /// <summary>An error from the browser's location watch; a later fix clears it.</summary>
@@ -812,7 +809,7 @@ public sealed class LocationSharingService : IAsyncDisposable
     private void NoteError(string message)
     {
         LastError = message;
-        if (message.Contains("denied", StringComparison.OrdinalIgnoreCase)) { IsBlocked = true; _own.Clear(); }
+        if (message.Contains("denied", StringComparison.OrdinalIgnoreCase)) { IsBlocked = true; ClearOwn(); }
         if (_starting) _ = EndFailedStartAsync();
         Raise();
     }
@@ -824,7 +821,7 @@ public sealed class LocationSharingService : IAsyncDisposable
         _starting = false;
         _startFailed = true;
         IsSharing = false;
-        _own.Clear();
+        ClearOwn();
         // Both begin before anything is awaited, so a new start meanwhile keeps its own watch and loop. Not awaited by the
         // caller: the loop itself may be reporting the failure.
         var (watch, loop) = (_geo.StopWatchAsync(), StopLoopAsync());

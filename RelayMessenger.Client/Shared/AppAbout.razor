@@ -18,26 +18,24 @@
 
 @if (_confirmReinstall)
 {
-    <div class="app-modal-backdrop" @onclick="CloseReinstall">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="reinstall-title" @onclick:stopPropagation>
-            <h3 id="reinstall-title">Reinstall the app?</h3>
-            <p>This erases everything RelayMessenger keeps on this device, then reloads a fresh copy:</p>
-            <ul>
-                <li>your node identity and keys (this device becomes a new node)</li>
-                <li>channels and their keys</li>
-                <li>settings, imported map layers and messages</li>
-            </ul>
-            <p><strong>Copy your private key first</strong> (Settings → Security). A new key is a new identity for the server: it will not know you as approved, and your leases can't be managed from the new identity.</p>
-            @if (_withdrawWarning is not null) { <p class="about-error" role="alert">@_withdrawWarning</p> }
-            <p>Browser permissions, such as location, are not changed. This can't be undone.</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_reinstalling" @onclick="CloseReinstall">Cancel</button>
-                <button type="button" class="btn btn-sm btn-danger" disabled="@_reinstalling" @onclick="ReinstallAsync">
-                    @(_reinstalling ? "Reinstalling…" : _withdrawWarning is not null ? "Erase anyway" : "Erase and reinstall")
-                </button>
-            </div>
+    <Modal LabelledBy="reinstall-title" Alert OnClose="CloseReinstall">
+        <h3 id="reinstall-title">Reinstall the app?</h3>
+        <p>This erases everything RelayMessenger keeps on this device, then reloads a fresh copy:</p>
+        <ul>
+            <li>your node identity and keys (this device becomes a new node)</li>
+            <li>channels and their keys</li>
+            <li>settings, imported map layers and messages</li>
+        </ul>
+        <p><strong>Copy your private key first</strong> (Settings → Security). A new key is a new identity for the server: it will not know you as approved, and your leases can't be managed from the new identity.</p>
+        @if (_withdrawWarning is not null) { <p class="about-error" role="alert">@_withdrawWarning</p> }
+        <p>Browser permissions, such as location, are not changed. This can't be undone.</p>
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_reinstalling" @onclick="CloseReinstall">Cancel</button>
+            <button type="button" class="btn btn-sm btn-danger" disabled="@_reinstalling" @onclick="ReinstallAsync">
+                @(_reinstalling ? "Reinstalling…" : _withdrawWarning is not null ? "Erase anyway" : "Erase and reinstall")
+            </button>
         </div>
-    </div>
+    </Modal>
 }
 
 @code {
@@ -108,7 +106,7 @@
         {
             // The reload tears the page down mid-call; anything else means the wipe never ran.
             _reinstalling = false;
-            _error = "Reinstall failed: " + ex.Message;
+            _error = "Reinstall failed: " + ErrorText.Of(ex);
             CloseReinstallDialog();
         }
     }

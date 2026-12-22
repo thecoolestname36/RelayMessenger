@@ -14,13 +14,26 @@ namespace RelayMessenger.Shared;
 /// <item>Client CONNECT data: <see cref="CreateHello"/> = public key (32). No node: the node is the key's
 /// (<see cref="MeshNodeNumber.FromPublicKey"/>), so the relay derives it and there is no claim to check.</item>
 /// <item>Relay AUTH: <see cref="CreateChallenge"/> = one-time public key (32) ‖ nonce (32). The relay keeps the one-time private key.</item>
-/// <item>Client AUTH: <see cref="Answer"/> = HMAC-SHA256(X25519(identity private, one-time public), nonce ‖ client id).</item>
+/// <item>Client AUTH: <see cref="Answer"/> = HMAC-SHA256(X25519(identity private, one-time public), purpose label ‖ nonce ‖ client id).</item>
 /// <item>Relay: <see cref="Verify"/> recomputes it with X25519(one-time private, identity public) and compares in constant time.</item>
 /// </list>
-/// BouncyCastle only (no platform crypto), so the client computes the same thing in the browser.
+/// Relay Services check the same key the same way over REST (<c>/auth/challenge</c>, <c>/auth/token</c>, with the challenge's id
+/// for the client id). The label says which login an answer is for (<see cref="LoginTo"/>), so one of the two servers cannot
+/// hand on the other's challenge and log in there with the answer.
+/// <para>BouncyCastle only (no platform crypto), so the client computes the same thing in the browser.</para>
 /// </summary>
 public static class RelayIdentityProof
 {
+    /// <summary>The login an answer is good for.</summary>
+    public enum LoginTo { Relay, Services }
+
+    private static byte[] Label(LoginTo login) => login switch
+    {
+        LoginTo.Relay => "relaymessenger login relay v1"u8.ToArray(),
+        LoginTo.Services => "relaymessenger login services v1"u8.ToArray(),
+        _ => throw new ArgumentOutOfRangeException(nameof(login)),
+    };
+
     public const int KeyLength = 32;
     public const int NonceLength = 32;
     public const int HelloLength = KeyLength;
@@ -51,22 +64,22 @@ public static class RelayIdentityProof
     }
 
     /// <summary>The client's answer to <paramref name="challenge"/>; null if the challenge is malformed or degenerate.</summary>
-    public static byte[]? Answer(ReadOnlySpan<byte> identityPrivateKey, ReadOnlySpan<byte> challenge, string clientId)
+    public static byte[]? Answer(LoginTo login, ReadOnlySpan<byte> identityPrivateKey, ReadOnlySpan<byte> challenge, string clientId)
     {
         if (identityPrivateKey.Length != KeyLength || challenge.Length != ChallengeLength) return null;
         var secret = Agree(identityPrivateKey, challenge[..KeyLength]);
-        return secret is null ? null : Mac(secret, challenge[KeyLength..], clientId);
+        return secret is null ? null : Mac(login, secret, challenge[KeyLength..], clientId);
     }
 
-    /// <summary>True when <paramref name="answer"/> proves the holder of <paramref name="identityPublicKey"/> answered this challenge for this client.</summary>
-    public static bool Verify(ReadOnlySpan<byte> oneTimePrivateKey, ReadOnlySpan<byte> identityPublicKey, ReadOnlySpan<byte> challenge,
+    /// <summary>True when <paramref name="answer"/> proves the holder of <paramref name="identityPublicKey"/> answered this challenge for this login and this client.</summary>
+    public static bool Verify(LoginTo login, ReadOnlySpan<byte> oneTimePrivateKey, ReadOnlySpan<byte> identityPublicKey, ReadOnlySpan<byte> challenge,
         string clientId, ReadOnlySpan<byte> answer)
     {
         if (oneTimePrivateKey.Length != KeyLength || identityPublicKey.Length != KeyLength || challenge.Length != ChallengeLength ||
             answer.Length != AnswerLength) return false;
         var secret = Agree(oneTimePrivateKey, identityPublicKey);
         if (secret is null) return false;
-        var expected = Mac(secret, challenge[KeyLength..], clientId);
+        var expected = Mac(login, secret, challenge[KeyLength..], clientId);
         return CryptographicOperations.FixedTimeEquals(expected, answer);
     }
 
@@ -87,10 +100,12 @@ public static class RelayIdentityProof
         return X25519.CalculateAgreement(Clamp(priv), 0, pub.ToArray(), 0, secret, 0) ? secret : null;
     }
 
-    private static byte[] Mac(byte[] secret, ReadOnlySpan<byte> nonce, string clientId)
+    private static byte[] Mac(LoginTo login, byte[] secret, ReadOnlySpan<byte> nonce, string clientId)
     {
         var hmac = new HMac(new Sha256Digest());
         hmac.Init(new KeyParameter(secret));
+        var label = Label(login);
+        hmac.BlockUpdate(label, 0, label.Length); // the labels, the nonce and so where the id starts have fixed lengths
         hmac.BlockUpdate(nonce.ToArray(), 0, nonce.Length);
         var id = Encoding.UTF8.GetBytes(clientId ?? "");
         hmac.BlockUpdate(id, 0, id.Length);

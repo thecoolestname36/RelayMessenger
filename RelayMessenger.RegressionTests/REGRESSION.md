@@ -483,10 +483,11 @@ Browser A, phone-sized (the last check at 1280 px), in LongFast. Writes `run/mes
 
 What every deployment does. `scripts/start-relay.sh --stop --with-services` / `--start --with-services` end and start the stack's own relay and
 Relay Services (Services stopped first, started after the relay): new processes with the same state folder (`run/state/`), so the keeps and
-leases survive and the stored packets (memory only) do not. The old relay had no Services, so nothing here restarted a second process.
+leases survive and the stored packets (memory only) do not.
 
 | Check | Action | Expected |
 |---|---|---|
+| RR.0 | Setup | Connected, a text arrives |
 | RR.1–RR.2 | Both stop; a message is written | Not connected, the thread stays; the message waits ("Sending...") |
 | RR.3–RR.5 | Both start again; the app is left alone | It reconnects by itself, the sync (against the restarted Services) ends "Up to date", access is Admin again |
 | RR.6–RR.8 | The thread | The waiting message went out, live texts arrive, every text is there exactly once |
@@ -501,8 +502,9 @@ carry (history is paged over HTTPS now; the old script counted `relay-replay` pa
 
 | Check | Action | Expected |
 |---|---|---|
+| HR.0 | Setup | Services store the three channels; the app is up to date |
 | HR.1 | Add a channel while offline, then connect | Its older history arrives, already read |
-| HR.2 | Turn "Load history" off while only that channel pages in (5,000 texts, 200 a page, a page a second) | The app asks for no more pages; the sync is up to date |
+| HR.2–HR.2b | Turn "Load history" off while only that channel pages in (5,000 texts, 200 a page, a page a second) | The app asks for no more pages; the sync is up to date |
 | HR.3 | A DM from a node whose key is unknown, reload, then its NodeInfo | The DM shows (nobody leases it, so it cannot come from Services) |
 | HR.4 | Reconnect while hidden, live texts a minute later, then show the page | Only the text missed while away is paged in; every text is there once. The minute counts from the last history sync, not from the relay's reconnect: until 60 s after it the app pages live texts again on purpose and drops the copies |
 
@@ -515,9 +517,13 @@ static files on `http://localhost:5080` and goes through the basics. The page re
 |---|---|---|
 | RB.1 | Publish | One release (the meta and the `r/<release>/` links agree), no `?v=` link left, no placeholder, a filled import map |
 | RB.14 | The published `_headers`, `404.html` and `index.html` | `/_framework/*` and `/r/*` rules (immutable caching), a `404.html`; Bootstrap and its icons linked from `lib/` folders named by version |
+| RB.16 | The published `_headers`, served as Cloudflare Pages does | A Content-Security-Policy with the hash of every inline script of `index.html`, no `unsafe-inline` for scripts, `frame-ancestors 'none'` |
+| RB.17 | First visit while the runtime's files cannot be fetched | "RelayMessenger could not start" with the reason and Reload; Reload starts the app |
 | RB.2–RB.3 | First visit | Starts, connects, "Up to date" |
 | RB.4–RB.5 | A radio's text; a message of its own | Shown; arrives in another browser |
 | RB.6–RB.7 | Name chip and Back; the Map tab | The sender's details; the map starts |
+| RB.19 | Share a channel, then Escape | The QR code is drawn; the dialog closes and the focus is back on the button |
+| RB.18 | The whole script | The browser reports no violation of the policy |
 | RB.8 | Reload | The same identity and messages |
 | RB.15 | The Release build adds a private channel and sends a text on it; the tool subscribes the admin to it (`pushsub`) and keeps it (`weblease`) | One push reaches the subscriber: the text is signed, so Ed25519 and HKDF work in the trimmed build |
 | RB.11–RB.12 | A radio's DM; a DM to that radio | Read and acknowledged; read by the radio and "Delivered to recipient" (a Release build is trimmed, BouncyCastle too) |
@@ -702,8 +708,8 @@ Safari (visual viewport, `--app-vh`) is only checked on a real phone.
 ## 21-reconnect: coming back to the app (`browser/21-reconnect.mjs`)
 
 A real screen lock cannot be had headless (check that on a phone), so the page's WebSocket to the relay is wrapped: a link
-can go silent, be refused or never finish opening, and the relay's messages can be held back (`holdAfter = n`: n mesh
-packets pass, then everything from the relay is held, so a history stream stays running). "Coming back" is the
+can go silent, be refused or never finish opening, and the answers to history pages can be held back (`holdPages`), so that a
+sync stays running. "Coming back" is the
 `visibilitychange` / `online` events the app listens for, or a DevTools freeze.
 
 Changed with history sync: the map no longer loads history of its own, so the old map loading bar and "Loading history"
@@ -735,7 +741,7 @@ row) and that the Map tab shows nothing extra; RC.9 is new.
 
 Browsers A and B in LongFast. A's WebSocket to the relay is wrapped: "dead" = nothing goes in or out and nothing says so (the
 signal died); "deaf" = what the app sends arrives, the answers do not. That the relay never passes a repeated packet to a radio
-again is tested in `ReplayEndToEndTests.RadioSafety_*`.
+again is tested in `RadioSafetyTests` (`RelayMessenger.Server.Relay.UnitTests`).
 
 | ID | Check | Expected |
 |---|---|---|
@@ -1140,3 +1146,17 @@ docs/dm-history-cursors-plan.md. Bob (the relay admin) keeps his DM with Alice; 
 | DK.9 | Alice's DM settings page | "Held until delivered · by the other person"; keeper note "Ask the server to hold messages for offline users" |
 | DK.10 | LongFast's settings page (kept by Bob, or already by the admin from an earlier script) | Today's words: "Stored…", a channel's keeper note ("You keep this history on the server", or "Ask the server to store this history" when the admin keeps it), "Anyone can read this channel's history: it uses the public default key."; none of the DM's |
 
+
+## 52-hardening: what strangers can send and browsers can do (`browser/52-hardening.mjs`)
+
+Found by the review of v0.2 and seen by hand before each was fixed. A logged-in radio may write any `from`, so the fake radio plays the
+stranger. That a dialog holds the focus and Escape closes it is RB.19, on the Release build.
+
+| ID | Check | Expected |
+|---|---|---|
+| HD.1 | A text on LongFast whose `from` is our own node number, from a radio | Not shown at all (before: as our own message); a text sent after it is there |
+| HD.2 | A stranger's DM waits as a request; a radio sends the stranger a text "from us" | The request still waits (before: the forged text counted as our answer and let the stranger in) |
+| HD.3 | A waypoint at latitude 95.5, then one at a real place | The map draws the real one, now and after a reload, with no map error (before: the saved waypoint broke the map for good) |
+| HD.4 | The browser deletes the message database while the app runs; a text is sent | It is saved again (before: nothing was, until a reload) |
+| HD.5 | A changed channel page, Back, Discard | The page is left at once (before: it took a second Back) |
+| HD.6 | A channel removed from its page, then Back | No editor (before: the page of the channel that took its slot) |

@@ -15,12 +15,12 @@ public class IdentityChallengeTests
         var made = challenges.Create();
         var challenge = Convert.FromBase64String(made.Challenge);
         Assert.Equal(RelayIdentityProof.ChallengeLength, challenge.Length);
-        var answer = RelayIdentityProof.Answer(who.PrivateKey, challenge, made.Id)!;
+        var answer = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Services, who.PrivateKey, challenge, made.Id)!;
 
         var opened = challenges.Open(made.Id);
         Assert.NotNull(opened);
         Assert.Equal(challenge, opened.Challenge);
-        Assert.True(RelayIdentityProof.Verify(opened.OneTimePrivateKey, who.PublicKey, opened.Challenge, made.Id, answer));
+        Assert.True(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Services, opened.OneTimePrivateKey, who.PublicKey, opened.Challenge, made.Id, answer));
     }
 
     [Fact]

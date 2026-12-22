@@ -142,7 +142,8 @@ public static class MeshCrypto
         {
             return PKIEncryption.Decrypt(recipientPrivateKey, senderPublicKey, encrypted, packetId, senderNode);
         }
-        catch (Exception ex) when (ex is Org.BouncyCastle.Crypto.InvalidCipherTextException or ArgumentException or CryptographicException)
+        // InvalidOperationException: the sender's key is no usable one (a low-order point), so there is no shared secret.
+        catch (Exception ex) when (ex is Org.BouncyCastle.Crypto.InvalidCipherTextException or ArgumentException or CryptographicException or InvalidOperationException)
         {
             return null;
         }

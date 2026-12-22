@@ -14,12 +14,11 @@ public enum TextStanding
 }
 
 /// <param name="ConversationExists">An approved DM with the sender exists.</param>
-/// <param name="UserWroteFirst">The user wrote to them, from this or another device.</param>
 /// <param name="LinkOpened">The user opened their link.</param>
 /// <param name="CarriesToken">The text's <c>invite</c> is this device's token.</param>
 /// <param name="RequestWaiting">A request from this sender waits.</param>
 /// <param name="OwnText">The text is the user's own (this or another device).</param>
-public readonly record struct RequestInput(bool ConversationExists, bool UserWroteFirst, bool LinkOpened, bool CarriesToken, bool RequestWaiting, bool OwnText = false);
+public readonly record struct RequestInput(bool ConversationExists, bool LinkOpened, bool CarriesToken, bool RequestWaiting, bool OwnText = false);
 
 /// <summary>A text a request holds. Equal relay times keep list order (later = newer).</summary>
 public readonly record struct HeldText(uint From, uint PacketId, long RelayMs);
@@ -46,7 +45,7 @@ public static class MessageRequests
     public static TextStanding Classify(RequestInput i)
     {
         if (i.RequestWaiting) return i.OwnText ? TextStanding.EndsRequest : TextStanding.JoinsRequest;
-        if (i.OwnText || i.ConversationExists || i.UserWroteFirst || i.LinkOpened || i.CarriesToken) return TextStanding.NoRequest;
+        if (i.OwnText || i.ConversationExists || i.LinkOpened || i.CarriesToken) return TextStanding.NoRequest;
         return TextStanding.StartsRequest;
     }
 

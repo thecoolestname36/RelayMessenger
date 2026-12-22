@@ -39,11 +39,11 @@ public sealed class PublishRateLimiter
 
     /// <summary>
     /// Whether the publish is within the client's limit, and the first time a client goes over (to disconnect and log
-    /// once). Empty client ids (server-injected) and logged-in devices are never limited. <paramref name="direct"/>: a <c>web/</c> publish.
+    /// once). Logged-in devices are never limited. <paramref name="direct"/>: a <c>web/</c> publish.
     /// </summary>
-    public Decision Check(string? clientId, ClientKind kind, bool direct = false)
+    public Decision Check(string clientId, ClientKind kind, bool direct = false)
     {
-        if (!_options.Enabled || string.IsNullOrEmpty(clientId) || kind != ClientKind.Web) return Decision.Allowed;
+        if (!_options.Enabled || kind != ClientKind.Web) return Decision.Allowed;
         var entry = direct
             ? _directEntries.GetOrAdd(clientId, _ => new Entry(Create(_options.WebDirect)))
             : _entries.GetOrAdd(clientId, _ => new Entry(Create(_options.Web)));
@@ -52,9 +52,8 @@ public sealed class PublishRateLimiter
         return Interlocked.Exchange(ref entry.Tripped, 1) == 0 ? Decision.ExceededFirstTime : Decision.Exceeded;
     }
 
-    public void Remove(string? clientId)
+    public void Remove(string clientId)
     {
-        if (clientId is null) return;
         if (_entries.TryRemove(clientId, out var entry)) entry.Limiter.Dispose();
         if (_directEntries.TryRemove(clientId, out var direct)) direct.Limiter.Dispose();
     }

@@ -83,12 +83,12 @@
         <ChildContent>
             <label class="pref-field">
                 <span class="pref-title">Name</span>
-                <input class="form-control" placeholder="e.g. LongFast" maxlength="@ChannelService.MaxNameLength" @bind="_nameText" @bind:event="oninput" @bind:after="() => _nameError = null" data-testid="channel-name"
+                <input class="form-control" placeholder="e.g. LongFast" maxlength="@ChannelService.MaxNameBytes" @bind="_nameText" @bind:event="oninput" @bind:after="() => _nameError = null" data-testid="channel-name"
                        aria-describedby="channel-name-count" @onchange="_ => _nameError = NameProblem(_nameText.Trim())" />
-                @* Live "N/11" under the field, as the Meshtastic Android app's channel editor shows it. *@
+                @* Live "N/11" under the field, as the Meshtastic Android app's channel editor shows it, in bytes: that is the limit. *@
                 <span class="pref-field-foot">
                     @if (_nameError is not null) { <span class="pref-summary text-danger" role="alert" data-testid="channel-name-error">@_nameError</span> }
-                    <span class="pref-count" id="channel-name-count" data-testid="channel-name-count">@_nameText.Length/@ChannelService.MaxNameLength</span>
+                    <NameCount Id="channel-name-count" Text="@_nameText" MaxBytes="ChannelService.MaxNameBytes" />
                 </span>
             </label>
             <label class="pref-field">
@@ -160,23 +160,21 @@
 
 @if (_confirmRemove && Current is { } removing)
 {
-    <div class="app-modal-backdrop" @onclick="() => _confirmRemove = false">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="remove-title" @onclick:stopPropagation>
-            <h3 id="remove-title">Remove "@removing.Name"?</h3>
-            <p>
-                Its key is deleted from this device@(MessageCount > 0 ? $" and its {MessageCount} stored message{(MessageCount == 1 ? "" : "s")} are deleted" : "").
-                This can't be undone.
-            </p>
-            @if (ReleaseWarningShown)
-            {
-                <p data-testid="channel-remove-release">@HistoryNotice.ChangeReleaseWarning</p>
-            }
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-outline-secondary" @onclick="() => _confirmRemove = false">Cancel</button>
-                <button type="button" class="btn btn-danger" disabled="@_busy" data-testid="channel-remove-confirm" @onclick="RemoveAsync">Remove</button>
-            </div>
+    <Modal LabelledBy="remove-title" Alert OnClose="() => _confirmRemove = false">
+        <h3 id="remove-title">Remove "@removing.Name"?</h3>
+        <p>
+            Its key is deleted from this device@(MessageCount > 0 ? $" and its {MessageCount} stored message{(MessageCount == 1 ? "" : "s")} are deleted" : "").
+            This can't be undone.
+        </p>
+        @if (ReleaseWarningShown)
+        {
+            <p data-testid="channel-remove-release">@HistoryNotice.ChangeReleaseWarning</p>
+        }
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-outline-secondary" @onclick="() => _confirmRemove = false">Cancel</button>
+            <button type="button" class="btn btn-danger" disabled="@_busy" data-testid="channel-remove-confirm" @onclick="RemoveAsync">Remove</button>
         </div>
-    </div>
+    </Modal>
 }
 
 <DiscardChangesDialog Message="@(_invite is not null ? "You have not joined this channel yet." : Current is null ? "This new channel is not saved." : $"Your changes to \"{Current.Name}\" are not saved.")" />
@@ -208,7 +206,7 @@
     private bool _shares;
     private bool _requests;
     private int _bits = PositionPrecision.DefaultBits;
-    // Make primary is part of the draft too (the channel moves to slot 0 when saved), so the editor never moves under its own index.
+    // Make primary is part of the draft too: the channel moves to slot 0 when saved.
     private bool _primary;
     // Show markers on map: part of the draft. _openedShowOnMap is the value when the editor opened; if the draft still equals it
     // at Save, the stored value is kept (a map checkbox toggled meanwhile wins).
@@ -258,9 +256,8 @@
             _notifyStartsOn = offered.Notify; // notify=1 only presets the switch
             _opened = DraftState;
         }
-        else if (Nav.EditingChannel is { } i && i < Channels.Configs.Count)
+        else if (Channels.Find(Nav.EditingChannel) is { } c)
         {
-            var c = Channels.Configs[i];
             _savedName = c.Name;
             _nameText = c.Name;
             _keyText = c.Psk;
@@ -359,7 +356,7 @@
             // (best effort). A save that fails releases nothing.
             await History.ChangeThenReleaseAsync(ending, () => Channels.SaveAsync(list, rename)); // re-applies the precision cap for the key
         }
-        catch (ArgumentException ex) { _status = ex.Message; if (added || _invite is not null) Location.AskIfNeeded(null); return; }
+        catch (ArgumentException ex) { _status = ErrorText.Of(ex); if (added || _invite is not null) Location.AskIfNeeded(null); return; }
         finally { _busy = false; }
         _status = null;
         var saved = Channels.Find(name);
@@ -403,15 +400,15 @@
         {
             await History.ChangeThenReleaseAsync(OldConversation(removed), () => Channels.SaveAsync(list));
         }
-        catch (ArgumentException ex) { _status = ex.Message; _confirmRemove = false; return; }
+        catch (ArgumentException ex) { _status = ErrorText.Of(ex); _confirmRemove = false; return; }
         finally { _busy = false; }
         Conversations.ForgetChannel(removed);
-        Nav.CloseConversationIfChannel(removed);
-        Leave();
+        if (Nav.HasUnsavedEdits == _guard) Nav.HasUnsavedEdits = null; // nothing left to lose
+        Nav.CloseRemovedChannel(removed);
     }
 
     // The old conversation's id, read before the change is saved (it follows the saved name and key).
-    private List<ConversationId> OldConversation(string savedName)
+    private List<KeyedConversationId> OldConversation(string savedName)
         => History.ConversationIdFor(ConversationKey.ForChannel(savedName)) is { } oldId ? [oldId] : [];
 
     // Saved or removed: nothing left to lose, so going back is not asked about.

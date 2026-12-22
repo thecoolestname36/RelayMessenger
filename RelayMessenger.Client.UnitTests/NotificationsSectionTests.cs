@@ -15,7 +15,7 @@ public class NotificationsSectionTests
     private static async Task<string> RenderAsync(bool available)
     {
         var notifications = new Mock<IChatNotifications>();
-        notifications.SetupGet(n => n.IsAvailable).Returns(available);
+        notifications.SetupGet(n => n.IsAvailable).Returns(available); notifications.SetupGet(n => n.IsOffered).Returns(true);
         notifications.SetupGet(n => n.Permission).Returns("granted");
         notifications.SetupGet(n => n.DeviceEnabled).Returns(true);
         var services = new ServiceCollection().AddSingleton(notifications.Object).BuildServiceProvider();

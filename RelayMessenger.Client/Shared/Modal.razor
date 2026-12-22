@@ -1,0 +1,34 @@
+@* A question or panel over the app, on the browser's own modal dialog: the page behind it cannot be reached (keyboard and
+   screen reader included), Escape (and Android's Back) closes it, and the focus returns to where it was. Rendered while it is
+   open; OnClose is the harmless answer (Cancel, Close), which a tap beside it gives too. The caller writes the content, with a
+   heading whose id is LabelledBy and the buttons in .app-modal-actions (css/app.css). *@
+@inject IJSRuntime JS
+
+<dialog @ref="_dialog" class="@(Bare ? "app-modal-bare" : $"app-modal {Class}")" role="@(Alert ? "alertdialog" : null)" aria-labelledby="@LabelledBy" tabindex="-1" data-testid="@TestId"
+        @oncancel="OnClose" @oncancel:preventDefault @onclose="OnClose">
+    @ChildContent
+</dialog>
+
+@code {
+    private ElementReference _dialog;
+
+    [Parameter, EditorRequired] public string LabelledBy { get; set; } = "";
+    [Parameter, EditorRequired] public EventCallback OnClose { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>It interrupts: a question to answer or an error, not a panel the user opened.</summary>
+    [Parameter] public bool Alert { get; set; }
+
+    /// <summary>Without the usual box: the content draws its own.</summary>
+    [Parameter] public bool Bare { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public string? TestId { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await JS.InvokeVoidAsync("relayMessenger.ui.openDialog", _dialog); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException) { } // answered before it was shown
+    }
+}

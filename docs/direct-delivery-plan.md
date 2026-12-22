@@ -308,8 +308,8 @@ what History read (Now nothing is left out after the read any more, and it is th
 there. History still reads the store once per request. It does not read on by itself: a token that may have none of a
 conversation's `web/` packets would make each request walk all of it, and Services limits no requests.
 
-The store counts packets, not bytes (`History:MaxPackets`, 50,000). A mesh packet is about 300 bytes, a `web/` packet up
-to 16 KB: set the count for the memory the store has. A limit by bytes is not in this build.
+`History:MaxPackets` (50,000) counts packets and bounds their bytes at 1 KB for each. A mesh packet is about 300 bytes, a
+`web/` packet up to 16 KB.
 
 **Push** also subscribes to `web/1/text/#` and alerts only the subscription whose key is `to`, under today's rules for a
 DM: the DM is kept, the subscription takes direct messages and has not muted the sender, and a trusted node's number

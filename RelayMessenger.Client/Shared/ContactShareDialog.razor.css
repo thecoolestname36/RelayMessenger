@@ -1,3 +1,0 @@
-/* "New link" stands on the left, Close and Share on the right; the buttons wrap on a very narrow screen. */
-.contact-share-actions { justify-content: space-between; flex-wrap: wrap; }
-.contact-share-end { display: inline-flex; gap: 8px; }

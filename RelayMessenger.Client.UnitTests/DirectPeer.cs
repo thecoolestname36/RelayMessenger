@@ -41,7 +41,7 @@ internal sealed class FakeRelay
         var at = DateTimeOffset.FromUnixTimeMilliseconds(Next()).UtcDateTime;
         foreach (var peer in Peers.ToArray())
             if (peer != from && peer.Online)
-                peer.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(topic, payload, at, false, RelaySource: RelayProperties.SourceWebProven, RelayKey: from.Me.PublicKey));
+                peer.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(topic, payload, at, false, from.Me.PublicKey));
     }
 }
 

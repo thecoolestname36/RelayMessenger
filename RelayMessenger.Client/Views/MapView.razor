@@ -125,7 +125,7 @@
                             <input type="checkbox" checked="@Layers.IsVisible(layer.Id)"
                                    @onchange="e => Layers.SetVisibleAsync(layer.Id, e.Value is true)" />
                             <span>@layer.Name</span>
-                            <small>@(layer.IsLoaded ? layer.FeatureCount.ToString() : Layers.IsVisible(layer.Id) ? "loading…" : "not loaded")@(layer.Packaged ? " · included" : "")</small>
+                            <small>@(layer.IsLoaded ? layer.FeatureCount.ToString() : Layers.IsLoading(layer.Id) ? "loading…" : "not loaded")@(layer.Packaged ? " · included" : "")</small>
                         </label>
                         <button type="button" class="map-layer-btn" title="Zoom to layer" aria-label="Zoom to @layer.Name" @onclick="() => MeshMap.FitLayerAsync(layer.Id)"><i class="bi bi-zoom-in"></i></button>
                         @if (!layer.Packaged)
@@ -240,7 +240,7 @@
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            _waypointError = ex.Message;
+            _waypointError = ErrorText.Of(ex);
         }
         catch (Exception ex)
         {
@@ -294,9 +294,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "The map failed to load.");
-            // A JSException message repeats itself and carries the JS stack ("msg\nError: msg\n    at …"): show its first line only.
-            var first = ex is Microsoft.JSInterop.JSException js ? js.Message.Split('\n', 2)[0].Trim() : "";
-            _error = first.Length > 0 ? first : "The map could not be loaded. Check your connection.";
+            _error = ex is Microsoft.JSInterop.JSException && ErrorText.Of(ex) is { Length: > 0 } why ? why : "The map could not be loaded. Check your connection.";
         }
         finally
         {
@@ -453,7 +451,7 @@
             }
             catch (Exception ex) when (ex is FormatException or InvalidDataException or InvalidOperationException or IOException)
             {
-                _layerError = $"{file.Name}: {ex.Message}";
+                _layerError = $"{file.Name}: {ErrorText.Of(ex)}";
             }
         }
     }

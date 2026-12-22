@@ -8,17 +8,14 @@
 @if (Ask.Current is { } ask && Location.AskFor is null)
 {
     var text = NotificationText.Ask(ask);
-    <div class="app-modal-backdrop" @onclick="SkipAsync">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="notify-ask-title" @onclick:stopPropagation data-testid="notification-ask">
-            <h3 id="notify-ask-title">@text.Title</h3>
-            <p>@text.Body</p>
-            @if (ask.Reason is not null) { <p class="pref-summary" data-testid="notification-ask-reason">@ask.Reason</p> }
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_busy" data-testid="notification-ask-skip" @onclick="SkipAsync">Skip</button>
-                <button type="button" class="btn btn-sm btn-success" disabled="@_busy" data-testid="notification-ask-allow" @onclick="AllowAsync">@text.Allow</button>
-            </div>
+    <Modal LabelledBy="notify-ask-title" TestId="notification-ask" Alert OnClose="SkipAsync">
+        <h3 id="notify-ask-title">@text.Title</h3>
+        <p>@text.Body</p>
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_busy" data-testid="notification-ask-skip" @onclick="SkipAsync">Skip</button>
+            <button type="button" class="btn btn-sm btn-success" disabled="@_busy" data-testid="notification-ask-allow" @onclick="AllowAsync">@text.Allow</button>
         </div>
-    </div>
+    </Modal>
 }
 
 @code {

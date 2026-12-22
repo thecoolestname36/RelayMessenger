@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
+using RelayMessenger.Server.Services.Common.Auth;
+using RelayMessenger.Server.Services.Common.Storage;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
@@ -9,7 +11,7 @@ namespace RelayMessenger.Server.Services.History.Storage;
 /// <summary>
 /// <see cref="IKeepStore"/> in <c>history.json</c>: <c>{ "kept": [{channel, hash, keyId, by, at}], "leases": [{channel, hash,
 /// keyId | dm: [keyLo, keyHi] (hex), ownerKey, at}] }</c> (times are Unix ms). Loaded on first use (a disabled module reads the file
-/// only when a user is revoked), rewritten atomically on every change (temp file, then move), a corrupt file is moved to <c>.bad</c> and the store
+/// only when a user is revoked), rewritten whole on every change (<see cref="AtomicFile"/>), a corrupt file is moved to <c>.bad</c> and the store
 /// starts empty. With no path it is memory only. Thread-safe (one lock, never held while calling out).
 /// </summary>
 public sealed class JsonKeepStore(string? filePath, ILogger<JsonKeepStore> logger) : IKeepStore
@@ -84,9 +86,11 @@ public sealed class JsonKeepStore(string? filePath, ILogger<JsonKeepStore> logge
     private void EnsureLoaded()
     {
         if (_loaded) return;
-        _loaded = true;
+        // A file that cannot be read now throws, here and on every call until it can: an empty answer would say that nobody
+        // keeps anything, and every stored packet would be purged and the file overwritten.
         if (filePath is not null && File.Exists(filePath)) Load();
         _snapshot = new KeepSnapshot(_kept.ToArray(), _leases.ToArray());
+        _loaded = true;
     }
 
     private void Commit()
@@ -104,6 +108,8 @@ public sealed class JsonKeepStore(string? filePath, ILogger<JsonKeepStore> logge
 
     private void Load()
     {
+        _kept.Clear();
+        _leases.Clear();
         try
         {
             var root = JsonNode.Parse(File.ReadAllText(filePath!)) as JsonObject
@@ -159,7 +165,7 @@ public sealed class JsonKeepStore(string? filePath, ILogger<JsonKeepStore> logge
         try
         {
             if (node is not JsonObject o) return false;
-            var ownerKey = HistoryKeys.Normalize(o["ownerKey"]?.GetValue<string>());
+            var ownerKey = IdentityKeys.Normalize(o["ownerKey"]?.GetValue<string>());
             if (ownerKey is null) return false;
             KeyedConversationId id;
             if (o["dm"] is JsonArray { Count: 2 } dm)
@@ -174,7 +180,7 @@ public sealed class JsonKeepStore(string? filePath, ILogger<JsonKeepStore> logge
         catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentException) { return false; }
     }
 
-    /// <summary>Writes <c>file.tmp</c> then moves it over the real file, so readers see the old or the new file, never half. Caller holds the lock.</summary>
+    /// <summary>Writes the whole file (<see cref="AtomicFile"/>). Caller holds the lock.</summary>
     private void Save()
     {
         if (filePath is null) return;
@@ -199,10 +205,6 @@ public sealed class JsonKeepStore(string? filePath, ILogger<JsonKeepStore> logge
             leases.Add(o);
         }
         var root = new JsonObject { ["kept"] = kept, ["leases"] = leases };
-        var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        var tmp = filePath + ".tmp";
-        File.WriteAllText(tmp, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(tmp, filePath, overwrite: true);
+        AtomicFile.Write(filePath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 }

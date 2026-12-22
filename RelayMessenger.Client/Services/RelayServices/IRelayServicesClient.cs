@@ -40,13 +40,10 @@ public interface IRelayServicesClient
     /// <summary>This identity's trust (<c>ServicesAccess</c>: admin, approved, anonymous), from <c>/access/me</c> and <see cref="AccessChanged"/>.</summary>
     string Access { get; }
 
-    /// <summary>This identity's access request, if any (pending or denied, with its module and chat).</summary>
-    RelayMessenger.Shared.Services.AccessRequestState? AccessRequest { get; }
-
     /// <summary>History's <c>epochMs</c> from the last <c>/history/sync</c> (relay time; nothing older exists). Null when unknown.</summary>
     long? EpochMs { get; }
 
-    /// <summary><see cref="State"/>, <see cref="Access"/>, <see cref="AccessRequest"/> or <see cref="EpochMs"/> changed.</summary>
+    /// <summary><see cref="State"/>, <see cref="Access"/> or <see cref="EpochMs"/> changed.</summary>
     event Action? OnChanged;
 
     /// <summary>The hub said this key's trust changed; <see cref="Access"/> is already refreshed when this is raised.</summary>

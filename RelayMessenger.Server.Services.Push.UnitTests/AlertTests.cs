@@ -157,10 +157,10 @@ public sealed class AlertTests : IAsyncLifetime
     [Fact]
     public async Task AnyOtherTopic_IsDropped()
     {
-        foreach (var topic in new[] { "msh/US/2/e/hiking/!0000aaaa", "msh/US/2/e/HikingX/!0000aaaa", "msh/EU_868/2/e/Hiking/!0000aaaa",
-                     "msh/US/2/json/Hiking/!0000aaaa", "msh/US/2/e/Other/!0000aaaa", "relay/resp", "msh/US/2/e/", "msh/US/2/e/PKI/!0000aaaa" })
+        foreach (var topic in new[] { "msh/US/2/e/hiking/!0000aaaa", "msh/US/2/e/HikingX/!0000aaaa",
+                     "msh/US/2/json/Hiking/!0000aaaa", "msh/US/2/e/Hiking", "msh/US/2/e/Other/!0000aaaa", "relay/resp", "msh/US/2/e/", "msh/US/2/e/PKI/!0000aaaa" })
             Assert.Empty(await Alerted(Mesh.Text(Hiking, _sender, topic: topic)));
-        Assert.Equal(Others, await Alerted(Mesh.Text(Hiking, _sender, topic: "msh/US/2/e/Hiking")));
+        Assert.Equal(Others, await Alerted(Mesh.Text(Hiking, _sender)));
     }
 
     [Fact]

@@ -176,8 +176,8 @@ public class ServiceAccountTests
         await using var relay = await TestRelay.StartAsync(maxPendingMessagesPerClient: 5);
         using var stalled = await relay.ConnectNonReadingSubscriberAsync(TestRelay.ServiceUser, TestRelay.ServicePassword);
         var radio = await relay.RadioAsync();
-        var big = new byte[64 * 1024]; // enough to fill the socket buffers, so the broker's queue for it builds up
-        for (var i = 0; i < 2000 && !relay.Log.Snapshot().Any(l => l.Text.Contains("overwritten")); i++)
+        var big = new byte[MeshTopic.MaxPayloadLength]; // enough of them fill the socket buffers, so the broker's queue for it builds up
+        for (var i = 0; i < 20_000 && !relay.Log.Snapshot().Any(l => l.Text.Contains("overwritten")); i++)
             await radio.Client.PublishBinaryAsync(Topic, big);
         for (var i = 0; i < 100 && !relay.Log.Snapshot().Any(l => l.Text.Contains("overwritten")); i++) await Task.Delay(20);
         Assert.Contains(relay.Log.Snapshot(), l => l.Level == LogLevel.Warning && l.Text.Contains("service account") && l.Text.Contains("overwritten"));

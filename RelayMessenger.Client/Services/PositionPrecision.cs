@@ -16,14 +16,8 @@ public static class PositionPrecision
     /// <summary>The finest precision firmware sends on a channel anyone can read (<c>MAX_POSITION_PRECISION_PUBLIC_KEY</c>).</summary>
     public const int MaxPublicKeyBits = 15;
 
-    /// <summary>A channel is "public" when its key is none or the one-byte default (anyone can decrypt it).</summary>
-    public static bool UsesPublicKey(string? psk)
-    {
-        var p = psk?.Trim() ?? string.Empty;
-        if (p.Length == 0) return true;
-        try { return Convert.FromBase64String(p).Length <= 1; }
-        catch (FormatException) { return true; }
-    }
+    /// <summary>A channel is "public" unless it has a key of its own (anyone can decrypt it).</summary>
+    public static bool UsesPublicKey(string? psk) => ChannelKey.KindOf(psk) != ChannelKeyKind.Secret;
 
     /// <summary>What goes on the wire for a channel: its preference (capped for the key) when it carries our position, else 0.</summary>
     public static int WireBits(ChannelConfig c) => c.SharesPosition ? OnWireBits(c.PositionPrecision, c.Psk) : Off;

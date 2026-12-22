@@ -15,6 +15,11 @@ public static class ChannelInviteText
             ? $"Includes position sharing: {Level(bits)}"
             : NoPosition;
 
+    /// <summary>The share dialog's note for a channel whose key is no secret: a default key, or none at all.</summary>
+    public static string OpenChannel(string psk) => ChannelKey.KindOf(psk) == ChannelKeyKind.None
+        ? "This channel is not encrypted: anyone on the mesh can read it. The link adds it in one tap."
+        : "This channel uses a default key, so anyone on the mesh can already read it. The link adds it in one tap.";
+
     /// <summary>
     /// The join dialog's warning for one offered channel, or null when joining changes nothing about sharing.
     /// <paramref name="saved"/> is the channel the link will change (null for a new one).

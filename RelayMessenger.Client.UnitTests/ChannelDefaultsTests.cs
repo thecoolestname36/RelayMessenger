@@ -120,4 +120,11 @@ public class ChannelDefaultsTests
         await c.LoadAsync();
         Assert.Equal(PositionPrecision.Normalize(19, "AQ=="), c.Configs[0].PositionPrecision);
     }
+
+    [Theory]
+    [InlineData("ééééé", true)]      // 10 bytes
+    [InlineData("éééééé", false)]    // 6 characters, 12 bytes: a radio could not store it
+    [InlineData("LongFastttt", true)]
+    [InlineData("Lo\tng", false)]
+    public void AChannelName_IsLimitedInBytes(string name, bool fits) => Assert.Equal(fits, ChannelService.TryValidate(new ChannelConfig(name, "AQ=="), out _));
 }

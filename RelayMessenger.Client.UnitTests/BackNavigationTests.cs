@@ -15,7 +15,6 @@ public class BackNavigationTests
         public ValueTask<string?> StartAsync(DotNetObjectReference<BackNavigation> callbacks) { Calls.Add("start"); return ValueTask.FromResult(Kept); }
         public ValueTask KeepViewAsync(string view) { Kept = view; return ValueTask.CompletedTask; }
         public ValueTask PushAsync(int depth) { Calls.Add($"push {depth}"); return ValueTask.CompletedTask; }
-        public ValueTask BackAsync() { Calls.Add("back"); return ValueTask.CompletedTask; }
         public ValueTask GoAsync(int delta) { Calls.Add($"go {delta}"); return ValueTask.CompletedTask; }
     }
 
@@ -56,7 +55,7 @@ public class BackNavigationTests
         _nav.OpenConversation(ConversationKey.ForChannel("LongFast"));
         _nav.CloseConversation(); // the arrow in the thread header
 
-        Assert.Equal(new[] { "start", "push 1", "back" }, _history.Calls);
+        Assert.Equal(new[] { "start", "push 1", "go -1" }, _history.Calls);
         Assert.Equal(0, _back.Depth);
     }
 
@@ -74,7 +73,7 @@ public class BackNavigationTests
         _nav.OpenNodeFromThread(42);
         _nav.CloseNode(); // the arrow: no extra step is left behind
         Assert.Equal((AppView.Conversations, thread), (_nav.CurrentView, _nav.OpenThread));
-        Assert.Equal(new[] { "start", "push 1", "push 2", "push 2", "back" }, _history.Calls);
+        Assert.Equal(new[] { "start", "push 1", "push 2", "push 2", "go -1" }, _history.Calls);
     }
 
     [Fact]
@@ -94,7 +93,7 @@ public class BackNavigationTests
     {
         await _back.StartAsync();
         _nav.OpenChannelList();
-        _nav.OpenChannelEditor(0);
+        _nav.OpenChannelEditor("LongFast");
         var dirty = true;
         _nav.HasUnsavedEdits = () => dirty;
 
@@ -117,7 +116,7 @@ public class BackNavigationTests
     {
         await _back.StartAsync();
         _nav.OpenChannelList();             // step 1
-        _nav.OpenChannelEditor(0);          // step 2
+        _nav.OpenChannelEditor("LongFast");          // step 2
         _nav.HasUnsavedEdits = () => true;
         _history.Calls.Clear();
 
@@ -126,10 +125,86 @@ public class BackNavigationTests
         Assert.True(_nav.LeavePending);
         Assert.Equal(new[] { "go 1" }, _history.Calls); // back on the editor's entry
 
-        _nav.ConfirmLeave();
-        Assert.Equal(new[] { "go 1", "go -1" }, _history.Calls);
-        _back.OnPopState(1);                // that Back arrives: nothing to lose now
+        _nav.ConfirmLeave();                // the app leaves at once: the browser does not report a move we ask for
         Assert.Equal(SettingsPage.Channels, _nav.SettingsPage);
+        Assert.Equal(new[] { "go 1", "go -1" }, _history.Calls);
+        Assert.Equal(1, _back.Depth);
+        Assert.False(_nav.LeavePending);
+    }
+
+    // ---- What a step was about is gone ----
+
+    /// <summary>A channel removed on its settings page, opened from its thread: Back must not open the editor of the channel that took its place in the list.</summary>
+    [Fact]
+    public async Task RemovingAChannel_LeavesNoStepBackToIt()
+    {
+        var channels = new HashSet<string> { "LongFast", "Alpha", "Beta" };
+        _back.ThreadExists = key => channels.Contains(key.Channel!);
+        await _back.StartAsync();
+        _nav.OpenConversation(ConversationKey.ForChannel("Alpha")); // step 1
+        _nav.OpenChannelEditor("Alpha");                            // step 2
+
+        channels.Remove("Alpha");
+        _nav.CloseRemovedChannel("Alpha");
+
+        Assert.Equal((AppView.Conversations, null, SettingsPage.Root), (_nav.CurrentView, _nav.OpenThread, _nav.SettingsPage));
+        Assert.Equal(0, _back.Depth); // the first screen again: the next Back leaves the app
+        Assert.Equal("go -2", _history.Calls[^1]);
+    }
+
+    [Fact]
+    public async Task RemovingAChannel_FromTheList_GoesBackToTheList()
+    {
+        var channels = new HashSet<string> { "LongFast", "Alpha" };
+        _back.ThreadExists = key => channels.Contains(key.Channel!);
+        await _back.StartAsync();
+        _nav.OpenChannelList();
+        _nav.OpenChannelEditor("Alpha");
+
+        channels.Remove("Alpha");
+        _nav.CloseRemovedChannel("Alpha");
+
+        Assert.Equal(SettingsPage.Channels, _nav.SettingsPage);
+        Assert.Equal(1, _back.Depth);
+        _back.OnPopState(0);
+        Assert.Equal(AppView.Conversations, _nav.CurrentView);
+    }
+
+    [Fact]
+    public async Task Back_PassesOverStepsWhoseConversationIsGone()
+    {
+        var gone = false;
+        _back.ThreadExists = key => !gone || key != Dm;
+        await _back.StartAsync();
+        _nav.OpenConversation(Dm);              // step 1
+        _nav.OpenDirectSettings(Dm.DirectNode!.Value); // step 2
+        _nav.Navigate(AppView.Conversations);   // step 3: the thread, over its settings
+        _nav.CloseConversation();               // step 4: the list
+        _history.Calls.Clear();
+        gone = true;                            // deleted from the list
+
+        _back.OnPopState(3);
+
+        Assert.Equal((AppView.Conversations, null, SettingsPage.Root), (_nav.CurrentView, _nav.OpenThread, _nav.SettingsPage));
+        Assert.Equal(0, _back.Depth);
+        Assert.Equal(new[] { "go -3" }, _history.Calls);
+    }
+
+    /// <summary>A step on another tab keeps its place: only the thread it remembered is gone.</summary>
+    [Fact]
+    public async Task AStepOnAnotherTab_IsShownWithoutTheThreadThatIsGone()
+    {
+        var gone = false;
+        _back.ThreadExists = _ => !gone;
+        await _back.StartAsync();
+        _nav.OpenConversation(Dm);
+        _nav.OpenNode(42);
+        _nav.Navigate(AppView.Map);
+        gone = true;
+
+        _back.OnPopState(2);
+
+        Assert.Equal((AppView.Nodes, 42u, null), (_nav.CurrentView, _nav.SelectedNode, _nav.OpenThread));
     }
 
     [Fact]
@@ -156,7 +231,7 @@ public class BackNavigationTests
 
         _nav.CloseSettingsPage(); // the title bar's Back lands on step 1
 
-        Assert.Equal(new[] { "start", "push 1", "push 2", "back" }, _history.Calls);
+        Assert.Equal(new[] { "start", "push 1", "push 2", "go -1" }, _history.Calls);
         Assert.Equal(1, _back.Depth);
     }
 
@@ -181,20 +256,20 @@ public class BackNavigationTests
         _nav.OpenChannelList();
         _nav.HasUnsavedEdits = () => true; // the list's draft order
 
-        _nav.OpenChannelEditor(1);
+        _nav.OpenChannelEditor("Hike");
         Assert.Equal(SettingsPage.Channels, _nav.SettingsPage);
         Assert.True(_nav.LeavePending);
 
         _nav.ConfirmLeave();
         Assert.Equal(SettingsPage.Channel, _nav.SettingsPage);
-        Assert.Equal(1, _nav.EditingChannel);
+        Assert.Equal("Hike", _nav.EditingChannel);
     }
 
     [Fact]
     public async Task AHeldSettingsShortcut_LeavesNoScrollTargetBehind_UnlessDiscarded()
     {
         await _back.StartAsync();
-        _nav.OpenChannelEditor(0);
+        _nav.OpenChannelEditor("LongFast");
         _nav.HasUnsavedEdits = () => true;
 
         _nav.OpenSettingsGroup(SettingsGroup.Position); // held: the editor has unsaved changes
@@ -209,27 +284,11 @@ public class BackNavigationTests
     }
 
     [Fact]
-    public async Task Discard_FromTheBrowsersBack_KeepsTheGuardUntilThatBackArrives()
-    {
-        await _back.StartAsync();
-        _nav.OpenChannelList();
-        _nav.OpenChannelEditor(0);
-        _nav.HasUnsavedEdits = () => true;
-
-        _back.OnPopState(1);
-        _nav.ConfirmLeave();
-
-        Assert.NotNull(_nav.HasUnsavedEdits); // still on the editor: a Back that never arrives must not unguard it
-        _back.OnPopState(1);                  // it arrives
-        Assert.Equal(SettingsPage.Channels, _nav.SettingsPage);
-    }
-
-    [Fact]
     public async Task NoUnsavedEdits_LeavesTheEditorWithoutAsking()
     {
         await _back.StartAsync();
         _nav.OpenChannelList();
-        _nav.OpenChannelEditor(0);
+        _nav.OpenChannelEditor("LongFast");
         _nav.HasUnsavedEdits = () => false;
 
         _nav.CloseSettingsPage();
@@ -263,7 +322,7 @@ public class BackNavigationTests
         _nav.OpenChannelInvite(new ChannelConfig("Hike", "AQ=="));
         _nav.FinishInvite(null);
         Assert.Equal((AppView.Map, (ChannelConfig?)null), (_nav.CurrentView, _nav.InviteChannel));
-        Assert.Equal("back", _history.Calls[^1]);
+        Assert.Equal("go -1", _history.Calls[^1]);
     }
 
     [Fact]
@@ -358,7 +417,7 @@ public class BackNavigationTests
         await back.StartAsync();
         Assert.Null(nav.OpenThread); // the first screen, until the kept view is restored
 
-        Assert.True(back.RestoreView(_ => true));
+        Assert.True(back.RestoreView());
 
         Assert.Equal((AppView.Conversations, Dm), (nav.CurrentView, nav.OpenThread));
         Assert.Equal(new[] { "start", "push 1" }, history.Calls); // the first screen is the step under it
@@ -375,7 +434,7 @@ public class BackNavigationTests
 
         var (nav, back, _) = Reloaded();
         await back.StartAsync();
-        Assert.True(back.RestoreView(_ => true));
+        Assert.True(back.RestoreView());
 
         Assert.Equal((AppView.Nodes, (uint?)42, Dm), (nav.CurrentView, nav.SelectedNode, nav.OpenThread));
         nav.CloseNode(); // the arrow in the details still returns to the thread
@@ -391,7 +450,8 @@ public class BackNavigationTests
 
         var (nav, back, _) = Reloaded();
         await back.StartAsync();
-        Assert.True(back.RestoreView(_ => false));
+        back.ThreadExists = _ => false;
+        Assert.True(back.RestoreView());
 
         Assert.Equal((AppView.Map, (ConversationKey?)null), (nav.CurrentView, nav.OpenThread));
     }
@@ -405,16 +465,16 @@ public class BackNavigationTests
         var (nav, back, _) = Reloaded();
         await back.StartAsync();
         nav.Navigate(AppView.Settings); // the user was faster than the restore
-        Assert.False(back.RestoreView(_ => true));
+        Assert.False(back.RestoreView());
         Assert.Equal(AppView.Settings, nav.CurrentView);
-        Assert.False(back.RestoreView(_ => true));
+        Assert.False(back.RestoreView());
     }
 
     [Fact]
     public async Task TheKeptViewFollowsEveryStep_AlsoBack_AndAFirstLoadHasNone()
     {
         await _back.StartAsync();
-        Assert.False(_back.RestoreView(_ => true)); // nothing was kept: a new tab starts on the first screen
+        Assert.False(_back.RestoreView()); // nothing was kept: a new tab starts on the first screen
         Assert.Null(_history.Kept);
 
         _nav.OpenConversation(Dm);
@@ -447,9 +507,9 @@ public class BackNavigationTests
 
         var (nav, back, _) = Reloaded();
         await back.StartAsync();
-        back.RestoreView(_ => true);
+        back.RestoreView();
 
-        Assert.Equal((AppView.Settings, SettingsPage.Channels, (int?)null), (nav.CurrentView, nav.SettingsPage, nav.EditingChannel));
+        Assert.Equal((AppView.Settings, SettingsPage.Channels, (string?)null), (nav.CurrentView, nav.SettingsPage, nav.EditingChannel));
     }
 
     [Theory]
@@ -468,7 +528,7 @@ public class BackNavigationTests
         _history.Kept = kept;
         await _back.StartAsync();
         Assert.False(SavedView.TryRead(kept, out _));
-        Assert.False(_back.RestoreView(_ => true));
+        Assert.False(_back.RestoreView());
         Assert.Equal(AppView.Conversations, _nav.CurrentView);
     }
 
@@ -487,7 +547,7 @@ public class BackNavigationTests
     [Fact]
     public void TheChannelEditor_OpenedFromAThread_IsKeptAsThatThread()
     {
-        var editing = new NavStep(AppView.Settings, ConversationKey.ForChannel("LongFast"), null, SettingsPage.Channel, 2, AppView.Conversations, null);
+        var editing = new NavStep(AppView.Settings, ConversationKey.ForChannel("LongFast"), null, SettingsPage.Channel, "LongFast", AppView.Conversations, null);
         Assert.Equal(new NavStep(AppView.Conversations, ConversationKey.ForChannel("LongFast"), null, SettingsPage.Root, null, null, null), SavedView.Kept(editing));
     }
 }

@@ -84,9 +84,12 @@ public class AppHeaderTests
         var props = new[] { ("x-keep", "1"), ("APP-KIND", "text"), ("app-other", "1"), ("app-", "1") };
 
         await PublishWithAsync(sender, TestRelay.TopicOf(), me.Node, 1, props);
-        await PublishWithAsync(sender, "msh/US/2/json/LongFast/!gate", me.Node, 2, props);
-        await PublishWithAsync(sender, "msh/US/2/stat/!gate", me.Node, 3, props);
-        await service.WaitForMeshAsync(3);
+        if (fromRadio) // a web session publishes envelopes only
+        {
+            await PublishWithAsync(sender, "msh/US/2/json/LongFast/!gate", me.Node, 2, props);
+            await PublishWithAsync(sender, "msh/US/2/stat/!gate", me.Node, 3, props);
+        }
+        await service.WaitForMeshAsync(fromRadio ? 3 : 1);
 
         Assert.All(service.Mesh(), m => Assert.DoesNotContain(m.Props, p => p.Name is "x-keep" or "APP-KIND" or "app-other" or "app-"));
     }

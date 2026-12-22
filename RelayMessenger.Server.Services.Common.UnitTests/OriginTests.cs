@@ -54,6 +54,7 @@ public class OriginTests
         Assert.True(response.IsSuccessStatusCode);
         Assert.Equal(WebApp, Assert.Single(response.Headers.GetValues("Access-Control-Allow-Origin")));
         Assert.Contains("authorization", string.Join(",", response.Headers.GetValues("Access-Control-Allow-Headers")), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("7200", Assert.Single(response.Headers.GetValues("Access-Control-Max-Age"))); // else a browser asks again every 5 s
 
         var evil = From("/test/proven", "https://evil.example.com", HttpMethod.Options);
         evil.Headers.Add("Access-Control-Request-Method", "GET");
@@ -67,5 +68,5 @@ public class OriginTests
     [InlineData("https://app.example.com", "http://app.example.com", false)]
     [InlineData("https://app.example.com", "", false)]
     public void IsAllowed_MatchesExactAndWildcard(string allowed, string origin, bool expected)
-        => Assert.Equal(expected, Origin.OriginCheck.IsAllowed(origin, [allowed]));
+        => Assert.Equal(expected, RelayMessenger.Shared.OriginRule.IsAllowed(origin, [allowed]));
 }

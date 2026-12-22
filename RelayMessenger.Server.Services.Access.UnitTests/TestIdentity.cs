@@ -20,7 +20,7 @@ internal sealed class TestIdentity
     public uint Node => MeshNodeNumber.FromPublicKey(PublicKey);
 
     public string Answer(string challengeBase64, string challengeId)
-        => Convert.ToBase64String(RelayIdentityProof.Answer(PrivateKey, Convert.FromBase64String(challengeBase64), challengeId)!);
+        => Convert.ToBase64String(RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Services, PrivateKey, Convert.FromBase64String(challengeBase64), challengeId)!);
 
     /// <summary>
     /// A different 32-byte key with the same node (CRC-32 is linear, so four chosen bytes fix the checksum): what a brute-forced

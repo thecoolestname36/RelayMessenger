@@ -47,7 +47,7 @@ public class MessageRouterRequestTests
         await DirectPeer.QuietAsync();
 
         var row = Row(mia, sam);
-        Assert.Equal((true, 1), (row.IsRequest, row.UnreadCount));
+        Assert.Equal((true, 1), (mia.Conversations.IsRequest(sam.Me.NodeNum), row.UnreadCount));
         Assert.True(mia.Conversations.IsRequest(sam.Me.NodeNum));
         Assert.Equal(sam.Me.LongName, row.Title); // the name it carries stands in for a record
         Assert.Empty(mia.WebPublished);
@@ -66,7 +66,7 @@ public class MessageRouterRequestTests
         Assert.Equal(20, texts.Count);
         Assert.Equal("t5", texts[0]);
         Assert.Equal("t24", texts[^1]);
-        Assert.Single(mia.Conversations.GetConversations(), c => c.IsRequest);
+        Assert.Single(mia.Conversations.GetConversations(), c => c.Key.DirectNode is { } n && mia.Conversations.IsRequest(n));
     }
 
     [Fact]
@@ -95,12 +95,16 @@ public class MessageRouterRequestTests
             await SendAsync(s, mia, "hi");
         }
 
-        var requests = mia.Conversations.GetConversations().Where(c => c.IsRequest).Select(c => c.Key).ToList();
+        var requests = mia.Conversations.GetConversations().Where(c => c.Key.DirectNode is { } n && mia.Conversations.IsRequest(n)).Select(c => c.Key).ToList();
         Assert.Equal(50, requests.Count);
         Assert.DoesNotContain(ConversationKey.ForDirect(senders[0].Me.NodeNum), requests);
         Assert.Empty(mia.Thread(senders[0]));
         Assert.False(mia.Router.IsRequest(senders[0].Me.NodeNum));
         Assert.Contains(ConversationKey.ForDirect(senders[50].Me.NodeNum), requests);
+        // Not remembered as deleted: that list is bounded, and strangers could push out of it what the user deleted.
+        Assert.Empty(mia.Archive.Tombstones.ToDto().UpTo);
+        await mia.Conversations.DenyRequestAsync(senders[50].Me.NodeNum);
+        Assert.Single(mia.Archive.Tombstones.ToDto().UpTo); // the user's own answer is
     }
 
     [Fact]
@@ -118,7 +122,7 @@ public class MessageRouterRequestTests
         Assert.Equal(sam.Me.LongName, mia.Nodes.GetUser(sam.Me.NodeNum)!.LongName);
         Assert.Equal(DeliveryMode.Direct, mia.Delivery.ModeOf(sam.Me.NodeNum));
         Assert.True(mia.Delivery.SinceMs(sam.Me.NodeNum) <= first.RelayMs);
-        Assert.False(Row(mia, sam).IsRequest);
+        Assert.False(mia.Conversations.IsRequest(sam.Me.NodeNum));
         Assert.Equal(2, mia.Thread(sam).Count);
     }
 
@@ -174,7 +178,7 @@ public class MessageRouterRequestTests
         await SendAsync(sam, mia, "hello");
 
         Assert.False(mia.Router.IsRequest(sam.Me.NodeNum));
-        Assert.False(Row(mia, sam).IsRequest);
+        Assert.False(mia.Conversations.IsRequest(sam.Me.NodeNum));
         Assert.Equal(sam.Me.PublicKey, mia.Nodes.GetPublicKey(sam.Me.NodeNum)); // recorded at once: a request records nothing, this does
     }
 
@@ -239,7 +243,7 @@ public class MessageRouterRequestTests
 
         Assert.True(mia.Router.IsRequest(sam.Me.NodeNum));
         Assert.Equal("kept", Assert.Single(mia.Thread(sam)).Text);
-        Assert.True(Row(mia, sam).IsRequest);
+        Assert.True(mia.Conversations.IsRequest(sam.Me.NodeNum));
     }
 
     [Fact]
@@ -254,7 +258,7 @@ public class MessageRouterRequestTests
 
         await DirectPeer.UntilAsync(() => !mia.Router.IsRequest(sam.Me.NodeNum));
         Assert.Equal(2, mia.Thread(sam).Count);
-        Assert.False(Row(mia, sam).IsRequest);
+        Assert.False(mia.Conversations.IsRequest(sam.Me.NodeNum));
     }
 
     [Fact]
@@ -297,7 +301,7 @@ public class MessageRouterRequestTests
         var pub = MeshPacketCodec.BuildChannelPacket("US", sam.Me, other, MeshPacketCodec.TextData("x"), 0xFFFFFFFF);
 
         mia.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(pub.Topic, pub.Payload, DateTimeOffset.FromUnixTimeMilliseconds(_relay.Next()).UtcDateTime, false,
-            RelaySource: RelayProperties.SourceWebProven, RelayKey: sam.Me.PublicKey));
+            sam.Me.PublicKey));
         await DirectPeer.UntilAsync(() => mia.Nodes.GetWebSinceMs(sam.Me.NodeNum) is not null);
     }
 
@@ -326,7 +330,7 @@ public class MessageRouterRequestTests
         await sam.Router.SendDirectTextAsync(mia.Me.NodeNum, "hi");
 
         var invite = WebMessage.ReadText(sam.Sent(WebTopic.Text).Single().Content)!.Invite!;
-        Assert.Equal(token, ContactLink.FromBase64Url(invite));
+        Assert.Equal(token, LinkPayload.Decode(invite));
         Assert.DoesNotContain(invite, c => c is '+' or '/' or '=');
         await DirectPeer.UntilAsync(() => mia.Thread(sam).Count == 1);
         Assert.False(mia.Router.IsRequest(sam.Me.NodeNum)); // read back with the same decoder

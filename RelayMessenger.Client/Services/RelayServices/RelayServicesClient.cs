@@ -16,7 +16,15 @@ namespace RelayMessenger.Client.Services.RelayServices;
 /// </summary>
 public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
 {
-    private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(15);
+    /// <summary>
+    /// The longest Services may stay silent in a call: until they answer, and then between two pieces of the answer. Not a limit
+    /// on the whole call, so a slow link that keeps delivering a large answer gets it. Tests shorten it.
+    /// </summary>
+    internal TimeSpan SilenceTimeout { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>A hub that did not last this long is not started again at once.</summary>
+    internal TimeSpan StableHub { get; set; } = TimeSpan.FromSeconds(30);
+
     // Refresh a token this long before it would expire.
     private static readonly TimeSpan TokenMargin = TimeSpan.FromMinutes(1);
 
@@ -38,6 +46,8 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
     private Task? _start;
     private bool _connecting;  // ConnectAsync is running
     private bool _hubLost;     // the hub closed for good: Reconnected is raised once another is up
+    private DateTime _hubSince;
+    private int _shortHubs;    // hubs in a row that closed soon after they started
     private int _identities;   // counts key changes: an answer about the key before is ignored
     private ConversationProof[] _watched = [];
     private bool _reachable;
@@ -46,12 +56,11 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
     private CancellationTokenSource? _wake; // cuts the retry wait short (ReconnectAsync)
     private bool _wasUnreachable;
     private string _access = ServicesAccess.Anonymous;
-    private AccessRequestState? _request;
     private long? _epochMs;
     private bool _disposed;
 
-    /// <summary>The wait before the n-th retry while Services is unreachable. Tests shorten it.</summary>
-    internal Func<int, TimeSpan> RetryDelay { get; set; } = n => TimeSpan.FromSeconds(Math.Min(60, 3 * n * n));
+    /// <summary>The wait before the n-th retry while Services is unreachable, or while every hub closes at once. Tests shorten it.</summary>
+    internal Func<int, TimeSpan> RetryDelay { get; set; } = n => Backoff.Spread(TimeSpan.FromSeconds(Math.Min(60, 3 * n * n)));
 
     public RelayServicesClient(HttpClient http, IOptions<RelayServicesOptions> options, MeshIdentityService identity,
         ILogger<RelayServicesClient>? logger = null)
@@ -82,7 +91,6 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
             : _failed ? ServicesState.Offline
             : ServicesState.Connecting;
     public string Access { get { lock (_lock) return _access; } }
-    public AccessRequestState? AccessRequest { get { lock (_lock) return _request; } }
     public long? EpochMs { get { lock (_lock) return _epochMs; } }
 
     public event Action? OnChanged;
@@ -116,10 +124,12 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
     }
 
     // Reads /access/me and starts the hub, and tries again until both are there. A reconnect the user asked for ends with the
-    // attempt it started (Connecting until then), and cuts a wait short.
+    // attempt it started (Connecting until then), and cuts a wait short. Hubs that keep closing are waited out like failures.
     private async Task ConnectAsync()
     {
-        var attempt = 0;
+        int attempt;
+        lock (_lock) attempt = _shortHubs;
+        if (attempt > 0 && !await WaitAsync(attempt).ConfigureAwait(false)) attempt = 0;
         while (!_cts.IsCancellationRequested)
         {
             var ok = await RefreshAccessAsync().ConfigureAwait(false) && await StartHubAsync().ConfigureAwait(false);
@@ -135,16 +145,18 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
             }
             if (changed) OnChanged?.Invoke();
             if (done) return;
-            using var wake = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-            lock (_lock) _wake = wake;
-            try { await Task.Delay(RetryDelay(++attempt), wake.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException)
-            {
-                if (_cts.IsCancellationRequested) return;
-                attempt = 0; // the user asked: try now, and wait from the start again after that
-            }
-            finally { lock (_lock) { if (_wake == wake) _wake = null; } }
+            if (!await WaitAsync(++attempt).ConfigureAwait(false)) attempt = 0; // the user asked: from the start again after that
         }
+    }
+
+    // Waits before a retry. False when the user's Reconnect cut it short.
+    private async Task<bool> WaitAsync(int attempt)
+    {
+        using var wake = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        lock (_lock) _wake = wake;
+        try { await Task.Delay(RetryDelay(attempt), wake.Token).ConfigureAwait(false); return true; }
+        catch (OperationCanceledException) { return false; }
+        finally { lock (_lock) { if (_wake == wake) _wake = null; } }
     }
 
     public Task ReconnectAsync()
@@ -204,6 +216,7 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
         lock (_lock)
         {
             if (_hub != hub) return false; // replaced while it started (it was disposed then)
+            _hubSince = _clock();
             lost = _hubLost;
             _hubLost = false;
         }
@@ -222,6 +235,7 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
             if (_hub != hub || _disposed) return;
             _hub = null;
             _hubLost = true;
+            _shortHubs = _clock() - _hubSince < StableHub ? _shortHubs + 1 : 0;
         }
         _ = hub.DisposeAsync().AsTask();
         ConnectAgain();
@@ -253,9 +267,8 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
         lock (_lock)
         {
             if (identity != _identities) return true;
-            changed = _access != me.Access || !Equals(_request, me.Request);
+            changed = _access != me.Access;
             _access = me.Access;
-            _request = me.Request;
         }
         if (changed) OnChanged?.Invoke();
         return true;
@@ -270,7 +283,6 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
             _identities++;
             _token = null;
             _access = ServicesAccess.Anonymous;
-            _request = null;
             hub = _hub;
             _hub = null;
         }
@@ -313,7 +325,7 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
             byte[] bytes;
             try { bytes = Convert.FromBase64String(challenge.Challenge); }
             catch (FormatException) { return null; }
-            var answer = RelayIdentityProof.Answer(me.PrivateKey, bytes, challenge.Id);
+            var answer = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Services, me.PrivateKey, bytes, challenge.Id);
             if (answer is null) return null;
             var body = new TokenRequest(Convert.ToBase64String(me.PublicKey), challenge.Id, Convert.ToBase64String(answer));
             var r = await RawAsync<TokenResponse>(HttpMethod.Post, ServicesRoutes.AuthToken, body, null, ct).ConfigureAwait(false);
@@ -346,7 +358,7 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
             var r = await RawAsync<T>(method, route, body, token, ct).ConfigureAwait(false);
             if (r.Status == (int)HttpStatusCode.Unauthorized && attempt == 0)
             {
-                lock (_lock) { _token = null; } // prove again, once
+                lock (_lock) { if (_token == token) _token = null; } // prove again, once (another call may have done so already)
                 continue;
             }
             if (r.Value is HistorySyncResponse sync) { lock (_lock) { _epochMs = sync.EpochMs; } OnChanged?.Invoke(); }
@@ -377,17 +389,17 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
                 request.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body, body.GetType(), ServicesJson.Options))
                 { Headers = { ContentType = new MediaTypeHeaderValue("application/json") } };
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(CallTimeout);
-            using var response = await _http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            timeout.CancelAfter(SilenceTimeout);
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             var status = (int)response.StatusCode;
             _lastStatus = status;
             SetReachable(true);
-            var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false);
+            var bytes = await ReadBodyAsync(response.Content, timeout).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {
                 if (typeof(T) == typeof(EmptyBody) || bytes.Length == 0) return new ServicesResult<T>(null, status);
                 var value = ServicesJson.Deserialize<T>(bytes);
-                return value is null ? new ServicesResult<T>(null, 502, ServicesErrors.BadRequest) : new ServicesResult<T>(value, status);
+                return value is null ? new ServicesResult<T>(null, 502) : new ServicesResult<T>(value, status);
             }
             return new ServicesResult<T>(null, status, ReadCode(bytes));
         }
@@ -399,6 +411,22 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
             SetReachable(false);
             return new ServicesResult<T>(null, 0);
         }
+    }
+
+    private async Task<byte[]> ReadBodyAsync(HttpContent content, CancellationTokenSource timeout)
+    {
+        using var body = new MemoryStream();
+        var stream = await content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        {
+            var buffer = new byte[16 * 1024];
+            while (await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false) is > 0 and var read)
+            {
+                body.Write(buffer, 0, read);
+                timeout.CancelAfter(SilenceTimeout);
+            }
+        }
+        return body.ToArray();
     }
 
     private static string? ReadCode(byte[] bytes)

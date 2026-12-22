@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using RelayMessenger.Server.Services.Access.Services;
 using RelayMessenger.Server.Services.Common.Auth;
+using RelayMessenger.Server.Services.Common.Errors;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Access.Controllers;
@@ -30,5 +31,5 @@ internal sealed class AccessAdminController(IAccessService access) : ControllerB
     public async Task<CountResponse> ClearRequests(CancellationToken ct) => new(await access.ClearRequestsAsync(ct));
 
     private ActionResult<AccessAdminOverview> Map(Outcome<AccessAdminOverview> outcome)
-        => outcome.IsOk ? outcome.Value! : Problems.Result(outcome.Status, outcome.Code!);
+        => outcome.IsOk ? outcome.Value! : ServicesProblems.Problem(outcome.Status, outcome.Code!);
 }

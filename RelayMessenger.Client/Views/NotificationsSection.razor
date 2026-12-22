@@ -12,6 +12,7 @@
         <span class="pref-text">
             <span class="pref-title">@NotificationText.DeviceTitle</span>
             <span class="pref-summary" id="device-notify-summary">@(Notifications.Permission == "denied" ? "Blocked in browser settings." : NotificationText.DeviceSummary)</span>
+            @if (Notifications.Problem is { } problem) { <span class="pref-summary pref-summary-red" role="alert" data-testid="device-notify-problem">@problem</span> }
         </span>
         <span class="form-check form-switch pref-switch">
             <input class="form-check-input" type="checkbox" role="switch" data-testid="device-notify-switch" aria-describedby="device-notify-summary"
@@ -39,7 +40,7 @@ else
         <span class="pref-icon"><i class="bi bi-bell-slash"></i></span>
         <span class="pref-text">
             <span class="pref-title">@NotificationText.DeviceTitle</span>
-            <span class="pref-summary">This browser cannot receive notifications from Relay Services.</span>
+            <span class="pref-summary">@(Notifications.IsOffered ? NotificationText.NotSupported : NotificationText.NotOffered)</span>
         </span>
     </div>
 }

@@ -16,7 +16,6 @@ internal sealed class FakeRelayServices : IRelayServicesClient
     public string Address => IsAvailable ? "services.test" : "";
     public int Reconnects;
     public string Access { get; set; } = ServicesAccess.Anonymous;
-    public AccessRequestState? AccessRequest { get; set; }
     public long? EpochMs { get; set; }
     public IReadOnlyCollection<ConversationProof> Watched { get; private set; } = [];
 

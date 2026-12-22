@@ -6,18 +6,16 @@
 
 @if (Location.AskFor is { } channel)
 {
-    <div class="app-modal-backdrop" @onclick="Close">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="loc-ask-title" @onclick:stopPropagation data-testid="location-ask">
-            <h3 id="loc-ask-title">Turn on location?</h3>
-            <p>@LocationPin.AskText(channel)</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="location-ask-skip" @onclick="Close">Skip</button>
-                <button type="button" class="btn btn-sm btn-success" disabled="@_trying" data-testid="location-ask-enable" @onclick="EnableAsync">
-                    @if (_trying) { <span class="spinner-border spinner-border-sm" aria-hidden="true"></span> <text>Waiting&hellip;</text> } else { <text>Enable</text> }
-                </button>
-            </div>
+    <Modal LabelledBy="loc-ask-title" TestId="location-ask" Alert OnClose="Close">
+        <h3 id="loc-ask-title">Turn on location?</h3>
+        <p>@LocationPin.AskText(channel)</p>
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="location-ask-skip" @onclick="Close">Skip</button>
+            <button type="button" class="btn btn-sm btn-success" disabled="@_trying" data-testid="location-ask-enable" @onclick="EnableAsync">
+                @if (_trying) { <span class="spinner-border spinner-border-sm" aria-hidden="true"></span> <text>Waiting&hellip;</text> } else { <text>Enable</text> }
+            </button>
         </div>
-    </div>
+    </Modal>
 }
 
 @code {

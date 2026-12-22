@@ -289,6 +289,63 @@ public class NodeDatabaseTests
         Assert.NotNull(reloaded.GetUser(NodeService.MaxRecords + 25));
     }
 
+    /// <summary>A Direct contact is never heard on the mesh, so by "last heard" it went first, and its pinned key with it.</summary>
+    [Fact]
+    public async Task Cap_NeverDropsSomeoneTheUserTalksWith()
+    {
+        var storage = new MemoryStorage();
+        var svc = New(storage, At(100000));
+        var friend = RelayMessenger.Shared.MeshNodeNumber.FromPublicKey(Key(7));
+        svc.RecordContact(friend, Key(7), "Direct friend", "DF", 1);
+        for (uint i = 1; i <= NodeService.MaxRecords + 5; i++) svc.UpdateUser(User(i, null, At((int)i), "N" + i), At((int)i));
+
+        svc.Contacts = () => null;      // the saved messages are not back yet: nobody is dropped on a guess
+        await svc.SaveNowAsync();
+        Assert.NotNull(svc.GetUser(1));
+
+        svc.Contacts = () => [friend];
+        await svc.SaveNowAsync();
+        Assert.Equal(Key(7), svc.GetPublicKey(friend));
+        Assert.Null(svc.GetUser(1));
+        Assert.Equal(NodeService.MaxRecords + 1, svc.GetUsers().Count);
+    }
+
+    [Fact]
+    public void AFloodOfWaypoints_PushesOutItsOwn()
+    {
+        var svc = New(now: At(1000));
+        svc.UpdateWaypoint(new MeshWaypoint(1, 10, 45, -93, "Camp", "", 0, null, At(1)));
+        for (uint i = 0; i < NodeService.MaxWaypoints + 50; i++) svc.UpdateWaypoint(new MeshWaypoint(100 + i, 99, 45, -93, "x", "", 0, null, At(2 + (int)i)));
+
+        Assert.Equal(NodeService.MaxWaypoints, svc.GetWaypoints().Count);
+        Assert.NotNull(svc.GetWaypoint(1));
+        Assert.Null(svc.GetWaypoint(100));
+        Assert.NotNull(svc.GetWaypoint(100 + NodeService.MaxWaypoints + 49));
+    }
+
+    [Fact]
+    public void ReceivedNames_AreCutToWhatARadioHolds_AndKeepNoControlCharacters()
+    {
+        var svc = New(now: At(1000));
+        svc.UpdateUser(new MeshUser(5, new string('é', 300), "🏕🏕", null, "X", At(1)), At(1));
+        Assert.Equal(new string('é', 19), svc.GetUser(5)!.LongName); // 38 bytes: the 20th would need two more
+        Assert.Equal("🏕", svc.GetUser(5)!.ShortName);
+        svc.UpdateUser(new MeshUser(5, "A\nB", "", null, "X", At(2)), At(2));
+        Assert.Equal("AB", svc.GetUser(5)!.LongName);
+    }
+
+    /// <summary>A database saved by an earlier release may hold a place that does not exist.</summary>
+    [Fact]
+    public async Task ASavedPlaceThatDoesNotExist_IsNotLoaded()
+    {
+        var storage = new MemoryStorage();
+        await storage.SetItemAsync("node_db", """{"version":1,"nodes":[{"num":5,"positions":[{"lat":95.5,"lon":10,"seenMs":1,"timeMs":1}]}],"waypoints":[{"id":7,"from":5,"lat":95.5,"lon":10,"name":"Broken","receivedMs":1},{"id":8,"from":5,"lat":45.5,"lon":10,"name":"Fine","receivedMs":1}]}""");
+        var svc = New(storage);
+        await svc.LoadAsync();
+        Assert.Empty(svc.GetNodes());
+        Assert.Equal("Fine", Assert.Single(svc.GetWaypoints()).Name);
+    }
+
     [Fact]
     public async Task Cap_NeverDropsRemovalRecords_SoReplaysCannotBringARemovedNodeBack()
     {
@@ -576,6 +633,12 @@ public class NodeDatabaseTests
 
         Assert.Equal(new uint[] { 2, 3 }, s.FindCleanable(7, onlyUnknown: true));
         Assert.Equal(new uint[] { 1, 2, 3 }, s.FindCleanable(7, onlyUnknown: false));
+
+        // Someone the user talks with keeps their record, and with it the key the conversation is pinned to.
+        s.Contacts = () => [2];
+        Assert.Equal(new uint[] { 1, 3 }, s.FindCleanable(7, onlyUnknown: false));
+        s.Contacts = () => null; // not known yet: nothing is offered for cleaning
+        Assert.Empty(s.FindCleanable(7, onlyUnknown: false));
     }
 
     [Fact]

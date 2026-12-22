@@ -1,7 +1,8 @@
 using System.Text;
 
-namespace RelayMessenger.Server.Services.Push.Storage;
+namespace RelayMessenger.Server.Services.Common.Storage;
 
+/// <summary>How every state file is written: whole or not at all, also when the machine stops halfway.</summary>
 public static class AtomicFile
 {
     /// <summary>

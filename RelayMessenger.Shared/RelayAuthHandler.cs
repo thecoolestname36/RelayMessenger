@@ -38,7 +38,7 @@ public sealed class RelayAuthHandler : IMqttEnhancedAuthenticationHandler
         ArgumentNullException.ThrowIfNull(eventArgs);
         // Always answer (a malformed challenge gets zeros, which the relay treats as "anonymous"): never leave the connect hanging.
         var answer = eventArgs.AuthenticationMethod == RelayProtocol.AuthMethod
-            ? RelayIdentityProof.Answer(_privateKey, eventArgs.AuthenticationData ?? [], _clientId)
+            ? RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.Relay, _privateKey, eventArgs.AuthenticationData ?? [], _clientId)
             : null;
         return eventArgs.SendAsync(new SendMqttEnhancedAuthenticationDataOptions { Data = answer ?? new byte[RelayIdentityProof.AnswerLength] },
             eventArgs.CancellationToken);

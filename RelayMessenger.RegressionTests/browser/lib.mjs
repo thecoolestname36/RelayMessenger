@@ -17,8 +17,8 @@ export const B_URL = process.env.B_URL ?? 'http://127.0.0.1:5001/';
 // The client always asks for the relay on port 5000 and for Relay Services on port 5100 (its development settings). A stack whose
 // relay or Services are on other ports (run-all.sh runs several side by side) has its pages sent there at the socket and the HTTP
 // request itself (WebSocket, fetch, XMLHttpRequest), so the app and the scripts' own wrappers see 5000 and 5100.
-const RELAY_PORT = process.env.RELAY_PORT ?? '5000';
-const SERVICES_PORT = process.env.SERVICES_PORT ?? '5100';
+export const RELAY_PORT = process.env.RELAY_PORT ?? '5000';
+export const SERVICES_PORT = process.env.SERVICES_PORT ?? '5100';
 const TO_STACK = `(() => {
   const re = u => String(u).replace(':5000/', ':${RELAY_PORT}/').replace(':5100/', ':${SERVICES_PORT}/');
   const Real = window.WebSocket; window.WebSocket = class extends Real { constructor(url, protocols) { super(re(url), protocols); } };

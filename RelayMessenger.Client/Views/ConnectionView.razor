@@ -1,7 +1,6 @@
 @implements IDisposable
 @using RelayMessenger.Shared.Services
 @inject IMqttService Mqtt
-@inject IJSRuntime JS
 @inject MessageRouterService Router
 @inject RelayHistoryService History
 @inject IRelayServicesClient Services
@@ -187,16 +186,7 @@
 
 @if (_confirm is { } confirm)
 {
-    <div class="app-modal-backdrop" @onclick="CloseConfirm">
-        <div class="app-modal" role="alertdialog" aria-modal="true" aria-labelledby="admin-confirm-title" @onclick:stopPropagation>
-            <h3 id="admin-confirm-title">@confirm.Title</h3>
-            <p>@confirm.Body</p>
-            <div class="app-modal-actions">
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseConfirm">Cancel</button>
-                <button type="button" class="btn btn-sm btn-danger" @onclick="RunConfirmAsync">@confirm.Action</button>
-            </div>
-        </div>
-    </div>
+    <ConfirmDialog Ask="confirm" OnCancel="CloseConfirm" OnConfirm="RunConfirmAsync" />
 }
 
 @code {
@@ -212,23 +202,22 @@
 
     // ---- Admin (only rendered for an admin, at the bottom of each module's group; the data loads up front for the Access
     // badge, and again whenever one of the groups is opened) ----
-    private sealed record Confirm(string Title, string Body, string Action, Func<Task> Run);
-
     private bool _adminBusy;
-    private string? _adminError;
+    private string? _adminError;      // what the last action said
+    private string? _adminLoadError;  // the last load failed
     private string? _adminNote;
     private HistoryAdminOverview? _history;
     private AccessAdminOverview? _access;
     private PushAdminOverview? _push;
-    private Confirm? _confirm;
+    private ConfirmAsk? _confirm;
 
     // The top of each module's admin part: the "Admin" strip, then what the last load or action said.
     private RenderFragment AdminHead => __builder =>
     {
         <div class="conn-admin-strip"><i class="bi bi-shield-check" aria-hidden="true"></i> Admin</div>
-        @if (_adminError is not null) { <div class="conn-error" role="alert">@_adminError</div> }
+        @if ((_adminError ?? _adminLoadError) is { } error) { <div class="conn-error" role="alert">@error</div> }
         @if (_adminNote is not null) { <div class="conn-admin-note" role="status">@_adminNote</div> }
-        @if (_history is null || _access is null) { <div class="conn-admin-note">@(_adminBusy ? "Loading…" : "Nothing loaded.")</div> }
+        @if (_access is null) { <div class="conn-admin-note">@(_adminBusy ? "Loading…" : "Nothing loaded.")</div> }
     };
 
     // History's admin part: kept channels, the users' leases, storage and purge.
@@ -297,13 +286,7 @@
     private static string ModuleLabel(string module) => module == ServicesModules.Push ? "notifications" : module;
 
     /// <summary>A conversation in words: a channel's name, or the two nodes of a direct message; the text itself when it is neither.</summary>
-    private string SubjectLabel(string subject)
-        => !KeyedConversationId.TryParse(subject, out var id) ? subject
-            : id.IsDirect ? $"{Nodes.DisplayName(NodeOfKey(id.KeyLo!))} and {Nodes.DisplayName(NodeOfKey(id.KeyHi!))}"
-            : id.ChannelName!;
-
-    // The node number a public key (64 hex) makes; only to name it, never to learn a key.
-    private static uint NodeOfKey(string keyHex) => MeshNodeNumber.FromPublicKey(Convert.FromHexString(keyHex));
+    private string SubjectLabel(string subject) => HistoryNotice.ConversationLabel(subject, Nodes.DisplayName);
 
     private RenderFragment RequestsPart => __builder =>
     {
@@ -400,12 +383,12 @@
         => id is { Length: > 1 } && id[0] == '!' && uint.TryParse(id.AsSpan(1), System.Globalization.NumberStyles.HexNumber, null, out var n) ? n : 0;
 
     private void AskRevoke(TrustedUser a)
-        => _confirm = new Confirm($"Revoke {a.Label}?",
+        => _confirm = new ConfirmAsk($"Revoke {a.Label}?",
             $"{a.Label} ({a.Node}) can no longer keep conversations or turn on notifications, and their leases are cleared too.", "Revoke",
             () => RunAdminAsync(() => PostAsync(ServicesRoutes.AccessAdminRevoke, new AdminKeyBody(a.Key))));
 
     private void AskClearAll(string conversation)
-        => _confirm = new Confirm("Clear all leases?",
+        => _confirm = new ConfirmAsk("Clear all leases?",
             $"Removes every user's lease on {SubjectLabel(conversation)}. Its history is deleted if nothing else keeps it.", "Clear all",
             () => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminClearLease, new AdminClearLeaseBody(conversation))));
 
@@ -441,25 +424,25 @@
             : Task.CompletedTask;
 
     private void AskUnkeep(KeptChannelEntry k)
-        => _confirm = new Confirm("Stop keeping this channel?",
+        => _confirm = new ConfirmAsk("Stop keeping this channel?",
             $"The server will delete the stored history of {SubjectLabel(k.Conversation)}. This can't be undone.", "Stop keeping and delete",
             () => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminUnkeep, new AdminConversationBody(k.Conversation))));
 
     private void AskPurge(StorageUsageEntry u)
-        => _confirm = new Confirm("Purge this conversation?",
+        => _confirm = new ConfirmAsk("Purge this conversation?",
             $"Deletes the {u.Packets} stored packets of {SubjectLabel(u.Conversation)}. This can't be undone.", "Purge",
-            () => PurgeAsync(u.Conversation));
+            () => PurgeAsync(new AdminPurgeBody(Bucket: u.Conversation)));
 
     private void AskPurgeAll()
-        => _confirm = new Confirm("Purge everything?", "Deletes all stored history on the server, in every conversation. This can't be undone.", "Purge everything",
-            () => PurgeAsync(null));
+        => _confirm = new ConfirmAsk("Purge everything?", "Deletes all stored history on the server, in every conversation. This can't be undone.", "Purge everything",
+            () => PurgeAsync(new AdminPurgeBody(Everything: true)));
 
-    private async Task PurgeAsync(string? conversation)
+    private async Task PurgeAsync(AdminPurgeBody what)
     {
         var count = 0;
         await RunAdminAsync(async () =>
         {
-            var result = await Services.SendAsync<CountResponse>(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, new AdminPurgeBody(conversation));
+            var result = await Services.SendAsync<CountResponse>(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, what);
             count = result.Value?.Count ?? 0;
             return new ServicesResult(result.Status, result.Code);
         });
@@ -474,9 +457,11 @@
             var access = await Services.SendAsync<AccessAdminOverview>(HttpMethod.Get, ServicesRoutes.AccessAdmin);
             var history = await Services.SendAsync<HistoryAdminOverview>(HttpMethod.Get, ServicesRoutes.HistoryAdmin);
             var push = await Services.SendAsync<PushAdminOverview>(HttpMethod.Get, ServicesRoutes.PushAdmin);
-            if (!access.Ok || access.Value is null || !history.Ok || history.Value is null)
-                _adminError = "Couldn't load the admin data. " + NotificationText.Error(access.Ok ? new ServicesResult(history.Status, history.Code) : new ServicesResult(access.Status, access.Code));
-            else { (_access, _history, _push) = (access.Value, history.Value, push.Ok ? push.Value : null); _adminError = null; }
+            // 404: that module is off on this server, which is no error.
+            var failed = !access.Ok ? new ServicesResult(access.Status, access.Code)
+                : !history.Ok && history.Status != 404 ? new ServicesResult(history.Status, history.Code) : null;
+            _adminLoadError = failed is null ? null : "Couldn't load the admin data. " + NotificationText.Error(failed);
+            if (failed is null) (_access, _history, _push) = (access.Value, history.Value, push.Value);
         }
         finally { _adminBusy = false; }
         if (_adminReloadPending)
@@ -524,7 +509,7 @@
     private string AccessDetail => ServicesStatusText.AccessDetail(Services.Access);
     private string HistorySummary => ServicesStatusText.HistorySummary(Services.State, SyncRow);
     private string HistoryIcon => ServicesStatusText.HistoryIcon(Services.State, SyncRow);
-    private string NotificationsSummary => ServicesStatusText.NotificationsSummary(Services.State, Notifications.IsAvailable, Notifications.Permission, Notifications.DeviceEnabled);
+    private string NotificationsSummary => ServicesStatusText.NotificationsSummary(Services.State, Notifications.IsOffered, Notifications.IsAvailable, Notifications.Permission, Notifications.DeviceEnabled, Notifications.Problem is not null);
     private string NotificationsIcon => ServicesStatusText.NotificationsIcon(Notifications.IsAvailable, Notifications.DeviceEnabled);
 
     // An admin's data is fetched again when a group with an admin part is opened (requests come and go).
@@ -608,7 +593,7 @@
     {
         _reconnecting = true; _error = null;
         try { await Mqtt.ConnectAsync(); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { _error = ex.Message; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _error = ErrorText.Of(ex); }
         finally { _reconnecting = false; }
     }
 

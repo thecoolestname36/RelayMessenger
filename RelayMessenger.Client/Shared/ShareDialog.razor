@@ -1,0 +1,105 @@
+@* A link to give away, as a QR code and as a link that one tap copies, with "Share…" where the browser can share. What a
+   channel's link (ChannelShareDialog) and a contact's link (ContactShareDialog) have in common. Nothing here reaches the mesh. *@
+@inject IJSRuntime JS
+
+<Modal LabelledBy="@($"{TestIdPrefix}share-title")" TestId="@($"{TestIdPrefix}share-dialog")" OnClose="OnClose">
+    <h3 id="@($"{TestIdPrefix}share-title")">@Title</h3>
+    @ChildContent
+    @if (Url is not null)
+    {
+        @* Scanning it with a phone camera opens the link. *@
+        <div class="share-qr" data-testid="@($"{TestIdPrefix}share-qr")">@_qr</div>
+        @* The link is not a text box (nothing to edit): one tap anywhere on it copies it. *@
+        <button type="button" class="share-link @(_copied ? "copied" : "")" title="Copy link" aria-label="Copy link" data-testid="@($"{TestIdPrefix}share-link")" @onclick="CopyAsync">
+            <span class="share-link-url">@Url</span>
+            <span class="share-link-copy">
+                @if (_copied) { <i class="bi bi-check2" aria-hidden="true"></i> <span>Copied</span> }
+                else { <i class="bi bi-copy" aria-hidden="true"></i> <span>Copy</span> }
+            </span>
+        </button>
+    }
+    @if (_copyFailed)
+    {
+        @* No clipboard here: show the whole link as text to select by hand. *@
+        <p class="text-danger" role="alert">Couldn't copy: select the link below and copy it.</p>
+        <p class="share-link-text">@Url</p>
+    }
+    @if (_shareFailed) { <p role="status">Couldn't open sharing here: tap the link to copy it instead.</p> }
+    <div class="app-modal-actions share-actions">
+        @Actions
+        <span class="share-actions-end">
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnClose">Close</button>
+            @if (_canShare)
+            {
+                <button type="button" class="btn btn-sm btn-success" @onclick="ShareAsync"><i class="bi bi-share"></i> Share…</button>
+            }
+        </span>
+    </div>
+</Modal>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+
+    /// <summary>The link; null while it is being made.</summary>
+    [Parameter, EditorRequired] public string? Url { get; set; }
+
+    [Parameter, EditorRequired] public string QrLabel { get; set; } = "";
+
+    /// <summary>What the device's own share sheet gets beside the link.</summary>
+    [Parameter, EditorRequired] public string ShareTitle { get; set; } = "";
+    [Parameter, EditorRequired] public string ShareBody { get; set; } = "";
+
+    [Parameter, EditorRequired] public EventCallback OnClose { get; set; }
+
+    /// <summary>What the link gives away, above the code.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Buttons before Close.</summary>
+    [Parameter] public RenderFragment? Actions { get; set; }
+
+    [Parameter] public string TestIdPrefix { get; set; } = "";
+
+    private string? _drawn;
+    private MarkupString _qr;
+    private bool _copied, _copyFailed, _canShare, _shareFailed;
+    private int _copyTicket;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { _canShare = await JS.InvokeAsync<bool>("relayMessenger.ui.canShare"); }
+        catch (Microsoft.JSInterop.JSException) { _canShare = false; }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (Url == _drawn) return;
+        _drawn = Url;
+        _qr = Url is null ? default : new MarkupString(QrSvg.Render(Url, QrLabel));
+        _copied = _copyFailed = _shareFailed = false;
+        _copyTicket++;
+    }
+
+    private async Task CopyAsync()
+    {
+        bool ok;
+        try { ok = await JS.InvokeAsync<bool>("relayMessenger.ui.copyText", Url); }
+        catch (Microsoft.JSInterop.JSException) { ok = false; }
+        _copyFailed = !ok;
+        if (!ok) return;
+        // "Copied" for a moment, then back to "Copy" (a later tap restarts the timer).
+        _copied = true;
+        var ticket = ++_copyTicket;
+        StateHasChanged();
+        await Task.Delay(2000);
+        if (ticket == _copyTicket) _copied = false;
+    }
+
+    private async Task ShareAsync()
+    {
+        string result;
+        try { result = await JS.InvokeAsync<string>("relayMessenger.ui.share", ShareTitle, ShareBody, Url); }
+        catch (Microsoft.JSInterop.JSException) { result = "failed"; }
+        _shareFailed = result == "failed";
+        if (result == "shared") await OnClose.InvokeAsync();
+    }
+}

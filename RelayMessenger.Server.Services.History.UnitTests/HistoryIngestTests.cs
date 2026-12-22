@@ -186,7 +186,7 @@ public sealed class HistoryIngestTests
         await f.FeedChannelAsync(Fast, 1, 1, at: 9_000);
         var fresh = new Hosted.HistoryIngest(f.Keep, f.Repository, f.Trusted.Object, f.Relay, Microsoft.Extensions.Logging.Abstractions.NullLogger<Hosted.HistoryIngest>.Instance);
         await fresh.OnPacketAsync(new RelayPacket(TestEnvelope.ChannelTopic("LongFast"), TestEnvelope.Channel(1, 2, "LongFast", Fast.ChannelHash),
-            HistoryFixture.Props(RelayProperties.SourceRadio, 100), f.Time.GetUtcNow()), CancellationToken.None);
+            HistoryFixture.Props(RelayProperties.SourceRadio, 100)), CancellationToken.None);
         Assert.Equal(new long[] { 9_001, 9_000 }, (await StoredAsync(f, Fast.Bucket)).Select(p => p.RelayTimeMs));
     }
 
@@ -232,14 +232,14 @@ public sealed class HistoryIngestTests
     public async Task TheEpochIsTheFirstConnack_AsOfIsThePacketOrPingTime_AndNeverGoesBack()
     {
         var f = new HistoryFixture(connected: false);
-        Assert.Null(f.Relay.RelayTimeAt(f.Time.GetUtcNow()));
-        await f.Ingest.OnConnectedAsync(new RelayConnected(2_000_000, f.Time.GetUtcNow()), CancellationToken.None);
-        await f.Ingest.OnConnectedAsync(new RelayConnected(2_500_000, f.Time.GetUtcNow()), CancellationToken.None); // a reconnect
+        Assert.Null(f.Relay.NowMs);
+        await f.Ingest.OnConnectedAsync(new RelayConnected(2_000_000, Moment.Now(f.Time)), CancellationToken.None);
+        await f.Ingest.OnConnectedAsync(new RelayConnected(2_500_000, Moment.Now(f.Time)), CancellationToken.None); // a reconnect
         Assert.Equal(2_000_000, await f.Repository.GetOrSetEpochAsync(long.MaxValue));
         Assert.Equal(2_500_000, f.Relay.AsOfMs);
 
         f.Time.Advance(TimeSpan.FromSeconds(10)); // a ping answered ten seconds after the CONNACK: relay time = serverTime + 10 s, less the margin
-        await f.Ingest.OnAliveAsync(f.Time.GetUtcNow(), CancellationToken.None);
+        await f.Ingest.OnAliveAsync(Moment.Now(f.Time), CancellationToken.None);
         Assert.Equal(2_500_000 + 10_000 - RelayMessenger.Server.Services.History.Services.HistoryRelayState.AliveMarginMs, f.Relay.AsOfMs);
 
         await f.KeepAsync(Fast);
@@ -247,6 +247,81 @@ public sealed class HistoryIngestTests
         Assert.Equal(2_600_000, f.Relay.AsOfMs);
         await f.FeedChannelAsync(HistoryFixture.Hiking, 1, 2, at: 2_000_100); // an older stamp does not move it back
         Assert.Equal(2_600_000, f.Relay.AsOfMs);
+    }
+
+    [Fact]
+    public async Task AClockOfThisMachineThatIsAhead_MovesNeitherTheRelaysTimeNorAsOf()
+    {
+        // As-of ahead of the relay would make every client take what arrives until then for received.
+        const long expected = HistoryFixture.Epoch + 10_000 - RelayMessenger.Server.Services.History.Services.HistoryRelayState.AliveMarginMs;
+        foreach (var ahead in new Action<ManualTime>[] { t => t.SetClock(t.GetUtcNow().AddHours(1)), t => t.RunAhead(TimeSpan.FromHours(1)) })
+        {
+            var f = new HistoryFixture();
+            ahead(f.Time);
+            f.Time.Advance(TimeSpan.FromSeconds(10));
+            await f.Ingest.OnAliveAsync(Moment.Now(f.Time), CancellationToken.None);
+            Assert.Equal(expected, f.Relay.AsOfMs);
+            Assert.Equal(expected, f.Relay.NowMs);
+        }
+    }
+
+    [Fact]
+    public async Task AClockThatWasSetBack_IsPutRightByTheNextPacket()
+    {
+        var f = new HistoryFixture();
+        f.Time.SetClock(f.Time.GetUtcNow().AddHours(-1));
+        f.Time.Advance(TimeSpan.FromSeconds(10));
+        await f.Ingest.OnAliveAsync(Moment.Now(f.Time), CancellationToken.None);
+        Assert.Equal(HistoryFixture.Epoch, f.Relay.AsOfMs); // it stands still, it never goes back
+
+        await f.FeedChannelAsync(HistoryFixture.Hiking, 1, 1, at: 60_000);
+        f.Time.Advance(TimeSpan.FromSeconds(10));
+        await f.Ingest.OnAliveAsync(Moment.Now(f.Time), CancellationToken.None);
+        Assert.Equal(70_000 - RelayMessenger.Server.Services.History.Services.HistoryRelayState.AliveMarginMs, f.Relay.AsOfMs);
+    }
+
+    [Fact]
+    public async Task APacketStampedAtOrBeforeAsOf_IsStoredAfterIt()
+    {
+        // The relay came back with its clock set back: clients were already told that this time is complete.
+        var f = new HistoryFixture();
+        await f.KeepAsync(Fast);
+        f.Time.Advance(TimeSpan.FromMinutes(1));
+        await f.Ingest.OnAliveAsync(Moment.Now(f.Time), CancellationToken.None);
+        var told = f.Relay.AsOfMs;
+
+        await f.FeedChannelAsync(Fast, 1, 1, at: told - 5_000);
+
+        var filed = Assert.Single(await StoredAsync(f, Fast.Bucket)).RelayTimeMs;
+        Assert.True(filed > told);
+        Assert.Equal(filed, f.Relay.AsOfMs); // whoever pages it has everything up to where it is filed, so a cursor covers it
+    }
+
+    [Fact]
+    public async Task APacketLargerThanTheRelayTakes_IsNotStored()
+    {
+        var f = new HistoryFixture();
+        await f.KeepAsync(Fast);
+        byte[] big = [.. TestEnvelope.Channel(1, 1, Fast.ChannelName!, Fast.ChannelHash, false), 0x7A, .. VarInt(20_000), .. new byte[20_000]];
+        await f.FeedAsync(TestEnvelope.ChannelTopic(Fast.ChannelName!), big, HistoryFixture.Props(RelayProperties.SourceRadio, 10));
+        Assert.Empty(await StoredAsync(f, Fast.Bucket));
+
+        static byte[] VarInt(int n) => [(byte)(n % 128 | 0x80), (byte)(n / 128 % 128 | 0x80), (byte)(n / 16384)];
+    }
+
+    [Fact]
+    public async Task APacketOnItsWayInWhenTheLastKeeperGoes_DoesNotStay()
+    {
+        var adding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var f = new HistoryFixture();
+        await f.KeepAsync(Fast);
+        f.Trusted.Setup(t => t.GetTrustAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(async () => { await adding.Task; return TrustLevel.None; });
+        var packet = f.FeedChannelAsync(Fast, Alice.Node, 1, 10, RelayProperties.SourceWebProven, Alice.Key); // it has seen that Fast is kept
+        await f.Service.UnkeepAsync(HistoryFixture.Admin.Caller, Fast.ToString());
+        adding.SetResult();
+        await packet;
+
+        Assert.Equal(0, (await f.Repository.GetUsageAsync()).Total);
     }
 
     [Fact]

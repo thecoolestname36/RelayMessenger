@@ -1,3 +1,4 @@
+using RelayMessenger.Server.Services.Common.Auth;
 using RelayMessenger.Server.Services.Access.Services;
 
 namespace RelayMessenger.Server.Services.Access.Storage;
@@ -6,5 +7,5 @@ namespace RelayMessenger.Server.Services.Access.Storage;
 internal sealed record ApprovedUser(string Key, string Label, string By, long AtMs)
 {
     /// <summary>The key's node, derived once.</summary>
-    public uint Node { get; } = Keys.NodeOf(Key);
+    public uint Node { get; } = IdentityKeys.NodeOf(Key);
 }

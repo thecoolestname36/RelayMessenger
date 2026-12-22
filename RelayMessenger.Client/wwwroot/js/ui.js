@@ -101,6 +101,28 @@ window.relayMessenger.ui = {
     },
 
     // Channel share (Conversations → thread → share): the system share sheet where there is one (phones, some desktops).
+    // Shows a <dialog> (Shared/Modal.razor) over the app. .NET takes it out of the page again once it is answered.
+    openDialog: function (dialog) {
+        if (!dialog || !dialog.isConnected || dialog.open) return;
+        const before = document.activeElement;
+        if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', ''); // Safari before 15.4
+        // The dialog itself, not its first field or button: that would bring up a phone's keyboard, or put a key press on an answer.
+        dialog.focus({ preventScroll: true });
+        // A tap beside it is Cancel. Only one that also began there: a text selection dragged out of a field is none.
+        const beside = e => {
+            const box = dialog.getBoundingClientRect();
+            return e.target === dialog && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+        };
+        let began = false;
+        dialog.addEventListener('pointerdown', e => { began = beside(e); });
+        dialog.addEventListener('click', e => { if (began && beside(e)) dialog.dispatchEvent(new Event('cancel', { cancelable: true })); });
+        const gone = new MutationObserver(() => {
+            if (dialog.isConnected) return;
+            gone.disconnect();
+            if (document.activeElement === document.body && before && before.isConnected) before.focus({ preventScroll: true });
+        });
+        gone.observe(document.body, { childList: true, subtree: true });
+    },
     canShare: function () {
         return typeof navigator.share === 'function';
     },

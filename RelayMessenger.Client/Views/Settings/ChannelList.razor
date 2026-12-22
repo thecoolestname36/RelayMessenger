@@ -32,7 +32,7 @@
                 <button type="button" class="chan-grip" data-handle title="Drag to reorder" aria-label="@($"Reorder {ch.Name}. Press Arrow Up or Arrow Down to move it.")">
                     <i class="bi bi-grip-vertical" aria-hidden="true"></i>
                 </button>
-                <button type="button" class="chan-card-main" @onclick="() => Nav.OpenChannelEditor(at)">
+                <button type="button" class="chan-card-main" @onclick="() => Nav.OpenChannelEditor(ch.Name)">
                     <span class="chan-card-body">
                     <span class="chan-card-top">
                         <ChannelBadge Index="slot" Psk="@ch.Psk" />
@@ -124,7 +124,7 @@
         var draft = _order;
         var list = draft.Select(k => Channels.Configs[IndexOf(k)]).ToList();
         try { await Channels.SaveAsync(list); }
-        catch (ArgumentException ex) { _status = ex.Message; return; }
+        catch (ArgumentException ex) { _status = ErrorText.Of(ex); return; }
         Reset();
         _status = null;
         _announce = "Channel order saved.";

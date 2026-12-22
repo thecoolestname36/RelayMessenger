@@ -15,7 +15,6 @@ public enum SettingsGroup
 {
     User,
     Security,
-    Channels,
     Position,
     NodeDatabase,
 
@@ -61,11 +60,11 @@ public sealed record MapTarget(uint Node, string? Channel, bool InDm = false);
 public sealed record NodeReturn(AppView View, uint? Node);
 
 /// <summary>One step of in-app navigation, for the browser's Back button (<see cref="BackNavigation"/>).</summary>
-public sealed record NavStep(AppView View, ConversationKey? Thread, uint? Node, SettingsPage SettingsPage, int? EditingChannel, AppView? SettingsReturnTo, uint? EditingDirect, NodeReturn? NodeReturnTo = null, int? EditingInvite = null);
+public sealed record NavStep(AppView View, ConversationKey? Thread, uint? Node, SettingsPage SettingsPage, string? EditingChannel, AppView? SettingsReturnTo, uint? EditingDirect, NodeReturn? NodeReturnTo = null, int? EditingInvite = null);
 
 /// <summary>
 /// UI navigation state shared by the shell and its views (scoped = one per browser tab).
-/// Views call <see cref="Navigate"/>, <see cref="OpenConversation"/> or <see cref="OpenNode"/> to
+/// Views call <see cref="OpenConversation"/> or <see cref="OpenNode"/> to
 /// cross-link (e.g. Nodes → "Message" opens a DM thread in Conversations).
 /// </summary>
 public sealed class AppNavigationState
@@ -101,8 +100,8 @@ public sealed class AppNavigationState
     /// <summary>The screen the Settings tab shows. Kept when another tab is selected; tapping the active Settings tab resets it to <see cref="SettingsPage.Root"/>.</summary>
     public SettingsPage SettingsPage { get; private set; } = SettingsPage.Root;
 
-    /// <summary>Index of the channel being edited on <see cref="SettingsPage.Channel"/>; null means a new channel.</summary>
-    public int? EditingChannel { get; private set; }
+    /// <summary>The name of the channel being edited on <see cref="SettingsPage.Channel"/> (its place in the list may change meanwhile); null means a new channel.</summary>
+    public string? EditingChannel { get; private set; }
 
     /// <summary>The invite (a number per invite) whose channel <see cref="SettingsPage.Channel"/> offers to join, or null.</summary>
     public int? EditingInvite { get; private set; }
@@ -145,7 +144,6 @@ public sealed class AppNavigationState
         // An invite that was answered meanwhile cannot be answered again: its page is gone.
         if (EditingInvite is not null && (InviteChannel is null || EditingInvite != _lastInvite)) ResetSettingsRoute();
         _shown = Snapshot();
-        _discardUntil = 0; // the confirmed leave arrived
         OnChanged?.Invoke();
     }
 
@@ -154,10 +152,7 @@ public sealed class AppNavigationState
     // The screen last shown (null until the first change): what a blocked change returns to.
     private NavStep? _shown;
     private Action? _pendingLeave;
-    // "Discard" lets exactly the confirmed leave through. It is open for a few seconds, not "until cleared", so a leave that
-    // never arrives (the browser's Back dropped) leaves the page guarded as before.
-    private long _discardUntil;
-    private bool Discarding => Environment.TickCount64 < _discardUntil;
+    private bool _discarding; // "Discard" was answered: the confirmed leave goes through
 
     /// <summary>Set by an open editor with a draft (true = it has unsaved changes); cleared when it goes away.</summary>
     public Func<bool>? HasUnsavedEdits { get; set; }
@@ -180,16 +175,15 @@ public sealed class AppNavigationState
     {
         var leave = _pendingLeave;
         _pendingLeave = null;
-        _discardUntil = Environment.TickCount64 + 3000;
-        if (leave is not null) leave();
-        else OnChanged?.Invoke();
-        // Left the channel pages: nothing is guarded any more (their Dispose also clears it). A leave that is still on its way
-        // (the browser's Back) is ended by Restore.
-        if (CurrentView != AppView.Settings || SettingsPage is not (SettingsPage.Channel or SettingsPage.Channels))
+        _discarding = true;
+        try
         {
-            HasUnsavedEdits = null;
-            _discardUntil = 0;
+            if (leave is not null) leave();
+            else OnChanged?.Invoke();
         }
+        finally { _discarding = false; }
+        // Left the channel pages: nothing is guarded any more (their Dispose also clears it).
+        if (CurrentView != AppView.Settings || SettingsPage is not (SettingsPage.Channel or SettingsPage.Channels)) HasUnsavedEdits = null;
     }
 
     /// <summary>"Keep editing": the held change is dropped.</summary>
@@ -204,7 +198,7 @@ public sealed class AppNavigationState
     private bool LeavesDirtyEditor(NavStep from, NavStep to)
         => from.View == AppView.Settings && from.SettingsPage is SettingsPage.Channel or SettingsPage.Channels
            && (to.View != AppView.Settings || to.SettingsPage != from.SettingsPage || to.EditingChannel != from.EditingChannel || to.EditingInvite != from.EditingInvite)
-           && !Discarding
+           && !_discarding
            && HasUnsavedEdits?.Invoke() == true;
 
     private void SetStep(NavStep step)
@@ -256,16 +250,6 @@ public sealed class AppNavigationState
     private bool HasOpenGroup(AppView tab) => _openSettingsGroups.Any(g => SettingsGroups.TabOf(g) == tab);
 
     private void CollapseGroups(AppView tab) => _openSettingsGroups.RemoveWhere(g => SettingsGroups.TabOf(g) == tab);
-
-    /// <summary>
-    /// Cross-link to a tab (no tap on the nav bar): shows it and keeps whatever sub-screen it had.
-    /// </summary>
-    public void Navigate(AppView view)
-    {
-        if (CurrentView == view) return;
-        CurrentView = view;
-        Changed();
-    }
 
     private MapTarget? _mapTarget;
 
@@ -341,18 +325,17 @@ public sealed class AppNavigationState
     public bool FocusPositionSection { get; set; }
 
     /// <summary>
-    /// Opens the editor for the channel at <paramref name="index"/> (or a new channel when null). From another tab
+    /// Opens the editor for the channel named <paramref name="name"/> (or a new channel when null). From another tab
     /// (Conversations) it remembers that tab so <see cref="CloseSettingsPage"/> goes back there; from the channel list it
     /// goes back to the list. <paramref name="focusPosition"/> scrolls to its Position section.
     /// </summary>
-    public void OpenChannelEditor(int? index, bool focusPosition = false)
+    public void OpenChannelEditor(string? name, bool focusPosition = false)
     {
         FocusPositionSection = focusPosition;
-        if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
         SettingsReturnTo = CurrentView == AppView.Settings ? SettingsReturnTo : CurrentView;
         CurrentView = AppView.Settings;
         SettingsPage = SettingsPage.Channel;
-        EditingChannel = index;
+        EditingChannel = name;
         EditingInvite = null;
         EditingDirect = null;
         Changed();
@@ -465,12 +448,11 @@ public sealed class AppNavigationState
         return true;
     }
 
-    /// <summary>Closes the open thread if it is the named channel (it was removed).</summary>
-    public void CloseConversationIfChannel(string name)
+    /// <summary>The channel being edited was removed: its page closes (<see cref="CloseSettingsPage"/>), and its thread if that was the open one. The caller drops its draft first.</summary>
+    public void CloseRemovedChannel(string name)
     {
-        if (OpenThread?.Channel != name) return;
-        OpenThread = null;
-        Changed();
+        if (OpenThread?.Channel == name) OpenThread = null;
+        CloseSettingsPage();
     }
 
     public void OpenConversation(ConversationKey key)
