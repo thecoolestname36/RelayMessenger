@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 
 namespace RelayMessenger.Server.Relay.UnitTests;
 
-/// <summary>The relay's rules for <c>web/</c>, Direct messages (docs/direct-delivery-plan.md, Relay and Who can reach a Direct topic).</summary>
+/// <summary>The relay's rules for messages on <c>web/</c>, scope <c>dm</c> (docs/conversation-modes-plan.md §5.4). Direct channels: <see cref="DirectChannelTests"/>.</summary>
 public class WebDirectTests
 {
     private static ReadOnlyMemory<byte> Bytes(string text) => System.Text.Encoding.UTF8.GetBytes(text);
@@ -27,10 +27,7 @@ public class WebDirectTests
         var radio = await relay.RadioAsync();
         await radio.SubscribeAsync("msh/#", MqttQualityOfServiceLevel.AtLeastOnce);
         var service = await relay.ServiceAsync();
-        await service.SubscribeAsync(WebTopic.ServiceTextFilter);
-        await service.SubscribeAsync(WebTopic.ServiceModeFilter);
-        await service.SubscribeAsync(WebTopic.ServiceAckFilter);
-        await service.SubscribeAsync(WebTopic.ServiceReactFilter);
+        foreach (var filter in ServiceFilters()) await service.SubscribeAsync(filter);
         await third.SubscribeAsync("msh/#");
 
         var topic = WebDirect.Topic(WebTopic.Text, bob, alice);
@@ -52,7 +49,12 @@ public class WebDirectTests
         Assert.Single(service.WebMessages());
     }
 
-    [Theory, InlineData(WebTopic.Text), InlineData(WebTopic.Mode), InlineData(WebTopic.Ack), InlineData(WebTopic.React)]
+    public static TheoryData<string> MessageKinds() => new(WebTopic.KindsOf(WebTopic.Message));
+
+    /// <summary>Every filter a service account may have on <c>web/</c>: one for each kind of each scope.</summary>
+    private static string[] ServiceFilters() => [.. WebTopic.Scopes.SelectMany(scope => WebTopic.KindsOf(scope).Select(kind => WebTopic.ServiceFilter(scope, kind)))];
+
+    [Theory, MemberData(nameof(MessageKinds))]
     public async Task ServiceAccounts_TakeEveryKind_AndTheRecipientGetsEveryKind(string kind)
     {
         await using var relay = await TestRelay.StartAsync();
@@ -60,10 +62,7 @@ public class WebDirectTests
         var sender = await relay.SessionAsync(alice);
         var recipient = await relay.SessionAsync(bob);
         var watcher = await relay.ServiceAsync();
-        await watcher.SubscribeAsync(WebTopic.ServiceTextFilter);
-        await watcher.SubscribeAsync(WebTopic.ServiceModeFilter);
-        await watcher.SubscribeAsync(WebTopic.ServiceAckFilter);
-        await watcher.SubscribeAsync(WebTopic.ServiceReactFilter);
+        foreach (var filter in ServiceFilters()) await watcher.SubscribeAsync(filter);
         await watcher.SubscribeAsync("msh/#");
 
         await sender.SendAsync(WebDirect.Topic(kind, bob, alice));
@@ -188,7 +187,7 @@ public class WebDirectTests
         Assert.True(await impostor.SubscribeClosesAsync(WebTopic.ToMeFilter(alice.PublicKey)));
         var unprovenOther = await relay.WebAsync(TestIdentity.Create().Impersonating(bob));
         Assert.True(await unprovenOther.SubscribeClosesAsync(WebTopic.FromMeFilter(bob.PublicKey)));
-        Assert.True(await (await relay.WebAsync(TestIdentity.Create().Impersonating(bob))).SubscribeClosesAsync(WebTopic.ServiceAckFilter));
+        Assert.True(await (await relay.WebAsync(TestIdentity.Create().Impersonating(bob))).SubscribeClosesAsync(WebTopic.ServiceFilter(WebTopic.Message, WebTopic.Ack)));
         await relay.SentinelAsync(await relay.WebAsync(), recipient);
         Assert.Empty(recipient.WebMessages());
     }
@@ -203,7 +202,7 @@ public class WebDirectTests
 
         // As Alice to Bob, and as Bob to Alice, and to themself.
         Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, (await attacker.SendAsync(WebDirect.Topic(WebTopic.Text, bob, alice))).ReasonCode);
-        Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, (await attacker.SendAsync(WebDirect.Topic(WebTopic.Mode, alice, bob))).ReasonCode);
+        Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, (await attacker.SendAsync(WebDirect.Topic(WebTopic.Ack, alice, bob))).ReasonCode);
         await relay.SentinelAsync(attacker, recipient);
         Assert.Empty(recipient.WebMessages());
 
@@ -243,25 +242,28 @@ public class WebDirectTests
 
     public static IEnumerable<object[]> MalformedTopics()
     {
-        var (to, from) = (new string('a', 64), new string('b', 64));
-        yield return new object[] { $"web/2/text/{to}/{{own}}" };            // version
-        yield return new object[] { $"web/1/video/{to}/{{own}}" };           // unknown kind
-        yield return new object[] { $"web/1/Text/{to}/{{own}}" };            // kind in another case
-        yield return new object[] { $"WEB/1/text/{to}/{{own}}" };            // prefix in another case
-        yield return new object[] { $"web/1/text/{to.ToUpperInvariant()}/{{own}}" };
-        yield return new object[] { "web/1/text/{to}/{own}/" };              // empty last level
-        yield return new object[] { "web/1/text/{to}/{own}/more" };
-        yield return new object[] { "web/1/text/{to}" };
-        yield return new object[] { "web/1/text/" + new string('a', 63) + "/{own}" }; // short key
-        yield return new object[] { "web/1/text/" + new string('a', 65) + "/{own}" };
-        yield return new object[] { "web/1/text/" + new string('g', 64) + "/{own}" }; // not hex
-        yield return new object[] { "web/1/text/{own}/{own}" };              // to = from
-        yield return new object[] { "web/text/{to}/{own}" };
-        yield return new object[] { "web/1/text//{own}" };
+        var to = new string('a', 64);
+        yield return new object[] { "web/2/dm/text/{to}/{own}" };              // version
+        yield return new object[] { "web/1/text/{to}/{own}" };                 // five levels, without a scope
+        yield return new object[] { "web/1/xx/text/{to}/{own}" };              // unknown scope
+        yield return new object[] { "web/1/DM/text/{to}/{own}" };              // scope in another case
+        yield return new object[] { "web/1/dm/video/{to}/{own}" };             // unknown kind
+        yield return new object[] { "web/1/dm/pos/{to}/{own}" };               // a kind of the other scope
+        yield return new object[] { "web/1/dm/Text/{to}/{own}" };              // kind in another case
+        yield return new object[] { "WEB/1/dm/text/{to}/{own}" };              // prefix in another case
+        yield return new object[] { $"web/1/dm/text/{to.ToUpperInvariant()}/{{own}}" };
+        yield return new object[] { "web/1/dm/text/{to}/{own}/" };             // empty last level
+        yield return new object[] { "web/1/dm/text/{to}/{own}/more" };
+        yield return new object[] { "web/1/dm/text/{to}" };
+        yield return new object[] { "web/1/dm/text/" + new string('a', 63) + "/{own}" }; // short key
+        yield return new object[] { "web/1/dm/text/" + new string('a', 65) + "/{own}" };
+        yield return new object[] { "web/1/dm/text/" + new string('g', 64) + "/{own}" }; // not hex
+        yield return new object[] { "web/1/dm/text/{own}/{own}" };             // to = from
+        yield return new object[] { "web/dm/text/{to}/{own}" };
+        yield return new object[] { "web/1/dm/text//{own}" };
         yield return new object[] { "web/{to}/{own}" };
         yield return new object[] { "web/1/" };
         yield return new object[] { "web/" };
-        _ = from;
     }
 
     [Theory, MemberData(nameof(MalformedTopics))]
@@ -272,7 +274,7 @@ public class WebDirectTests
         var recipient = await relay.SessionAsync(bob);
         var sender = await relay.WebAsync(alice);
         var topic = template.Replace("{to}", WebDirect.Hex(bob)).Replace("{own}", WebDirect.Hex(alice));
-        Assert.False(WebTopic.TryParse(topic, out var asBuilt) && asBuilt.From == WebDirect.Hex(alice) && asBuilt.To != asBuilt.From, "the case must be malformed");
+        Assert.False(WebTopic.TryParse(topic, out _), "the case must be malformed");
 
         var result = await sender.Client.PublishBinaryAsync(topic, WebDirect.Payload(), MqttQualityOfServiceLevel.AtLeastOnce);
 
@@ -282,13 +284,14 @@ public class WebDirectTests
     }
 
     [Fact]
-    public async Task AnOversizePayload_IsRefused_At16KBItIsAccepted()
+    public async Task AnOversizePayload_IsRefused_AtTheMeshsLimitItIsAccepted()
     {
         await using var relay = await TestRelay.StartAsync();
         var (alice, bob) = (TestIdentity.Create(), TestIdentity.Create());
         var recipient = await relay.SessionAsync(bob);
         var sender = await relay.WebAsync(alice);
         var topic = WebDirect.Topic(WebTopic.Text, bob, alice);
+        Assert.Equal(4_096, WebMessage.MaxPayloadLength);
 
         Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, (await sender.SendAsync(topic, WebDirect.Payload(WebMessage.MaxPayloadLength + 1))).ReasonCode);
         Assert.True((await sender.SendAsync(topic, WebDirect.Payload(WebMessage.MaxPayloadLength))).IsSuccess);
@@ -353,21 +356,21 @@ public class WebDirectTests
         yield return new object[] { "#" };
         yield return new object[] { "web/#" };
         yield return new object[] { "web/1/#" };
-        yield return new object[] { "web/1/+/+/+" };
-        yield return new object[] { "web/1/text/#" };            // a service filter, not a web session's
-        yield return new object[] { "web/1/mode/#" };
-        yield return new object[] { "web/1/ack/#" };
-        yield return new object[] { "web/1/react/#" };
-        yield return new object[] { "web/1/+/{own}/#" };
-        yield return new object[] { "web/1/+/+/{own}/#" };
-        yield return new object[] { "web/1/text/{own}/+" };      // one kind only
-        yield return new object[] { "web/1/+/{own}" };           // too short
-        yield return new object[] { "web/1/+/{own}/+/+" };
-        yield return new object[] { "web/1/+/+/{other}" };       // a wildcard in the key's place with another key
-        yield return new object[] { "web/1/+/{other}/+" };
-        yield return new object[] { "web/1/+/{ownUpper}/+" };
-        yield return new object[] { "web/+/+/{own}/+" };
-        yield return new object[] { "web/1/+/+/+/{own}" };
+        yield return new object[] { "web/1/dm/#" };
+        yield return new object[] { "web/1/+/+/+/+" };
+        foreach (var filter in ServiceFilters()) yield return new object[] { filter }; // a service's, not a web session's
+        yield return new object[] { "web/1/dm/+/{own}/#" };
+        yield return new object[] { "web/1/dm/+/+/{own}/#" };
+        yield return new object[] { "web/1/dm/text/{own}/+" };      // one kind only
+        yield return new object[] { "web/1/dm/+/{own}" };           // too short
+        yield return new object[] { "web/1/+/{own}/+" };            // without a scope
+        yield return new object[] { "web/1/+/+/{own}/+" };          // a wildcard in the scope's place
+        yield return new object[] { "web/1/dm/+/{own}/+/+" };
+        yield return new object[] { "web/1/dm/+/+/{other}" };       // a wildcard in the key's place with another key
+        yield return new object[] { "web/1/dm/+/{other}/+" };
+        yield return new object[] { "web/1/dm/+/{ownUpper}/+" };
+        yield return new object[] { "web/+/dm/+/{own}/+" };
+        yield return new object[] { "web/1/dm/+/+/+/{own}" };
         yield return new object[] { "$SYS/#" };
     }
 
@@ -418,23 +421,27 @@ public class WebDirectTests
         var alice = TestIdentity.Create();
         Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.ToMeFilter(alice.PublicKey)));
         Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.FromMeFilter(alice.PublicKey)));
-        Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.ServiceTextFilter));
-        Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.ServiceModeFilter));
-        Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.ServiceAckFilter));
-        Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(WebTopic.ServiceReactFilter));
+        foreach (var filter in ServiceFilters()) Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(filter));
     }
 
     [Theory]
-    [InlineData("web/1/+/+/+")]
+    [InlineData("web/1/+/+/+/+")]
     [InlineData("web/#")]
-    [InlineData("web/1/ack/+")]
-    [InlineData("web/1/ack/+/{key}")]
-    [InlineData("web/1/ack/{key}/#")]
-    [InlineData("web/1/+/#")]
-    [InlineData("web/1/text/+")]
-    [InlineData("web/1/react/+")]
-    [InlineData("web/1/+/{key}/+")]
-    [InlineData("web/1/+/+/{key}")]
+    [InlineData("web/1/#")]
+    [InlineData("web/1/dm/#")]
+    [InlineData("web/1/ch/#")]
+    [InlineData("web/1/text/#")]       // without a scope
+    [InlineData("web/1/+/text/#")]     // a wildcard in the scope's place
+    [InlineData("web/1/ch/ack/#")]     // a kind this scope does not have
+    [InlineData("web/1/dm/pos/#")]
+    [InlineData("web/1/dm/ack/+")]
+    [InlineData("web/1/dm/ack/+/{key}")]
+    [InlineData("web/1/dm/ack/{key}/#")]
+    [InlineData("web/1/ch/text/{key}/#")]
+    [InlineData("web/1/dm/+/#")]
+    [InlineData("web/1/dm/+/{key}/+")]
+    [InlineData("web/1/dm/+/+/{key}")]
+    [InlineData("web/1/ch/+/{key}/+")]
     public async Task AServiceAccount_TakesExactlyTheServiceFilters(string template)
     {
         await using var relay = await TestRelay.StartAsync();
@@ -445,14 +452,11 @@ public class WebDirectTests
     }
 
     [Fact]
-    public async Task AServiceAccount_MayHoldTheFourServiceFilters_AndMsh()
+    public async Task AServiceAccount_MayHoldOneFilterForEachScopeAndKind_AndMsh()
     {
         await using var relay = await TestRelay.StartAsync();
         var service = await relay.ServiceAsync();
-        await service.SubscribeAsync(WebTopic.ServiceTextFilter);
-        await service.SubscribeAsync(WebTopic.ServiceModeFilter);
-        await service.SubscribeAsync(WebTopic.ServiceAckFilter);
-        await service.SubscribeAsync(WebTopic.ServiceReactFilter);
+        foreach (var filter in ServiceFilters()) await service.SubscribeAsync(filter);
         await service.SubscribeAsync("msh/#");
         Assert.True(service.Client.IsConnected);
     }

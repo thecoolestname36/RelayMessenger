@@ -18,8 +18,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The web app's channel signer (BouncyCastle and Shared only): the tool makes the same ids and member certificates. -->
+    <!-- The web app's channel keys, both sides (BouncyCastle and Shared only): the tool makes the same ids, member certificates and sealed texts. -->
     <Compile Include="..\RelayMessenger.Client\Services\Mesh\ChannelSigner.cs" Link="Linked\ChannelSigner.cs" />
+    <Compile Include="..\RelayMessenger.Client\Services\Mesh\DirectChannelKeys.cs" Link="Linked\DirectChannelKeys.cs" />
   </ItemGroup>
 
   <ItemGroup>

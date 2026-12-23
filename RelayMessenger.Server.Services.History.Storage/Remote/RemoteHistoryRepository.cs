@@ -36,7 +36,7 @@ public sealed class RemoteHistoryRepository : IHistoryRepository
     public async Task<bool> AddAsync(StoredPacket packet, IReadOnlyList<string>? readers = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(packet);
-        var request = new StoreAddRequest(ToWire(packet), readers is { Count: > 0 } ? readers.ToArray() : null);
+        var request = new StoreAddRequest(StorePacket.Of(packet), readers is { Count: > 0 } ? readers.ToArray() : null);
         return (await PostAsync<StoreAddRequest, StoreAddResponse>(StoreHistoryRoutes.Packets, request, ct).ConfigureAwait(false)).Added;
     }
 
@@ -46,6 +46,16 @@ public sealed class RemoteHistoryRepository : IHistoryRepository
         ArgumentNullException.ThrowIfNull(moves);
         var request = new StoreCursorsRequest(key, moves.Select(m => new StoreCursorMove(m.Bucket.ToString(), m.UpToMs)).ToArray());
         return (await PostAsync<StoreCursorsRequest, StoreCountResponse>(StoreHistoryRoutes.Cursors, request, ct).ConfigureAwait(false)).Count;
+    }
+
+    public async Task<IReadOnlyList<long>> JoinAsync(string key, IReadOnlyList<ConversationId> buckets, long nowMs, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        ArgumentNullException.ThrowIfNull(buckets);
+        var request = new StoreJoinRequest(key, buckets.Select(b => b.ToString()).ToArray(), nowMs);
+        var joined = (await PostAsync<StoreJoinRequest, StoreJoinResponse>(StoreHistoryRoutes.Joined, request, ct).ConfigureAwait(false)).JoinedMs;
+        // Never guess: without its time a member would be served what was there before it.
+        return joined?.Length == buckets.Count ? joined : throw new StoreUnavailableException("The store did not say when a member joined.");
     }
 
     public async Task<PageResult> GetPageAsync(IReadOnlyList<PageSource> sources, long? beforeMs, int limit, CancellationToken ct = default)
@@ -60,10 +70,16 @@ public sealed class RemoteHistoryRepository : IHistoryRepository
     public async Task<int> PurgeAsync(ConversationId? bucket, CancellationToken ct = default)
         => (await PostAsync<StorePurgeRequest, StoreCountResponse>(StoreHistoryRoutes.Purge, new StorePurgeRequest(bucket?.ToString(), Everything: bucket is null), ct).ConfigureAwait(false)).Count;
 
+    public async Task<int> ForgetAsync(ConversationId bucket, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(bucket);
+        return (await PostAsync<StoreForgetRequest, StoreCountResponse>(StoreHistoryRoutes.Forget, new StoreForgetRequest(bucket.ToString()), ct).ConfigureAwait(false)).Count;
+    }
+
     public async Task<HistoryUsage> GetUsageAsync(CancellationToken ct = default)
     {
         var usage = await SendAsync<StoreUsageResponse>(() => _http.GetAsync(StoreHistoryRoutes.Usage, ct), ct).ConfigureAwait(false);
-        var buckets = (usage.Buckets ?? []).Select(b => new BucketUsage(Bucket(b.Bucket), b.Packets, b.Untrusted, b.OldestMs, b.NewestMs)).ToArray();
+        var buckets = (usage.Buckets ?? []).Select(b => new BucketUsage(Bucket(b.Bucket), b.Packets, b.Unproven, b.OldestMs, b.NewestMs)).ToArray();
         return new HistoryUsage(usage.Total, usage.MaxPackets, buckets);
     }
 
@@ -73,9 +89,7 @@ public sealed class RemoteHistoryRepository : IHistoryRepository
     public async Task<long> GetOrSetEpochAsync(long candidateMs, CancellationToken ct = default)
         => (await SendAsync<StoreEpochResponse>(() => _http.PutAsJsonAsync(StoreHistoryRoutes.Epoch, new StoreEpochRequest(candidateMs), Json, ct), ct).ConfigureAwait(false)).EpochMs;
 
-    public static StorePacket ToWire(StoredPacket p) => new(p.Topic, p.Payload, p.RelayTimeMs, p.From, p.Id, p.Bucket.ToString(), p.Trusted, p.SenderKey);
-
-    private static StoredPacket FromWire(StorePacket p) => new(p.Topic, p.Payload, p.RelayTimeMs, p.From, p.Id, Bucket(p.Bucket), p.Trusted, p.SenderKey);
+    private static StoredPacket FromWire(StorePacket p) => new(p.Topic, p.Payload, p.RelayTimeMs, p.From, p.Id, Bucket(p.Bucket), p.Proven, p.SenderKey);
 
     private static ConversationId Bucket(string? text)
         => ConversationId.TryParse(text, out var id) ? id : throw new StoreUnavailableException("The store named a bucket that does not parse.");

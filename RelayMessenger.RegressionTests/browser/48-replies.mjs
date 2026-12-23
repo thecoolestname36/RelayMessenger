@@ -1,5 +1,5 @@
 // RP: replies (docs/reactions-plan.md), as Meshtastic sends them: a text with the reply_id of the message it answers. Ann and Ben are two
-// web apps on LongFast; Ben swipes Ann's message to the right with a finger (as in the Meshtastic Android app) and answers it. Then the
+// web apps on LongFast (on Broadcast); Ben swipes Ann's message to the right with a finger (as in the Meshtastic Android app) and answers it. Then the
 // selection bar's Reply (mouse and keyboard), and a Direct DM, where the id goes inside the seal and nothing reaches a radio.
 import { writeFileSync } from 'node:fs';
 import { sleep, ok, done, closeAll, radio, openConversation, messageNode, approveRequest, say, A_URL, B_URL, RUN } from './lib.mjs';
@@ -86,7 +86,7 @@ await A.waitFor(`!!${bubble(r2)}`, 15000);
 const radioQuote = await quoteOf(A, r2);
 ok('RP.5 the reply\'s own id is one a radio can answer: a radio\'s reply to it is quoted with it', radioQuote?.includes(r1), String(radioQuote));
 
-// ---- a Direct DM: the id goes inside the seal, on web/1/text, and nothing reaches a radio ----
+// ---- a Direct DM: the id goes inside the seal, on web/1/dm/text, and nothing reaches a radio ----
 await messageNode(A, B.who.node);
 const dm = `rp dm ${TAG}`;
 await say(A, dm);
@@ -105,7 +105,7 @@ await A.waitFor(`!!${bubble(dmReply)}`, 15000);
 const dmQuote = await quoteOf(A, dmReply);
 const seen = await w.since();
 w.close();
-ok('RP.6 a reply in a Direct DM reaches the other app on web/1/text, quoted, and nothing of it reaches the radio',
-  dmQuote?.includes(dm) && seen.radio.filter(isPki).length === 0 && seen.web[0].some(t => t.startsWith('web/1/text/')), JSON.stringify([dmQuote, seen]));
+ok('RP.6 a reply in a Direct DM reaches the other app on web/1/dm/text, quoted, and nothing of it reaches the radio',
+  dmQuote?.includes(dm) && seen.radio.filter(isPki).length === 0 && seen.web[0].some(t => t.startsWith('web/1/dm/text/')), JSON.stringify([dmQuote, seen]));
 
 done();

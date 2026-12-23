@@ -1,5 +1,5 @@
-@* Picks the channel our position is broadcast on (one at a time) or none. Used by Settings → Position and the location banner.
-   A choice is saved at once; it never changes a precision, and the channel left behind keeps answering requests. Not a NavStep. *@
+@* Picks the channel our position goes to by itself (one at a time) or none. Used by Settings → Position and the location banner.
+   A choice is saved at once; it never changes a precision, and a channel left behind that the user broadcasts in keeps answering requests. Not a NavStep. *@
 @implements IDisposable
 @inject ChannelService Channels
 @inject AppNavigationState Nav
@@ -17,20 +17,20 @@
             var idx = i;
             var ch = Channels.Configs[idx];
             <label class="pos-radio">
-                <input type="radio" name="position-channel" checked="@(Channels.BroadcastIndex == idx)" data-testid="@($"position-pick-{idx}")" @onchange="() => ChooseAsync(idx)" />
+                <input type="radio" name="position-channel" checked="@ch.BroadcastPosition" data-testid="@($"position-pick-{idx}")" @onchange="() => ChooseAsync(ch.Name)" />
                 <span class="pref-text">
-                    <span class="pref-title">@ch.Name@if (idx == 0) { <span class="pref-primary">Primary</span> }</span>
+                    <span class="pref-title">@ch.Name@if (ch.Name == Channels.Primary?.Name) { <span class="pref-primary">Primary</span> }</span>
                     <span class="pref-summary">@PositionChannelText.PickerRow(ch)</span>
                 </span>
             </label>
-            @if (Channels.BroadcastIndex == idx)
+            @if (ch.BroadcastPosition)
             {
-                @* Precision is set in the editor (Android), so only the broadcasting channel offers it. *@
-                <button type="button" class="btn btn-sm btn-link pos-precision-link" data-testid="@($"position-precision-{idx}")" @onclick="() => Precision(idx)">Change precision…</button>
+                @* Precision is set in the editor (Android), so only the channel that shares it offers that. *@
+                <button type="button" class="btn btn-sm btn-link pos-precision-link" data-testid="@($"position-precision-{idx}")" @onclick="() => Precision(ch.Name)">Change precision…</button>
             }
         }
         <label class="pos-radio">
-            <input type="radio" name="position-channel" checked="@(Channels.BroadcastIndex is null)" data-testid="position-pick-none" @onchange="ChooseNoneAsync" />
+            <input type="radio" name="position-channel" checked="@(Channels.BroadcastChannel is null)" data-testid="position-pick-none" @onchange="ChooseNoneAsync" />
             <span class="pref-text">
                 <span class="pref-title">None</span>
                 <span class="pref-summary">@PositionChannelText.PickerNone</span>
@@ -53,12 +53,12 @@
 
     private Task Close() => OnClose.InvokeAsync();
 
-    private async Task ChooseAsync(int index)
+    private async Task ChooseAsync(string name)
     {
-        if (Channels.BroadcastIndex == index) return;
-        var from = Channels.BroadcastChannel?.Name;
-        await Channels.SetBroadcastAsync(index);
-        _notice = PositionChannelText.Switched(Channels.Configs[index].Name, from) + ". " + PositionChannelText.GoesOutAs(Channels.Configs[index]);
+        var from = Channels.BroadcastChannel;
+        if (from?.Name == name) return;
+        await Channels.SetBroadcastAsync(name);
+        _notice = PositionChannelText.Switched(name, from) + " " + PositionChannelText.GoesOutAs(Channels.BroadcastChannel!);
     }
 
     private async Task ChooseNoneAsync()
@@ -67,10 +67,10 @@
         _notice = PositionChannelText.Stopped(Channels.AnySharesPosition);
     }
 
-    private async Task Precision(int index)
+    private async Task Precision(string name)
     {
         await Close();
-        Nav.OpenChannelEditor(Channels.Configs[index].Name, focusPosition: true);
+        Nav.OpenChannelEditor(name, focusPosition: true);
     }
 
     public void Dispose() => Channels.OnChannelsChanged -= Changed;

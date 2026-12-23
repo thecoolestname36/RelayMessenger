@@ -66,7 +66,7 @@ public class AppSettingsSchemaTests
     [Fact]
     public void SchemaLimitsAndDefaults_FollowTheSharedLimits()
     {
-        Assert.Equal(ServicesLimits.MaxAccessRequests, Prop(Prop(Schema, "Access"), "MaxAccessRequests").GetProperty("default").GetInt32());
+        Assert.Equal(ServicesLimits.MaxApprovalRequests, Prop(Prop(Schema, "Access"), "MaxApprovalRequests").GetProperty("default").GetInt32());
     }
 
     [Theory]

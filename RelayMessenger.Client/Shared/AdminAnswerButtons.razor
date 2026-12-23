@@ -1,0 +1,74 @@
+@* An admin's buttons for one service of one conversation, from its settings (docs/conversation-modes-plan.md §6): Approve and Deny for a
+   request that waits, Take back (after a question) for a yes, Approve to change a no. Each names what the admin was shown. *@
+@using RelayMessenger.Client.Services.Approvals
+@inject ApprovalsClient Approvals
+
+@if (Answer.Request is { } request)
+{
+    <button type="button" class="btn btn-sm btn-success" data-testid="settings-approve" data-what="@What" disabled="@_busy" aria-label="Approve @Named"
+            @onclick="() => RunAsync(() => Approvals.ApproveAsync(request))">@ApprovalText.Approve</button>
+    <button type="button" class="btn btn-sm btn-outline-danger" data-testid="settings-deny" data-what="@What" disabled="@_busy" aria-label="Deny @Named"
+            @onclick="() => RunAsync(() => Approvals.DenyAsync(request))">@ApprovalText.Deny</button>
+}
+else if (Answer.Decision is { Approved: true } yes)
+{
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="settings-take-back" data-what="@What" disabled="@_busy" aria-label="Take back @Named"
+            @onclick="() => AskTakeBack(yes)">@ApprovalText.TakeBack</button>
+}
+else if (Answer.Decision is { } no)
+{
+    <button type="button" class="btn btn-sm btn-outline-success" data-testid="settings-approve" data-what="@What" disabled="@_busy" aria-label="Approve @Named"
+            @onclick="() => RunAsync(() => Approvals.ApproveAsync(no))">@ApprovalText.Approve</button>
+}
+@if (_error is not null) { <span class="pref-summary pref-summary-red" role="alert">@_error</span> }
+@if (_confirm is { } ask)
+{
+    <ConfirmDialog Ask="ask" TestId="take-back-dialog" OnCancel="() => _confirm = null" OnConfirm="ConfirmAsync" />
+}
+
+@code {
+    /// <summary>One of <see cref="ApprovalKinds"/>.</summary>
+    [Parameter, EditorRequired] public string What { get; set; } = "";
+
+    [Parameter, EditorRequired] public AdminAnswer Answer { get; set; } = default!;
+
+    /// <summary>The conversation in words.</summary>
+    [Parameter, EditorRequired] public string Conversation { get; set; } = "";
+
+    [Parameter] public bool IsMessage { get; set; }
+
+    /// <summary>The server answered: the list is to be loaded again.</summary>
+    [Parameter] public EventCallback Answered { get; set; }
+
+    private ConfirmAsk? _confirm;
+    private bool _busy;
+    private string? _error;
+
+    private string Named => $"{ApprovalText.Name(What)} for {Conversation}";
+
+    private void AskTakeBack(ApprovalDecision yes)
+    {
+        var (title, body, action) = ApprovalText.TakeBackQuestion(What, Conversation, IsMessage);
+        _confirm = new ConfirmAsk(title, body, action, () => RunAsync(() => Approvals.TakeBackAsync(yes)));
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_confirm is not { } ask) return;
+        _confirm = null;
+        await ask.Run();
+    }
+
+    private async Task RunAsync(Func<Task<ServicesResult>> action)
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await action();
+            if (!result.Ok) _error = ApprovalText.Refusal(result);
+        }
+        finally { _busy = false; }
+        await Answered.InvokeAsync();
+    }
+}

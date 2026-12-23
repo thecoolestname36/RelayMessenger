@@ -20,11 +20,14 @@
 
   <ItemGroup>
     <Compile Include="..\RelayMessenger.Client\Services\Mesh\ChannelSigner.cs" Link="Linked\ChannelSigner.cs" />
+    <Compile Include="..\RelayMessenger.Client\Services\Mesh\DirectChannelKeys.cs" Link="Linked\DirectChannelKeys.cs" />
+    <Compile Include="..\RelayMessenger.Server.Store.UnitTests\TestStore.cs" Link="Linked\TestStore.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\RelayMessenger.Server.Services.History\RelayMessenger.Server.Services.History.csproj" />
     <ProjectReference Include="..\RelayMessenger.Server.Services.Common\RelayMessenger.Server.Services.Common.csproj" />
+    <ProjectReference Include="..\RelayMessenger.Server.Store\RelayMessenger.Server.Store.csproj" />
     <ProjectReference Include="..\RelayMessenger.Shared\RelayMessenger.Shared.csproj" />
   </ItemGroup>
 

@@ -10,8 +10,8 @@ namespace RelayMessenger.Client.UnitTests;
 
 /// <summary>
 /// A relay for tests: hands a <c>web/</c> publish to every connected peer whose key is the topic's <c>to</c> or <c>from</c> (as the
-/// real one does, the sender's other devices and the sender itself included), and an <c>msh/</c> publish to every other peer as a
-/// <c>web-proven</c> packet. Relay times only go up.
+/// real one does, the sender's other devices and the sender itself included), one in a Direct channel to every other connected peer that
+/// has the channel, and an <c>msh/</c> publish to every other peer as a <c>web-proven</c> packet. Relay times only go up.
 /// </summary>
 internal sealed class FakeRelay
 {
@@ -23,7 +23,7 @@ internal sealed class FakeRelay
     /// <summary>The relay's time now, Unix ms (what <see cref="Next"/> would be, without moving it).</summary>
     public long Now => Interlocked.Read(ref _clock);
 
-    public void RouteWeb(string topic, byte[] payload)
+    public void RouteWeb(DirectPeer from, string topic, byte[] payload)
     {
         if (!WebTopic.TryParse(topic, out var t)) return;
         var at = DateTimeOffset.FromUnixTimeMilliseconds(Next()).UtcDateTime;
@@ -31,7 +31,8 @@ internal sealed class FakeRelay
         {
             if (!peer.Online) continue;
             var key = peer.Me.PublicKey;
-            if (key.AsSpan().SequenceEqual(t.ToKey) || key.AsSpan().SequenceEqual(t.FromKey))
+            if (t.IsMessage ? key.AsSpan().SequenceEqual(t.AddressKey) || key.AsSpan().SequenceEqual(t.FromKey)
+                : peer != from && peer.Channels.Channels.Any(c => DirectChannelKeys.Derive(c.Name, c.Key).ChannelId == t.Address))
                 peer.Mqtt.Raise(m => m.WebMessageReceived += null, new WebDelivery(topic, payload, at));
         }
     }
@@ -66,12 +67,21 @@ internal sealed class DirectPeer
 {
     private readonly FakeRelay _relay;
     private readonly TimeSpan _interval;
+    private readonly bool _announced;
     private readonly Dictionary<string, string> _storage = new();
     public readonly FakeMessageStore Store = new();
     public readonly PublishLog WebPublished = new();
     public readonly PublishLog MeshPublished = new();
     /// <summary>The same publishes with the app headers each carried.</summary>
     public readonly List<(string Topic, byte[] Payload, IReadOnlyDictionary<string, string> Headers)> MeshSent = new();
+    /// <summary>What the app asked to publish on <c>msh/</c> and its own gate held back (the real <see cref="MeshGate"/>): the router asks for none of it.</summary>
+    public readonly PublishLog HeldBack = new();
+    /// <summary>This relay has Relay Services registered: Broadcast needs an approval (<see cref="Approvals"/>).</summary>
+    public bool NeedsApproval;
+    /// <summary>What Relay Services has told this app; it survives a reload, as the real one's last answers do.</summary>
+    public readonly FakeApprovals Approvals = new();
+    /// <summary>The relay refuses what this app sends on <c>msh/</c>, with this reason; <see cref="BroadcastRefusal.None"/> passes it on.</summary>
+    public BroadcastRefusal Refuses;
     public bool Online = true;
     public WebDmStatus WebDm = WebDmStatus.Ready;
     /// <summary>Reads from this device's storage wait a turn, as the browser's do (the first send after a page load reads some).</summary>
@@ -86,25 +96,24 @@ internal sealed class DirectPeer
     public ConversationService Conversations { get; private set; } = null!;
     public OutboundQueue Queue { get; private set; } = null!;
     public ChannelService Channels { get; private set; } = null!;
+    /// <summary>The browser's fix, for what the app answers from it; none until a test sets one.</summary>
+    public OwnLocation Location { get; private set; } = null!;
     public MeshIdentity Me => Identity.Current!;
 
-    private DirectPeer(FakeRelay relay, string name, TimeSpan interval, bool participating)
+    private DirectPeer(FakeRelay relay, string name, TimeSpan interval, bool announced)
     {
         _relay = relay;
         _interval = interval;
-        if (participating) _storage["mesh_participating"] = "1";
-        // A reload soon after an announce stays quiet: a NodeInfo at start would show every peer to the others as on the web app.
-        // (A minute back, well inside the 5 minutes that keep a start quiet: a saved time ahead of the clock counts as none, and a
-        // VM's clock may step back a few seconds.)
-        _storage["mesh_last_announce"] = DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeMilliseconds().ToString();
+        _announced = announced;
         Name = name;
     }
 
     public string Name { get; }
 
-    public static async Task<DirectPeer> StartAsync(FakeRelay relay, string name, string? privateKeyBase64 = null, TimeSpan? interval = null, bool participating = true)
+    /// <param name="announced">Our NodeInfo has gone out in LongFast already, so nothing goes ahead of the first thing we send there.</param>
+    public static async Task<DirectPeer> StartAsync(FakeRelay relay, string name, string? privateKeyBase64 = null, TimeSpan? interval = null, bool announced = true, bool needsApproval = false)
     {
-        var peer = new DirectPeer(relay, name, interval ?? TimeSpan.Zero, participating);
+        var peer = new DirectPeer(relay, name, interval ?? TimeSpan.Zero, announced) { NeedsApproval = needsApproval };
         await peer.BuildAsync(privateKeyBase64);
         relay.Peers.Add(peer);
         return peer;
@@ -132,31 +141,64 @@ internal sealed class DirectPeer
         if (privateKeyBase64 is not null) await Identity.ImportPrivateKeyAsync(privateKeyBase64);
         await Identity.GetAsync();
         await Identity.UpdateNamesAsync(Name, Name[..Math.Min(4, Name.Length)]);
+        if (_announced && !_storage.ContainsKey("mesh_channel_names"))
+        {
+            await Identity.MarkParticipatingAsync();
+            await Identity.SetChannelNamesAsync(new Dictionary<string, string>
+            {
+                [MessageRouterService.ChannelId(MeshChannel.FromBase64("LongFast", ChannelService.DefaultPsk))] = MessageRouterService.NamesOf(Me),
+            });
+        }
 
         Mqtt = new Mock<IMqttService>();
         Mqtt.SetupGet(m => m.Region).Returns("US");
         Mqtt.SetupGet(m => m.IsConnected).Returns(true);
         Mqtt.SetupGet(m => m.WebDm).Returns(() => WebDm);
+        Mqtt.SetupGet(m => m.BroadcastNeedsApproval).Returns(() => NeedsApproval);
         Mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .Returns((string topic, byte[] payload, CancellationToken _) => { WebPublished.Add((topic, payload)); _relay.RouteWeb(topic, payload); return Task.CompletedTask; });
+            .Returns((string topic, byte[] payload, CancellationToken _) => { WebPublished.Add((topic, payload)); _relay.RouteWeb(this, topic, payload); return Task.CompletedTask; });
         Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
-            .Returns((string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken _) => { lock (MeshSent) MeshSent.Add((topic, payload, headers)); MeshPublished.Add((topic, payload)); _relay.RouteMesh(this, topic, payload); return Task.CompletedTask; });
+            .Returns((string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken _) => PublishMesh(topic, payload, headers));
 
         Nodes = new NodeService(NullLogger<NodeService>.Instance, storage.Object);
         var channels = Channels = TestChannels.WithLongFast(storage.Object);
+        if (!_storage.ContainsKey("mesh_channels")) channels.OnBroadcast(); // the first page load; later ones read what was saved
         Archive = new MessageArchive(Store, storage.Object) { WriteDelay = TimeSpan.FromMilliseconds(1) };
         Delivery = new DeliveryModeService(Nodes, storage.Object, Identity);
         Queue = new OutboundQueue(Mqtt.Object, interval: _interval);
+        _gate = new MeshGate(Identity, channels, new BroadcastRule(channels, Delivery, () => Approvals));
         Router = new MessageRouterService(Mqtt.Object, Nodes, Identity, channels, NullLogger<MessageRouterService>.Instance, Queue, Archive,
-            storage: storage.Object, delivery: Delivery) { InboundSlice = TimeSpan.MaxValue };
+            Location = new OwnLocation(), storage.Object, new FakeRelayServices { IsAvailable = NeedsApproval }, Delivery, approvals: Approvals)
+            { InboundSlice = TimeSpan.MaxValue, AskRadioDelay = () => TimeSpan.Zero };
         Conversations = new ConversationService(Router, channels, Nodes, Archive);
         if (start) await Router.StartAsync();
     }
 
-    /// <summary>This device has the other's key and names on record; <paramref name="seen"/> also marks them as seen on the web app now.</summary>
+    private MeshGate _gate = null!;
+
+    /// <summary>As the MQTT service publishes: the gate first, then the relay's answer.</summary>
+    public Task PublishMesh(string topic, byte[] payload, IReadOnlyDictionary<string, string> headers)
+    {
+        if (_gate.Check(topic, payload, NeedsApproval) is var pass and not MeshPass.Allowed)
+        {
+            HeldBack.Add((topic, payload));
+            return Task.FromException(pass == MeshPass.NotApproved ? new BroadcastRefusedException(BroadcastRefusal.NotApproved, byRelay: false) : new ArgumentException("Not sent"));
+        }
+        if (Refuses != BroadcastRefusal.None) return Task.FromException(new BroadcastRefusedException(Refuses, byRelay: true));
+        lock (MeshSent) MeshSent.Add((topic, payload, headers));
+        MeshPublished.Add((topic, payload));
+        _relay.RouteMesh(this, topic, payload);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// This device has the other's key and names on record and has heard them in LongFast; <paramref name="seen"/> also marks them as seen
+    /// on the web app now.
+    /// </summary>
     public void Know(DirectPeer other, bool seen = true)
     {
         Nodes.RecordContact(other.Me.NodeNum, other.Me.PublicKey, other.Me.LongName, other.Me.ShortName, _relay.Next());
+        Nodes.NoteHeardOn(other.Me.NodeNum, "LongFast", DateTime.UtcNow);
         if (seen) Nodes.NoteSeenOnWeb(other.Me.NodeNum, other.Me.PublicKey, _relay.Next());
     }
 
@@ -164,6 +206,8 @@ internal sealed class DirectPeer
     public void OpenThread(DirectPeer other) => Router.OpenThread(other.Me.NodeNum);
 
     public IReadOnlyList<ChatMessage> Thread(DirectPeer other) => Router.MessagesIn(ConversationKey.ForDirect(other.Me.NodeNum));
+
+    public IReadOnlyList<ChatMessage> Channel(string name = "LongFast") => Router.MessagesIn(ConversationKey.ForChannel(name));
 
     public IReadOnlyList<ChatMessage> Thread(MeshIdentity other) => Router.MessagesIn(ConversationKey.ForDirect(other.NodeNum));
 
@@ -179,15 +223,13 @@ internal sealed class DirectPeer
         return result;
     }
 
-    public List<uint[]> ModesSent() => Sent(WebTopic.Mode).Select(m => WebMessage.ReadMode(m.Content)!.Ignored).ToList();
-
     /// <summary>The ids of each <c>ack</c> this device published, in order.</summary>
     public List<uint[]> AcksSent() => Sent(WebTopic.Ack).Select(m => WebMessage.ReadAck(m.Content)!.Ids).ToList();
 
     /// <summary>A sealed message to this device, as <paramref name="from"/> would send it, handed in as the relay would.</summary>
     public (WebTopic Topic, byte[] Payload, uint Id) Seal(MeshIdentity from, string kind, byte[] content, uint? id = null)
     {
-        var topic = WebTopic.Build(kind, Me.PublicKey, from.PublicKey);
+        var topic = WebTopic.ForMessage(kind, Me.PublicKey, from.PublicKey);
         var messageId = id ?? MeshCrypto.NewPacketId();
         return (topic, WebMessage.Seal(from.PrivateKey, topic, messageId, content), messageId);
     }
@@ -214,9 +256,7 @@ internal sealed class DirectPeer
 internal static class DirectTexts
 {
     public static byte[] Text(string text, string name = "Sender", string? invite = null)
-        => ServicesJson.Serialize(new WebText(text, 1, name, invite));
-
-    public static byte[] Mode(params uint[] ignored) => ServicesJson.Serialize(new WebMode(ignored));
+        => ServicesJson.Serialize(new WebText(text, 1, name, "SEND", invite));
 
     public static byte[] Ack(params uint[] ids) => ServicesJson.Serialize(new WebAck(ids));
 }

@@ -5,13 +5,14 @@ namespace RelayMessenger.Shared;
 /// <summary>
 /// A storage bucket: where History files a packet (docs/no-server-keys-plan.md §2.1, §2.7). One of
 /// <list type="bullet">
-/// <item>a channel: its name and 1-byte hash, both plain on the wire as <c>ServiceEnvelope.channel_id</c> and
+/// <item>a channel's Broadcast side: its name and 1-byte hash, both plain on the wire as <c>ServiceEnvelope.channel_id</c> and
 /// <c>MeshPacket.channel</c>;</item>
+/// <item>a channel's Direct side: its channel id (<see cref="DirectChannel"/>), which stands in every topic of it;</item>
 /// <item>a DM by its two identity public keys (<see cref="DirectKeys"/>), for what a proven web session sent;</item>
 /// <item>a DM by its two node numbers (<see cref="Direct"/>), for a <c>…/2/e/PKI/…</c> packet that carries no key (a
 /// radio's). No client names this form and no request accepts it.</item>
 /// </list>
-/// <para>Text form: <c>ch:{hash}:{name}</c>, <c>dm:{lower key hex64}:{higher key hex64}</c> (ordinal) or
+/// <para>Text form: <c>ch:{hash}:{name}</c>, <c>dc:{channel id hex64}</c>, <c>dm:{lower key hex64}:{higher key hex64}</c> (ordinal) or
 /// <c>dm:{lower node hex8}:{higher node hex8}</c>.</para>
 /// </summary>
 public sealed record ConversationId
@@ -25,11 +26,14 @@ public sealed record ConversationId
     /// <summary>The longest text form: the key-pair DM.</summary>
     public const int MaxLength = 3 + KeyHexLength + 1 + KeyHexLength;
 
-    /// <summary>The channel name, or null for a direct-message bucket.</summary>
+    /// <summary>The name of a channel's Broadcast side; null otherwise.</summary>
     public string? ChannelName { get; }
 
-    /// <summary>The channel hash (0..255); 0 for a direct-message bucket.</summary>
+    /// <summary>The hash (0..255) of a channel's Broadcast side; 0 otherwise.</summary>
     public byte ChannelHash { get; }
+
+    /// <summary>The channel id of a channel's Direct side (64 lower-case hex); null otherwise.</summary>
+    public string? ChannelId { get; }
 
     /// <summary>For a node-pair DM the lower node number; 0 otherwise.</summary>
     public uint NodeA { get; }
@@ -43,13 +47,15 @@ public sealed record ConversationId
     /// <summary>For a key-pair DM the higher public key (64 lower-case hex); null otherwise.</summary>
     public string? KeyHi { get; }
 
-    public bool IsDirect => ChannelName is null;
+    /// <summary>A message conversation between two people; false for both sides of a channel.</summary>
+    public bool IsMessage => ChannelName is null && ChannelId is null;
 
     /// <summary>A DM named by its two public keys.</summary>
     public bool HasKeys => KeyLo is not null;
 
-    private ConversationId(string? channelName, byte channelHash, uint nodeA, uint nodeB, string? keyLo, string? keyHi)
+    private ConversationId(string? channelName, byte channelHash, uint nodeA, uint nodeB, string? keyLo, string? keyHi, string? channelId = null)
     {
+        ChannelId = channelId;
         ChannelName = channelName;
         ChannelHash = channelHash;
         NodeA = nodeA;
@@ -63,6 +69,13 @@ public sealed record ConversationId
     {
         if (!IsValidChannelName(name)) throw new ArgumentException("Invalid channel name.", nameof(name));
         return new ConversationId(name, hash, 0, 0, null, null);
+    }
+
+    /// <summary>The bucket of a Direct channel. Throws for anything but a channel id's text form (64 lower-case hex).</summary>
+    public static ConversationId DirectChannel(string channelId)
+    {
+        if (!IsLowerHex(channelId)) throw new ArgumentException("Not a channel id.", nameof(channelId));
+        return new ConversationId(null, 0, 0, 0, null, null, channelId);
     }
 
     /// <summary>The node-pair DM bucket of two different nodes (order does not matter): a packet that carries no key.</summary>
@@ -104,8 +117,10 @@ public sealed record ConversationId
         => !string.IsNullOrEmpty(name) && name.Length <= MaxChannelNameLength && !name.Any(char.IsControl);
 
     public override string ToString()
-        => !IsDirect
+        => ChannelName is not null
             ? $"ch:{ChannelHash.ToString(CultureInfo.InvariantCulture)}:{ChannelName}"
+            : ChannelId is not null
+            ? $"dc:{ChannelId}"
             : HasKeys
                 ? $"dm:{KeyLo}:{KeyHi}"
                 : $"dm:{NodeA.ToString("x8", CultureInfo.InvariantCulture)}:{NodeB.ToString("x8", CultureInfo.InvariantCulture)}";
@@ -115,6 +130,12 @@ public sealed record ConversationId
     {
         id = null!;
         if (string.IsNullOrEmpty(text) || text.Length > MaxLength) return false;
+        if (text.StartsWith("dc:", StringComparison.Ordinal))
+        {
+            if (!IsLowerHex(text[3..])) return false;
+            id = DirectChannel(text[3..]);
+            return true;
+        }
         var parts = text.Split(':', 3);
         if (parts.Length != 3) return false;
         switch (parts[0])

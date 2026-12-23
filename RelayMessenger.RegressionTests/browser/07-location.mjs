@@ -1,11 +1,12 @@
 // LO: the header's location pin (colour = does it work, shape = the most any channel shares), the thin bar that points at it, and the
-// Settings switch that starts location ("pull start"). Sharing is never switched on by itself.
-import { open, ok, done, closeAll, sleep, RUN, A_URL } from './lib.mjs';
+// Settings switch that starts location ("pull start"). Sharing is never switched on by itself. The channel is on Broadcast, where a
+// channel can both share the position and answer requests for it.
+import { open, ok, done, closeAll, sleep, broadcastChannel, RUN, A_URL } from './lib.mjs';
 import { writeFileSync } from 'node:fs';
 
 const origin = new URL(A_URL).origin;
 const OWN = 'slKH6EEjI7j/MoID7GWIqA==';
-const chan = (broadcast, requests, bits = 13) => ({ Name: 'Loc07', Psk: OWN, PositionPrecision: bits, BroadcastPosition: broadcast, PositionRequests: requests });
+const chan = (broadcast, requests, bits = 13) => broadcastChannel('Loc07', OWN, 0, { PositionPrecision: bits, BroadcastPosition: broadcast, PositionRequests: requests });
 const NONE = chan(false, false), REQUESTS = chan(false, true), BROADCAST = chan(true, true), PRECISE = chan(true, true, 32);
 
 await closeAll();
@@ -44,7 +45,7 @@ const stays = !(await look()).bar;
 await A.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify([REQUESTS]))}); true`);
 await A.send('Page.reload'); await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(3000); s = await look();
 ok('LO.1b the green bar\'s X hides it for good; a channel that shares a position brings the red one', gone && stays && s.bar && !s.bar.green, J([gone, stays, s.bar]));
-for (const [id, channel, icon, what] of [['LO.2a', REQUESTS, 'bi-geo-alt', 'answers requests: hollow'], ['LO.2b', BROADCAST, 'bi-geo-alt-fill', 'broadcasts: filled'], ['LO.2c', PRECISE, 'pos-precise', 'broadcasts precisely: with a crosshair']]) {
+for (const [id, channel, icon, what] of [['LO.2a', REQUESTS, 'bi-geo-alt', 'answers requests: hollow'], ['LO.2b', BROADCAST, 'bi-geo-alt-fill', 'shares it: filled'], ['LO.2c', PRECISE, 'pos-precise', 'shares it precisely: with a crosshair']]) {
   await start(channel); s = await look();
   ok(`${id} a new user with a channel that ${what}; red, with a red bar, and nothing is switched on by itself`, is(s, 'off', icon) && s.bar && !s.bar.green && s.bar.text === "You're not sharing your location. Settings" && (await saved()).Enabled !== true, J(s));
 }
@@ -72,12 +73,12 @@ s = await look();
 ok('LO.5 tapping the pin opens the location settings and starts nothing, even when the browser allows location', s.sw && !s.sw.on && s.colour === 'off', J(s));
 await flip();
 const on = await settled('ok'); await sleep(500); s = await look();
-ok('LO.6 the switch starts it: on, green, saved; the pin green with the crosshair, no bar', on && s.sw.on && s.sw.tint === '' && is(s, 'ok', 'pos-precise') && !s.bar && (await saved()).Enabled === true && /precise position is broadcast/.test(s.title), J(s));
+ok('LO.6 the switch starts it: on, green, saved; the pin green with the crosshair, no bar', on && s.sw.on && s.sw.tint === '' && is(s, 'ok', 'pos-precise') && !s.bar && (await saved()).Enabled === true && /precise position is shared/.test(s.title), J(s));
 
 // What the channels share changes: the shape follows, the colour stays.
 for (const [id, channel, icon] of [['LO.7a', BROADCAST, 'bi-geo-alt-fill'], ['LO.7b', REQUESTS, 'bi-geo-alt'], ['LO.7c', NONE, 'bi-geo-alt']]) {
   await start(channel, { permission: 'granted', sharing: { Enabled: true, EverEnabled: true } }); await settled('ok'); s = await look();
-  ok(`${id} location works, ${id === 'LO.7a' ? 'an approximate broadcast: green and filled' : id === 'LO.7b' ? 'requests only: green and hollow' : 'no channel shares it: green and hollow, not an error'}`, is(s, 'ok', icon) && !s.bar, J(s));
+  ok(`${id} location works, ${id === 'LO.7a' ? 'it shares an approximate position: green and filled' : id === 'LO.7b' ? 'requests only: green and hollow' : 'no channel shares it: green and hollow, not an error'}`, is(s, 'ok', icon) && !s.bar, J(s));
 }
 
 // ---- Switched off on purpose ----

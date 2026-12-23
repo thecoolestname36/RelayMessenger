@@ -1,10 +1,6 @@
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
-using RelayMessenger.Server.Services.Common.Access;
-using RelayMessenger.Server.Services.Common.Auth;
 using RelayMessenger.Server.Services.Common.Hub;
 using RelayMessenger.Server.Services.Common.Membership;
-using RelayMessenger.Server.Services.History.Options;
 using RelayMessenger.Server.Services.History.Storage;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
@@ -12,31 +8,24 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.History.Services;
 
 /// <summary>
-/// History's rules (docs/relay-services-plan.md §2 History, docs/no-server-keys-plan.md §2.7), transport-free: stored = kept
-/// (an admin) or leased (an approved user); a channel is its name, hash and key id, packets are filed per <c>(name, hash)</c>
-/// bucket; one key per bucket; when the last keeper of a conversation goes its packets go at once. Who may read is
-/// <see cref="IMembership"/>'s answer and nothing else.
+/// History's rules (docs/conversation-modes-plan.md §6, §7, docs/no-server-keys-plan.md §2.7), transport-free. What is stored is what an
+/// admin approved (<see cref="ApprovedHistory"/>), and every packet of it is in the store: nothing stays here. Who may read is
+/// <see cref="IMembership"/>'s answer, served only while the exact id that was named is approved, and of a channel only from when the
+/// member joined that side of it.
 /// <para>
 /// RADIO SAFETY (fundamental): stored packets leave only in <see cref="PageAsync"/>'s answer, which becomes an HTTPS
 /// response. Nothing here can publish to MQTT, and nothing hands a packet to the broker.
 /// </para>
 /// </summary>
 public sealed class HistoryService(
-    IKeepStore keepStore,
+    ApprovedHistory approved,
     IHistoryRepository repository,
+    HistoryCleanup cleanup,
     HistoryRelayState relay,
     IMembership membership,
     IHubNotifier hub,
-    IAccessRequestLookup requests,
-    TimeProvider time,
     ILogger<HistoryService> logger) : IHistoryService
 {
-    private readonly SemaphoreSlim _writes = new(1, 1); // keep, lease and purge changes are checked and made one at a time
-
-    private volatile bool _untidy = true; // the repository may hold buckets nobody keeps: one from before this start, or a purge that failed
-
-    private long NowMs => time.GetUtcNow().ToUnixTimeMilliseconds();
-
     // ---- Sync, status, page ----
 
     public async Task<HistoryResult<HistorySyncResponse>> SyncAsync(HistoryCaller caller, HistorySyncRequest request, CancellationToken ct = default)
@@ -45,30 +34,19 @@ public sealed class HistoryService(
         if (request.Conversations is null || request.Conversations.Length > ServicesLimits.MaxConversations)
             return HistoryResult<HistorySyncResponse>.Fail(HistoryFailures.BadRequest("Too many conversations."));
 
-        var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-        var asked = new List<KeyedConversationId>();
-        var seen = new HashSet<KeyedConversationId>();
-        foreach (var entry in request.Conversations)
-        {
-            // An entry that does not parse, or that the caller is not a member of, is skipped: one stale entry must not cut a
-            // device off from all history.
-            if (!TryMember(caller, entry, out var id)) { logger.LogDebug("history sync: skipped an entry that does not parse or is not the caller's."); continue; }
-            if (seen.Add(id)) asked.Add(id);
-        }
-        // Every stored DM that names the caller's key, for any proven identity: a recipient with no thread must still load it.
-        var directs = snapshot.StoredDirects(caller.KeyBytes);
-        foreach (var dm in directs)
-            if (seen.Add(dm)) asked.Add(dm);
-
-        var statuses = await StatusesAsync(caller, snapshot, asked, ct).ConfigureAwait(false);
+        var index = await approved.GetAsync(ct).ConfigureAwait(false);
+        var asked = MembersOf(caller, request.Conversations);
+        // Every stored message conversation that names the caller's key, for any proven identity: a recipient with no thread must still load it.
+        var messages = index.MessagesOf(caller.KeyBytes);
+        asked.AddRange(messages.Except(asked).ToArray());
         try
         {
             // Asked every time: a store that restarted is empty and starts a new epoch, now.
             var epoch = await repository.GetOrSetEpochAsync(relayNow, ct).ConfigureAwait(false);
-            // A reader before it can ask for a page: nothing of these DMs goes until its own cursor passes it.
-            var joins = directs.SelectMany(BucketsOf).Select(b => new CursorMove(b, 0)).ToArray();
-            if (joins.Length > 0) await repository.SetCursorsAsync(caller.Key, joins, ct).ConfigureAwait(false);
-            return HistoryResult<HistorySyncResponse>.Ok(new HistorySyncResponse(statuses, epoch));
+            // A reader before it can ask for a page: nothing of these conversations goes until its own cursor passes it.
+            await MoveCursorsAsync(caller, index, messages.Select(id => (id, 0L)), ct).ConfigureAwait(false);
+            await JoinAsync(caller, index, asked, ct).ConfigureAwait(false);
+            return HistoryResult<HistorySyncResponse>.Ok(new HistorySyncResponse(StatusesOf(index, asked), epoch));
         }
         catch (StoreUnavailableException) { return HistoryResult<HistorySyncResponse>.Fail(HistoryFailures.NotReady); }
     }
@@ -77,11 +55,13 @@ public sealed class HistoryService(
     {
         if (request.Conversations is null || request.Conversations.Length > ServicesLimits.MaxConversations)
             return HistoryResult<HistoryStatusResponse>.Fail(HistoryFailures.BadRequest("Too many conversations."));
-        var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-        var asked = new List<KeyedConversationId>();
-        foreach (var entry in request.Conversations)
-            if (TryMember(caller, entry, out var id) && !asked.Contains(id)) asked.Add(id);
-        return HistoryResult<HistoryStatusResponse>.Ok(new HistoryStatusResponse(await StatusesAsync(caller, snapshot, asked, ct).ConfigureAwait(false)));
+        var index = await approved.GetAsync(ct).ConfigureAwait(false);
+        var asked = MembersOf(caller, request.Conversations);
+        // "Stored" tells a member of a channel that its history is theirs from now on, so it is not said before they have joined.
+        if (relay.NowMs is null && asked.Any(id => Joins(index, id))) return HistoryResult<HistoryStatusResponse>.Fail(HistoryFailures.NotReady);
+        try { await JoinAsync(caller, index, asked, ct).ConfigureAwait(false); }
+        catch (StoreUnavailableException) { return HistoryResult<HistoryStatusResponse>.Fail(HistoryFailures.NotReady); }
+        return HistoryResult<HistoryStatusResponse>.Ok(new HistoryStatusResponse(StatusesOf(index, asked)));
     }
 
     public async Task<HistoryResult<HistoryPageResponse>> PageAsync(HistoryCaller caller, HistoryPageRequest request, CancellationToken ct = default)
@@ -93,18 +73,15 @@ public sealed class HistoryService(
 
         // The page is stateless, so every conversation is checked here: the caller must be a member of each (a request with one
         // it is not a member of is refused as a whole, not skipped: our client never asks for one), and it is served only
-        // while that exact conversation is stored. A DM reads both of its buckets.
-        var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-        var sources = new Dictionary<ConversationId, PageSource>();
+        // while that exact id is approved: a channel's bucket is its name and hash, which one with another key may have too.
+        var index = await approved.GetAsync(ct).ConfigureAwait(false);
+        var served = new Dictionary<KeyedConversationId, long>(); // and from when on the caller asks for it
         foreach (var entry in request.Conversations)
         {
             if (entry is null || !KeyedConversationId.TryParse(entry.Id, out var id))
                 return HistoryResult<HistoryPageResponse>.Fail(HistoryFailures.BadRequest("A conversation id does not parse."));
             if (!membership.IsMember(caller.KeyBytes, id, entry.Proof)) return HistoryResult<HistoryPageResponse>.Fail(HistoryFailures.Forbidden);
-            if (!snapshot.IsStored(id)) continue; // not kept (any more): nothing to serve
-            var from = Math.Max(request.After, entry.FromMs ?? 0);
-            sources.TryAdd(id.Bucket, new PageSource(id.Bucket, from));
-            if (id.Bucket.NodeBucket is { } nodes) sources.TryAdd(nodes, new PageSource(nodes, from));
+            if (index.Contains(id)) served.TryAdd(id, Math.Max(request.After, entry.FromMs ?? 0));
         }
 
         // Read the as-of time first: a packet stored after it has a later relay time, so a client never closes a hole too early.
@@ -112,6 +89,14 @@ public sealed class HistoryService(
         PageResult page;
         try
         {
+            var joined = await JoinAsync(caller, index, served.Keys, ct).ConfigureAwait(false);
+            var sources = new Dictionary<ConversationId, PageSource>();
+            foreach (var (id, from) in served)
+            {
+                // Nothing from before the caller joined. A message conversation is its two people's from the start, in both of its buckets.
+                var after = id.IsMessage ? from : Math.Max(from, joined[id]);
+                foreach (var bucket in HistoryIndex.BucketsOf(id)) sources.TryAdd(bucket, new PageSource(bucket, after));
+            }
             page = sources.Count == 0
                 ? new PageResult([], false)
                 : await repository.GetPageAsync(sources.Values.ToArray(), request.Before, request.Limit, ct).ConfigureAwait(false);
@@ -129,186 +114,81 @@ public sealed class HistoryService(
         if (request.Cursors is null || request.Cursors.Length > ServicesLimits.MaxConversations)
             return HistoryResult<bool>.Fail(HistoryFailures.BadRequest("Malformed cursor request."));
 
-        // Checked as a whole before anything moves: our client only ever sends its own DMs.
+        // Checked as a whole before anything moves: our client only ever sends its own message conversations.
         var asked = new List<(KeyedConversationId Id, long UpToMs)>(request.Cursors.Length);
         foreach (var entry in request.Cursors)
         {
-            if (entry is null || entry.UpToMs < 0 || !KeyedConversationId.TryParse(entry.Conversation, out var id) || !id.IsDirect)
-                return HistoryResult<bool>.Fail(HistoryFailures.BadRequest("A cursor names no DM."));
+            if (entry is null || entry.UpToMs < 0 || !KeyedConversationId.TryParse(entry.Conversation, out var id) || !id.IsMessage)
+                return HistoryResult<bool>.Fail(HistoryFailures.BadRequest("A cursor names no message conversation."));
             if (!membership.IsMember(caller.KeyBytes, id, null)) return HistoryResult<bool>.Fail(HistoryFailures.Forbidden);
             asked.Add((id, entry.UpToMs));
         }
 
-        var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-        var moves = asked.Where(a => snapshot.IsStored(a.Id)) // a DM that is not stored has nothing to delete
-            .SelectMany(a => BucketsOf(a.Id).Select(b => new CursorMove(b, a.UpToMs)))
-            .ToArray();
-        if (moves.Length == 0) return HistoryResult<bool>.Ok(true);
-        try { await repository.SetCursorsAsync(caller.Key, moves, ct).ConfigureAwait(false); }
+        var index = await approved.GetAsync(ct).ConfigureAwait(false);
+        try { await MoveCursorsAsync(caller, index, asked.Where(a => index.Contains(a.Id)), ct).ConfigureAwait(false); } // one that is not stored has nothing to delete
         catch (StoreUnavailableException) { return HistoryResult<bool>.Fail(HistoryFailures.NotReady); }
         return HistoryResult<bool>.Ok(true);
     }
 
-    /// <summary>A DM's buckets: its key pair, and the node pair of what a radio or an unproven session sent.</summary>
-    private static IEnumerable<ConversationId> BucketsOf(KeyedConversationId dm)
+    /// <summary>The caller's cursor on both buckets of each of these message conversations, whose history is approved.</summary>
+    private async Task MoveCursorsAsync(HistoryCaller caller, HistoryIndex index, IEnumerable<(KeyedConversationId Id, long UpToMs)> cursors, CancellationToken ct)
     {
-        yield return dm.Bucket;
-        if (dm.Bucket.NodeBucket is { } nodes) yield return nodes;
+        var moves = cursors.SelectMany(c => HistoryIndex.BucketsOf(c.Id).Select(b => new CursorMove(b, c.UpToMs))).ToArray();
+        if (moves.Length == 0) return;
+        await repository.SetCursorsAsync(caller.Key, moves, ct).ConfigureAwait(false);
+        await cleanup.AfterWriteAsync(approved, index, moves.Select(m => m.Bucket)).ConfigureAwait(false);
     }
 
-    /// <summary>The entry parses and the caller is a member of it (<see cref="IMembership"/>).</summary>
-    private bool TryMember(HistoryCaller caller, ConversationProof? entry, out KeyedConversationId id)
+    /// <summary>
+    /// The conversations of these entries that the caller is a member of (<see cref="IMembership"/>), each once. An entry that does not
+    /// parse, or that is not the caller's, is skipped: one stale entry must not cut a device off from all history.
+    /// </summary>
+    private List<KeyedConversationId> MembersOf(HistoryCaller caller, ConversationProof[] entries)
     {
-        id = null!;
-        return entry is not null && KeyedConversationId.TryParse(entry.Id, out id) && membership.IsMember(caller.KeyBytes, id, entry.Proof);
-    }
-
-    private async Task<HistoryStatus[]> StatusesAsync(HistoryCaller caller, KeepSnapshot snapshot, IReadOnlyList<KeyedConversationId> conversations, CancellationToken ct)
-    {
-        AccessRequestState? request = null;
-        try { request = await requests.GetAsync(caller.Key, ct).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Could not read the access request of a key."); }
-        return conversations.Select(c => StatusOf(snapshot, c, caller.Key, request)).ToArray();
-    }
-
-    private static HistoryStatus StatusOf(KeepSnapshot snapshot, KeyedConversationId c, string? key, AccessRequestState? request)
-    {
-        var text = c.ToString();
-        var asked = request is not null && request.Subject == text ? request.State : null;
-        return new HistoryStatus(text, snapshot.IsStored(c), snapshot.IsKept(c), key is not null && snapshot.HasLease(c, key), asked);
-    }
-
-    // ---- Leases ----
-
-    public async Task<HistoryResult<LeaseListResponse>> ListLeasesAsync(HistoryCaller caller, CancellationToken ct = default)
-    {
-        var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-        return HistoryResult<LeaseListResponse>.Ok(new LeaseListResponse(snapshot.LeasesOf(caller.Key).Select(c => c.ToString()).ToArray()));
-    }
-
-    public async Task<HistoryResult<HistoryStatus>> AddLeaseAsync(HistoryCaller caller, LeaseBody body, CancellationToken ct = default)
-    {
-        if (!KeyedConversationId.TryParse(body.Conversation, out var id)) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.BadRequest("The conversation does not parse."));
-        if (id.IsKeyless) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.Keyless);
-        if (!membership.IsMember(caller.KeyBytes, id, body.Proof)) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.Forbidden);
-
-        await _writes.WaitAsync(ct).ConfigureAwait(false);
-        try
+        var asked = new List<KeyedConversationId>();
+        var seen = new HashSet<KeyedConversationId>();
+        foreach (var entry in entries)
         {
-            var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-            if (!snapshot.HasLease(id, caller.Key))
+            if (entry is not null && KeyedConversationId.TryParse(entry.Id, out var id) && membership.IsMember(caller.KeyBytes, id, entry.Proof))
             {
-                if (snapshot.LeaseCount(caller.Key) >= ServicesLimits.MaxLeasesPerIdentity) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.Busy);
-                if (snapshot.IsBucketTakenByAnotherKey(id)) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.NameTaken);
-                await keepStore.AddLeaseAsync(id, caller.Key, NowMs, ct).ConfigureAwait(false);
-                await NudgeAsync([id]).ConfigureAwait(false);
-                snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
+                if (seen.Add(id)) asked.Add(id);
             }
-            return HistoryResult<HistoryStatus>.Ok(await StatusForAsync(caller, snapshot, id, ct).ConfigureAwait(false));
+            else logger.LogDebug("history: skipped an entry that does not parse or is not the caller's.");
         }
-        finally { _writes.Release(); }
+        return asked;
     }
 
-    public async Task<HistoryResult<HistoryStatus>> RemoveLeaseAsync(HistoryCaller caller, string conversation, CancellationToken ct = default)
+    /// <summary>One side of a channel is joined, while its history is approved. A message conversation is its two people's own.</summary>
+    private static bool Joins(HistoryIndex index, KeyedConversationId id) => !id.IsMessage && index.Contains(id);
+
+    /// <summary>
+    /// The caller, a member of all of these, shows up in them: when it joined each side of a channel whose history is approved
+    /// (docs/conversation-modes-plan.md §7), which is now for one it was never seen in. Not before the first CONNACK.
+    /// </summary>
+    private async Task<Dictionary<KeyedConversationId, long>> JoinAsync(HistoryCaller caller, HistoryIndex index, IEnumerable<KeyedConversationId> members, CancellationToken ct)
     {
-        if (!KeyedConversationId.TryParse(conversation, out var id)) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.BadRequest("The conversation does not parse."));
-        await _writes.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            var removed = await keepStore.RemoveLeasesAsync(id, caller.Key, ct).ConfigureAwait(false);
-            await AfterRemovalAsync(removed.Select(l => l.Conversation)).ConfigureAwait(false);
-            // Only a holder of the lease was a member when it was added: anyone else is told nothing about the conversation.
-            if (removed.Count == 0) return HistoryResult<HistoryStatus>.Ok(new HistoryStatus(id.ToString(), false, false));
-            var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-            return HistoryResult<HistoryStatus>.Ok(await StatusForAsync(caller, snapshot, id, ct).ConfigureAwait(false));
-        }
-        finally { _writes.Release(); }
+        var sides = members.Where(id => Joins(index, id)).ToArray();
+        if (sides.Length == 0) return [];
+        var now = relay.JoinMs ?? throw new InvalidOperationException("The relay's time is not known yet.");
+        var buckets = sides.Select(s => s.Bucket).ToArray();
+        var joined = await repository.JoinAsync(caller.Key, buckets, now, ct).ConfigureAwait(false);
+        await cleanup.AfterWriteAsync(approved, index, buckets).ConfigureAwait(false);
+        return sides.Zip(joined).ToDictionary(p => p.First, p => p.Second);
     }
 
-    public async Task<HistoryResult<CountResponse>> RemoveAllLeasesAsync(HistoryCaller caller, CancellationToken ct = default)
-    {
-        await _writes.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            var removed = await keepStore.RemoveLeasesAsync(null, caller.Key, ct).ConfigureAwait(false);
-            await AfterRemovalAsync(removed.Select(l => l.Conversation)).ConfigureAwait(false);
-            return HistoryResult<CountResponse>.Ok(new CountResponse(removed.Count));
-        }
-        finally { _writes.Release(); }
-    }
-
-    // Also while History is disabled: the leases must not be there when it is enabled again.
-    public async Task OnRevokedAsync(string key, CancellationToken ct = default)
-    {
-        await _writes.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            var removed = await keepStore.RemoveLeasesAsync(null, key, ct).ConfigureAwait(false);
-            await AfterRemovalAsync(removed.Select(l => l.Conversation)).ConfigureAwait(false);
-            logger.LogInformation("A key was revoked: {Count} lease(s) removed.", removed.Count);
-        }
-        finally { _writes.Release(); }
-    }
+    private static HistoryStatus[] StatusesOf(HistoryIndex index, IEnumerable<KeyedConversationId> conversations)
+        => conversations.Select(c => new HistoryStatus(c.ToString(), index.Contains(c))).ToArray();
 
     // ---- Admin ----
 
     public async Task<HistoryResult<HistoryAdminOverview>> OverviewAsync(CancellationToken ct = default)
     {
-        var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
         HistoryUsage usage;
         try { usage = await repository.GetUsageAsync(ct).ConfigureAwait(false); }
         catch (StoreUnavailableException) { return HistoryResult<HistoryAdminOverview>.Fail(HistoryFailures.NotReady); }
-        var keptEntries = snapshot.Kept.Select(k => new KeptChannelEntry(k.Conversation.ToString(), k.By, k.AtMs)).ToArray();
-        var usageEntries = usage.Buckets.Select(b => new StorageUsageEntry(b.Bucket.ToString(), b.Packets, b.Untrusted, b.OldestMs, b.NewestMs)).ToArray();
-        var leases = snapshot.Leases
-            .Select(l => new LeaseEntry(l.Conversation.ToString(), IdentityKeys.NodeText(IdentityKeys.NodeOf(l.OwnerKey)), l.OwnerKey, l.AtMs))
-            .ToArray();
-        return HistoryResult<HistoryAdminOverview>.Ok(new HistoryAdminOverview(usage.MaxPackets, usage.Total, keptEntries, usageEntries, leases));
-    }
-
-    public async Task<HistoryResult<HistoryStatus>> KeepAsync(HistoryCaller admin, AdminKeepBody body, CancellationToken ct = default)
-    {
-        // Only channels can be kept (a DM is stored through leases).
-        if (!KeyedConversationId.TryParse(body.Conversation, out var id) || id.IsDirect) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.BadRequest("Only a channel can be kept."));
-        if (id.IsKeyless) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.Keyless);
-        // The certificate must verify for the member key it names: the admin's own, or that of the request the admin answers.
-        var memberKey = IdentityKeys.Normalize(body.MemberKey);
-        if (memberKey is null) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.BadRequest("The member key does not parse."));
-        if (!membership.IsMember(Convert.FromBase64String(memberKey), id, body.Proof)) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.WrongKey);
-        var adminNode = IdentityKeys.NodeText(IdentityKeys.NodeOf(admin.Key));
-
-        await _writes.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-            if (!snapshot.IsKept(id))
-            {
-                if (snapshot.IsBucketTakenByAnotherKey(id)) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.NameTaken);
-                await keepStore.AddKeptAsync(id, adminNode, NowMs, ct).ConfigureAwait(false);
-                logger.LogInformation("Admin {Node} keeps {Channel}.", adminNode, id);
-                await NudgeAsync([id]).ConfigureAwait(false);
-                snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-            }
-            return HistoryResult<HistoryStatus>.Ok(await StatusForAsync(admin, snapshot, id, ct).ConfigureAwait(false));
-        }
-        finally { _writes.Release(); }
-    }
-
-    public async Task<HistoryResult<HistoryStatus>> UnkeepAsync(HistoryCaller admin, string conversation, CancellationToken ct = default)
-    {
-        if (!KeyedConversationId.TryParse(conversation, out var id) || id.IsDirect) return HistoryResult<HistoryStatus>.Fail(HistoryFailures.BadRequest("Only a channel can be unkept."));
-        await _writes.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            if (await keepStore.RemoveKeptAsync(id, ct).ConfigureAwait(false))
-            {
-                logger.LogInformation("Admin {Node} unkeeps {Channel}.", IdentityKeys.NodeText(IdentityKeys.NodeOf(admin.Key)), id);
-                await AfterRemovalAsync([id]).ConfigureAwait(false);
-            }
-            var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-            return HistoryResult<HistoryStatus>.Ok(await StatusForAsync(admin, snapshot, id, ct).ConfigureAwait(false));
-        }
-        finally { _writes.Release(); }
+        var entries = usage.Buckets.Where(b => b.Packets > 0)
+            .Select(b => new StorageUsageEntry(b.Bucket.ToString(), b.Packets, b.Unproven, b.OldestMs, b.NewestMs)).ToArray();
+        return HistoryResult<HistoryAdminOverview>.Ok(new HistoryAdminOverview(usage.MaxPackets, usage.Total, entries));
     }
 
     public async Task<HistoryResult<CountResponse>> PurgeAsync(AdminPurgeBody body, CancellationToken ct = default)
@@ -317,102 +197,21 @@ public sealed class HistoryService(
         if (!body.Everything)
         {
             if (!ConversationId.TryParse(body.Bucket, out var bucket)) return HistoryResult<CountResponse>.Fail(HistoryFailures.BadRequest("The bucket does not parse."));
-            buckets = bucket.NodeBucket is { } nodes ? [bucket, nodes] : [bucket]; // a DM's packets are in both of its buckets
+            buckets = bucket.NodeBucket is { } nodes ? [bucket, nodes] : [bucket]; // a message conversation's packets are in both of its buckets
         }
         else if (body.Bucket is not null) return HistoryResult<CountResponse>.Fail(HistoryFailures.BadRequest("Everything, or one bucket."));
-        await _writes.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var removed = 0;
             if (buckets is null) removed = await repository.PurgeAsync(null, ct).ConfigureAwait(false);
             else foreach (var b in buckets) removed += await repository.PurgeAsync(b, ct).ConfigureAwait(false);
-            var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-            var affected = buckets is null
-                ? snapshot.Kept.Select(k => k.Conversation).Concat(snapshot.Leases.Select(l => l.Conversation)).Distinct().ToList()
-                : buckets.SelectMany(snapshot.StoredIn).Distinct().ToList();
-            await NudgeAsync(affected).ConfigureAwait(false);
             logger.LogInformation("Admin purged {Target}: {Count} packets.", body.Bucket ?? "everything", removed);
+            var index = await approved.GetAsync(CancellationToken.None).ConfigureAwait(false);
+            await hub.TellAsync(buckets is null ? index.Ids : buckets.SelectMany(index.OwnersOf).Distinct(), logger).ConfigureAwait(false);
             return HistoryResult<CountResponse>.Ok(new CountResponse(removed));
         }
         catch (StoreUnavailableException) { return HistoryResult<CountResponse>.Fail(HistoryFailures.NotReady); }
-        finally { _writes.Release(); }
     }
 
-    public async Task<HistoryResult<CountResponse>> ClearLeaseAsync(string conversation, string? key, CancellationToken ct = default)
-    {
-        if (!KeyedConversationId.TryParse(conversation, out var id)) return HistoryResult<CountResponse>.Fail(HistoryFailures.BadRequest("The conversation does not parse."));
-        string? owner = null;
-        if (!string.IsNullOrEmpty(key) && (owner = IdentityKeys.Normalize(key)) is null) return HistoryResult<CountResponse>.Fail(HistoryFailures.BadRequest("The key does not parse."));
-        await _writes.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            var removed = await keepStore.RemoveLeasesAsync(id, owner, ct).ConfigureAwait(false);
-            await AfterRemovalAsync(removed.Select(l => l.Conversation)).ConfigureAwait(false);
-            logger.LogInformation("Admin cleared {Count} lease(s) on {Conversation}.", removed.Count, id);
-            return HistoryResult<CountResponse>.Ok(new CountResponse(removed.Count));
-        }
-        finally { _writes.Release(); }
-    }
-
-    // ---- A repository in another process ----
-
-    public async Task TidyAsync(CancellationToken ct = default)
-    {
-        if (!_untidy) return;
-        await _writes.WaitAsync(ct).ConfigureAwait(false); // no keep can be added between reading what is kept and deleting the rest
-        try
-        {
-            var snapshot = await keepStore.GetAsync(ct).ConfigureAwait(false);
-            var usage = await repository.GetUsageAsync(ct).ConfigureAwait(false);
-            foreach (var bucket in usage.Buckets.Select(b => b.Bucket).Where(b => !snapshot.IsBucketStored(b)))
-            {
-                var removed = await repository.PurgeAsync(bucket, ct).ConfigureAwait(false);
-                logger.LogInformation("Deleted {Count} packets of {Bucket}, which nobody keeps.", removed, bucket);
-            }
-            _untidy = false;
-        }
-        catch (StoreUnavailableException) { } // still untidy: the next call tries again
-        finally { _writes.Release(); }
-    }
-
-    // ---- Shared ----
-
-    private async Task<HistoryStatus> StatusForAsync(HistoryCaller caller, KeepSnapshot snapshot, KeyedConversationId id, CancellationToken ct)
-        => (await StatusesAsync(caller, snapshot, [id], ct).ConfigureAwait(false))[0];
-
-    /// <summary>
-    /// After keeps or leases were removed (caller holds the write lock): a bucket nothing keeps any more is purged at once (a
-    /// DM's key-pair bucket, and its node-pair bucket only when no other stored DM maps to it), and each affected conversation
-    /// is announced to the hub. The store has changed by now, so nothing here follows the request's token.
-    /// </summary>
-    private async Task AfterRemovalAsync(IEnumerable<KeyedConversationId> conversations)
-    {
-        var affected = conversations.Distinct().ToList();
-        if (affected.Count == 0) return;
-        var snapshot = await keepStore.GetAsync(CancellationToken.None).ConfigureAwait(false);
-        try
-        {
-            foreach (var bucket in affected.SelectMany(c => c.Bucket.NodeBucket is { } nodes ? new[] { c.Bucket, nodes } : [c.Bucket]).Distinct())
-                if (!snapshot.IsBucketStored(bucket)) await repository.PurgeAsync(bucket, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (StoreUnavailableException ex)
-        {
-            _untidy = true; // the removal stands; TidyAsync deletes the packets when the store answers again
-            logger.LogWarning("Packets nobody keeps any more are still to be deleted: {Reason}", ex.Message);
-        }
-        await NudgeAsync(affected).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// A status changed (keep, unkeep, lease, purge) and is stored: a nudge per conversation, never per packet, and never with
-    /// the request's token. A failing hub never fails the change.
-    /// </summary>
-    private async Task NudgeAsync(IEnumerable<KeyedConversationId> conversations)
-    {
-        foreach (var c in conversations.Distinct())
-        {
-            try { await hub.StatusChangedAsync(c, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception ex) { logger.LogWarning(ex, "Could not announce a status change of {Conversation}.", c); }
-        }
-    }
+    public Task TidyAsync(CancellationToken ct = default) => cleanup.TidyAsync(approved, ct);
 }

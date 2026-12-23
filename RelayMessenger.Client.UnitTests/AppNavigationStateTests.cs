@@ -62,7 +62,7 @@ public class AppNavigationStateTests
         nav.ToggleSettingsGroup(SettingsGroup.Position);
         nav.SelectTab(AppView.Connection);
         nav.ToggleSettingsGroup(SettingsGroup.RadioSetup);
-        nav.ToggleSettingsGroup(SettingsGroup.Access);
+        nav.ToggleSettingsGroup(SettingsGroup.Approvals);
 
         nav.SelectTab(AppView.Map);
         nav.SelectTab(AppView.Connection); // coming back keeps what was open
@@ -72,7 +72,7 @@ public class AppNavigationStateTests
         nav.OnChanged += () => changed++;
         nav.SelectTab(AppView.Connection); // the active tab again: every Connection group collapses
         Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.RadioSetup));
-        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.Access));
+        Assert.False(nav.IsSettingsGroupOpen(SettingsGroup.Approvals));
         Assert.True(nav.IsSettingsGroupOpen(SettingsGroup.Position)); // Settings' groups are not Connection's
         Assert.Equal(1, changed);
 
@@ -91,7 +91,7 @@ public class AppNavigationStateTests
     [InlineData(SettingsGroup.NodeDatabase, AppView.Settings)]
     [InlineData(SettingsGroup.ConnectionDetails, AppView.Connection)]
     [InlineData(SettingsGroup.ServicesConnection, AppView.Connection)]
-    [InlineData(SettingsGroup.Access, AppView.Connection)]
+    [InlineData(SettingsGroup.Approvals, AppView.Connection)]
     public void EachGroup_BelongsToOneTab(SettingsGroup group, AppView tab) => Assert.Equal(tab, SettingsGroups.TabOf(group));
 
     [Fact]

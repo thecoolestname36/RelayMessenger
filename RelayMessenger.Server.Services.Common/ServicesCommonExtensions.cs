@@ -46,12 +46,11 @@ public static class ServicesCommonExtensions
         services.TryAddSingleton<IHubNotifier, HubNotifier>();
         services.AddMembership(); // the hub asks it; each module that asks it registers it too
 
-        // Authentication (identity token) and the three policies; Approved and Admin are checked against ITrustedUsers at request time.
+        // Authentication (identity token) and the two policies; Admin is checked against ITrustedUsers at request time.
         services.AddAuthentication(ServicesAuth.Scheme).AddScheme<AuthenticationSchemeOptions, IdentityTokenHandler>(ServicesAuth.Scheme, null);
         services.AddSingleton<IAuthorizationHandler, TrustHandler>();
         services.AddAuthorizationBuilder()
             .AddPolicy(ServicesAuth.Proven, p => p.AddAuthenticationSchemes(ServicesAuth.Scheme).RequireAuthenticatedUser())
-            .AddPolicy(ServicesAuth.Approved, p => p.AddAuthenticationSchemes(ServicesAuth.Scheme).RequireAuthenticatedUser().AddRequirements(new TrustRequirement(TrustLevel.Approved)))
             .AddPolicy(ServicesAuth.Admin, p => p.AddAuthenticationSchemes(ServicesAuth.Scheme).RequireAuthenticatedUser().AddRequirements(new TrustRequirement(TrustLevel.Admin)));
 
         // Errors: every one an RFC 9457 ProblemDetails with a ServicesErrors code, through one exception handler.

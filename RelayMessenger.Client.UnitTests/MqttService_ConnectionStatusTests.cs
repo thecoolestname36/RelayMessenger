@@ -3,6 +3,7 @@ using Moq;
 using MQTTnet;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Mesh;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
@@ -23,7 +24,7 @@ public class MqttService_ConnectionStatusTests
     [Fact]
     public void ExposesConnectionDetails()
     {
-        var service = new MqttService(() => _mockClient.Object, "ws://localhost:5000/msh", "US", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
+        var service = MqttServiceTestKit.Service(() => _mockClient.Object, MqttServiceTestKit.Identity(_mockStorage.Object), brokerUrl: "ws://localhost:5000/msh", logger: _mockLogger.Object);
 
         Assert.False(service.IsConnected);
         Assert.False(service.IsConnecting);
@@ -36,7 +37,7 @@ public class MqttService_ConnectionStatusTests
     [Fact]
     public async Task ConnectAsync_ClearsConnectingStateWhenComplete()
     {
-        var service = new MqttService(() => _mockClient.Object, "ws://localhost:5000/msh", "US", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
+        var service = MqttServiceTestKit.Service(() => _mockClient.Object, MqttServiceTestKit.Identity(_mockStorage.Object), brokerUrl: "ws://localhost:5000/msh", logger: _mockLogger.Object);
 
         await service.ConnectAsync(CancellationToken.None);
 

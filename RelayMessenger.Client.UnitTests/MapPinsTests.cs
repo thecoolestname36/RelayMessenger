@@ -190,21 +190,12 @@ public class MapPinsTests
     // ---- waypoint channel (W1, W4) ----
 
     [Fact]
-    public void NewWaypoint_PreselectsTheBroadcastChannel_ElseTheFirst()
+    public void NewWaypoint_IsTickedForTheChannelThatCarriesOurPosition_ElseTheFirst()
     {
-        Assert.Equal("Beta", WaypointChannels.DefaultFor(["Alpha", "Beta", "Gamma"], 1));
-        Assert.Equal("Alpha", WaypointChannels.DefaultFor(["Alpha", "Beta", "Gamma"], null));
-        Assert.Equal("Alpha", WaypointChannels.DefaultFor(["Alpha", "Beta"], 5)); // a stale index counts as none
-        Assert.Null(WaypointChannels.DefaultFor([], null));
-    }
-
-    [Fact]
-    public void WaypointDropdown_NewOneShowsThePickOrTheDefault_AnExistingOneIsLockedToItsChannel()
-    {
-        Assert.Equal("Gamma", WaypointChannels.Shown(isNew: true, picked: "Gamma", stored: null, fallback: "Alpha"));
-        Assert.Equal("Alpha", WaypointChannels.Shown(isNew: true, picked: null, stored: null, fallback: "Alpha"));
-        Assert.Equal("Beta", WaypointChannels.Shown(isNew: false, picked: "Gamma", stored: "Beta", fallback: "Alpha"));
-        Assert.Null(WaypointChannels.Shown(isNew: false, picked: "Gamma", stored: null, fallback: "Alpha"));
+        ChannelConfig alpha = new("Alpha", ""), beta = new("Beta", ""), shares = new("Shares", "", BroadcastPosition: true);
+        Assert.Equal("Shares", WaypointChannels.DefaultFor([alpha, beta, shares]));
+        Assert.Equal("Alpha", WaypointChannels.DefaultFor([alpha, beta]));
+        Assert.Null(WaypointChannels.DefaultFor([]));
     }
 
     // ---- our own pin with location off: the place we shared in a DM ----

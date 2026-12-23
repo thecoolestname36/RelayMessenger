@@ -1,5 +1,7 @@
 # No key on any server, and members only
 
+> **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md)** (built 2026-12-23): leases, keeps, approved users and the access request; a channel with no key now gets history and notifications.
+
 Status: **built** 2026-12-21 (Phases 0 to 3, on the integration work branch), released as part of v0.2. Written 2026-12-20, made a run book and widened 2026-12-21, against the build before it. Breaking: old web apps, old
 stored state and old conversation ids are not kept working (user, 2026-12-21).
 

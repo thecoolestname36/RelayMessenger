@@ -19,8 +19,8 @@ public class MessageRouterDirectTests
 
     private readonly FakeRelay _relay = new();
 
-    private Task<DirectPeer> PeerAsync(string name, string? key = null, TimeSpan? interval = null, bool participating = true)
-        => DirectPeer.StartAsync(_relay, name, key, interval, participating);
+    private Task<DirectPeer> PeerAsync(string name, string? key = null, TimeSpan? interval = null, bool announced = true)
+        => DirectPeer.StartAsync(_relay, name, key, interval, announced);
 
     /// <summary>Two apps that have seen each other on the web app, with their conversation open: the DM is Direct on both.</summary>
     private async Task<(DirectPeer A, DirectPeer B)> PairAsync()
@@ -51,7 +51,7 @@ public class MessageRouterDirectTests
 
     private static DateTime At(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
 
-    private static DateTime After(DirectPeer p, uint peer, long ms = 1000) => At(p.Delivery.SinceMs(peer)!.Value + ms);
+    private static DateTime After(DirectPeer p, uint peer, long ms = 1000) => At(p.Nodes.GetWebSinceMs(peer)!.Value + ms);
 
     // ---- Receiving, showing, saving ----
 
@@ -82,14 +82,14 @@ public class MessageRouterDirectTests
         Assert.Equal(DeliveryMode.Broadcast, b.Delivery.ModeOf(a.Me.NodeNum));
 
         var id = MeshCrypto.NewPacketId();
-        var topic = WebTopic.Build(WebTopic.Text, b.Me.PublicKey, a.Me.PublicKey);
+        var topic = WebTopic.ForMessage(WebTopic.Text, b.Me.PublicKey, a.Me.PublicKey);
         b.DeliverWeb(topic, WebMessage.Seal(a.Me.PrivateKey, topic, id, DirectTexts.Text("first", "Ann")));
 
         Assert.Single(b.Thread(a));
         Assert.NotNull(b.Nodes.GetWebSinceMs(a.Me.NodeNum));
         Assert.Equal(DeliveryMode.Direct, b.Delivery.ModeOf(a.Me.NodeNum));
-        Assert.Empty(b.Sent(WebTopic.Mode)); // a DM that becomes Direct by itself sends no mode for it
-        Assert.Equal([[id]], b.AcksSent()); // only the text's ack
+        Assert.Equal([[id]], b.AcksSent());
+        Assert.Single(b.WebPublished); // the text's ack and nothing else
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public class MessageRouterDirectTests
         payload[^1] ^= 1;
 
         b.DeliverWeb(topic, payload);
-        b.DeliverWeb(WebTopic.Build(WebTopic.Mode, b.Me.PublicKey, a.Me.PublicKey), new byte[40]);
+        b.DeliverWeb(WebTopic.ForMessage(WebTopic.Ack, b.Me.PublicKey, a.Me.PublicKey), new byte[40]);
         await DirectPeer.QuietAsync();
 
         Assert.Empty(b.Thread(a));
@@ -115,7 +115,7 @@ public class MessageRouterDirectTests
         var ack = b.Seal(a.Me, WebTopic.Ack, DirectTexts.Text("receipts are shelved"));
         var empty = b.Seal(a.Me, WebTopic.Text, "{\"text\":\"\",\"sentMs\":1,\"name\":\"n\"}"u8.ToArray());
         var notJson = b.Seal(a.Me, WebTopic.Text, "not json"u8.ToArray());
-        var tooManyIds = b.Seal(a.Me, WebTopic.Mode, DirectTexts.Mode(Enumerable.Range(1, 51).Select(i => (uint)i).ToArray()));
+        var tooManyIds = b.Seal(a.Me, WebTopic.Ack, DirectTexts.Ack(Enumerable.Range(1, 51).Select(i => (uint)i).ToArray()));
 
         foreach (var m in new[] { ack, empty, notJson, tooManyIds }) b.DeliverWeb(m.Topic, m.Payload);
         await DirectPeer.QuietAsync();
@@ -130,7 +130,7 @@ public class MessageRouterDirectTests
     {
         var (a, b) = await PairAsync();
         var c = await PeerAsync("Cat");
-        var topic = WebTopic.Build(WebTopic.Text, c.Me.PublicKey, a.Me.PublicKey); // a to c, not for b
+        var topic = WebTopic.ForMessage(WebTopic.Text, c.Me.PublicKey, a.Me.PublicKey); // a to c, not for b
         b.DeliverWeb(topic, WebMessage.Seal(a.Me.PrivateKey, topic, 7, DirectTexts.Text("not yours")));
 
         Assert.Empty(b.Thread(a));
@@ -188,77 +188,146 @@ public class MessageRouterDirectTests
         Assert.Equal(2, ann2.Thread(bob).Count);
     }
 
-    // ---- msh/ direct texts pass the same decision ----
+    // ---- The mode is for sending: what comes on msh/ is shown too ----
 
+    /// <summary>The user sends Direct and the other person on Broadcast: both are in the one thread, marked with the way they came.</summary>
     [Fact]
-    public async Task ADirectTextOnMsh_WhileTheDmIsDirect_IsNotShownNotSavedNotAcknowledged_AndReported()
+    public async Task ABroadcastText_WhileTheUserSendsDirect_IsShownAndSaved_AndConfirmedOnWebOnly()
     {
         var (a, b) = await PairAsync();
-        var id = MeshCrypto.NewPacketId();
-        var delivery = MeshText(a.Me, b, After(b, a.Me.NodeNum), id);
+        await a.Router.ChooseBroadcastAsync(ConversationKey.ForDirect(b.Me.NodeNum));
 
-        Raise(b, delivery);
-        await DirectPeer.QuietAsync();
+        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "on the air");
+        await b.Router.SendDirectTextAsync(a.Me.NodeNum, "and back Direct");
+        await DirectPeer.UntilAsync(() => a.Thread(b).Count == 2 && a.Thread(b).All(m => !m.IsOutgoing || m.Receipt == Receipt.Delivered));
         await b.Archive.FlushAsync();
 
-        Assert.Empty(b.Thread(a));
-        Assert.Empty(b.Store.Rows);
-        Assert.Empty(b.MeshPublished); // no acknowledgment for the radio's sake
-        await DirectPeer.UntilAsync(() => b.ModesSent().Count == 1);
-        Assert.Equal([id], Assert.Single(b.ModesSent()));
+        foreach (var thread in new[] { a.Thread(b), b.Thread(a) })
+            Assert.Equal([("on the air", DeliveryMode.Broadcast), ("and back Direct", DeliveryMode.Direct)], thread.OrderBy(m => m.Mode).Select(m => (m.Text, m.Mode)));
+        Assert.Equal(2, b.Store.Rows.Count);
+        Assert.Equal([[b.Thread(a).Single(m => !m.IsOutgoing).PacketId]], b.AcksSent()); // a web app's message is confirmed on web/, whichever way it came
+        Assert.Empty(b.MeshPublished);
+        Assert.Equal((DeliveryMode.Broadcast, DeliveryMode.Direct), (a.Delivery.ModeOf(b.Me.NodeNum), b.Delivery.ModeOf(a.Me.NodeNum))); // each side has its own
     }
 
+    /// <summary>The user sends Direct there, so nothing goes on the air by itself, not even an acknowledgment.</summary>
     [Fact]
-    public async Task ARadioThatSendsAnIgnoredTextAgain_IsStillNotAcknowledged()
+    public async Task ARadiosText_WhileTheUserSendsDirect_IsShown_AndNotAcknowledged_AlsoWhenItRepeats()
     {
         var (a, b) = await PairAsync();
+        await b.Delivery.SetModeAsync(a.Me.NodeNum, DeliveryMode.Direct);
         b.Router.Clock = () => DateTime.UtcNow.AddSeconds(10); // the repeat comes later than the acknowledgment window
         var id = MeshCrypto.NewPacketId();
+
         Raise(b, MeshText(a.Me, b, After(b, a.Me.NodeNum), id));
         Raise(b, MeshText(a.Me, b, After(b, a.Me.NodeNum, 2000), id)); // straight from the sender again
-
-        Assert.Empty(b.MeshPublished);
-        Assert.Empty(b.Thread(a));
-    }
-
-    [Fact]
-    public async Task ADirectTextOnMsh_AtOrBeforeTheTimeItBecameDirect_IsShownAsToday()
-    {
-        var (a, b) = await PairAsync();
-        var since = b.Delivery.SinceMs(a.Me.NodeNum)!.Value;
-
-        Raise(b, MeshText(a.Me, b, At(since), text: "at"));
-        Raise(b, MeshText(a.Me, b, At(since - 1), text: "before"));
-
-        Assert.Equal(["before", "at"], b.Thread(a).Select(m => m.Text).ToArray());
-        Assert.All(b.Thread(a), m => Assert.Equal(DeliveryMode.Broadcast, m.Mode));
-        Assert.Empty(b.WebPublished);
-    }
-
-    [Fact]
-    public async Task WhileTheUserHasDirectOff_AMshTextIsShown_AndNothingIsReported()
-    {
-        var (a, b) = await PairAsync();
-        await b.Router.SetDirectDeliveryAsync(a.Me.NodeNum, false);
-
-        Raise(b, MeshText(a.Me, b, After(b, a.Me.NodeNum)));
-
-        Assert.Single(b.Thread(a));
-        await DirectPeer.QuietAsync();
-        Assert.Empty(b.WebPublished);
-    }
-
-    [Fact]
-    public async Task ADirectTextUnderAChannelKey_IsIgnoredWithoutAnAnswer_BecauseAnyoneOnTheChannelCanForgeIt()
-    {
-        var (a, b) = await PairAsync();
-
-        Raise(b, MeshText(a.Me, b, After(b, a.Me.NodeNum), pki: false));
         await DirectPeer.QuietAsync();
 
-        Assert.Empty(b.Thread(a));
-        Assert.Empty(b.WebPublished);
+        Assert.Equal(DeliveryMode.Broadcast, Assert.Single(b.Thread(a)).Mode);
         Assert.Empty(b.MeshPublished);
+        Assert.Empty(b.HeldBack);
+        Assert.Empty(b.WebPublished); // a radio reads nothing there
+    }
+
+    [Fact]
+    public async Task ABroadcastTextFromHistory_IsConfirmedOnWebOnly_UnlessOlderThanSevenDays()
+    {
+        var (a, b) = await PairAsync();
+        var tooOld = MeshText(a.Me, b, DateTime.UtcNow.AddDays(-8), replayed: true, text: "old");
+        var young = MeshText(a.Me, b, DateTime.UtcNow.AddDays(-1), replayed: true, text: "young");
+
+        await b.Router.HandleReplayedAsync(tooOld.Topic, tooOld.Payload, tooOld.RelayTime, a.Me.PublicKey);
+        await b.Router.HandleReplayedAsync(young.Topic, young.Payload, young.RelayTime, a.Me.PublicKey);
+        await DirectPeer.UntilAsync(() => b.WebPublished.Count == 1);
+        await DirectPeer.QuietAsync();
+
+        Assert.Equal([[ServiceEnvelope.Parser.ParseFrom(young.Payload).Packet.Id]], b.AcksSent());
+        Assert.Equal(["old", "young"], b.Thread(a).Select(m => m.Text));
+        Assert.Empty(b.MeshPublished);
+    }
+
+    // ---- The mode is kept with the conversation ----
+
+    [Fact]
+    public async Task ARadioThatWritesFirst_PutsTheConversationOnBroadcast_AndItStays_WhenTheyShowUpOnTheWebApp()
+    {
+        var a = await PeerAsync("Ann");
+        var b = await PeerAsync("Bob");
+        b.Know(a, seen: true); // seen in a channel, say: a radio wrote all the same
+        b.OpenThread(a);
+        Assert.Equal(DeliveryMode.Direct, b.Delivery.ModeOf(a.Me.NodeNum));
+
+        Raise(b, MeshText(a.Me, b, DateTime.UtcNow));
+        await DirectPeer.UntilAsync(() => b.MeshPublished.Count == 1); // on Broadcast now, so its acknowledgment goes too
+        Assert.Equal(DeliveryMode.Broadcast, b.Delivery.ModeOf(a.Me.NodeNum));
+
+        await a.Delivery.SetModeAsync(b.Me.NodeNum, DeliveryMode.Direct);
+        a.Know(b);
+        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "now on the web app");
+        await DirectPeer.UntilAsync(() => b.Thread(a).Count == 2);
+        await b.ReloadAsync();
+        Assert.Equal(DeliveryMode.Broadcast, b.Delivery.ModeOf(a.Me.NodeNum)); // nobody knows whether they are still on the radio
+        await b.Router.SendDirectTextAsync(a.Me.NodeNum, "on the air");
+        Assert.Contains(b.MeshPublished, p => p.Topic.Contains("/PKI/"));
+
+        Assert.True(await b.Router.ChooseDirectAsync(ConversationKey.ForDirect(a.Me.NodeNum))); // the user switches by hand
+        await b.Router.SendDirectTextAsync(a.Me.NodeNum, "Direct");
+        await DirectPeer.UntilAsync(() => a.Thread(b).Any(m => m is { Text: "Direct", Mode: DeliveryMode.Direct }));
+    }
+
+    [Fact]
+    public async Task AWebAppThatWritesFirstOnBroadcast_IsAnsweredDirect()
+    {
+        var a = await PeerAsync("Ann");
+        var b = await PeerAsync("Bob");
+        b.Know(a, seen: false);
+        b.OpenThread(a);
+
+        Raise(b, MeshText(a.Me, b, At(_relay.Next()), webProven: true, text: "shows me"));
+        Raise(b, MeshText(a.Me, b, At(_relay.Next()), webProven: true, text: "second"));
+        await DirectPeer.UntilAsync(() => b.AcksSent().Sum(i => i.Length) == 2);
+
+        Assert.Equal(["shows me", "second"], b.Thread(a).Select(m => m.Text));
+        Assert.Equal(DeliveryMode.Direct, b.Delivery.ModeOf(a.Me.NodeNum)); // only a radio on the other side makes it Broadcast
+        Assert.Empty(b.MeshPublished);
+    }
+
+    /// <summary>
+    /// A web app's message is new, asks to be acknowledged, and the user sends on Broadcast there: its confirmation still goes on <c>web/</c>
+    /// alone, also when it comes twice. The same from a radio is acknowledged on the air.
+    /// </summary>
+    [Fact]
+    public async Task AWebAppsBroadcastText_IsNeverAcknowledgedOnTheAir_AlsoWhereTheUserSendsOnBroadcast()
+    {
+        var (a, b) = await PairAsync();
+        await b.Router.ChooseBroadcastAsync(ConversationKey.ForDirect(a.Me.NodeNum));
+        var id = MeshCrypto.NewPacketId();
+
+        Raise(b, MeshText(a.Me, b, DateTime.UtcNow, id, webProven: true));
+        Raise(b, MeshText(a.Me, b, DateTime.UtcNow, id, webProven: true));
+        await DirectPeer.UntilAsync(() => b.AcksSent().Count == 1);
+        await DirectPeer.QuietAsync();
+        Assert.Equal([[id]], b.AcksSent());
+        Assert.Empty(b.MeshPublished);
+        Assert.Empty(b.HeldBack);
+
+        Raise(b, MeshText(a.Me, b, DateTime.UtcNow, text: "from the radio"));
+        await DirectPeer.UntilAsync(() => b.MeshPublished.Count == 1);
+    }
+
+    /// <summary>Anybody who has the channel's key can write such a text in another's name, so it is shown, and does not put the conversation on the air.</summary>
+    [Fact]
+    public async Task ATextUnderAChannelsKey_IsShown_AndDoesNotPutTheConversationOnBroadcast()
+    {
+        var (a, b) = await PairAsync();
+
+        Raise(b, MeshText(a.Me, b, DateTime.UtcNow, pki: false));
+        await DirectPeer.UntilAsync(() => b.Thread(a).Count == 1);
+        await DirectPeer.QuietAsync();
+
+        Assert.Equal(DeliveryMode.Direct, b.Delivery.ModeOf(a.Me.NodeNum));
+        Assert.Empty(b.MeshPublished);
+        Assert.Empty(b.HeldBack);
     }
 
     [Fact]
@@ -267,6 +336,7 @@ public class MessageRouterDirectTests
         var a = await PeerAsync("Ann");
         var b = await PeerAsync("Bob");
         b.Know(a, seen: false);
+        await b.Delivery.KeepModeAsync(a.Me.NodeNum, DeliveryMode.Broadcast); // a conversation from before
         var other = MeshPacketCodecTests.NewIdentity();
         var info = MeshPacketCodec.BuildChannelPacket("US", a.Me, Chan, MeshPacketCodec.NodeInfoData(a.Me));
 
@@ -278,99 +348,11 @@ public class MessageRouterDirectTests
         Raise(b, new MeshDelivery(again.Topic, again.Payload, At(_relay.Next()), false, a.Me.PublicKey));
 
         Assert.NotNull(b.Nodes.GetWebSinceMs(a.Me.NodeNum));
+        Assert.Equal(DeliveryMode.Broadcast, b.Delivery.ModeOf(a.Me.NodeNum)); // and changes no conversation
         Assert.Empty(b.WebPublished); // a position or a NodeInfo showing them sends nothing
     }
 
-    [Fact]
-    public async Task ADirectTextOnMsh_ThatShowsTheirWebApp_IsShown_AndOneEmptyModeGoesOut()
-    {
-        var a = await PeerAsync("Ann");
-        var b = await PeerAsync("Bob");
-        b.Know(a, seen: false);
-        b.OpenThread(a);
-
-        Raise(b, MeshText(a.Me, b, At(_relay.Next()), webProven: true, text: "shows me"));
-        await DirectPeer.UntilAsync(() => b.ModesSent().Count == 1);
-
-        Assert.Equal("shows me", Assert.Single(b.Thread(a)).Text);
-        Assert.Empty(Assert.Single(b.ModesSent()));
-        Assert.Equal(DeliveryMode.Direct, b.Delivery.ModeOf(a.Me.NodeNum));
-
-        Raise(b, MeshText(a.Me, b, At(_relay.Next()), webProven: true, text: "second"));
-        await DirectPeer.QuietAsync();
-        Assert.Single(b.Thread(a)); // now Direct: the next one is ignored
-    }
-
-    // ---- What goes out by itself ----
-
-    [Fact]
-    public async Task IgnoredIds_GatherInTheModeThatWaits_AtMostFiftyEach_ThenAnotherGoes()
-    {
-        var (a, b) = await PairAsync();
-        var c = await PeerAsync("Slow", interval: TimeSpan.FromMilliseconds(250));
-        c.Know(a); a.Know(c); c.OpenThread(a);
-        var ids = Enumerable.Range(0, 52).Select(_ => MeshCrypto.NewPacketId()).ToArray();
-        // The first notice is held on its way out until every text was handled, so what gathers meanwhile does not depend on
-        // how fast this machine is.
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sending = 0;
-        c.Mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .Returns(async (string topic, byte[] payload, CancellationToken _) =>
-            {
-                if (Interlocked.Increment(ref sending) == 1) await release.Task;
-                c.WebPublished.Add((topic, payload));
-            });
-
-        Raise(c, MeshText(a.Me, c, After(c, a.Me.NodeNum), ids[0]));
-        await DirectPeer.UntilAsync(() => Volatile.Read(ref sending) == 1);
-        foreach (var id in ids[1..]) Raise(c, MeshText(a.Me, c, After(c, a.Me.NodeNum), id));
-        await DirectPeer.UntilAsync(() => c.Router.InboundIdle, 8000); // all handled (ignored texts never reach the thread)
-        release.SetResult();
-        await DirectPeer.UntilAsync(() => c.ModesSent().Count == 3, 8000);
-
-        var modes = c.ModesSent();
-        Assert.Equal(ids[..1], modes[0]);
-        Assert.Equal(50, modes[1].Length);
-        Assert.Equal(ids[1..51], modes[1]);
-        Assert.Equal(ids[51..], modes[2]);
-    }
-
-    [Fact]
-    public async Task AnIdAnOwnDeviceAlreadyReported_IsNotReportedAgain()
-    {
-        var (a, b) = await PairAsync();
-        var b2 = await PeerAsync("Bob2", Convert.ToBase64String(b.Me.PrivateKey));
-        b2.Know(a); b2.OpenThread(a);
-        var id = MeshCrypto.NewPacketId();
-        var text = MeshText(a.Me, b, After(b, a.Me.NodeNum), id);
-
-        Raise(b, text); // the first device reports it; the relay hands the mode to the second one too
-        Raise(b2, MeshText(a.Me, b2, After(b2, a.Me.NodeNum), id));
-        await DirectPeer.QuietAsync();
-
-        Assert.Equal([id], Assert.Single(b.ModesSent()));
-        Assert.Empty(b2.WebPublished);
-        Assert.Empty(b2.Thread(a)); // ignored there as well
-    }
-
-    [Fact]
-    public async Task AnIgnoredTextFromHistory_IsReportedOnWebOnly_UnlessOlderThanSevenDays()
-    {
-        var (a, b) = await PairAsync();
-        b.Nodes.NoteSeenOnWeb(a.Me.NodeNum, a.Me.PublicKey, DateTimeOffset.UtcNow.AddDays(-9).ToUnixTimeMilliseconds()); // Direct for nine days
-        var tooOld = MeshText(a.Me, b, DateTime.UtcNow.AddDays(-8), replayed: true);
-        var young = MeshText(a.Me, b, DateTime.UtcNow.AddDays(-1), replayed: true);
-
-        await b.Router.HandleReplayedAsync(tooOld.Topic, tooOld.Payload, tooOld.RelayTime);
-        await DirectPeer.QuietAsync();
-        Assert.Empty(b.WebPublished);
-
-        await b.Router.HandleReplayedAsync(young.Topic, young.Payload, young.RelayTime);
-        await DirectPeer.UntilAsync(() => b.WebPublished.Count == 1);
-        Assert.Equal([ServiceEnvelope.Parser.ParseFrom(young.Payload).Packet.Id], Assert.Single(b.ModesSent()));
-        Assert.Empty(b.MeshPublished);
-        Assert.Empty(b.Thread(a));
-    }
+    // ---- Radio safety ----
 
     [Fact]
     public async Task APacketFromHistory_PublishesNothingOnMsh_WhateverItIs()
@@ -379,88 +361,23 @@ public class MessageRouterDirectTests
         var stranger = MeshPacketCodecTests.NewIdentity();
         b.Nodes.UpdateUser(new MeshUser(stranger.NodeNum, "Stranger", "STR", stranger.PublicKey, "X", DateTime.UtcNow));
         var webText = b.Seal(a.Me, WebTopic.Text, DirectTexts.Text("old", "Ann"));
-        var webMode = b.Seal(a.Me, WebTopic.Mode, DirectTexts.Mode(5));
-        var ignored = MeshText(a.Me, b, After(b, a.Me.NodeNum), replayed: true);
+        var asked = b.Seal(a.Me, WebTopic.NodeInfo, []); // who are you?
+        var aired = MeshText(a.Me, b, After(b, a.Me.NodeNum), replayed: true);
         var request = MeshText(stranger, b, At(_relay.Next()), replayed: true);
 
         await b.ReplayWebAsync(webText.Topic, webText.Payload, At(_relay.Next()));
-        await b.ReplayWebAsync(webMode.Topic, webMode.Payload, At(_relay.Next()));
-        await b.Router.HandleReplayedAsync(ignored.Topic, ignored.Payload, ignored.RelayTime);
+        await b.ReplayWebAsync(asked.Topic, asked.Payload, At(_relay.Next()));
+        await b.Router.HandleReplayedAsync(aired.Topic, aired.Payload, aired.RelayTime);
         await b.Router.HandleReplayedAsync(request.Topic, request.Payload, request.RelayTime);
         await DirectPeer.QuietAsync();
 
         b.Mqtt.Verify(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.Empty(b.MeshPublished);
+        Assert.All(b.WebPublished, p => Assert.True(WebTopic.TryParse(p.Topic, out var t) && t.Kind == WebTopic.Ack)); // an old question is not answered at all
         Assert.True(b.Router.IsRequest(stranger.NodeNum)); // the request's mesh acknowledgment is for live packets only
     }
 
-    // ---- Marking and Resend ----
-
-    [Fact]
-    public async Task ABroadcastTextTheOtherAppIgnored_IsMarkedNotReceived_NothingIsSent_AndResendSendsItDirectInTheSameBubble()
-    {
-        var a = await PeerAsync("Ann");
-        var b = await PeerAsync("Bob");
-        a.Know(b, seen: false); b.Know(a, seen: true);
-        a.OpenThread(b); b.OpenThread(a);
-
-        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "hello");
-        await DirectPeer.UntilAsync(() => a.Thread(b).Single().NotReceived);
-        await a.Archive.FlushAsync();
-
-        var dropped = a.Thread(b).Single();
-        Assert.Equal((DeliveryMode.Broadcast, true), (dropped.Mode, dropped.NotReceived));
-        Assert.Equal(Receipt.Ignored, a.Store.Rows[new MessageKey(dropped.From, dropped.PacketId)].Receipt); // saved with the message
-        Assert.Empty(a.WebPublished); // nothing is published for it
-        Assert.Empty(b.Thread(a));
-        Assert.Equal(DeliveryMode.Direct, a.Delivery.ModeOf(b.Me.NodeNum)); // the notice showed them on the web app
-        var originalPacket = Assert.Single(a.MeshPublished);
-
-        Assert.True(await a.Router.ResendAsync(dropped));
-
-        var resent = a.Thread(b).Single(); // the same bubble
-        Assert.NotEqual(dropped.PacketId, resent.PacketId);
-        Assert.Equal((DeliveryMode.Direct, false, dropped.TimestampUtc), (resent.Mode, resent.NotReceived, resent.TimestampUtc));
-        await DirectPeer.UntilAsync(() => b.Thread(a).Count == 1);
-        Assert.Equal("hello", b.Thread(a).Single().Text);
-        Assert.True(a.Archive.Tombstones.IsHidden(dropped, replayed: false)); // the old id is gone for good
-        await a.Archive.FlushAsync(); // the archive writes in batches: look at the store only after it
-        Assert.DoesNotContain(new MessageKey(dropped.From, dropped.PacketId), a.Store.Rows.Keys);
-
-        // History brings the dropped copy back as a packet: it stays gone.
-        await a.Router.HandleReplayedAsync(originalPacket.Topic, originalPacket.Payload, At(_relay.Next()));
-        Assert.Single(a.Thread(b));
-        Assert.Single(a.MeshPublished);
-    }
-
-    [Fact]
-    public async Task AModeListingATextWeSentDirect_MarksNothing()
-    {
-        var (a, b) = await PairAsync();
-        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "sent direct");
-        var direct = a.Thread(b).Single();
-
-        var listing = a.Seal(b.Me, WebTopic.Mode, DirectTexts.Mode(direct.PacketId)); // b lists it all the same
-        a.DeliverWeb(listing.Topic, listing.Payload);
-
-        Assert.False(a.Thread(b).Single().NotReceived);
-    }
-
-    [Fact]
-    public async Task AModeFromAnOwnDevice_MarksNothing_ItListsTheOtherPersonsTexts()
-    {
-        var a = await PeerAsync("Ann");
-        var b = await PeerAsync("Bob");
-        a.Know(b, seen: false); b.Know(a, seen: false); a.OpenThread(b); b.OpenThread(a); // neither is Direct: b reports nothing itself
-        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "sent as broadcast");
-        await DirectPeer.QuietAsync();
-        var broadcast = a.Thread(b).Single();
-
-        var fromOwnDevice = b.Seal(a.Me, WebTopic.Mode, DirectTexts.Mode(broadcast.PacketId)); // a topic from our own key
-        a.DeliverWeb(fromOwnDevice.Topic, fromOwnDevice.Payload);
-
-        Assert.False(a.Thread(b).Single().NotReceived);
-    }
+    // ---- Resend ----
 
     [Fact]
     public async Task ResendOfAFailedDirectText_WhileTheModeIsTheSame_SendsTheSameBytesAgain()
@@ -473,7 +390,7 @@ public class MessageRouterDirectTests
             {
                 attempts.Add(payload);
                 if (fail) throw new PublishUnconfirmedException("link died");
-                _relay.RouteWeb(topic, payload);
+                _relay.RouteWeb(a, topic, payload);
                 return Task.CompletedTask;
             });
 
@@ -495,7 +412,7 @@ public class MessageRouterDirectTests
     [Fact]
     public async Task ADirectSend_NeedsNoNodeInfoFirst_AndChangesNoParticipation()
     {
-        var a = await PeerAsync("Ann", participating: false);
+        var a = await PeerAsync("Ann", announced: false);
         var b = await PeerAsync("Bob");
         a.Know(b); b.Know(a); b.OpenThread(a);
 
@@ -507,19 +424,18 @@ public class MessageRouterDirectTests
     }
 
     [Fact]
-    public async Task ADirectText_MayHaveTwoThousandBytes_ABroadcastOneOnlyTwoHundred()
+    public async Task ATextHasOneLimit_WhicheverWayItGoes()
     {
-        var (a, b) = await PairAsync();
-        await a.Router.SendDirectTextAsync(b.Me.NodeNum, new string('x', 2000));
-        await Assert.ThrowsAsync<ArgumentException>(() => a.Router.SendDirectTextAsync(b.Me.NodeNum, new string('x', 2001)));
-
+        var (a, b) = await PairAsync(); // Direct
         var c = await PeerAsync("Cat");
-        a.Know(c, seen: false);
-        await a.Router.SendDirectTextAsync(c.Me.NodeNum, new string('y', 200));
-        await Assert.ThrowsAsync<ArgumentException>(() => a.Router.SendDirectTextAsync(c.Me.NodeNum, new string('y', 201)));
-
-        Assert.Equal(2000, MessageRouterService.TextLimit(DeliveryMode.Direct));
-        Assert.Equal(200, MessageRouterService.TextLimit(DeliveryMode.Broadcast));
+        a.Know(c, seen: false);         // Broadcast
+        foreach (var to in new[] { b, c })
+        {
+            await a.Router.SendDirectTextAsync(to.Me.NodeNum, new string('é', 100)); // 200 bytes: the limit counts bytes, not characters
+            await Assert.ThrowsAsync<ArgumentException>(() => a.Router.SendDirectTextAsync(to.Me.NodeNum, new string('x', 201)));
+        }
+        await a.Router.SendTextAsync(new string('x', 200));
+        await Assert.ThrowsAsync<ArgumentException>(() => a.Router.SendTextAsync(new string('x', 201)));
     }
 
     [Fact]
@@ -537,71 +453,51 @@ public class MessageRouterDirectTests
     }
 
     [Fact]
-    public async Task AWebTextWaitingInTheQueue_GoesOutBeforeAWaitingMode()
+    public async Task AWebTextWaitingInTheQueue_GoesOutBeforeAWaitingAck()
     {
         var (a, b) = await PairAsync();
         var slow = await PeerAsync("Slow", interval: TimeSpan.FromMilliseconds(300));
         slow.Know(a); a.Know(slow); slow.OpenThread(a); a.OpenThread(slow);
-        Raise(slow, MeshText(a.Me, slow, After(slow, a.Me.NodeNum))); // its mode goes at once: the lane is idle
+        var (first, second) = (slow.Seal(a.Me, WebTopic.Text, DirectTexts.Text("one")), slow.Seal(a.Me, WebTopic.Text, DirectTexts.Text("two")));
+        slow.DeliverWeb(first.Topic, first.Payload); // its ack goes at once: the lane is idle
         await DirectPeer.UntilAsync(() => slow.WebPublished.Count == 1);
-        Raise(slow, MeshText(a.Me, slow, After(slow, a.Me.NodeNum, 2000))); // this one's mode has to wait for the budget
+        slow.DeliverWeb(second.Topic, second.Payload); // this one's ack has to wait for the budget
         await slow.Router.SendDirectTextAsync(a.Me.NodeNum, "mine");
 
         await DirectPeer.UntilAsync(() => slow.WebPublished.Count == 3, 5000);
 
-        Assert.Equal([WebTopic.Mode, WebTopic.Text, WebTopic.Mode], slow.WebPublished.Select(p => { WebTopic.TryParse(p.Topic, out var t); return t.Kind; }).ToArray());
+        Assert.Equal([WebTopic.Ack, WebTopic.Text, WebTopic.Ack], slow.WebPublished.Select(p => { WebTopic.TryParse(p.Topic, out var t); return t.Kind; }).ToArray());
     }
 
     // ---- The switch ----
 
     [Fact]
-    public async Task TurningDirectOff_PublishesNothing_AndOnSendsOneEmptyMode()
+    public async Task TheSwitch_PublishesNothing_EitherWay()
     {
         var (a, b) = await PairAsync();
+        var conversation = ConversationKey.ForDirect(b.Me.NodeNum);
 
-        await a.Router.SetDirectDeliveryAsync(b.Me.NodeNum, false);
+        await a.Router.ChooseBroadcastAsync(conversation);
+        Assert.Equal(DeliveryMode.Broadcast, a.Router.SendsAs(conversation));
+        Assert.True(await a.Router.ChooseDirectAsync(conversation));
+        Assert.Equal(DeliveryMode.Direct, a.Router.SendsAs(conversation));
         await DirectPeer.QuietAsync();
+
         Assert.Empty(a.WebPublished);
         Assert.Empty(a.MeshPublished);
-        Assert.Equal(DeliveryMode.Broadcast, a.Delivery.ModeOf(b.Me.NodeNum));
-
-        await a.Router.SetDirectDeliveryAsync(b.Me.NodeNum, true);
-        await a.Router.SetDirectDeliveryAsync(b.Me.NodeNum, true); // already on: nothing more
-        await DirectPeer.UntilAsync(() => a.WebPublished.Count == 1);
-        await DirectPeer.QuietAsync();
-
-        Assert.Empty(Assert.Single(a.ModesSent()));
-        Assert.Equal(DeliveryMode.Direct, a.Delivery.ModeOf(b.Me.NodeNum));
     }
 
     [Fact]
-    public async Task TheSwitchIsLocked_ForSomeoneNeverSeenOnTheWebApp()
+    public async Task Direct_CannotBeChosen_ForSomeoneNeverSeenOnTheWebApp()
     {
         var a = await PeerAsync("Ann");
         var radio = MeshPacketCodecTests.NewIdentity();
         a.Nodes.RecordContact(radio.NodeNum, radio.PublicKey, "Radio", "RAD", _relay.Next());
 
-        await a.Router.SetDirectDeliveryAsync(radio.NodeNum, true);
-        await DirectPeer.QuietAsync();
+        Assert.False(await a.Router.ChooseDirectAsync(ConversationKey.ForDirect(radio.NodeNum)));
 
-        Assert.True(a.Delivery.IsLocked(radio.NodeNum));
+        Assert.Equal(DeliveryMode.Broadcast, a.Delivery.ModeOf(radio.NodeNum));
         Assert.Empty(a.WebPublished);
-    }
-
-    [Fact]
-    public async Task DirectTurnedOffBeforeAnyMessage_HoldsWhenTheOtherSideWritesDirect()
-    {
-        var a = await PeerAsync("Ann");
-        var b = await PeerAsync("Bob");
-        a.Know(b, seen: false); b.Know(a);
-        a.OpenThread(b); b.OpenThread(a);
-        await a.Router.SetDirectDeliveryAsync(b.Me.NodeNum, false);
-
-        await b.Router.SendDirectTextAsync(a.Me.NodeNum, "direct from Bob");
-
-        Assert.Equal("direct from Bob", Assert.Single(a.Thread(b)).Text); // a conversation turned off still shows what comes Direct
-        Assert.True(a.Delivery.IsOff(b.Me.NodeNum));
-        Assert.Equal(DeliveryMode.Broadcast, a.Delivery.ModeOf(b.Me.NodeNum));
     }
 
     [Fact]
@@ -611,38 +507,11 @@ public class MessageRouterDirectTests
         var a2 = await PeerAsync("Ann2", Convert.ToBase64String(a.Me.PrivateKey));
         a2.Know(b); a2.OpenThread(b);
 
-        await a.Router.SetDirectDeliveryAsync(b.Me.NodeNum, false);
+        await a.Router.ChooseBroadcastAsync(ConversationKey.ForDirect(b.Me.NodeNum));
+        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "on the air");
+        await DirectPeer.UntilAsync(() => a2.Thread(b).Count == 1); // a copy of what the first device sent
 
         Assert.Equal(DeliveryMode.Direct, a2.Delivery.ModeOf(b.Me.NodeNum));
-    }
-
-    [Fact]
-    public async Task AModeFromSomeoneWeHaveNoConversationWith_CausesNothing()
-    {
-        var a = await PeerAsync("Ann");
-        var b = await PeerAsync("Bob");
-        b.Know(a, seen: false);
-        var mode = b.Seal(a.Me, WebTopic.Mode, DirectTexts.Mode());
-
-        b.DeliverWeb(mode.Topic, mode.Payload);
-        await DirectPeer.QuietAsync();
-
-        Assert.Null(b.Nodes.GetWebSinceMs(a.Me.NodeNum));
-        Assert.Empty(b.WebPublished);
-    }
-
-    [Fact]
-    public async Task AModeInAConversation_ShowsTheOtherAppAsSeen_AndMakesTheDmDirect()
-    {
-        var a = await PeerAsync("Ann");
-        var b = await PeerAsync("Bob");
-        b.Know(a, seen: false); b.OpenThread(a);
-        var mode = b.Seal(a.Me, WebTopic.Mode, DirectTexts.Mode());
-
-        b.DeliverWeb(mode.Topic, mode.Payload);
-
-        Assert.Equal(DeliveryMode.Direct, b.Delivery.ModeOf(a.Me.NodeNum));
-        Assert.Empty(b.WebPublished);
     }
 
     [Fact]

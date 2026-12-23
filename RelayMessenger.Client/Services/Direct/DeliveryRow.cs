@@ -1,30 +1,28 @@
 namespace RelayMessenger.Client.Services.Direct;
 
 /// <summary>
-/// What the "Delivery" section of a DM's settings page shows, decided in one place (the page only draws it): the mode in use
-/// with its sentence, whether the switch is on and usable, which icon is green, and the line for a connection whose key the
-/// relay could not confirm. The sentences are the plan's, kept here so a view cannot drift from them.
+/// What "How you send" on a message's settings page shows, decided in one place (the page only draws it): the mode in use
+/// with its sentence, whether Direct can be chosen, and the line for a connection whose key the relay could not confirm.
 /// </summary>
-public sealed record DeliveryRow(DeliveryMode Mode, string Text, bool SwitchOn, bool SwitchDisabled, bool ShowUnproven)
+public sealed record DeliveryRow(DeliveryMode Mode, string Text, bool DirectDisabled, bool ShowUnproven)
 {
-    public const string DirectText = "Direct: web app to web app. Radios are left out.";
-    public const string BroadcastText = "Broadcast: everyone on this server, radios included.";
-
     /// <summary>Provisional wording: one place so it can change.</summary>
     public const string UnprovenText = "Direct does not work on this connection: the relay could not confirm this app's key.";
 
-    public static string LockedText(string name) => $"Broadcast: {name} has not been seen on the web app.";
+    public const string OnlyOnRadioText = "Only seen on a radio. Direct needs the web app.";
+    public const string BroadcastForRadio = "Broadcast is for reaching a radio.";
 
-    /// <summary>The icon in use is green (<c>--accent</c>), the other grey (<c>--text-2</c>): the page shows which icon the next message gets.</summary>
-    public bool IsGreen(DeliveryMode icon) => icon == Mode;
+    public static string DirectText(string name) => $"To {name}'s web app";
+
+    public static string BroadcastText(string name) => $"To {name} over the mesh";
 
     public static DeliveryRow For(DeliveryModeService delivery, WebDmStatus connection, uint peer, string name)
-        => From(delivery.ModeOf(peer), delivery.IsLocked(peer), connection, name);
+        => From(delivery.ModeOf(peer), !delivery.IsSeenOnWeb(peer), connection, name);
 
-    public static DeliveryRow From(DeliveryMode mode, bool locked, WebDmStatus connection, string name) => new(
+    /// <param name="unseen">Never seen on the web app: Broadcast is the only way there is.</param>
+    public static DeliveryRow From(DeliveryMode mode, bool unseen, WebDmStatus connection, string name) => new(
         mode,
-        mode == DeliveryMode.Direct ? DirectText : locked ? LockedText(name) : BroadcastText,
-        SwitchOn: mode == DeliveryMode.Direct,
-        SwitchDisabled: locked,
+        unseen && mode == DeliveryMode.Broadcast ? OnlyOnRadioText : mode == DeliveryMode.Direct ? DirectText(name) : BroadcastText(name),
+        DirectDisabled: unseen && mode == DeliveryMode.Broadcast,
         ShowUnproven: connection == WebDmStatus.Unproven);
 }

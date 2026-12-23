@@ -3,6 +3,7 @@ using Meshtastic.Protobufs;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Direct;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
@@ -51,7 +52,7 @@ public class ChannelInvitePositionTests
     [InlineData(true, true)]
     public void Encode_CarriesThePrecisionWhenEitherSwitchIsOn(bool broadcast, bool requests)
     {
-        var channel = new ChannelConfig("Ops", Own, 16, broadcast, requests);
+        var channel = new ChannelConfig("Ops", Own, 16, broadcast, requests, Number: 1, Mode: DeliveryMode.Broadcast);
         var settings = Assert.Single(Decode(ChannelLink.Encode(channel)).Settings);
         Assert.Equal(16u, settings.ModuleSettings.PositionPrecision);
     }
@@ -69,7 +70,7 @@ public class ChannelInvitePositionTests
     [Fact]
     public void Encode_CapsAPreciseValueOnADefaultKey()
     {
-        var settings = Assert.Single(Decode(ChannelLink.Encode(new ChannelConfig("LongFast", "AQ==", 32, PositionRequests: true))).Settings);
+        var settings = Assert.Single(Decode(ChannelLink.Encode(new ChannelConfig("LongFast", "AQ==", 32, PositionRequests: true, Number: 1, Mode: DeliveryMode.Broadcast))).Settings);
         Assert.Equal(15u, settings.ModuleSettings.PositionPrecision);
     }
 
@@ -152,30 +153,27 @@ public class ChannelInvitePositionTests
     // ---- matching ----
 
     [Fact]
-    public void Match_SameKeyWithADifferentPositionSettingIsPositionDiffers()
+    public void Match_GoesByNameAndKey_WhateverTheLinkSaysAboutPosition()
     {
-        ChannelConfig[] saved = [new("Off", Own), new("On", Own, 15, PositionRequests: true), new("Broadcast", Own, 15, true, true)];
-        Assert.Equal(ChannelMatch.PositionDiffers, ChannelService.Match(saved, new ChannelConfig("Off", Own, 15, PositionRequests: true)));
-        Assert.Equal(ChannelMatch.PositionDiffers, ChannelService.Match(saved, new ChannelConfig("On", Own)));
-        Assert.Equal(ChannelMatch.PositionDiffers, ChannelService.Match(saved, new ChannelConfig("On", Own, 17, PositionRequests: true)));
-        Assert.Equal(ChannelMatch.Joined, ChannelService.Match(saved, new ChannelConfig("On", Own, 15, PositionRequests: true)));
-        Assert.Equal(ChannelMatch.Joined, ChannelService.Match(saved, new ChannelConfig("Broadcast", Own, 15, PositionRequests: true))); // broadcasting is not part of a link
-        Assert.Equal(ChannelMatch.Joined, ChannelService.Match(saved, new ChannelConfig("Off", Own, 19))); // a remembered precision while off does not count
+        ChannelConfig[] saved = [new("Off", Own), new("On", Own, 15, PositionRequests: true), new("Plain", "")];
+        Assert.Equal(ChannelMatch.Joined, ChannelService.Match(saved, new ChannelConfig("Off", Own, 15, PositionRequests: true)));
+        Assert.Equal(ChannelMatch.Joined, ChannelService.Match(saved, new ChannelConfig("On", Own)));
+        Assert.Equal(ChannelMatch.Joined, ChannelService.Match(saved, new ChannelConfig("Plain", "AA=="))); // no key, written as Meshtastic's key number 0
         Assert.Equal(ChannelMatch.KeyDiffers, ChannelService.Match(saved, new ChannelConfig("On", OtherKey)));
+        Assert.Equal(ChannelMatch.New, ChannelService.Match(saved, new ChannelConfig("on", Own)));
     }
 
     // ---- joining ----
 
     [Fact]
-    public async Task Join_NewChannelTakesTheLinksPosition_ButNeverBroadcasts()
+    public async Task Join_NewChannelSharesNoPosition_WhateverTheLinkAsks_AndRemembersItsPrecision()
     {
         await _channels.JoinAsync([new ChannelConfig("Ops", Own, 17, BroadcastPosition: true, PositionRequests: true)]);
 
         var ops = _channels.Find("Ops")!;
-        Assert.True(ops.PositionRequests);
+        Assert.False(ops.SharesPosition); // off until the user turns it on
         Assert.Equal(17, ops.PositionPrecision);
-        Assert.False(ops.BroadcastPosition);
-        Assert.Equal(0, _channels.BroadcastIndex); // still LongFast
+        Assert.Equal("LongFast", _channels.BroadcastChannel?.Name); // still
     }
 
     [Fact]
@@ -190,10 +188,9 @@ public class ChannelInvitePositionTests
     [Fact]
     public async Task Join_NewChannelOnADefaultKeyIsCappedAt15()
     {
-        ChannelLink.TryParse(ChannelLink.Encode(new ChannelConfig("Pub", "AQ==", 32, PositionRequests: true)), out var link, out _);
+        ChannelLink.TryParse(ChannelLink.Encode(new ChannelConfig("Pub", "AQ==", 32, PositionRequests: true, Number: 1, Mode: DeliveryMode.Broadcast)), out var link, out _);
         await _channels.JoinAsync(link);
         Assert.Equal(15, _channels.Find("Pub")!.PositionPrecision);
-        Assert.True(_channels.Find("Pub")!.PositionRequests);
     }
 
     [Fact]
@@ -201,108 +198,31 @@ public class ChannelInvitePositionTests
     {
         await _channels.SetBroadcastAsync(null);
         await _channels.JoinAsync([new ChannelConfig("Ops", Own, 17, PositionRequests: true), new ChannelConfig("LongFast", "AQ==", 15, PositionRequests: true)]);
-        Assert.Null(_channels.BroadcastIndex);
+        Assert.Null(_channels.BroadcastChannel);
     }
 
     [Fact]
-    public async Task Join_KeyDiffers_TakesTheKeyAndThePositionFromTheLink()
+    public async Task Join_AChannelThatIsHere_ChangesNothing_WhateverTheLinkSays()
     {
-        await _channels.SaveAsync([new("LongFast", "AQ==", 13, true, true), new("Ops", Own, 17, PositionRequests: true)]);
+        await _channels.SaveAsync([new("LongFast", "AQ==", 13), new("Ops", Own, 17, BroadcastPosition: true, PositionRequests: true, Number: 2)]);
+        var before = _channels.Configs.ToList();
+        _storage.Invocations.Clear();
 
-        await _channels.JoinAsync([new ChannelConfig("Ops", OtherKey, 12, PositionRequests: true)]);
+        await _channels.JoinAsync([new ChannelConfig("Ops", Own, 12, PositionRequests: true, Number: 5), new ChannelConfig("LongFast", "AQ==")], replace: true);
 
-        var ops = _channels.Find("Ops")!;
-        Assert.Equal(OtherKey, ops.Psk);
-        Assert.Equal(12, ops.PositionPrecision);
-        Assert.True(ops.PositionRequests);
-        Assert.Equal(0, _channels.BroadcastIndex);
+        _storage.Verify(s => s.SetItemAsync("mesh_channels", It.IsAny<string>()), Times.Never);
+        Assert.Equal(before, _channels.Configs);
     }
 
     [Fact]
-    public async Task Join_KeyDiffers_CanTurnSharingOff_AndEndsBroadcastingThere()
-    {
-        await _channels.SaveAsync([new("LongFast", "AQ==", 13), new("Ops", Own, 17, BroadcastPosition: true, PositionRequests: true)]);
-        Assert.Equal(1, _channels.BroadcastIndex);
-
-        await _channels.JoinAsync([new ChannelConfig("Ops", OtherKey)]); // the link says off
-
-        var ops = _channels.Find("Ops")!;
-        Assert.False(ops.PositionRequests);
-        Assert.False(ops.BroadcastPosition);
-        Assert.Null(_channels.BroadcastIndex);
-        Assert.Equal(17, ops.PositionPrecision); // remembered, switches off
-    }
-
-    [Fact]
-    public async Task Join_KeyDiffers_KeepsBroadcastingAtTheLinksPrecision()
-    {
-        await _channels.SaveAsync([new("LongFast", "AQ==", 13), new("Ops", Own, 17, BroadcastPosition: true, PositionRequests: true)]);
-
-        await _channels.JoinAsync([new ChannelConfig("Ops", OtherKey, 14, PositionRequests: true)]);
-
-        var ops = _channels.Find("Ops")!;
-        Assert.True(ops.BroadcastPosition);
-        Assert.Equal(14, ops.PositionPrecision);
-        Assert.Equal(1, _channels.BroadcastIndex);
-    }
-
-    [Fact]
-    public async Task Join_KeyDiffers_ToADefaultKeyCapsAKeptPrecision()
+    public async Task Join_AReplacedChannel_NoLongerSharesOurPosition()
     {
         await _channels.SaveAsync([new("LongFast", "AQ==", 13), new("Ops", Own, 32, BroadcastPosition: true, PositionRequests: true)]);
 
-        await _channels.JoinAsync([new ChannelConfig("Ops", "AQ==", 32, PositionRequests: true)]);
+        await _channels.JoinAsync([new ChannelConfig("Ops", "AQ==", 32, PositionRequests: true)], replace: true);
 
-        Assert.Equal(15, _channels.Find("Ops")!.PositionPrecision);
-        Assert.True(_channels.Find("Ops")!.BroadcastPosition);
-    }
-
-    [Fact]
-    public async Task Join_SameKeyDifferentPosition_UpdatesRequestsAndPrecision_NeverStartsBroadcasting()
-    {
-        await _channels.SaveAsync([new("LongFast", "AQ==", 13, true, true), new("Ops", Own, 17)]);
-
-        await _channels.JoinAsync([new ChannelConfig("Ops", Own, 16, PositionRequests: true)]);
-
-        var ops = _channels.Find("Ops")!;
-        Assert.True(ops.PositionRequests);
-        Assert.Equal(16, ops.PositionPrecision);
-        Assert.False(ops.BroadcastPosition);
-        Assert.Equal(0, _channels.BroadcastIndex);
-    }
-
-    [Fact]
-    public async Task Join_SameKeyDifferentPosition_KeepsBroadcastingAtTheNewPrecision()
-    {
-        await _channels.SaveAsync([new("LongFast", "AQ==", 13), new("Ops", Own, 17, BroadcastPosition: true, PositionRequests: true)]);
-
-        await _channels.JoinAsync([new ChannelConfig("Ops", Own, 12, PositionRequests: true)]);
-
-        Assert.True(_channels.Find("Ops")!.BroadcastPosition);
-        Assert.Equal(12, _channels.Find("Ops")!.PositionPrecision);
-    }
-
-    [Fact]
-    public async Task Join_SameKeyOffLink_TurnsTheBroadcastChannelOff()
-    {
-        await _channels.SaveAsync([new("Ops", Own, 17, BroadcastPosition: true, PositionRequests: true)]);
-
-        await _channels.JoinAsync([new ChannelConfig("Ops", Own)]);
-
-        Assert.False(_channels.Find("Ops")!.SharesPosition);
-        Assert.Null(_channels.BroadcastIndex);
-    }
-
-    [Fact]
-    public async Task Join_SavesNothingWhenOnlyTheRememberedPrecisionDiffers()
-    {
-        await _channels.SaveAsync([new("Ops", Own, 17)]);
-        _storage.Invocations.Clear();
-
-        await _channels.JoinAsync([new ChannelConfig("Ops", Own, 12)]);
-
-        _storage.Verify(s => s.SetItemAsync("mesh_channels", It.IsAny<string>()), Times.Never);
-        Assert.Equal(17, _channels.Find("Ops")!.PositionPrecision);
+        Assert.Equal(new ChannelConfig("Ops", "AQ==", 15), _channels.Find("Ops")); // capped for its key
+        Assert.Null(_channels.BroadcastChannel);
     }
 
     // ---- wording ----
@@ -310,32 +230,25 @@ public class ChannelInvitePositionTests
     [Fact]
     public void Includes_SaysWhatTheLinkCarries()
     {
-        Assert.Equal($"Includes position sharing: {PositionPrecision.RadiusLabel(16)}", ChannelInviteText.Includes(new ChannelConfig("Ops", Own, 16, PositionRequests: true)));
+        Assert.Equal($"Includes position sharing: {PositionPrecision.RadiusLabel(16)}", ChannelInviteText.Includes(new ChannelConfig("Ops", Own, 16, PositionRequests: true, Number: 1, Mode: DeliveryMode.Broadcast)));
+        Assert.Equal(ChannelInviteText.NoPosition, ChannelInviteText.Includes(new ChannelConfig("Ops", Own, 16, PositionRequests: true))); // sent Direct: nobody asks there
         Assert.Equal("Includes position sharing: precise", ChannelInviteText.Includes(new ChannelConfig("Ops", Own, 32, true, true)));
         Assert.Equal(ChannelInviteText.NoPosition, ChannelInviteText.Includes(new ChannelConfig("Ops", Own, 16)));
     }
 
     [Fact]
     public void Includes_ShowsTheCapOnADefaultKey()
-        => Assert.Equal($"Includes position sharing: {PositionPrecision.RadiusLabel(15)}", ChannelInviteText.Includes(new ChannelConfig("LongFast", "AQ==", 32, PositionRequests: true)));
+        => Assert.Equal($"Includes position sharing: {PositionPrecision.RadiusLabel(15)}", ChannelInviteText.Includes(new ChannelConfig("LongFast", "AQ==", 32, PositionRequests: true, Number: 1, Mode: DeliveryMode.Broadcast)));
 
     [Fact]
-    public void Warning_SaysThePositionWillBeShared()
-        => Assert.Equal($"This channel will share your position ({PositionPrecision.RadiusLabel(16)})",
-            ChannelInviteText.Warning(new ChannelConfig("Ops", Own, 16, PositionRequests: true), null));
+    public void AsksForPosition_SaysThatTheLinkAsks_AndThatItStaysOff()
+        => Assert.Equal($"The link asks for your position in Ops ({PositionPrecision.RadiusLabel(16)}). It stays off until you turn it on.",
+            ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own, 16, PositionRequests: true)));
 
     [Fact]
-    public void Warning_IsPlainWhenNothingIsShared()
+    public void AsksForPosition_IsNothingWhenTheLinkDoesNotAsk()
     {
-        Assert.Null(ChannelInviteText.Warning(new ChannelConfig("Ops", Own), null));
-        Assert.Null(ChannelInviteText.Warning(new ChannelConfig("Ops", Own), new ChannelConfig("Ops", Own)));
-    }
-
-    [Fact]
-    public void Warning_SaysWhenSharingWillTurnOff()
-    {
-        var saved = new ChannelConfig("Ops", Own, 16, PositionRequests: true);
-        Assert.Equal(ChannelInviteText.TurnsOff, ChannelInviteText.Warning(new ChannelConfig("Ops", Own), saved));
-        Assert.StartsWith(ChannelInviteText.TurnsOff, ChannelInviteText.Warning(new ChannelConfig("Ops", Own), saved with { BroadcastPosition = true }));
+        Assert.Null(ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own)));
+        Assert.Null(ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own, 16))); // a remembered precision while off does not count
     }
 }

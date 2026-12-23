@@ -26,9 +26,13 @@
 /* A module's admin part (admins only): the bottom of its group, under a green "Admin" strip that runs the card's width. */
 .conn-admin { padding: 0 16px 12px; border-top: 1px solid var(--line); }
 .conn-admin-strip { display: flex; align-items: center; gap: 6px; margin: 0 -16px 4px; padding: 8px 16px; background: var(--surface); font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+/* An admin's buttons as in a conversation's settings: pills that read as buttons, in one line. */
+.conn-admin .btn { border-radius: 999px; white-space: nowrap; flex: 0 0 auto; }
+.conn-admin .btn-outline-secondary { color: var(--text); border-color: #5a5a5a; }
+.conn-admin .btn-outline-secondary:hover { background: var(--hover); }
 .conn-admin-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .conn-admin-row .pref-text { flex: 1 1 auto; min-width: 0; }
-/* Kept channels: a small opt-in / opt-out table. A bordered box; each group starts with a tinted header (icon, name,
+/* What is approved: a small table. A bordered box; each group starts with a tinted header (icon, name,
    count); rows inside a group are split by faint lines, so only the group headers read as breaks. */
 .conn-keep-table { margin: 2px 0 4px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--app-bg); }
 .conn-keep-group { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: .75rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-2); background: var(--surface-2); }

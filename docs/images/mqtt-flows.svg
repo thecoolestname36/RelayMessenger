@@ -31,7 +31,7 @@
   <line x1="530" y1="102" x2="530" y2="1440" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="449.5" y="68" width="161" height="28" rx="14" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="1.5"/>
   <text x="530" y="82" text-anchor="middle" dominant-baseline="middle" class="head" style="fill:#ffffff">RELAY SERVICES</text>
   <text x="530" y="1464" text-anchor="middle" dominant-baseline="middle" class="cap">reads the relay, never publishes;</text>
-  <text x="530" y="1484" text-anchor="middle" dominant-baseline="middle" class="cap">keeps only kept chats, still encrypted</text>
+  <text x="530" y="1484" text-anchor="middle" dominant-baseline="middle" class="cap">stores approved chats, still encrypted</text>
   <line x1="830" y1="102" x2="830" y2="1440" stroke="#1c1c1c" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><rect x="759.0" y="68" width="142" height="28" rx="14" fill="#67ea94" stroke="#1c1c1c" stroke-width="1.5"/>
   <text x="830" y="82" text-anchor="middle" dominant-baseline="middle" class="head" style="fill:#1c1c1c">RELAY BROKER</text>
   <text x="830" y="1464" text-anchor="middle" dominant-baseline="middle" class="cap">msh/ + web/ ACL, rate limits, retain cleared,</text>
@@ -88,27 +88,27 @@
   <line x1="856" y1="574" x2="833" y2="574" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
   <rect x="556" y="626" width="266" height="60" rx="22" fill="#67ea94" stroke="#1c1c1c" stroke-width="2"/>
   <text x="689" y="639.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">the same live packets</text>
-  <text x="689" y="656.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">kept chats are stored, still encrypted;</text>
+  <text x="689" y="656.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">approved chats are stored, encrypted;</text>
   <text x="689" y="672.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">enabled chats raise a notification</text>
   <line x1="556" y1="656" x2="533" y2="656" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
   <rect x="20" y="712" width="1380" height="34" rx="6" fill="#e7eaf0"/>
   <rect x="20" y="712" width="6" height="34" rx="3" fill="#2c2d3c"/>
   <text x="40" y="729" dominant-baseline="middle"><tspan class="sec">3. Direct messages: web/</tspan><tspan class="sub" dx="12">between two web apps only, sealed between their two keys</tspan></text>
   <rect x="146" y="760" width="658" height="44" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="475" y="773.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE web/1/+/{own key}/+ and web/1/+/+/{own key}</text>
+  <text x="475" y="773.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE web/1/dm/+/{own key}/+ and web/1/dm/+/+/{own key}</text>
   <text x="475" y="790.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">only once the CONNACK says web-dm = 1: the relay proved this key</text>
   <line x1="804" y1="782" x2="827" y2="782" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
   <rect x="516" y="816" width="288" height="44" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="660" y="829.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE web/1/{text|mode|ack}/#</text>
+  <text x="660" y="829.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">SUBSCRIBE web/1/{scope}/{kind}/#</text>
   <text x="660" y="846.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">read-only service account</text>
   <line x1="804" y1="838" x2="827" y2="838" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
   <rect x="146" y="872" width="658" height="60" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="475" y="885.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">PUBLISH web/1/{text|mode|ack}/{to}/{own key}</text>
+  <text x="475" y="885.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">PUBLISH web/1/dm/{kind}/{to}/{own key}</text>
   <text x="475" y="902.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">sealed for the other key, paced 1/s;</text>
   <text x="475" y="918.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">only under its own proven key</text>
   <line x1="804" y1="902" x2="827" y2="902" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
   <rect x="186" y="944" width="636" height="60" rx="22" fill="#67ea94" stroke="#1c1c1c" stroke-width="2"/>
-  <text x="504" y="957.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">web/1/+/{own key}/+ live</text>
+  <text x="504" y="957.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">web/1/dm/+/{own key}/+ live</text>
   <text x="504" y="974.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">only to the recipient's web app and the sender's other devices,</text>
   <text x="504" y="990.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">stamped with relay-time-ms, relay-src and relay-key</text>
   <line x1="186" y1="974" x2="163" y2="974" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
@@ -119,7 +119,7 @@
   <line x1="1244" y1="974" x2="1270" y2="974" stroke="#b85450" stroke-width="2"/><path d="M1263,967 L1277,981 M1263,981 L1277,967" stroke="#b85450" stroke-width="3"/>
   <rect x="556" y="1016" width="266" height="60" rx="22" fill="#67ea94" stroke="#1c1c1c" stroke-width="2"/>
   <text x="689" y="1029.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#1c1c1c">the same sealed messages</text>
-  <text x="689" y="1046.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">kept DMs are stored, still sealed;</text>
+  <text x="689" y="1046.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">approved ones are stored, sealed;</text>
   <text x="689" y="1062.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#1f2a24">a text alerts the recipient's key</text>
   <line x1="556" y1="1046" x2="533" y2="1046" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
   <rect x="20" y="1102" width="1380" height="34" rx="6" fill="#e7eaf0"/>
@@ -127,8 +127,8 @@
   <text x="40" y="1119" dominant-baseline="middle"><tspan class="sec">4. History and notifications: HTTPS</tspan><tspan class="sub" dx="12">straight between the browser and Relay Services, not through the relay</tspan></text>
   <rect x="146" y="1150" width="358" height="60" rx="22" fill="#2c2d3c" stroke="#1c1c1c" stroke-width="2"/>
   <text x="325" y="1163.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">HTTPS POST /history/page</text>
-  <text x="325" y="1180.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">a token from the same key proof; also keepers,</text>
-  <text x="325" y="1196.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">access requests and notification settings</text>
+  <text x="325" y="1180.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">a token from the same key proof; also approvals</text>
+  <text x="325" y="1196.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d0d2de">and notification settings</text>
   <line x1="504" y1="1180" x2="527" y2="1180" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
   <rect x="186" y="1222" width="358" height="60" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
   <text x="365" y="1235.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">200 OK: stored packets, newest first</text>
@@ -141,7 +141,7 @@
   <line x1="1244" y1="1252" x2="1270" y2="1252" stroke="#b85450" stroke-width="2"/><path d="M1263,1245 L1277,1259 M1263,1259 L1277,1245" stroke="#b85450" stroke-width="3"/>
   <rect x="186" y="1294" width="358" height="60" rx="22" fill="#1f6b3f" stroke="#1c1c1c" stroke-width="2"/>
   <text x="365" y="1307.5" text-anchor="middle" dominant-baseline="middle" class="topic" style="fill:#ffffff">live updates: SignalR /api/v1/hub</text>
-  <text x="365" y="1324.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">says that access or a chat's status changed, so</text>
+  <text x="365" y="1324.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">says that an approval or a chat changed, so</text>
   <text x="365" y="1340.5" text-anchor="middle" dominant-baseline="middle" class="detail" style="fill:#d7efe0">the app asks again; never carries packets</text>
   <line x1="186" y1="1324" x2="163" y2="1324" stroke="#1c1c1c" stroke-width="2" marker-end="url(#arrow)"/>
   <rect x="556" y="1302" width="248" height="44" rx="22" fill="#f8cecc" stroke="#b85450" stroke-width="2"/>

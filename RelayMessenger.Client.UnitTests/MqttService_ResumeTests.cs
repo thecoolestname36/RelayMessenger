@@ -31,13 +31,9 @@ public class MqttService_ResumeTests : IAsyncDisposable
 
     public MqttService_ResumeTests()
     {
-        _service = new MqttService(Create, "ws://x/msh", "US", NullLogger<MqttService>.Instance, MqttServiceTestKit.Identity())
-        {
-            // Long enough that nothing happens by itself within a test unless it shortens one of these.
-            MinReconnectDelay = TimeSpan.FromHours(1),
-            MaxReconnectDelay = TimeSpan.FromHours(1),
-            RateLimitedReconnectDelay = TimeSpan.FromHours(1),
-        };
+        _service = MqttServiceTestKit.Service(Create);
+        // Long enough that nothing happens by itself within a test unless it shortens one of these.
+        _service.MinReconnectDelay = _service.MaxReconnectDelay = _service.RateLimitedReconnectDelay = TimeSpan.FromHours(1);
     }
 
     public ValueTask DisposeAsync() => _service.DisposeAsync();
@@ -173,7 +169,7 @@ public class MqttService_ResumeTests : IAsyncDisposable
         var published = 0;
         _service.OnActivity += k => { if (k == LinkActivity.Sent) published++; };
 
-        await Assert.ThrowsAsync<PublishUnconfirmedException>(() => _service.PublishAsync("msh/US/2/e/LongFast/!1", [1], MeshPublish.NoHeaders));
+        await Assert.ThrowsAsync<PublishUnconfirmedException>(() => _service.PublishTextAsync());
 
         await Eventually(() => _service.IsConnected);
         Assert.True(_clients[0].Disposed);
@@ -192,7 +188,7 @@ public class MqttService_ResumeTests : IAsyncDisposable
         var confirmed = new TaskCompletionSource<MqttClientPublishResult>();
         _clients[0].Mock.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>())).Returns(confirmed.Task);
 
-        var publish = _service.PublishAsync("msh/US/2/e/LongFast/!1", [1], MeshPublish.NoHeaders);
+        var publish = _service.PublishTextAsync();
         for (var i = 0; i < 10; i++) { await Task.Delay(100); await _service.HandleIncomingAsync(Heard()); } // streamed history ahead of it
         confirmed.SetResult(new MqttClientPublishResult(1, MqttClientPublishReasonCode.Success, null, []));
         await publish;
@@ -210,7 +206,7 @@ public class MqttService_ResumeTests : IAsyncDisposable
         _clients[0].Mock.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
             .Returns(new TaskCompletionSource<MqttClientPublishResult>().Task);
 
-        var publish = _service.PublishAsync("msh/US/2/e/LongFast/!1", [1], MeshPublish.NoHeaders);
+        var publish = _service.PublishTextAsync();
         for (var i = 0; i < 30 && !publish.IsCompleted; i++) { await Task.Delay(100); await _service.HandleIncomingAsync(Heard()); }
 
         await Assert.ThrowsAsync<PublishUnconfirmedException>(() => publish);

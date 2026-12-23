@@ -26,13 +26,6 @@ public readonly record struct HeldText(uint From, uint PacketId, long RelayMs);
 /// <summary>A request that waits: <paramref name="StartedMs"/> is the relay time at which it began to wait.</summary>
 public readonly record struct WaitingRequest(uint Peer, long StartedMs);
 
-/// <summary>What Approve changes. <paramref name="SeenFromMs"/>: the person is seen on the web app from this relay time, the
-/// earliest Direct text held (null: none held). <paramref name="OwesEmptyMode"/>: send one empty <c>mode</c>.</summary>
-public readonly record struct Approval(long? SeenFromMs, bool OwesEmptyMode);
-
-/// <summary>A held text for <see cref="MessageRequests.Approve"/>: its path, its relay time, and whether it is the other person's.</summary>
-public readonly record struct ApprovedText(ArrivalPath Path, long RelayMs, bool FromPeer = true);
-
 /// <summary>
 /// The rules of "a first message from someone new is a request" (docs/direct-delivery-plan.md, Requests), pure. The caps
 /// are callable on their own: the caller applies them only when no history stream runs, as today's held DMs are.
@@ -69,18 +62,5 @@ public static class MessageRequests
             .OrderBy(x => x.r.StartedMs).ThenBy(x => x.index)
             .Take(waiting.Count - MaxRequests)
             .Select(x => x.r.Peer).ToList();
-    }
-
-    /// <summary>
-    /// What Approve changes. The person is seen from the earliest <c>web/</c> text of theirs it holds. An empty <c>mode</c> is
-    /// owed when the DM is Direct after that (seen, and not turned off) and the request holds Broadcast texts of theirs: those
-    /// are shown, and their app has to learn that this one is Direct.
-    /// </summary>
-    public static Approval Approve(IReadOnlyList<ApprovedText> held, bool seenBefore, bool off)
-    {
-        ArgumentNullException.ThrowIfNull(held);
-        var web = held.Where(t => t.FromPeer && t.Path == ArrivalPath.Web).Select(t => (long?)t.RelayMs).Min();
-        var direct = (seenBefore || web is not null) && !off;
-        return new Approval(web, direct && held.Any(t => t.FromPeer && t.Path == ArrivalPath.Mesh));
     }
 }

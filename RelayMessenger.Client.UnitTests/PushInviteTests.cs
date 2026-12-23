@@ -32,10 +32,9 @@ public class PushInviteTests
     }
 
     [Fact]
-    public void ChannelLink_ShareUrl_HasNoNotify_WhenOffOrKeyless()
+    public void ChannelLink_ShareUrl_HasNoNotify_WhenOff()
     {
         Assert.DoesNotContain("notify", ChannelLink.ShareUrl("https://host/", Ops()));
-        Assert.DoesNotContain("notify", ChannelLink.ShareUrl("https://host/", Ops(notify: true, psk: "AA==")));
         Assert.False(Parsed(ChannelLink.ShareUrl("https://host/", Ops())).Notify);
     }
 
@@ -57,10 +56,11 @@ public class PushInviteTests
         => Assert.False(Parsed(Url(tail)).Notify);
 
     [Fact]
-    public void ChannelLink_NotifyIsIgnored_OnAKeylessChannel()
+    public void ChannelLink_ReadsNotify_OnAKeylessChannelAsOnAny()
     {
         var keyless = $"https://host/#channel={ChannelLink.Encode(Ops(psk: "AA=="))}&notify=1";
-        Assert.False(Parsed(keyless).Notify);
+        Assert.True(Parsed(keyless).Notify);
+        Assert.EndsWith("&notify=1", ChannelLink.ShareUrl("https://host/", Ops(notify: true, psk: "AA==")));
     }
 
     [Fact]
@@ -91,7 +91,7 @@ public class PushInviteTests
     }
 
     [Fact]
-    public void WhatTheAppTakesFromTheAddress_OffersTheChannelWithItsSwitchPreset()
+    public void WhatTheAppTakesFromTheAddress_OffersTheChannel_AndThatItProposesNotifications()
     {
         Assert.True(ChannelLink.TryTakeFromUri(ChannelLink.ShareUrl("https://host/", Ops(notify: true)), out var link, out _));
         var invites = new ChannelInvites();
@@ -106,33 +106,5 @@ public class PushInviteTests
         Assert.True(ChannelLink.TryTakeFromUri("https://host/#notify=1", out var link, out var clean));
         Assert.DoesNotContain("notify", clean);
         Assert.False(new ChannelInvites().Offer(link));
-    }
-
-    // ---- The invite page's draft ----
-
-    [Theory]
-    [InlineData(false, null, false)]
-    [InlineData(true, null, true)]   // the link says notify=1
-    [InlineData(false, true, true)]  // already on
-    [InlineData(false, false, false)]
-    public void InviteDraft_SwitchStarts(bool offered, bool? savedNotify, bool expected)
-        => Assert.Equal(expected, new NotifyDraft().NotifyFor(offered, savedNotify is { } n ? Ops(notify: n) : null));
-
-    [Fact]
-    public void InviteDraft_FlippingTheSwitchIsAnEdit_AndFlippingItBackIsNot()
-    {
-        var off = NotifyDraft.From(false, offered: true, existing: null);
-        Assert.NotEqual(new NotifyDraft(), off);
-        Assert.False(off.NotifyFor(true, null));
-
-        Assert.Equal(new NotifyDraft(), NotifyDraft.From(true, true, null));
-    }
-
-    [Fact]
-    public void InviteDraft_Untouched_FollowsTheChannelTheNamePicks()
-    {
-        var untouched = new NotifyDraft();
-        Assert.True(untouched.NotifyFor(false, Ops(notify: true)));
-        Assert.False(untouched.NotifyFor(false, null));
     }
 }

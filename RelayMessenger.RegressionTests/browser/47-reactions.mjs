@@ -1,5 +1,6 @@
 // RX: reactions (docs/reactions-plan.md), as Meshtastic sends them. Ann and Ben are two web apps on LongFast; a fake radio reacts and replies as
-// Meshtastic-Android does (`text --reply <id> --emoji`). Then a Direct DM between them, with a fake radio listening as a gateway does.
+// Meshtastic-Android does (`text --reply <id> --emoji`). The channel is on Broadcast. Then a Direct DM between them, with a fake radio listening
+// as a gateway does.
 import { writeFileSync } from 'node:fs';
 import { sleep, ok, done, closeAll, radio, openConversation, messageNode, approveRequest, say, A_URL, B_URL, RUN } from './lib.mjs';
 import { person, watch, openDm, TAG, isPki } from './direct.mjs';
@@ -98,7 +99,7 @@ await openConversation(B, 'LongFast');
 const kept = await waitChips(B, t1, '👍2 ❤️1 😂1', 10000);
 ok('RX.10 after a reload the chips are back (saved with the messages)', kept, JSON.stringify(await chipsOf(B, t1)));
 
-// ---- a Direct DM: the reaction is sealed on web/1/react, and nothing reaches a radio ----
+// ---- a Direct DM: the reaction is sealed on web/1/dm/react, and nothing reaches a radio ----
 await messageNode(A, B.who.node);
 const dm = `rx dm ${TAG}`;
 await say(A, dm);
@@ -113,8 +114,8 @@ await B.ev(`document.querySelector('[data-testid=conv-quick] [aria-label="React 
 const dmChip = await waitChips(A, dm, '🙏1');
 const seen = await w.since();
 w.close();
-ok('RX.11 a reaction in a Direct DM reaches the other app on web/1/react, and nothing of it reaches the radio',
-  dmChip && seen.radio.filter(isPki).length === 0 && seen.web[0].some(t => t.startsWith('web/1/react/')) && !seen.web.flat().some(t => t.startsWith('web/1/text/')),
+ok('RX.11 a reaction in a Direct DM reaches the other app on web/1/dm/react, and nothing of it reaches the radio',
+  dmChip && seen.radio.filter(isPki).length === 0 && seen.web[0].some(t => t.startsWith('web/1/dm/react/')) && !seen.web.flat().some(t => t.startsWith('web/1/dm/text/')),
   JSON.stringify([dmChip, seen]));
 
 // ---- a tap away ends it ----

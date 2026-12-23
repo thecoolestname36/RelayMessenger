@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Meshtastic.Crypto;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
@@ -27,6 +28,9 @@ internal sealed class ServicesClient : IDisposable
     public string PublicKey { get; }
     public TokenResponse Token { get; }
     public byte[] PublicKeyBytes => Convert.FromBase64String(PublicKey);
+
+    /// <summary>The last refusal as printed: <c>HTTP N</c>, with the error's code and, for <c>side-taken</c>, the side that is there.</summary>
+    public string Refusal { get; private set; } = "";
 
     public static Uri Endpoint()
     {
@@ -68,7 +72,22 @@ internal sealed class ServicesClient : IDisposable
         }
         using var response = await _http.SendAsync(request);
         var bytes = await response.Content.ReadAsByteArrayAsync();
+        if (!response.IsSuccessStatusCode) Refusal = Describe(response.StatusCode, bytes);
         return (response.StatusCode, response.IsSuccessStatusCode ? ServicesJson.Deserialize<T>(bytes) : null);
+    }
+
+    private static string Describe(HttpStatusCode status, byte[] body)
+    {
+        var text = $"HTTP {(int)status}";
+        if (body.Length == 0) return text;
+        try
+        {
+            using var problem = JsonDocument.Parse(body);
+            foreach (var member in new[] { ServicesErrors.CodeExtension, ServicesErrors.SideExtension })
+                if (problem.RootElement.TryGetProperty(member, out var value)) text += " " + value.GetString();
+        }
+        catch (JsonException) { } // not a ProblemDetails: the status says enough
+        return text;
     }
 
     public Task<(HttpStatusCode Status, T? Body)> GetAsync<T>(string route) where T : class => SendAsync<T>(HttpMethod.Get, route);
@@ -76,8 +95,9 @@ internal sealed class ServicesClient : IDisposable
 
     private static byte[] SerializeBody(object body) => body switch
     {
-        LeaseBody b => ServicesJson.Serialize(b),
-        AdminKeepBody b => ServicesJson.Serialize(b),
+        ApprovalRequestBody b => ServicesJson.Serialize(b),
+        ApprovalStatusRequest b => ServicesJson.Serialize(b),
+        ApprovalBody b => ServicesJson.Serialize(b),
         HistoryPageRequest b => ServicesJson.Serialize(b),
         PushRegistration b => ServicesJson.Serialize(b),
         _ => throw new ArgumentException("Unsupported body type " + body.GetType().Name),

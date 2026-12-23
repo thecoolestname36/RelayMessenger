@@ -1,20 +1,24 @@
 // MX: the map and channels. Every channel is shown by default and can be unchecked in the Layers panel; nodes heard on an
 // unchecked channel leave the map; "Show all" brings them back; the choice survives a reload. Node pins have an age line, our
-// own pin is the browser's current fix at full precision (only while location is on), the waypoint editor chooses the channel,
-// and a node with a position shows a small map in its details (none without a position) and a "Show on map" button.
-// Like 11-map there is no internet: the style requests are stubbed. Fake radios put CH1 on LongFast, CH2 on a private channel
-// (Hike19) and CH3 (no position) on LongFast. CH4 (LongFast) talks while the browser is closed (MX.0).
+// own pin is the browser's current fix at full precision (only while location is on), and a node with a position shows a small
+// map in its details (none without a position) and a "Show on map" button. A waypoint is sent to places ticked in a list:
+// changed or deleted, it changes in all of them (a channel on Broadcast and a message with a second web app, B).
+// Like 11-map there is no internet: the style requests are stubbed. Both channels are on Broadcast; the admin approves LongFast's
+// history first. Fake radios put CH1 on LongFast, CH2 on a private channel (Hike19) and CH3 (no position) on LongFast. CH4
+// (LongFast) talks while the browser is closed (MX.0).
 import crypto from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import { open, ok, done, closeAll, sleep, radio, radioKey, stubMapHost, accentRgb, waitSynced, syncState, A_URL, RUN, shareLocation } from './lib.mjs';
+import path from 'node:path';
+import { open, ok, done, closeAll, sleep, radio, radioKey, stubMapHost, accentRgb, waitSynced, syncState, A_URL, B_URL, RUN, shareLocation, askApproval, channelSpec, broadcastChannel, identity, contactLink, openContactLink, say } from './lib.mjs';
+import { listen, openDefaultKey } from './keyless-radio.mjs';
 
 const HIKE = 'Hike19';
 const KEY = crypto.randomBytes(16).toString('base64');
 const FIX = { latitude: 40.00507, longitude: -105.25013 };
 const chans = JSON.stringify([
-  { Name: 'LongFast', Psk: 'AQ==', PositionPrecision: 13, BroadcastPosition: false, PositionRequests: false },
-  // Hike only answers requests at first, so our pin is up before any broadcast (MX.3); MX.3b makes it the broadcast channel.
-  { Name: HIKE, Psk: KEY, PositionPrecision: 13, BroadcastPosition: false, PositionRequests: true },
+  broadcastChannel('LongFast', 'AQ==', 0, { BroadcastPosition: false, PositionRequests: false }),
+  // Hike only answers requests at first, so our pin is up before our position goes out (MX.3); MX.3b makes it the sharing channel.
+  broadcastChannel(HIKE, KEY, 1, { BroadcastPosition: false, PositionRequests: true }),
 ]);
 const init = `try { if (!sessionStorage.getItem('staged19')) { sessionStorage.setItem('staged19', '1'); localStorage.setItem('mesh_channels', ${JSON.stringify(chans)}); localStorage.removeItem('location_sharing'); localStorage.removeItem('position_sent'); localStorage.removeItem('map_moved'); localStorage.setItem('mesh_participating', '1'); } } catch {}`; // once per tab: a reload must keep what the test changed
 
@@ -35,17 +39,26 @@ const bare = (p, fx, fy) => p.ev(`(()=>{const m=document.querySelector('#map').g
 
 await closeAll();
 const c1 = radioKey('MC1'), c2 = radioKey('MC2'), c3 = radioKey('MC3');
-// CH4 reports its place while no browser is connected. LongFast is kept by the admin (03), so the relay stores it and the app
-// streams it at the next connect (docs/history-sync-plan.md). A seed of its own, so a node saved by an earlier run cannot stand in.
+// CH4 reports its place while no browser is connected. LongFast's history is approved, and the browser has joined it before
+// (history is served from then on), so the server stores it and the app streams it at the next connect. A seed of its own, so a
+// node saved by an earlier run cannot stand in.
+const approved = askApproval('history', channelSpec('LongFast', 'AQ=='));
+let A = await open(A_URL, { seed: false, init, geo: FIX });
+await A.tab('Conversations');
+const known = await A.waitFor(`!![...document.querySelectorAll('.conv-card')].find(c => c.querySelector('.conv-title')?.textContent.trim() === 'LongFast')?.querySelector('[data-testid=conv-mark-history]')`, 20000);
+const joined = await waitSynced(A);
+await sleep(3000);
+await A.close();
+await sleep(1000);
 const c4seed = 'MC4' + crypto.randomBytes(3).toString('hex');
 radio('nodeinfo', 'canon', c4seed, 'Chan Four', '--short', 'CH4');
 radio('position', 'canon', c4seed, '40.0300', '-105.2900');
-const A = await open(A_URL, { seed: false, init, geo: FIX });
+A = await open(A_URL, { seed: false, init, geo: FIX });
 await stubMapHost(A);
 // MX.0: the Map tab has not been opened in this tab; the pin must come from the connect stream alone.
 const synced = await waitSynced(A);
 const mapDrawn = await A.ev(`!!document.querySelector('.maplibregl-canvas, .map-node-chip')`); // MapLibre loads, and chips are made, only once the Map tab has been opened
-// 50 m away from 11-map's radios: nodes on one spot share a pin. These talk live, after the page is connected (Hike19 is kept by no one, so it only arrives live).
+// 50 m away from 11-map's radios: nodes on one spot share a pin. These talk live, after the page is connected (Hike19's history is not approved, so it only arrives live).
 radio('nodeinfo', 'canon', 'MC1', 'Chan One', '--short', 'CH1');
 radio('position', 'canon', 'MC1', '40.0155', '-105.2700');
 radio('nodeinfo', 'canon', 'MC2', 'Chan Two', '--short', 'CH2', '--channel', `${HIKE}:${KEY}`);
@@ -56,7 +69,7 @@ await A.tab('Map');
 await A.waitFor(`window.relayMessenger?.meshMap?.inspect?.()?.styleReady === true`, 60000);
 await A.waitFor(`document.querySelectorAll('.map-node-chip').length >= 2`, 30000);
 ok('MX.0 a position sent while the browser was closed is already a pin when the Map tab is opened for the first time (streamed at connect, no map fetch)',
-  synced && !mapDrawn && await hasChip(A, 'CH4'), `synced ${synced}, map drawn before ${mapDrawn}, chips ${JSON.stringify(await chipTexts(A))}`);
+  approved.code === 0 && known && joined && synced && !mapDrawn && await hasChip(A, 'CH4'), `${approved.out}; joined ${known} ${joined}, synced ${synced}, map drawn before ${mapDrawn}, chips ${JSON.stringify(await chipTexts(A))}`);
 ok('MX.1 with every channel shown by default, nodes heard on LongFast and on the private channel are both on the map (CH3 has no position)',
   await hasChip(A, 'CH1') && await hasChip(A, 'CH2') && !(await hasChip(A, 'CH3')) && !(await hasChip(A, c3.node.slice(-4))), JSON.stringify(await chipTexts(A)));
 ok('MX.1b each node is a pin (.map-node-pin) holding its chip and, for another node, an age line with a clock', await A.ev(`(()=>{
@@ -113,16 +126,16 @@ await A.waitFor(`!!document.querySelector('.map-node-chip-me')`, 20000);
 await toggleLayers(A);
 ok('MX.5 the Layers panel has a Channels section with a checkbox per channel, all checked',
   JSON.stringify([await box(A, 0), await box(A, 1)]) === '[{"checked":true},{"checked":true}]', JSON.stringify([await box(A, 0), await box(A, 1)]));
-ok('MX.5b the broadcast channel is marked (only it), and each channel has its own stored/not-stored status',
+ok('MX.5b the channel that shares our position is marked (only it), and each channel has its own stored/not-stored status',
   await A.ev(`!!document.querySelector('[data-testid=map-channel-broadcast-1]') && !document.querySelector('[data-testid=map-channel-broadcast-0]')`)
   && await A.ev(`['0','1'].every(i => !!document.querySelector('[data-testid=map-channel-status-' + i + ']')?.getAttribute('aria-label'))`), await A.ev(`document.querySelector('[data-testid=map-channels]')?.innerText.replace(/\\n/g, ' | ')`));
 ok('MX.5e each channel is one line: the name, then icons only',
   await A.ev(`['0','1'].every(i => { const s = document.querySelector('[data-testid=map-channel-status-' + i + ']'); if (s.parentElement.textContent.trim() !== s.parentElement.querySelector('.map-channel-name').textContent.trim()) return false; const n = s.parentElement.querySelector('.map-channel-name').getBoundingClientRect(), r = s.getBoundingClientRect(); return r.left >= n.right && r.top < n.bottom && r.bottom > n.top; })`));
-// The cloud follows the load switch: stored and loading = filled green (03 made the admin keep LongFast; Hike19 is kept by no one), not stored = slashed grey.
+// The cloud follows the load switch: stored and loading = filled green (LongFast's history is approved; Hike19's is not), not stored = slashed grey.
 const cloudOf = i => A.ev(`(()=>{const e=document.querySelector('[data-testid=map-channel-status-${i}]'); return e ? { icon: e.className, color: getComputedStyle(e).color, label: e.getAttribute('aria-label') } : null})()`);
 await A.waitFor(`document.querySelector('[data-testid=map-channel-status-0]')?.classList.contains('bi-cloud-check-fill')`, 15000);
 const [c0, c1c, accent] = [await cloudOf(0), await cloudOf(1), await accentRgb(A)];
-ok('MX.5f the stored channel (LongFast, kept by the admin) has the filled cloud in the accent green, the unstored one (Hike19) the slashed cloud in grey',
+ok('MX.5f the stored channel (LongFast, approved by the admin) has the filled cloud in the accent green, the unstored one (Hike19) the slashed cloud in grey',
   /bi-cloud-check-fill/.test(c0?.icon) && c0.color === accent && /stored, loading/.test(c0.label) && /bi-cloud-slash/.test(c1c?.icon) && c1c.color !== accent && /not stored/.test(c1c.label), JSON.stringify([c0, c1c, accent]));
 ok('MX.5c "Show all" is disabled while every channel is checked', await A.ev(`document.querySelector('[data-testid=map-channels-all]').disabled === true`));
 const before = await toolbarCount(A);
@@ -146,25 +159,32 @@ ok('MX.9 a pin\'s popup names the channel of its position and its age', /Channel
 await A.ev(`document.querySelector('.maplibregl-popup .map-info-close')?.click()`); await sleep(300);
 await toggleLayers(A);
 
-// The waypoint editor chooses the channel: new = the broadcast channel (here the second one); edit = locked to the creation channel.
+// The waypoint editor lists the places to tick: a new one has the channel that shares our position ticked; one that exists shows
+// where it went, and that cannot be changed.
+const places = () => A.ev(`[...document.querySelectorAll('[data-testid=waypoint-place]')].map(i => ({ place: i.dataset.place, checked: i.checked, disabled: i.disabled }))`);
+const setName = name => A.ev(`(()=>{const i=document.querySelector('#wpe-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,${JSON.stringify(name)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true;})()`);
+const editButton = `[...document.querySelectorAll('.maplibregl-popup button')].some(b => b.textContent.includes('Edit'))`;
+const marker = title => `document.querySelector('.map-waypoint[title=${JSON.stringify(title)}]')`;
+/** Opens the editor of the waypoint named `title`. The marker can be redrawn right after sending, so the popup is opened again until its Edit button is there. */
+const editWaypoint = async title => {
+  for (let i = 0; i < 5 && !(await A.ev(editButton)); i++) { await A.ev(`${marker(title)}?.click()`); await A.waitFor(editButton, 2000); }
+  await A.clickText('.maplibregl-popup button', 'Edit');
+  return A.waitFor(`!!document.querySelector('[data-testid=waypoint-to]')`, 10000);
+};
 const spot = await bare(A, 0.15, 0.3);
 await click(A, spot.x, spot.y, 'right'); await sleep(1000);
-const chOptions = await A.ev(`[...(document.querySelector('[data-testid=waypoint-channel]')?.options ?? [])].map(o => o.value)`);
-ok('MX.10 the new-waypoint editor has a channel dropdown listing every channel, preselecting the broadcast channel',
-  JSON.stringify(chOptions) === JSON.stringify(['LongFast', HIKE]) && await A.ev(`document.querySelector('[data-testid=waypoint-channel]').value`) === HIKE && await A.ev(`!document.querySelector('[data-testid=waypoint-channel]').disabled`), JSON.stringify(chOptions));
-await A.ev(`(()=>{const i=document.querySelector('#wpe-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'Camp Nineteen'); i.dispatchEvent(new Event('input',{bubbles:true}));})()`); await sleep(300);
+await A.waitFor(`!!document.querySelector('[data-testid=waypoint-place][data-place="LongFast"]')`, 10000);
+const listed = (await places()).filter(p => !p.place.startsWith('!'));
+ok('MX.10 the new-waypoint editor lists every channel to tick, with the channel that shares our position ticked',
+  JSON.stringify(listed.map(p => [p.place, p.checked, p.disabled])) === JSON.stringify([['LongFast', false, false], [HIKE, true, false]]), JSON.stringify(listed));
+await setName('Camp Nineteen'); await sleep(300);
 await A.clickText('.wpe-actions button', 'Send'); await sleep(1500);
-// Pick it by name: 11-map's "Camp Site" (LongFast, kept by the relay) is on the map too.
-const wp = `document.querySelector('.map-waypoint[title="Camp Nineteen"]')`;
-await A.waitFor(`${wp} !== null`, 10000);
-// The marker can be redrawn right after sending, so the popup is opened again until its Edit button is there.
-const editButton = `[...document.querySelectorAll('.maplibregl-popup button')].some(b => b.textContent.includes('Edit'))`;
-for (let i = 0; i < 5 && !(await A.ev(editButton)); i++) { await A.ev(`${wp}?.click()`); await A.waitFor(editButton, 2000); }
-await A.clickText('.maplibregl-popup button', 'Edit');
-await A.waitFor(`!!document.querySelector('[data-testid=waypoint-channel]')`, 10000);
-const edit = await A.ev(`(()=>{const s=document.querySelector('[data-testid=waypoint-channel]'); return s ? { disabled: s.disabled, shown: s.selectedOptions[0]?.textContent.trim() ?? '' } : null})()`);
-ok('MX.11 editing a waypoint locks the channel dropdown to the channel it was created on',
-  edit?.disabled === true && edit.shown === HIKE, JSON.stringify(edit));
+// Pick it by name: 11-map's "Camp Site" (LongFast) is on the map too.
+await A.waitFor(`!!${marker('Camp Nineteen')}`, 10000);
+await editWaypoint('Camp Nineteen');
+const edit = await places();
+ok('MX.11 editing a waypoint shows the place it was sent to, ticked and fixed',
+  JSON.stringify(edit.map(p => [p.place, p.checked, p.disabled])) === JSON.stringify([[HIKE, true, true]]), JSON.stringify(edit));
 await A.clickText('.wpe-actions button', 'Cancel'); await sleep(500);
 
 // Node details: the small map (the main map's channel choice does not matter) and "Show on map"; neither without a position.
@@ -202,6 +222,64 @@ ok('MX.13b Back returns to the node details', await A.ev(`document.querySelector
 await A.ev(`document.querySelector('.node-back')?.click()`); await sleep(500);
 await A.ev(`[...document.querySelectorAll('.node-card')].find(c => c.innerText.includes('${c3.node}'))?.click()`); await sleep(1500);
 ok('MX.14 a node with no position has no small map and no "Show on map" (just "No position known")', !(await A.ev(`!!document.querySelector('[data-testid=node-minimap], [data-testid=node-show-on-map]')`)) && /No position known/.test(await A.text()), await A.ev(`document.querySelector('.node-detail')?.innerText.slice(0, 60)`));
+
+// ---- A waypoint sent to two places: LongFast (Broadcast, a radio hears it) and a message with B, a second web app (Direct). ----
+// B has only its own first channel, on Direct, so what it gets of the waypoint comes through the message.
+const B = await open(B_URL, { seed: false, context: true });
+await stubMapHost(B);
+const b = await identity(B);
+const opened = await openContactLink(A, await contactLink(B));
+await say(A, 'a pin follows');
+await B.tab('Conversations');
+const heardA = await B.waitFor(`[...document.querySelectorAll('.conv-card[data-kind=message]')].some(c => c.innerText.includes('a pin follows'))`, 20000);
+await A.tab('Map');
+await A.waitFor(`window.relayMessenger?.meshMap?.inspect?.()?.styleReady === true`, 60000);
+await B.tab('Map');
+await B.waitFor(`window.relayMessenger?.meshMap?.inspect?.()?.styleReady === true`, 60000);
+await A.send('Page.bringToFront');
+
+const radioEar = await listen();
+// The waypoints the radio heard on LongFast, decrypted (PortNum 8).
+const overAir = () => radioEar.heard().filter(h => h.topic.includes('/LongFast/')).map(openDefaultKey).filter(d => d?.portnum === 8).map(d => d.payload);
+const count = (p, title) => p.ev(`document.querySelectorAll('.map-waypoint[title=${JSON.stringify(title)}]').length`);
+let spot2 = null; // between the pins, wherever they are drawn now
+for (const [x, y] of [[0.6, 0.2], [0.1, 0.25], [0.1, 0.6], [0.5, 0.75], [0.3, 0.4]]) spot2 ??= await bare(A, x, y);
+if (!spot2) { const s = await A.send('Page.captureScreenshot', { format: 'png' }); writeFileSync(path.join(RUN, 'mx15.png'), Buffer.from(s.data, 'base64')); }
+await click(A, spot2.x, spot2.y, 'right'); await sleep(1000);
+await A.waitFor(`!!document.querySelector('[data-testid=waypoint-place][data-place="${b.node}"]')`, 10000);
+for (const place of [HIKE, 'LongFast', b.node]) { await A.ev(`document.querySelector('[data-testid=waypoint-place][data-place="${place}"]')?.click(); true`); await sleep(300); }
+const ticked = (await places()).filter(p => p.checked).map(p => p.place);
+const lock = await A.ev(`(() => { const i = document.querySelector('[data-testid=waypoint-locked]'); return { checked: i.checked, disabled: i.disabled }; })()`);
+ok('MX.15 a channel and a message can be ticked together; a waypoint that goes to two places is locked to its maker',
+  opened && heardA && JSON.stringify(ticked) === JSON.stringify(['LongFast', b.node]) && lock.checked && lock.disabled, JSON.stringify({ opened, heardA, ticked, lock }));
+await setName('Camp Two'); await sleep(300);
+await A.clickText('.wpe-actions button', 'Send');
+const reached = await B.waitFor(`!!${marker('Camp Two')}`, 20000);
+await A.waitFor(`!!${marker('Camp Two')}`, 10000);
+await sleep(2000);
+ok('MX.16 it reaches both: the radio hears it on LongFast, B has it from the message, and each map shows one pin',
+  reached && await count(A, 'Camp Two') === 1 && await count(B, 'Camp Two') === 1 && overAir().some(p => p.includes(Buffer.from('Camp Two'))), JSON.stringify({ reached, a: await count(A, 'Camp Two'), b: await count(B, 'Camp Two'), air: overAir().length }));
+
+await editWaypoint('Camp Two');
+const both = await places();
+await setName('Camp Moved'); await sleep(300);
+await A.clickText('.wpe-actions button', 'Send');
+const changed = await B.waitFor(`!!${marker('Camp Moved')} && !${marker('Camp Two')}`, 20000);
+await sleep(2000);
+ok('MX.17 a change shows both places, ticked and fixed, and reaches both',
+  JSON.stringify(both.map(p => p.place).sort()) === JSON.stringify(['LongFast', b.node].sort()) && both.every(p => p.checked && p.disabled)
+  && changed && await count(A, 'Camp Moved') === 1 && overAir().some(p => p.includes(Buffer.from('Camp Moved'))), JSON.stringify({ both, changed, air: overAir().length }));
+
+await editWaypoint('Camp Moved');
+await A.ev(`document.querySelector('.wpe-delete').click(); true`); await sleep(500);
+await A.ev(`document.querySelector('.wpe-delete').click(); true`);
+const goneB = await B.waitFor(`!${marker('Camp Moved')}`, 20000);
+await sleep(2000);
+// Meshtastic deletes a waypoint by sending it again with expire = 1 (field 4).
+ok('MX.18 a delete takes it off both: B\'s map and ours, and the radio hears it expired',
+  goneB && await count(A, 'Camp Moved') === 0 && overAir().some(p => p.includes(Buffer.from('Camp Moved')) && p.includes(Buffer.from([0x20, 0x01]))), JSON.stringify({ goneB, air: overAir().length }));
+radioEar.close();
+await B.close();
 
 // Leave the browser as it was.
 await A.ev(`localStorage.removeItem('mesh_channels'); localStorage.removeItem('location_sharing'); true`);

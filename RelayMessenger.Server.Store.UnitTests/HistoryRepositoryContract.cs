@@ -4,7 +4,7 @@ using RelayMessenger.Shared;
 namespace RelayMessenger.Server.Store.UnitTests;
 
 /// <summary>
-/// What every <see cref="IHistoryRepository"/> must do (ported from <c>ConversationStoreTests</c>); every
+/// What every <see cref="IHistoryRepository"/> must do; every
 /// implementation derives from this class and supplies <see cref="Create"/>.
 /// </summary>
 public abstract class HistoryRepositoryContract
@@ -14,8 +14,8 @@ public abstract class HistoryRepositoryContract
     private static readonly ConversationId Fast = ConversationId.Channel("LongFast", 8);
     private static readonly ConversationId Hiking = ConversationId.Channel("Hiking", 61);
 
-    private static StoredPacket Pkt(uint from, uint id, long at, bool trusted = true, ConversationId? bucket = null)
-        => new("msh/US/2/e/x/!g", [1, 2, 3], at, from, id, bucket ?? Fast, trusted);
+    private static StoredPacket Pkt(uint from, uint id, long at, bool proven = true, ConversationId? bucket = null)
+        => new("msh/US/2/e/x/!g", [1, 2, 3], at, from, id, bucket ?? Fast, proven);
 
     private static async Task<uint[]> IdsAsync(IHistoryRepository r, ConversationId bucket, long after = 0, long? before = null, int limit = 500)
         => (await r.GetPageAsync([new PageSource(bucket, after)], before, limit)).Packets.Select(p => p.Id).ToArray();
@@ -34,20 +34,20 @@ public abstract class HistoryRepositoryContract
     }
 
     [Fact]
-    public async Task ATrustedPacket_TakesThePlaceOfAnUntrustedOneUnderItsIds()
+    public async Task AProvenPacket_TakesThePlaceOfAnUnprovenOneUnderItsIds()
     {
         // Anybody can send junk under a radio's number and its next id, before the radio does.
         var r = Create();
-        Assert.True(await r.AddAsync(Pkt(1, 100, 10, trusted: false) with { Payload = [9] }));
-        Assert.False(await r.AddAsync(Pkt(1, 100, 11, trusted: false)));
+        Assert.True(await r.AddAsync(Pkt(1, 100, 10, proven: false) with { Payload = [9] }));
+        Assert.False(await r.AddAsync(Pkt(1, 100, 11, proven: false)));
         Assert.True(await r.AddAsync(Pkt(1, 100, 12)));
-        Assert.False(await r.AddAsync(Pkt(1, 100, 13, trusted: false)));
+        Assert.False(await r.AddAsync(Pkt(1, 100, 13, proven: false)));
         Assert.False(await r.AddAsync(Pkt(1, 100, 14)));
 
         var stored = Assert.Single((await r.GetPageAsync([new PageSource(Fast, 0)], null, 10)).Packets);
-        Assert.Equal((12L, true, 3), (stored.RelayTimeMs, stored.Trusted, stored.Payload.Length));
+        Assert.Equal((12L, true, 3), (stored.RelayTimeMs, stored.Proven, stored.Payload.Length));
         var usage = await r.GetUsageAsync();
-        Assert.Equal((1, 0), (usage.Total, usage.Buckets.Single().Untrusted));
+        Assert.Equal((1, 0), (usage.Total, usage.Buckets.Single().Unproven));
     }
 
     [Fact]
@@ -133,6 +133,21 @@ public abstract class HistoryRepositoryContract
     }
 
     [Fact]
+    public async Task ADirectChannelsBucket_IsApartFromEveryOther_AndSurvivesTheWire()
+    {
+        var hikers = ConversationId.DirectChannel("64dd86f2a965393ea5e1f0d22d65f4c6f929d200712a9df8ce9fbbbbe642fae2");
+        var ridge = ConversationId.DirectChannel("5a9a1696ddc6e604851b1178c59c52fa541a9f50577e806f108373f0444dec02");
+        var r = Create();
+        Assert.True(await r.AddAsync(Pkt(1, 1, 10, bucket: hikers)));
+        Assert.True(await r.AddAsync(Pkt(1, 1, 20, bucket: ridge)));
+        Assert.True(await r.AddAsync(Pkt(1, 1, 30, bucket: ConversationId.Channel("Hikers", 1)))); // a channel's two sides are two buckets
+        Assert.Equal(hikers, Assert.Single((await r.GetPageAsync([new PageSource(hikers, 0)], null, 10)).Packets).Bucket);
+        Assert.Equal(1, await r.ForgetAsync(hikers));
+        Assert.Empty(await IdsAsync(r, hikers));
+        Assert.Equal(new uint[] { 1 }, await IdsAsync(r, ridge));
+    }
+
+    [Fact]
     public async Task GetPage_UnknownBucket_IsEmpty()
     {
         var r = Create();
@@ -148,7 +163,7 @@ public abstract class HistoryRepositoryContract
         var r = Create();
         await r.AddAsync(new StoredPacket("msh/US/2/e/LongFast/!g", [9, 8], 77, 7, 9, Fast, false, "c2VuZGVy"));
         var p = Assert.Single((await r.GetPageAsync([new PageSource(Fast, 0)], null, 5)).Packets);
-        Assert.Equal(("msh/US/2/e/LongFast/!g", 77L, 7u, 9u, false, "c2VuZGVy"), (p.Topic, p.RelayTimeMs, p.From, p.Id, p.Trusted, p.SenderKey));
+        Assert.Equal(("msh/US/2/e/LongFast/!g", 77L, 7u, 9u, false, "c2VuZGVy"), (p.Topic, p.RelayTimeMs, p.From, p.Id, p.Proven, p.SenderKey));
         Assert.Equal(new byte[] { 9, 8 }, p.Payload);
         Assert.Equal(Fast, p.Bucket);
     }
@@ -170,11 +185,11 @@ public abstract class HistoryRepositoryContract
     public async Task Usage_ListsBucketsWithCountsAndRange()
     {
         var r = Create();
-        await r.AddAsync(Pkt(1, 1, 100)); await r.AddAsync(Pkt(2, 2, 300, trusted: false)); await r.AddAsync(Pkt(2, 3, 200, bucket: Hiking));
+        await r.AddAsync(Pkt(1, 1, 100)); await r.AddAsync(Pkt(2, 2, 300, proven: false)); await r.AddAsync(Pkt(2, 3, 200, bucket: Hiking));
         var usage = await r.GetUsageAsync();
         Assert.Equal(3, usage.Total);
         var fast = Assert.Single(usage.Buckets, b => b.Bucket == Fast);
-        Assert.Equal((2, 1, 100L, 300L), (fast.Packets, fast.Untrusted, fast.OldestMs, fast.NewestMs));
+        Assert.Equal((2, 1, 100L, 300L), (fast.Packets, fast.Unproven, fast.OldestMs, fast.NewestMs));
         Assert.Equal(2, usage.Buckets.Count);
     }
 
@@ -356,35 +371,99 @@ public abstract class HistoryRepositoryContract
     public async Task ADeletion_KeepsTheCountsAndTheRemovalOrderRight()
     {
         var r = Create(maxPackets: 4);
-        await r.AddAsync(Pkt(1, 1, 10, trusted: false)); await r.AddAsync(Pkt(2, 2, 20, trusted: false));
+        await r.AddAsync(Pkt(1, 1, 10, proven: false)); await r.AddAsync(Pkt(2, 2, 20, proven: false));
         await r.AddAsync(Pkt(3, 3, 30)); await r.AddAsync(Pkt(3, 4, 40));
         await r.SetCursorsAsync("A", [new CursorMove(Fast, 10)]);
         var usage = Assert.Single((await r.GetUsageAsync()).Buckets);
-        Assert.Equal((3, 1, 20L, 40L), (usage.Packets, usage.Untrusted, usage.OldestMs, usage.NewestMs));
-        await r.AddAsync(Pkt(4, 5, 50)); await r.AddAsync(Pkt(4, 6, 60)); // full: the untrusted one goes first
+        Assert.Equal((3, 1, 20L, 40L), (usage.Packets, usage.Unproven, usage.OldestMs, usage.NewestMs));
+        await r.AddAsync(Pkt(4, 5, 50)); await r.AddAsync(Pkt(4, 6, 60)); // full: the unproven one goes first
         Assert.Equal(new uint[] { 6, 5, 4, 3 }, await IdsAsync(r, Fast));
+    }
+
+    // ---- when a member joined (docs/conversation-modes-plan.md §7) ----
+
+    private static async Task<long> JoinAsync(IHistoryRepository r, string key, ConversationId bucket, long now) => Assert.Single(await r.JoinAsync(key, [bucket], now));
+
+    [Fact]
+    public async Task AMember_JoinsOnce_AndTheTimeStays()
+    {
+        var r = Create();
+        Assert.Equal(100, await JoinAsync(r, "A", Fast, 100));
+        Assert.Equal(100, await JoinAsync(r, "A", Fast, 500));
+        Assert.Equal(500, await JoinAsync(r, "B", Fast, 500));
+        Assert.Equal(100, await JoinAsync(r, "A", Fast, 50));
+    }
+
+    [Fact]
+    public async Task AMember_JoinsEachBucketForItself_InTheOrderAsked()
+    {
+        var r = Create();
+        await JoinAsync(r, "A", Hiking, 100);
+        Assert.Equal(new long[] { 300, 100 }, await r.JoinAsync("A", [Fast, Hiking], 300));
+        Assert.Equal(new long[] { 100, 300 }, await r.JoinAsync("A", [Hiking, Fast], 900));
+        Assert.Empty(await r.JoinAsync("A", [], 900));
+    }
+
+    [Fact]
+    public async Task AMember_NeverJoinsBeforeWhatIsThereAlready()
+    {
+        var r = Create();
+        await r.AddAsync(Pkt(1, 1, 200));
+        Assert.Equal(200, await JoinAsync(r, "A", Fast, 150)); // whoever asks may be a little behind the newest packet
+        await r.PurgeAsync(Fast);
+        Assert.Equal(200, await JoinAsync(r, "B", Hiking, 150)); // any bucket's, and also when that packet is gone
+    }
+
+    [Fact]
+    public async Task APurge_LeavesTheJoinedTimes_ForgettingTheBucketDoesNot()
+    {
+        var r = Create();
+        await r.AddAsync(Pkt(1, 1, 10), ["A", "B"]);
+        await r.AddAsync(Pkt(1, 2, 20, bucket: Hiking));
+        await r.JoinAsync("A", [Fast, Hiking], 100);
+        await r.PurgeAsync(Fast);
+        await r.PurgeAsync(null);
+        Assert.Equal(new long[] { 100, 100 }, await r.JoinAsync("A", [Fast, Hiking], 300));
+
+        await r.AddAsync(Pkt(1, 3, 310), ["A", "B"]);
+        Assert.Equal(1, await r.ForgetAsync(Fast));
+        Assert.Equal(new long[] { 400, 100 }, await r.JoinAsync("A", [Fast, Hiking], 400)); // Hiking's is not touched
+        await r.AddAsync(Pkt(1, 4, 410));
+        Assert.Equal(1, await r.SetCursorsAsync("A", [new CursorMove(Fast, 410)])); // the cursors went too: B is waited for no longer
+    }
+
+    [Fact]
+    public async Task Usage_ListsABucketThatHoldsNoPacket_SoThatItCanBeForgotten()
+    {
+        var r = Create();
+        await JoinAsync(r, "A", Fast, 100);
+        await r.SetCursorsAsync("A", [new CursorMove(Hiking, 0)]);
+        Assert.Equal([new BucketUsage(Hiking, 0, 0, null, null), new BucketUsage(Fast, 0, 0, null, null)], (await r.GetUsageAsync()).Buckets);
+        await r.ForgetAsync(Fast);
+        await r.ForgetAsync(Hiking);
+        Assert.Empty((await r.GetUsageAsync()).Buckets);
     }
 
     // ---- removal order when full ----
 
     [Fact]
-    public async Task Full_RemovesOldestUntrusted_FromBucketWithMostUntrusted()
+    public async Task Full_RemovesOldestUnproven_FromBucketWithMostUnproven()
     {
         var r = Create(6);
-        await r.AddAsync(Pkt(1, 1, 1));                                    // Fast: trusted
-        await r.AddAsync(Pkt(2, 2, 2, trusted: false));                    // Fast untrusted
-        await r.AddAsync(Pkt(3, 3, 3, trusted: false, bucket: Hiking));    // Hiking untrusted (the oldest of the most)
-        await r.AddAsync(Pkt(3, 4, 4, trusted: false, bucket: Hiking));
+        await r.AddAsync(Pkt(1, 1, 1));                                    // Fast: proven
+        await r.AddAsync(Pkt(2, 2, 2, proven: false));                    // Fast unproven
+        await r.AddAsync(Pkt(3, 3, 3, proven: false, bucket: Hiking));    // Hiking unproven (the oldest of the most)
+        await r.AddAsync(Pkt(3, 4, 4, proven: false, bucket: Hiking));
         await r.AddAsync(Pkt(4, 5, 5, bucket: Hiking));
         await r.AddAsync(Pkt(5, 6, 6));
-        await r.AddAsync(Pkt(6, 7, 7)); // over: Hiking holds the most untrusted, so its oldest untrusted (id 3) goes
+        await r.AddAsync(Pkt(6, 7, 7)); // over: Hiking holds the most unproven, so its oldest unproven (id 3) goes
         Assert.Equal(new uint[] { 5, 4 }, await IdsAsync(r, Hiking));
         Assert.Equal(new uint[] { 7, 6, 2, 1 }, await IdsAsync(r, Fast));
         Assert.Equal(6, (await r.GetUsageAsync()).Total);
     }
 
     [Fact]
-    public async Task Full_AllTrusted_RemovesBusiestSendersOldest_FromBiggestBucket()
+    public async Task Full_AllProven_RemovesBusiestSendersOldest_FromBiggestBucket()
     {
         var r = Create(7);
         await r.AddAsync(Pkt(1, 1, 1)); await r.AddAsync(Pkt(1, 2, 2)); await r.AddAsync(Pkt(1, 3, 3));
@@ -437,7 +516,7 @@ public abstract class HistoryRepositoryContract
         uint id = 1;
         foreach (var n in Enumerable.Range(0, 400).OrderBy(_ => rng.Next())) // arrival order shuffled against relay time
         {
-            await r.AddAsync(Pkt((uint)(id % 5 + 1), id, n + 1, trusted: id % 2 == 0));
+            await r.AddAsync(Pkt((uint)(id % 5 + 1), id, n + 1, proven: id % 2 == 0));
             id++;
         }
         var page = await r.GetPageAsync([new PageSource(Fast, 0)], null, 500);
@@ -454,7 +533,7 @@ public abstract class HistoryRepositoryContract
         uint id = 1;
         for (var round = 0; round < 150; round++)
             for (var c = 0; c < 200; c++)
-                await r.AddAsync(Pkt((uint)(round % 7 + 1), id, id++, trusted: id % 3 != 0, bucket: ConversationId.Channel("C" + c, (byte)c)));
+                await r.AddAsync(Pkt((uint)(round % 7 + 1), id, id++, proven: id % 3 != 0, bucket: ConversationId.Channel("C" + c, (byte)c)));
         Assert.Equal(5_000, (await r.GetUsageAsync()).Total);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(20), $"took {sw.Elapsed}");
     }
@@ -479,7 +558,7 @@ public abstract class HistoryRepositoryContract
         {
             var rng = new Random(w);
             for (uint i = 1; i <= 1000; i++)
-                await r.AddAsync(Pkt((uint)w + 1, (uint)w * 100_000 + i, rng.Next(0, 5000), trusted: i % 3 != 0, bucket: (w + i) % 2 == 0 ? Fast : Hiking));
+                await r.AddAsync(Pkt((uint)w + 1, (uint)w * 100_000 + i, rng.Next(0, 5000), proven: i % 3 != 0, bucket: (w + i) % 2 == 0 ? Fast : Hiking));
         })).ToArray();
         await Task.WhenAll(writers);
         Volatile.Write(ref done, true);

@@ -11,6 +11,8 @@ public enum PositionRequestState
     NotHeardOnChannel,
     /// <summary>The node's recorded channel is no longer one of ours: nothing was sent.</summary>
     ChannelRemoved,
+    /// <summary>The user sends Direct in the node's recorded channel, and a request goes on the air: nothing was sent.</summary>
+    SendsDirect,
     /// <summary>The relay is not connected: nothing was queued.</summary>
     NotConnected,
     /// <summary>The node answered with a routing "no response" error.</summary>
@@ -19,7 +21,7 @@ public enum PositionRequestState
     NoReplyYet,
 }
 
-/// <param name="Channel">For <see cref="PositionRequestState.ChannelRemoved"/>: the removed channel's name.</param>
+/// <param name="Channel">For <see cref="PositionRequestState.ChannelRemoved"/> and <see cref="PositionRequestState.SendsDirect"/>: the channel's name.</param>
 public sealed record PositionRequestStatus(PositionRequestState State, string? Channel = null)
 {
     public static readonly PositionRequestStatus None = new(PositionRequestState.None);
@@ -34,6 +36,7 @@ public static class PositionRequestText
         PositionRequestState.Requested => "Requested",
         PositionRequestState.NotHeardOnChannel => "Not heard on a channel yet",
         PositionRequestState.ChannelRemoved => $"Last heard on {status.Channel}, which you've removed",
+        PositionRequestState.SendsDirect => $"Last heard on {status.Channel}, where you send Direct. Asking needs Broadcast there",
         PositionRequestState.NotConnected => "Not connected",
         PositionRequestState.NoPositionReturned => "No position returned",
         PositionRequestState.NoReplyYet => "No reply yet",

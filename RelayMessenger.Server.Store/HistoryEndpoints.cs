@@ -5,12 +5,12 @@ using RelayMessenger.Shared;
 namespace RelayMessenger.Server.Store;
 
 /// <summary>
-/// The packets of Relay Services' History module, in memory: one call per <see cref="IHistoryRepository"/> method, so History
-/// works the same with its own memory and with this. Who may read, and what is kept, is History's business, not decided here.
+/// The packets of Relay Services' History module: one call per <see cref="IHistoryRepository"/> method. Who may read, and what is
+/// stored, is History's business, not decided here.
 /// </summary>
 public static class HistoryEndpoints
 {
-    /// <summary>The setting for the most packets kept (<c>History:MaxPackets</c>); when reached, one goes for each new one, untrusted first.</summary>
+    /// <summary>The setting for the most packets kept (<c>History:MaxPackets</c>); when reached, one goes for each new one, unproven first.</summary>
     public const string MaxPacketsKey = "History:MaxPackets";
     public const int DefaultMaxPackets = 50_000;
 
@@ -28,7 +28,7 @@ public static class HistoryEndpoints
                 || request.Readers?.Any(string.IsNullOrEmpty) == true
                 ? Results.BadRequest()
                 : Results.Ok(new StoreAddResponse(await history.AddAsync(
-                    new StoredPacket(packet.Topic, packet.Payload, packet.RelayTimeMs, packet.From, packet.Id, bucket, packet.Trusted, packet.SenderKey), request.Readers, ct))));
+                    new StoredPacket(packet.Topic, packet.Payload, packet.RelayTimeMs, packet.From, packet.Id, bucket, packet.Proven, packet.SenderKey), request.Readers, ct))));
 
         app.MapPost(StoreHistoryRoutes.Cursors, async (StoreCursorsRequest request, IHistoryRepository history, CancellationToken ct) =>
         {
@@ -42,6 +42,18 @@ public static class HistoryEndpoints
             return Results.Ok(new StoreCountResponse(await history.SetCursorsAsync(request.Key, moves, ct)));
         });
 
+        app.MapPost(StoreHistoryRoutes.Joined, async (StoreJoinRequest request, IHistoryRepository history, CancellationToken ct) =>
+        {
+            if (string.IsNullOrEmpty(request.Key) || request.Buckets is null) return Results.BadRequest();
+            var buckets = new List<ConversationId>(request.Buckets.Length);
+            foreach (var text in request.Buckets)
+            {
+                if (!ConversationId.TryParse(text, out var bucket)) return Results.BadRequest();
+                buckets.Add(bucket);
+            }
+            return Results.Ok(new StoreJoinResponse([.. await history.JoinAsync(request.Key, buckets, request.NowMs, ct)]));
+        });
+
         app.MapPost(StoreHistoryRoutes.Page, async (StorePageRequest request, IHistoryRepository history, CancellationToken ct) =>
         {
             if (request.Sources is null || request.Limit < 1) return Results.BadRequest();
@@ -52,7 +64,7 @@ public static class HistoryEndpoints
                 sources.Add(new PageSource(bucket, source.AfterMs));
             }
             var page = await history.GetPageAsync(sources, request.BeforeMs, request.Limit, ct);
-            return Results.Ok(new StorePageResponse(page.Packets.Select(RemoteHistoryRepository.ToWire).ToArray(), page.More));
+            return Results.Ok(new StorePageResponse(page.Packets.Select(StorePacket.Of).ToArray(), page.More));
         });
 
         app.MapPost(StoreHistoryRoutes.Purge, async (StorePurgeRequest request, IHistoryRepository history, CancellationToken ct) =>
@@ -62,11 +74,16 @@ public static class HistoryEndpoints
             return Results.Ok(new StoreCountResponse(await history.PurgeAsync(bucket, ct)));
         });
 
+        app.MapPost(StoreHistoryRoutes.Forget, async (StoreForgetRequest request, IHistoryRepository history, CancellationToken ct) =>
+            ConversationId.TryParse(request.Bucket, out var bucket)
+                ? Results.Ok(new StoreCountResponse(await history.ForgetAsync(bucket, ct)))
+                : Results.BadRequest());
+
         app.MapGet(StoreHistoryRoutes.Usage, async (IHistoryRepository history, CancellationToken ct) =>
         {
             var usage = await history.GetUsageAsync(ct);
             return new StoreUsageResponse(usage.Total, usage.MaxPackets,
-                usage.Buckets.Select(b => new StoreBucketUsage(b.Bucket.ToString(), b.Packets, b.Untrusted, b.OldestMs, b.NewestMs)).ToArray());
+                usage.Buckets.Select(b => new StoreBucketUsage(b.Bucket.ToString(), b.Packets, b.Unproven, b.OldestMs, b.NewestMs)).ToArray());
         });
 
         app.MapGet(StoreHistoryRoutes.Newest, async (IHistoryRepository history, CancellationToken ct) =>

@@ -293,6 +293,8 @@ public class RelayConnectionTests
         var found = MessageCipherScan.Findings(typeof(ServicesRoutes).Assembly);
         Assert.Contains(found, f => f.EndsWith(".CcmBlockCipher", StringComparison.Ordinal));
         Assert.Contains(found, f => f.EndsWith(".AesEngine", StringComparison.Ordinal));
+        // And the keys of a Direct channel, which seal with a channel's key: this test assembly has them linked in.
+        Assert.Contains("RelayMessenger.Client.Services.Mesh.DirectChannelKeys", MessageCipherScan.Findings(typeof(RelayConnectionTests).Assembly));
     }
 
     private static List<string> MemberNames(Assembly assembly)

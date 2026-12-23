@@ -247,4 +247,71 @@ public class NodeServiceWebSinceTests
         await reloaded.LoadAsync();
         Assert.Equal(key, reloaded.GetPublicKey(node));
     }
+
+    // ---- Names that came sealed on web/ (docs/conversation-modes-plan.md §5.6) ----
+
+    [Fact]
+    public async Task ANewerSealedName_ReplacesAnOlderOne_InAnyOrder_AlsoAfterAReload()
+    {
+        var storage = new MemoryStorage();
+        var nodes = New(storage);
+        var key = NewKey();
+        Assert.True(nodes.RecordMember(NodeOf(key), key, "Second", "2ND", 2000));
+        nodes.NoteSealedNames(NodeOf(key), key, "First", "1ST", 1000); // history brings older ones last
+        Assert.Equal(("Second", "2ND"), (nodes.GetUser(NodeOf(key))!.LongName, nodes.GetUser(NodeOf(key))!.ShortName));
+        nodes.NoteSealedNames(NodeOf(key), key, "", "", 2500); // no names say nothing
+        nodes.NoteSealedNames(NodeOf(key), NewKey(), "Impostor", "IMP", 2600);
+        await nodes.SaveNowAsync();
+
+        var again = New(storage);
+        await again.LoadAsync();
+        again.NoteSealedNames(NodeOf(key), key, "First", "1ST", 1000);
+        Assert.Equal("Second", again.GetUser(NodeOf(key))!.LongName);
+        again.NoteSealedNames(NodeOf(key), key, "Third", "3RD", 3000);
+        Assert.Equal(("Third", "3RD"), (again.GetUser(NodeOf(key))!.LongName, again.GetUser(NodeOf(key))!.ShortName));
+    }
+
+    [Fact]
+    public void ANodeInfo_WinsOverEverySealedName_WhicheverCameFirst()
+    {
+        var (nodes, node, key) = (New(), 0u, NewKey());
+        node = NodeOf(key);
+        nodes.RecordMember(node, key, "Sealed", "SEAL", 9_000_000_000_000);
+        nodes.UpdateUser(User(node, key, "Announced"), T0);
+        Assert.Equal("Announced", nodes.GetUser(node)!.LongName);
+        nodes.NoteSealedNames(node, key, "Sealed later", "LATE", 9_900_000_000_000);
+        Assert.Equal("Announced", nodes.GetUser(node)!.LongName);
+    }
+
+    [Fact]
+    public void AContactLinksNames_GiveWayToASealedName_ButNeverReplaceOne()
+    {
+        var (nodes, key) = (New(), NewKey());
+        nodes.RecordContact(NodeOf(key), key, "From the link", "LINK", 5000);
+        nodes.NoteSealedNames(NodeOf(key), key, "Their own", "OWN", 1000);
+        Assert.Equal("Their own", nodes.GetUser(NodeOf(key))!.LongName);
+        nodes.RecordContact(NodeOf(key), key, "From the link", "LINK", 6000);
+        Assert.Equal("Their own", nodes.GetUser(NodeOf(key))!.LongName);
+    }
+
+    [Fact]
+    public void AMember_IsRecordedAndSeen_AnotherKeyIsNot_AndARemovedNodeStaysRemoved()
+    {
+        var (nodes, key) = (New(), NewKey());
+        var node = NodeOf(key);
+        Assert.True(nodes.RecordMember(node, key, "Ann", "ANN", 5000));
+        Assert.Equal(key, nodes.GetPublicKey(node));
+        Assert.Equal(5000, nodes.GetWebSinceMs(node));
+
+        Assert.False(nodes.RecordMember(node, NewKey(), "Someone else", "ELSE", 6000));
+        Assert.True(nodes.HasKeyMismatch(node));
+        Assert.Equal("Ann", nodes.GetUser(node)!.LongName);
+
+        nodes.RelayNow = () => DateTime.UnixEpoch.AddMilliseconds(10_000);
+        nodes.RemoveNode(node);
+        Assert.True(nodes.RecordMember(node, key, "Ann", "ANN", 7000)); // stored from before the removal: shown, not recorded
+        Assert.Null(nodes.GetUser(node));
+        Assert.True(nodes.RecordMember(node, key, "Ann", "ANN", 11_000)); // written since
+        Assert.Equal("Ann", nodes.GetUser(node)!.LongName);
+    }
 }

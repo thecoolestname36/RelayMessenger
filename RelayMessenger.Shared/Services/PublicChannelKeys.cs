@@ -3,8 +3,8 @@ namespace RelayMessenger.Shared.Services;
 /// <summary>
 /// The public signing keys (docs/no-server-keys-plan.md §2.3) of every channel on a public key: Meshtastic's default key
 /// (<c>d4f1bb3a20290759f0bcffabcf4e6901</c>, what <c>AQ==</c> expands to) with any last byte, which the one-byte PSKs
-/// select. Anyone can derive these, so a channel on one is <i>trusted-only</i>: only an approved user's text notifies and
-/// only an approved subscriber is alerted. A constant table, so no code here takes a PSK;
+/// select. Anyone can derive these, so anyone can read a channel on one: the admin is told so when such a channel is asked
+/// for (<see cref="PendingApproval"/>). A constant table, so no code here takes a PSK;
 /// <c>ThePublicTable_IsTheDefaultKeysPublicHalves</c> derives all 256 and compares.
 /// </summary>
 public static class PublicChannelKeys

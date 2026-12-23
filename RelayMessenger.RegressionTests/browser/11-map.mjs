@@ -1,4 +1,5 @@
-// MP: the Map tab (MapLibre GL). Needs WebGL 2 (the stack starts Chromium with SwiftShader) and no internet: every
+// MP: the Map tab (MapLibre GL): node pins, popups, the docked chat, waypoints (sent to places ticked in a list), KML,
+// overlays and the light and dark maps. Needs WebGL 2 (the stack starts Chromium with SwiftShader) and no internet: every
 // request to the tile host is answered locally with a minimal style (lib.mjs stubMapHost) and any other outside request is
 // refused, which the script checks at the end. Fake radios put positioned nodes on the primary channel; the map's own
 // state is read through window.relayMessenger.meshMap.inspect() (a WebGL canvas cannot be read).
@@ -115,14 +116,17 @@ const spot = await bare(0.15, 0.3);
 await click(A, spot.x, spot.y, 'right'); await sleep(1000);
 const editor = () => A.ev(`document.querySelector('.wpe')?.innerText ?? ''`);
 let ed = await editor();
-ok('MP.19 a right-click on the map opens the new-waypoint editor at that place', /New waypoint/.test(ed) && /\d+\.\d{5}, -?\d+\.\d{5}/.test(ed), ed.replace(/\n/g, ' | '));
+// "Send to" is a list to tick; a new waypoint has the channel that shares our position ticked (LongFast, seeded by open()).
+await A.waitFor(`!!document.querySelector('[data-testid=waypoint-place][data-place="LongFast"]')`, 10000);
+const ticked = await A.ev(`[...document.querySelectorAll('[data-testid=waypoint-place]')].filter(i => i.checked).map(i => i.dataset.place)`);
+ok('MP.19 a right-click on the map opens the new-waypoint editor at that place, with LongFast ticked under "Send to"', /New waypoint/.test(ed) && /\d+\.\d{5}, -?\d+\.\d{5}/.test(ed) && /Send to/.test(ed) && JSON.stringify(ticked) === '["LongFast"]', `${ed.replace(/\n/g, ' | ')} ${JSON.stringify(ticked)}`);
 await A.ev(`(()=>{const i=document.querySelector('#wpe-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'Camp Site'); i.dispatchEvent(new Event('input',{bubbles:true}));})()`); await sleep(300);
 await A.clickText('.wpe-actions button', 'Send'); await sleep(1500);
 const wpUp = await A.waitFor(`document.querySelector('.map-waypoint') !== null`, 10000);
 ok('MP.20 the sent waypoint shows on the map', wpUp && !(await editor()), await A.ev(`document.querySelector('.map-waypoint')?.title ?? ''`));
 await A.ev(`document.querySelector('.map-waypoint').click()`); await sleep(600);
 pt = await popupText(A);
-ok('MP.21 the waypoint popup shows its name and offers Edit', /Camp Site/.test(pt) && /By you/.test(pt) && /Edit/.test(pt), pt.replace(/\n/g, ' | '));
+ok('MP.21 the waypoint popup shows its name, who made it and where it was sent, and offers Edit', /Camp Site/.test(pt) && /By you/.test(pt) && /In: LongFast/.test(pt) && /Edit/.test(pt), pt.replace(/\n/g, ' | '));
 await A.clickText('.maplibregl-popup button', 'Edit'); await sleep(800);
 ok('MP.22 Edit opens the editor for that waypoint', /Edit waypoint/.test(await editor()) && await A.ev(`document.querySelector('#wpe-name')?.value`) === 'Camp Site');
 await A.clickText('.wpe-actions button', 'Cancel'); await sleep(500);

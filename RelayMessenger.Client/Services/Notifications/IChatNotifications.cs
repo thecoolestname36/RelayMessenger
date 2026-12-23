@@ -1,11 +1,9 @@
-using RelayMessenger.Client.Services.RelayServices;
-
 namespace RelayMessenger.Client.Services.Notifications;
 
 /// <summary>
 /// Notifications per chat and for this device (docs/relay-services-plan.md §3): what the notification row, the settings
-/// pill's bell, the device switch and the <c>NotificationAsk</c> popup read and do. Implemented by the client services
-/// (package F); the UI (package H) uses only this. Never throws: failures come back as a <see cref="ServicesResult"/>.
+/// pill's bell, the device switch and the <c>NotificationAsk</c> popup read and do. The UI uses only this.
+/// Never throws.
 /// </summary>
 public interface IChatNotifications
 {
@@ -30,19 +28,19 @@ public interface IChatNotifications
     /// <summary>A chat's state now (from the last statuses; never waits).</summary>
     ChatNotificationState GetState(string conversation);
 
-    /// <summary>Asks Relay Services about this chat now, so <see cref="GetState"/> is right for one just joined. False when they gave no answer.</summary>
+    /// <summary>Asks Relay Services how far this chat is approved now, so <see cref="GetState"/> is right for one just joined. False when they gave no answer.</summary>
     Task<bool> UpdateStateAsync(string conversation);
 
     Task SetDeviceEnabledAsync(bool enabled);
 
-    /// <summary>Trusted: enable for this chat: adds the history lease when nobody keeps it (that enables every member), and a channel's switch on this device is turned on.</summary>
-    Task<ServicesResult> EnableAsync(string conversation);
-
-    /// <summary>My own switch for an enabled chat (DM: mute / unmute; channel: <c>Notify</c>), then re-registers.</summary>
+    /// <summary>My own switch for an approved chat (DM: mute / unmute; channel: <c>Notify</c>), then re-registers.</summary>
     Task SetMineAsync(string conversation, bool on);
 
-    /// <summary>Untrusted: files an access request naming this chat and requests the browser permission, so approval registers with no further tap.</summary>
-    Task<ServicesResult> AskAdminAsync(string conversation);
+    /// <summary>
+    /// Asks an admin to approve notifications for the chat (an admin's own is approved at once), turns my switch on and requests
+    /// the browser permission, so an approval registers with no further tap. The words for the user when it could not be asked; null when it was.
+    /// </summary>
+    Task<string?> AskAdminAsync(string conversation);
 
     /// <summary>Requests the browser permission (inside the user's tap), then registers.</summary>
     Task RequestPermissionAsync();

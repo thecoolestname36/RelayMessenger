@@ -10,15 +10,16 @@ public sealed partial class MessageRouterService
     /// Confirmations whose message this device does not hold (yet): history comes newest first, so a confirmation arrives before
     /// the text it is about. The key is the one a Direct confirmation came from (empty on the mesh). Guarded by <c>_gate</c>.
     /// </summary>
-    private readonly Remembered<(uint Peer, uint Id, DeliveryMode Mode, string Key)> _earlyReceipts = new();
+    private readonly Remembered<(uint Peer, uint Id, string Key)> _earlyReceipts = new();
 
     /// <summary>
-    /// Marks our texts to <paramref name="peer"/> that have one of these ids and went out in <paramref name="mode"/>, by
-    /// <see cref="Receipts.Replaces"/>, and saves them. An answer also shows that the relay had the message, so one that still
-    /// waits for the relay's confirmation, or was given up, no longer does. Sends nothing.
+    /// Marks our texts to <paramref name="peer"/> that have one of these ids, by <see cref="Receipts.Replaces"/>, and saves them. A web
+    /// app confirms what it got either way on <c>web/</c>; an answer from the mesh is only ever about a Broadcast text. An answer also
+    /// shows that the relay had the message, so one that still waits for the relay's confirmation, or was given up, no longer does.
+    /// Sends nothing.
     /// </summary>
     /// <param name="key">The key a <c>web/</c> answer came from (the caller checked it against the one on record, when there is one); null on the mesh.</param>
-    private void MarkReceipts(uint peer, IReadOnlyCollection<uint> ids, Receipt receipt, DeliveryMode mode, byte[]? key = null)
+    private void MarkReceipts(uint peer, IReadOnlyCollection<uint> ids, Receipt receipt, byte[]? key = null)
     {
         if (ids.Count == 0) return;
         var wanted = ids.ToHashSet();
@@ -28,7 +29,7 @@ public sealed partial class MessageRouterService
             foreach (var m in _messages.In(DirectId(peer)))
             {
                 if (!m.IsOutgoing || !wanted.Remove(m.PacketId)) continue;
-                if (m.Mode != mode || !receipt.Replaces(m.Receipt)) continue;
+                if ((key is null && m.Mode != DeliveryMode.Broadcast) || !receipt.Replaces(m.Receipt)) continue;
                 if (_unsent.Remove((m.From, m.PacketId)) | _outbound.MarkArrived(m.PacketId))
                 {
                     _unsentSealed.Remove((m.From, m.PacketId));
@@ -39,7 +40,7 @@ public sealed partial class MessageRouterService
                 changed.Add((marked, _pending.ContainsKey(m.PacketId)));
             }
             // Only a confirmation is kept: an old refusal may be about a text that was sent again since.
-            if (receipt == Receipt.Delivered) foreach (var id in wanted) _earlyReceipts.Add((peer, id, mode, KeyText(key)));
+            if (receipt == Receipt.Delivered) foreach (var id in wanted) _earlyReceipts.Add((peer, id, KeyText(key)));
         }
         foreach (var (m, pending) in changed) _archive?.Save(m, pending);
         if (changed.Count > 0) OnSendQueueChanged?.Invoke(); // the status line changes
@@ -48,9 +49,14 @@ public sealed partial class MessageRouterService
     /// <summary>The message as it is to be added: marked when its confirmation came first.</summary>
     private ChatMessage WithEarlyReceipt(ChatMessage msg)
     {
-        if (msg is not { IsOutgoing: true, IsDirect: true, Receipt: not Receipt.Delivered }) return msg;
-        var key = KeyText(msg.Mode == DeliveryMode.Direct ? _nodes.GetPublicKey(msg.To) : null);
-        lock (_gate) { return _earlyReceipts.Contains((msg.To, msg.PacketId, msg.Mode, key)) ? msg with { Receipt = Receipt.Delivered } : msg; }
+        if (msg is not { IsOutgoing: true, IsMessage: true, Receipt: not Receipt.Delivered }) return msg;
+        var onRecord = _nodes.GetPublicKey(msg.To);
+        lock (_gate)
+        {
+            var confirmed = (onRecord is not null && _earlyReceipts.Contains((msg.To, msg.PacketId, KeyText(onRecord))))
+                || (msg.Mode == DeliveryMode.Broadcast && _earlyReceipts.Contains((msg.To, msg.PacketId, KeyText(null))));
+            return confirmed ? msg with { Receipt = Receipt.Delivered } : msg;
+        }
     }
 
     private static string KeyText(byte[]? key) => key is null ? string.Empty : Convert.ToHexStringLower(key);

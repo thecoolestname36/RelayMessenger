@@ -20,7 +20,7 @@ public sealed class RateLimitOptions
         Burst = RelayMessenger.Shared.RelayProtocol.WebClientBurst,
     };
 
-    /// <summary>The limit for <c>web/</c> publishes (Direct messages), counted apart from <see cref="Web"/>.</summary>
+    /// <summary>The limit for <c>web/</c> publishes (messages and Direct channels), counted apart from <see cref="Web"/>.</summary>
     public RateLimitRule WebDirect { get; set; } = new()
     {
         PermitsPerSecond = RelayMessenger.Shared.RelayProtocol.WebDirectPublishesPerSecond,
@@ -53,6 +53,27 @@ public sealed class RelayWebAuthOptions
 {
     /// <summary>Allowed <c>Origin</c> values on <c>/msh</c>; empty allows all. <c>*.example.com</c> matches subdomains.</summary>
     public string[] AllowedOrigins { get; set; } = [];
+}
+
+/// <summary>
+/// Options section "Approval": registers Relay Services with this relay (docs/approvals-contract.md §2.1). From then on nothing a web app
+/// sends on <c>msh/</c> passes unless Relay Services says that an admin has approved it, whether it is up or not.
+/// </summary>
+public sealed class ApprovalOptions
+{
+    public const string SectionName = "Approval";
+
+    /// <summary>The origin of Relay Services, e.g. <c>http://127.0.0.1:5100</c>. Null or empty: a relay alone.</summary>
+    public string? Url { get; set; }
+
+    /// <summary>The key both servers share for the question. A secret.</summary>
+    public string? Key { get; set; }
+
+    /// <summary>
+    /// Anything in <see cref="Url"/> counts, also what cannot be an address. A mistake must never turn this relay into a relay alone:
+    /// only its operator does, by emptying the setting.
+    /// </summary>
+    public bool IsRegistered => !string.IsNullOrEmpty(Url);
 }
 
 /// <summary>Options section "RelayAuth": connection security.</summary>

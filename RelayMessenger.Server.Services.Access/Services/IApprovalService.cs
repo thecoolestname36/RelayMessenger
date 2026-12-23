@@ -1,0 +1,27 @@
+using RelayMessenger.Shared.Services;
+
+namespace RelayMessenger.Server.Services.Access.Services;
+
+/// <summary>Asking for approvals and answering (docs/approvals-contract.md §4): everything an endpoint does, so a controller only binds, authorises and maps.</summary>
+internal interface IApprovalService
+{
+    // ---- Whoever is proven (key: base64) ----
+
+    Task<Outcome<ApprovalStatus>> RequestAsync(string key, ApprovalRequestBody body, CancellationToken ct = default);
+
+    Task<Outcome<ApprovalStatusResponse>> StatusAsync(string key, ApprovalStatusRequest body, CancellationToken ct = default);
+
+    Task<Outcome<ApprovalStatus>> WithdrawRequestAsync(string key, ApprovalBody body, CancellationToken ct = default);
+
+    Task<Outcome<ApprovalStatus>> EndAsync(string key, ApprovalBody body, CancellationToken ct = default);
+
+    // ---- Admin (key: the admin's) ----
+
+    Task<ApprovalsOverview> OverviewAsync(CancellationToken ct = default);
+
+    Task<Outcome<ApprovalsOverview>> ApproveAsync(string adminKey, ApprovalBody body, CancellationToken ct = default);
+
+    Task<Outcome<ApprovalsOverview>> DenyAsync(string adminKey, ApprovalBody body, CancellationToken ct = default);
+
+    Task<Outcome<ApprovalsOverview>> TakeBackAsync(string adminKey, ApprovalBody body, CancellationToken ct = default);
+}

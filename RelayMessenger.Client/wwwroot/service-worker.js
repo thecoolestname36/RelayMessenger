@@ -66,9 +66,31 @@ async function mustShow() {
     } catch { return false; }
 }
 
-// A push from the notification service: { v, kind, channel } for a channel text, { v, kind: 'dm', from: '!xxxxxxxx' } for a
-// direct message, never any message text. One entry per channel (or per sender) and kind, which alerts again (renotify). Nothing shows while a window of the app is visible (Chrome allows that, Safari does not: there it shows without a sound): a message being read
-// does not notify. A payload that can't be read still shows: a spare notification costs less than a hidden one.
+// What the app keeps about a chat (js/notifications.js saveChats): { key, name, loads }, or null. Opened at the app's version
+// with the same upgrade, so a push that comes first leaves a database the app can write.
+function chatOf(key) {
+    return new Promise(resolve => {
+        try {
+            const request = indexedDB.open('relay-messenger-push', 1);
+            request.onupgradeneeded = () => request.result.createObjectStore('chats', { keyPath: 'key' });
+            request.onerror = () => resolve(null);
+            request.onsuccess = () => {
+                const db = request.result;
+                try {
+                    const get = db.transaction('chats', 'readonly').objectStore('chats').get(key);
+                    get.onsuccess = () => { db.close(); resolve(get.result || null); };
+                    get.onerror = () => { db.close(); resolve(null); };
+                } catch { db.close(); resolve(null); }
+            };
+        } catch { resolve(null); }
+    });
+}
+
+// A push from the notification service: { v, kind, channel } for a channel text (the channel's id), { v, kind: 'dm', from: '!xxxxxxxx' }
+// for a direct message, never any message text or name. One entry per channel (or per sender), which alerts again (renotify). The
+// words follow the device: "New message" when it loads that chat's history, "New activity" when not, or when it does not know.
+// Nothing shows while a window of the app is visible (Chrome allows that, Safari does not: there it shows without a sound): a
+// message being read does not notify. A payload that can't be read still shows: a spare notification costs less than a hidden one.
 self.addEventListener('push', event => {
     let payload = null;
     try { payload = event.data.json(); } catch { }
@@ -86,14 +108,16 @@ self.addEventListener('push', event => {
             reading = windows.some(client => client.visibilityState === 'visible');
         } catch { }
         if (reading && !await mustShow()) return;
-        await self.registration.showNotification(direct ? 'Direct message' : channel || 'RelayMessenger', {
-            body: 'New message',
+        const chat = direct ? (Number.isNaN(node) ? null : await chatOf('dm:' + node)) : channel ? await chatOf('ch:' + channel) : null;
+        const name = !direct && chat && chat.name ? chat.name : '';
+        await self.registration.showNotification(direct ? 'Message' : name || 'RelayMessenger', {
+            body: chat && chat.loads ? 'New message' : 'New activity',
             tag: direct ? 'dm:' + from : kind + ':' + channel,
             renotify: !reading,
             silent: reading,
             icon: 'icon-192.png',
             badge: BADGE,
-            data: { conversation: direct ? (Number.isNaN(node) ? '' : 'd:' + node) : channel ? 'c:' + channel : '' }
+            data: { conversation: direct ? (Number.isNaN(node) ? '' : 'd:' + node) : name ? 'c:' + name : '' }
         });
     })());
 });

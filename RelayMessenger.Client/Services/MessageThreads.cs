@@ -123,7 +123,7 @@ internal sealed class MessageThreads
 
     /// <summary>The nodes there are direct messages with.</summary>
     public List<uint> DirectPeers()
-        => _threads.Where(t => t.Value[0].Message.IsDirect && HasShown(t.Key))
+        => _threads.Where(t => t.Value[0].Message.IsMessage && HasShown(t.Key))
             .Select(t => t.Value[0].Message is var m && m.IsOutgoing ? m.To : m.From).ToList();
 
     // From the end: what is looked up is nearly always recent.

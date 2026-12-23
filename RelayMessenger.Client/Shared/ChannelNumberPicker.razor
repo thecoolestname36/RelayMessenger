@@ -1,0 +1,13 @@
+@* Meshtastic's eight places, side by side. *@
+<div class="num-picker" role="group" aria-label="@ChannelSendingText.NumberTitle">
+    @for (var n = 0; n <= ChannelService.MaxNumber; n++)
+    {
+        var number = n;
+        <button type="button" class="num-btn" aria-pressed="@(Value == number ? "true" : "false")" data-testid="@($"channel-number-{number}")" @onclick="() => ValueChanged.InvokeAsync(number)">@number</button>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public int Value { get; set; }
+    [Parameter, EditorRequired] public EventCallback<int> ValueChanged { get; set; }
+}

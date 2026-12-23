@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <Compile Include="..\RelayMessenger.Client\Services\Mesh\ChannelSigner.cs" Link="Linked\ChannelSigner.cs" />
+    <Compile Include="..\RelayMessenger.Client\Services\Mesh\DirectChannelKeys.cs" Link="Linked\DirectChannelKeys.cs" />
   </ItemGroup>
 
   <ItemGroup>

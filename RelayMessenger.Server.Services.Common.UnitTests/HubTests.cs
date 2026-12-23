@@ -57,11 +57,6 @@ public class HubTests
         admin.Trust.Levels[admin.Who.Key] = TrustLevel.Admin;
         await admin.Hub.OnConnectedAsync();
         Assert.Equal([ServicesHub.KeyGroup(admin.Who.Key), ServicesHub.AdminsGroup], admin.Groups);
-
-        var approved = new Harness();
-        approved.Trust.Levels[approved.Who.Key] = TrustLevel.Approved;
-        await approved.Hub.OnConnectedAsync();
-        Assert.DoesNotContain(ServicesHub.AdminsGroup, approved.Groups);
     }
 
     [Fact]
@@ -96,15 +91,21 @@ public class HubTests
         var camping = new TestChannel("Camping");
         var other = new TestIdentity();
         var keyless = KeyedConversationId.Channel("Open", 0x42, ChannelKeyId.Keyless).ToString();
+        var open = RelayMessenger.Client.Services.Mesh.ChannelSigner.ConversationId("Open", []).ToString();
 
         await h.Hub.Watch([
             new(hiking.Id.ToString()),                              // no certificate
             new(hiking.Id.ToString(), hiking.Certificate(other)),   // someone else's certificate
             new(camping.Id.ToString(), hiking.Certificate(h.Who)),  // another channel's certificate
-            new(keyless, hiking.Certificate(h.Who)),                // keyless: never
-            camping.Proof(h.Who),                                   // the one member entry
+            new(keyless, hiking.Certificate(h.Who)),                // no key, but a hash that is not the name's
+            new(hiking.DirectId.ToString(), hiking.Certificate(h.Who)), // the certificate of the channel's other side
+            new(camping.DirectId.ToString(), hiking.DirectCertificate(h.Who)),
+            camping.Proof(h.Who),                                   // the member entries
+            hiking.DirectProof(h.Who),
+            new(open),                                              // no key: anybody
         ]);
-        Assert.Equal([ServicesHub.KeyGroup(h.Who.Key), ServicesHub.ConversationGroup(camping.Id.ToString())], h.Groups);
+        Assert.Equal([ServicesHub.KeyGroup(h.Who.Key), ServicesHub.ConversationGroup(camping.Id.ToString()),
+            ServicesHub.ConversationGroup(hiking.DirectId.ToString()), ServicesHub.ConversationGroup(open)], h.Groups);
     }
 
     [Fact]
@@ -199,30 +200,38 @@ public class HubTests
         var sent = new List<(string Group, string Method, object?[] Args)>();
         var hub = new Mock<IHubContext<RelayServicesHub>>();
         var clients = new Mock<IHubClients>();
-        clients.Setup(c => c.Group(It.IsAny<string>())).Returns<string>(group =>
+        IClientProxy ProxyOf(string groups)
         {
             var proxy = new Mock<IClientProxy>();
             proxy.Setup(p => p.SendCoreAsync(It.IsAny<string>(), It.IsAny<object?[]>(), It.IsAny<CancellationToken>()))
-                .Returns<string, object?[], CancellationToken>((m, a, _) => { sent.Add((group, m, a)); return Task.CompletedTask; });
+                .Returns<string, object?[], CancellationToken>((m, a, _) => { sent.Add((groups, m, a)); return Task.CompletedTask; });
             return proxy.Object;
-        });
+        }
+        clients.Setup(c => c.Group(It.IsAny<string>())).Returns<string>(ProxyOf);
+        clients.Setup(c => c.Groups(It.IsAny<IReadOnlyList<string>>())).Returns<IReadOnlyList<string>>(groups => ProxyOf(string.Join(" + ", groups)));
         hub.SetupGet(h => h.Clients).Returns(clients.Object);
         IHubNotifier notifier = new HubNotifier(hub.Object);
 
         var conversation = new TestChannel("Hiking").Id;
-        await notifier.AccessChangedAsync("KEY");
+        var news = new ApprovalNews(ApprovalKinds.Broadcast, conversation.ToString(), ApprovalStates.Approved, 3);
+        await notifier.ApprovalChangedAsync(news, "KEY");
+        await notifier.ApprovalChangedAsync(news);
         await notifier.AdminChangedAsync(3);
         await notifier.StatusChangedAsync(conversation);
 
         Assert.Equal(
             [
-                (ServicesHub.KeyGroup("KEY"), ServicesHub.AccessChanged, 0),
+                // One message to both groups: who asked and watches as well gets it once.
+                (ServicesHub.ConversationGroup(conversation.ToString()) + " + " + ServicesHub.KeyGroup("KEY"), ServicesHub.ApprovalChanged, 1),
+                (ServicesHub.ConversationGroup(conversation.ToString()), ServicesHub.ApprovalChanged, 1),
                 (ServicesHub.AdminsGroup, ServicesHub.AdminChanged, 1),
                 (ServicesHub.ConversationGroup(conversation.ToString()), ServicesHub.StatusChanged, 1),
             ],
             sent.Select(s => (s.Group, s.Method, s.Args.Length)));
-        Assert.Equal(3, sent[1].Args[0]);
-        Assert.Equal(conversation.ToString(), sent[2].Args[0]);
+        Assert.Equal(news, sent[0].Args[0]);
+        Assert.Equal(news, sent[1].Args[0]);
+        Assert.Equal(3, sent[2].Args[0]);
+        Assert.Equal(conversation.ToString(), sent[3].Args[0]);
     }
 
     /// <summary>The hub only nudges: its one client-callable method takes ids, the notifier sends no bytes, no packet type exists in Common.</summary>
@@ -237,7 +246,9 @@ public class HubTests
 
         foreach (var method in typeof(IHubNotifier).GetMethods())
             Assert.All(method.GetParameters().Where(p => p.ParameterType != typeof(CancellationToken)),
-                p => Assert.Contains(p.ParameterType, new[] { typeof(string), typeof(int), typeof(KeyedConversationId) }));
+                p => Assert.Contains(p.ParameterType, new[] { typeof(string), typeof(int), typeof(KeyedConversationId), typeof(ApprovalNews) }));
+        // The news of an approval is what, of which conversation, how far, and the channel's number.
+        Assert.All(typeof(ApprovalNews).GetProperties(), p => Assert.Contains(p.PropertyType, new[] { typeof(string), typeof(int?) }));
 
         // Nothing in Common's hub namespace refers to a packet or history type.
         var hubTypes = typeof(RelayServicesHub).Assembly.GetTypes().Where(t => t.Namespace == typeof(RelayServicesHub).Namespace);

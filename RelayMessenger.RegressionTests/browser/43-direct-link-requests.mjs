@@ -1,4 +1,4 @@
-// DL: a DM started from a contact link is Direct from its first message and needs no approval on either side, and a fake radio and a third
+// DL: a DM started from a contact link is Direct from its first message and needs no request on either side, and a fake radio and a third
 // web client receive nothing at all while it runs (a channel text sent after is seen to arrive at both, so the counts could have moved).
 // Then a first text from someone with no link is a request: a DM after Approve, gone after Deny.
 import { sleep, ok, done, closeAll, radio, openConversation, openCard, messageNode, approveRequest, denyRequest, deliveryState, say, thread, contactLink, openContactLink } from './lib.mjs';

@@ -1,4 +1,4 @@
-// ID: identity = private key + names; node = crc32(public key); paste a key; becomes the relay admin.
+// ID: identity = private key + names; node = crc32(public key); paste the run's admin key and be the admin of Relay Services.
 import fs from 'node:fs';
 import path from 'node:path';
 import { open, sleep, ok, done, closeAll, identity, access, nodeOfKey, A_URL, RUN } from './lib.mjs';

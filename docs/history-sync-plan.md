@@ -1,5 +1,7 @@
 # History sync: holes streamed newest first
 
+> **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md) §6, §7** (built 2026-12-23): what is stored is what an admin approved; there are no keeps or leases.
+
 > **Transport superseded by `docs/relay-services-plan.md` (2026-12-15):** `relay/req`, `relay/resp`, `history.set`, `history.stream`, the stream markers, the `relay-hole` / `relay-replay` / `relay-epoch-ms` properties, the 100-packet window and the streamed-packet guard no longer exist. The client sends its set with `POST /history/sync` and pages each hole with `POST /history/page`. The hole rules (what a hole is, joins, read markers, persistence, priority) still stand. Since Direct messages a page's answer also carries `nextBeforeMs`, and the device goes on from it (also after an empty page) and moves the hole's top there, because a page can leave packets out that the token may not read (`docs/direct-delivery-plan.md`, Relay Services).
 
 Status: Built (waves 0–4, 2026-12-10); full regression passed 2026-12-10 (536 checks, after the code review fixes); UI responsiveness (G6) done 2026-12-10; open: deployment. The build was split into packages for parallel workers (§11).

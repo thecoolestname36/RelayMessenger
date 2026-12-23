@@ -1,5 +1,7 @@
 # Split the relay: MQTT relay + Relay Services (Access, History, Push)
 
+> **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md) and [approvals-contract.md](approvals-contract.md)** (built 2026-12-23): approved users, leases, keeps and access requests (approvals per conversation), where history is kept (the store only), Push's tie to History, and §0.
+
 Status: **built** (2026-12-15), released as part of v0.2 and live since 2026-12-16; the branches named below are gone from
 GitHub. "Deploy" below describes moving the old server; the live ones were set up fresh. "Decided" items are the user's decisions; the rest is proposal. Reviewed twice against the code of the time and the firmware
 checkout; the fixes are folded in. §0 (channels with no key) was decided after the second review. Accepted limits are under
@@ -83,6 +85,8 @@ Names line up with a later `Client.Core` / `.Web` / `.Android` split. The uncomm
    `RelaySubscriber` does).
 
 ## 0. Channels with no encryption
+
+> Replaced: a channel with no key gets the same approvals as any channel ([conversation-modes-plan.md](conversation-modes-plan.md) §6, §7).
 
 No encryption = an empty PSK or the single byte `0x00` (`AA==`). Anyone can read and write them. **They get no history and
 no notifications.** On the wire a radio sends them like any channel: the `encrypted` field with the channel hash

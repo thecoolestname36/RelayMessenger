@@ -1,6 +1,7 @@
 @implements IDisposable
 @inject LocationSharingService Location
 @inject ChannelService Channels
+@inject MessageRouterService Router
 @inject IJSRuntime Js
 
 <div class="pref-body">
@@ -26,20 +27,24 @@
             {
                 <div class="pref-status pref-status-in" role="note" data-testid="position-blocked">@LocationHelp.BlockedSteps(_device)</div>
             }
-            @* A summary of the channels that share our position (the pins of Settings → Channels); tapping it opens the broadcast channel picker. *@
+            @* A summary of the channels that share our position (the pins of Settings → Channels); tapping it opens the picker. *@
             <button type="button" class="pref-item" data-testid="position-channel-row" @onclick="() => _picking = true">
                 <span class="pref-icon"><i class="bi @(Channels.BroadcastChannel is { } bc ? PositionChannelText.PinClass(bc) : Channels.AnySharesPosition ? "bi-geo-alt pos-icon on" : "bi-geo-alt pos-icon")"></i></span>
                 <span class="pref-text">
                     <span class="pref-title">@PositionChannelText.PickerTitle</span>
                     @if (!Channels.AnySharesPosition)
                     {
-                        <span class="pref-summary text-danger" data-testid="position-channel-summary">@PositionChannelText.NoChannel: tap to pick a broadcast channel</span>
+                        <span class="pref-summary text-danger" data-testid="position-channel-summary">@PositionChannelText.NoChannel: tap to pick one</span>
                     }
                     else
                     {
                         @if (Location.IsSharing && Channels.BroadcastChannel is null)
                         {
                             <span class="pref-summary" data-testid="position-answering-only">@PositionChannelText.AnsweringOnly</span>
+                        }
+                        @if (Channels.BroadcastChannel is { } silent && !Router.SendsOnBroadcast(ConversationKey.ForChannel(silent.Name)))
+                        {
+                            <span class="pref-summary" data-testid="position-sends-direct">@PositionChannelText.SendsDirect(silent.Name)</span>
                         }
                         <span class="pref-summary" data-testid="position-channel-summary">
                             @foreach (var c in Channels.Configs.Where(c => c.SharesPosition))
@@ -54,7 +59,7 @@
             <div class="pref-row">
                 <span class="pref-text">
                     <span class="pref-title">Send now</span>
-                    <span class="pref-summary">Broadcast your current position once, on the broadcast channel</span>
+                    <span class="pref-summary">Send your current position once, to the channel that shares it</span>
                 </span>
                 <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" @onclick="SendNowAsync"><i class="bi bi-geo-alt"></i> Send</button>
             </div>
@@ -62,15 +67,19 @@
             {
                 <div class="pref-status pref-status-in text-danger" role="alert">@error</div>
             }
+            @if (Location.Notice is { } notice)
+            {
+                <div class="pref-status pref-status-in text-warning" role="status" data-testid="position-notice">@notice</div>
+            }
         </ChildContent>
     </PrefSection>
 
-    <PrefSection Title="Broadcast">
+    <PrefSection Title="How often it goes out">
         <ChildContent>
             <label class="pref-row">
                 <span class="pref-text">
-                    <span class="pref-title">Broadcast interval</span>
-                    <span class="pref-summary">The longest we go without broadcasting</span>
+                    <span class="pref-title">Interval</span>
+                    <span class="pref-summary">The longest we go without sending it</span>
                 </span>
                 <span class="pref-number">
                     <input type="number" min="@PositionBroadcastSettings.MinIntervalMinutes" max="@PositionBroadcastSettings.MaxIntervalMinutes"
@@ -82,7 +91,7 @@
             <label class="pref-row">
                 <span class="pref-text">
                     <span class="pref-title">Smart position</span>
-                    <span class="pref-summary">Also broadcast as soon as you have moved far enough</span>
+                    <span class="pref-summary">Also send it as soon as you have moved far enough</span>
                 </span>
                 <span class="form-check form-switch pref-switch">
                     <input class="form-check-input" type="checkbox" role="switch" checked="@Location.Settings.SmartEnabled"
@@ -95,7 +104,7 @@
                 <label class="pref-row pref-row-nested">
                     <span class="pref-text">
                         <span class="pref-title">Minimum distance</span>
-                        <span class="pref-summary">Movement that triggers a broadcast</span>
+                        <span class="pref-summary">Movement that sends it</span>
                     </span>
                     <span class="pref-number">
                         <input type="number" min="@PositionBroadcastSettings.MinSmartDistanceMeters" max="@PositionBroadcastSettings.MaxSmartDistanceMeters"

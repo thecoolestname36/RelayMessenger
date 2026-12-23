@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging.Abstractions;
-using RelayMessenger.Server.Services.History.Storage;
 using Moq;
 using RelayMessenger.Server.Services.History.Services;
 using RelayMessenger.Shared.Services;
@@ -13,18 +11,10 @@ public sealed class HistoryServiceTests
     private static readonly Person Alice = Person.New();
     private static readonly Person Bob = Person.New();
     private static readonly Person Carol = Person.New();
-    private static readonly Person Admin = HistoryFixture.Admin;
     private static readonly Person SameNodeOne = Person.FromPrivate(Convert.FromHexString("780a41c347baaec0561cd66f317f20e2a7c66d5b5bf19dc8b853048594e91575"));
     private static readonly Person SameNodeTwo = Person.FromPrivate(Convert.FromHexString("98879972d26e005c16d28548f9452bd25bdb57f60e3a3969c4c78969620c6570"));
 
     private static KeyedConversationId OtherKey(KeyedConversationId c) => Chans.Sibling(c);
-
-    private static async Task<HistoryStatus> LeaseAsync(HistoryFixture f, Person who, KeyedConversationId c)
-    {
-        var r = await f.Service.AddLeaseAsync(who.Caller, Chans.Lease(who, c));
-        Assert.True(r.IsOk, r.Failure?.Detail);
-        return r.Value;
-    }
 
     private static HistoryPageRequest Page(Person who, IEnumerable<KeyedConversationId> cs, long after = 0, long? before = null, int limit = 500)
         => new(cs.Select(c => Chans.Page(who, c)).ToArray(), after, before, limit);
@@ -34,7 +24,7 @@ public sealed class HistoryServiceTests
     [Fact]
     public async Task Sync_And_Page_AnswerNotReady_BeforeTheFirstConnack()
     {
-        var f = new HistoryFixture(connected: false);
+        using var f = new HistoryFixture(connected: false);
         var sync = await f.Service.SyncAsync(Alice.Caller, Chans.Sync(Alice, Fast));
         Assert.Equal((503, ServicesErrors.NotReady), (sync.Failure!.Status, sync.Failure.Code));
         var page = await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast]));
@@ -46,91 +36,79 @@ public sealed class HistoryServiceTests
     [Fact]
     public async Task Sync_ReportsEpochAndStatuses_SkippingWhatItCannotServe()
     {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast);
-        await LeaseAsync(f, Alice, Hiking);
-        var foreignDm = Person.Dm(Bob, Carol);
+        using var f = new HistoryFixture();
+        await f.ApproveAsync(Fast, Chans.DirectSide(Fast));
+        var foreign = Person.Dm(Bob, Carol);
         var r = await f.Service.SyncAsync(Alice.Caller, new HistorySyncRequest([
-            Chans.Entry(Alice, Fast), Chans.Entry(Alice, Hiking), new ConversationProof("garbage"), new ConversationProof("ch:1:LongFast"),
-            new ConversationProof(foreignDm.ToString()), Chans.Entry(Alice, Fast), Chans.Entry(Alice, OtherKey(Fast))]));
+            Chans.Entry(Alice, Fast), Chans.Entry(Alice, Chans.DirectSide(Fast)), Chans.Entry(Alice, Hiking), new ConversationProof("garbage"), new ConversationProof("ch:1:LongFast"),
+            new ConversationProof(foreign.ToString()), Chans.Entry(Alice, Fast), Chans.Entry(Alice, OtherKey(Fast)), null!]));
         Assert.Equal(HistoryFixture.Epoch, r.Value!.EpochMs);
         Assert.Equal(
-            [(Fast.ToString(), true, true, false), (Hiking.ToString(), true, false, true), (OtherKey(Fast).ToString(), false, false, false)],
-            r.Value.Statuses.Select(s => (s.Conversation, s.Stored, s.Kept, s.Mine)));
+            [(Fast.ToString(), true), (Chans.DirectSide(Fast).ToString(), true), (Hiking.ToString(), false), (OtherKey(Fast).ToString(), false)],
+            r.Value.Statuses.Select(s => (s.Conversation, s.Stored)));
     }
 
     [Fact]
-    public async Task AChannelEntry_WithoutACertificate_IsSkipped_InSyncAndStatus()
+    public async Task AChannelEntry_WithoutItsOwnCertificate_IsSkipped_InSyncAndStatus()
     {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast);
+        using var f = new HistoryFixture();
+        var direct = Chans.DirectSide(Fast);
+        await f.ApproveAsync(Fast, direct);
         var entries = new[]
         {
             new ConversationProof(Fast.ToString()),                                  // no certificate
             new ConversationProof(Fast.ToString(), Chans.Proof(Bob, Fast)),          // somebody else's certificate
             new ConversationProof(Hiking.ToString(), Chans.Proof(Alice, Fast)),      // another channel's certificate
+            new ConversationProof(direct.ToString()),
+            new ConversationProof(direct.ToString(), Chans.Proof(Bob, direct)),
+            new ConversationProof(direct.ToString(), Chans.Proof(Alice, Fast)),      // the channel's other side's
+            new ConversationProof(Fast.ToString(), Chans.Proof(Alice, direct)),
             Chans.Entry(Alice, OtherKey(Fast)),                                      // a good one for another key
         };
         var sync = (await f.Service.SyncAsync(Alice.Caller, new HistorySyncRequest(entries))).Value!;
         Assert.Equal([OtherKey(Fast).ToString()], sync.Statuses.Select(s => s.Conversation));
         var status = (await f.Service.StatusAsync(Alice.Caller, new HistoryStatusRequest(entries))).Value!;
         Assert.Equal([OtherKey(Fast).ToString()], status.Statuses.Select(s => s.Conversation));
-        // with her own certificate she is served
-        Assert.Equal([Fast.ToString()], (await f.Service.StatusAsync(Alice.Caller, new HistoryStatusRequest([Chans.Entry(Alice, Fast)]))).Value!.Statuses.Select(s => s.Conversation));
+        // with her own certificates she is served
+        Assert.Equal([Fast.ToString(), direct.ToString()],
+            (await f.Service.StatusAsync(Alice.Caller, new HistoryStatusRequest([Chans.Entry(Alice, Fast), Chans.Entry(Alice, direct)]))).Value!.Statuses.Select(s => s.Conversation));
     }
 
     [Fact]
     public async Task Sync_TooManyConversations_IsABadRequest()
     {
-        var f = new HistoryFixture();
+        using var f = new HistoryFixture();
         var r = await f.Service.SyncAsync(Alice.Caller, new HistorySyncRequest(Enumerable.Repeat(Chans.Entry(Alice, Fast), 201).ToArray()));
         Assert.Equal(ServicesErrors.BadRequest, r.Failure!.Code);
     }
 
     [Fact]
-    public async Task UntrustedRecipient_IsToldOfADmKeptForThem()
+    public async Task TheOtherPerson_IsToldOfAStoredConversation_WithoutNamingIt()
     {
-        var f = new HistoryFixture();
+        using var f = new HistoryFixture();
         var dm = Person.Dm(Alice, Bob);
-        await LeaseAsync(f, Alice, dm); // Alice is approved and turned history on; Bob is nobody (no trust, no lease)
-        var bob = await f.Service.SyncAsync(Bob.Caller, new HistorySyncRequest([]));
-        var s = Assert.Single(bob.Value!.Statuses);
-        Assert.Equal((dm.ToString(), true, false, false), (s.Conversation, s.Stored, s.Kept, s.Mine));
-        Assert.Empty((await f.Service.SyncAsync(Carol.Caller, new HistorySyncRequest([]))).Value!.Statuses); // not Carol's
-        // and not listed twice when the client names it too
-        Assert.Single((await f.Service.SyncAsync(Bob.Caller, new HistorySyncRequest([new ConversationProof(dm.ToString())]))).Value!.Statuses);
+        await f.ApproveAsync(dm); // Alice asked for it
+        var s = Assert.Single((await f.SyncAsync(Bob)).Statuses);
+        Assert.Equal((dm.ToString(), true), (s.Conversation, s.Stored));
+        Assert.Empty((await f.SyncAsync(Carol)).Statuses); // not Carol's
+        Assert.Single((await f.SyncAsync(Bob, dm)).Statuses); // and not listed twice when the client names it too
     }
 
     [Fact]
-    public async Task Sync_AddsEveryStoredDmOfTheCallersKey_AndNoOtherKeysWithThatNode()
+    public async Task Sync_AddsEveryStoredMessageConversationOfTheCallersKey_AndNoOtherKeysWithThatNode()
     {
-        var f = new HistoryFixture();
+        using var f = new HistoryFixture();
         Assert.Equal(SameNodeOne.Node, SameNodeTwo.Node);
         var mine = Person.Dm(SameNodeOne, Bob);
         var another = Person.Dm(SameNodeOne, Carol);
         var theirs = Person.Dm(SameNodeTwo, Alice);
-        await LeaseAsync(f, SameNodeOne, mine);
-        await LeaseAsync(f, SameNodeOne, another);
-        await LeaseAsync(f, SameNodeTwo, theirs);
+        await f.ApproveAsync(mine);
+        await f.ApproveAsync(another);
+        await f.ApproveAsync(theirs);
 
-        Assert.Equal(new[] { mine.ToString(), another.ToString() }.Order(StringComparer.Ordinal),
-            (await f.Service.SyncAsync(SameNodeOne.Caller, new HistorySyncRequest([]))).Value!.Statuses.Select(s => s.Conversation));
-        Assert.Equal([theirs.ToString()], (await f.Service.SyncAsync(SameNodeTwo.Caller, new HistorySyncRequest([]))).Value!.Statuses.Select(s => s.Conversation));
-        // a key with that node number but no DM gets none
-        Assert.Empty((await f.Service.SyncAsync(Person.New().Caller, new HistorySyncRequest([]))).Value!.Statuses);
-    }
-
-    [Fact]
-    public async Task Status_CarriesTheAskingKeysAccessRequest_ForThatConversationOnly()
-    {
-        var f = new HistoryFixture();
-        f.Requests.Setup(r => r.GetAsync(Bob.Key, It.IsAny<CancellationToken>())).ReturnsAsync(new AccessRequestState(AccessRequestStates.Pending, ServicesModules.History, Fast.ToString()));
-        var sync = await f.Service.SyncAsync(Bob.Caller, Chans.Sync(Bob, Fast, Hiking));
-        Assert.Equal([AccessRequestStates.Pending, null], sync.Value!.Statuses.Select(s => s.Request));
-        var status = await f.Service.StatusAsync(Bob.Caller, new HistoryStatusRequest([Chans.Entry(Bob, Fast)]));
-        Assert.Equal(AccessRequestStates.Pending, Assert.Single(status.Value!.Statuses).Request);
-        var other = await f.Service.StatusAsync(Alice.Caller, new HistoryStatusRequest([Chans.Entry(Alice, Fast)]));
-        Assert.Null(Assert.Single(other.Value!.Statuses).Request);
+        Assert.Equal(new[] { mine.ToString(), another.ToString() }.Order(StringComparer.Ordinal), (await f.SyncAsync(SameNodeOne)).Statuses.Select(s => s.Conversation));
+        Assert.Equal([theirs.ToString()], (await f.SyncAsync(SameNodeTwo)).Statuses.Select(s => s.Conversation));
+        Assert.Empty((await f.SyncAsync(Person.New())).Statuses);
     }
 
     // ---- page ----
@@ -138,19 +116,22 @@ public sealed class HistoryServiceTests
     [Fact]
     public async Task Page_IsNewestFirstAcrossConversations_WithLimitMoreAndBefore()
     {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast); await f.KeepAsync(Hiking);
-        for (uint i = 1; i <= 5; i++) { await f.FeedChannelAsync(Fast, 1, i, at: i * 100); await f.FeedChannelAsync(Hiking, 2, 100 + i, at: i * 100 + 50); }
-        var all = await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, Hiking]));
+        using var f = new HistoryFixture();
+        var hikingDirect = Chans.DirectSide(Hiking);
+        await f.ApproveAsync(Fast);
+        await f.ApproveAsync(hikingDirect);
+        await f.SyncAsync(Alice, Fast, hikingDirect);
+        for (uint i = 1; i <= 5; i++) { await f.FeedChannelAsync(Fast, 1, i, at: i * 100); await f.FeedDirectChannelAsync(hikingDirect, Bob, 100 + i, at: i * 100 + 50); }
+        var all = await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, hikingDirect]));
         Assert.Equal([550, 500, 450, 400, 350, 300, 250, 200, 150, 100], all.Value!.Packets.Select(p => p.RelayTimeMs));
         Assert.False(all.Value.More);
 
-        var first = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, Hiking], limit: 4))).Value!;
+        var first = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, hikingDirect], limit: 4))).Value!;
         Assert.Equal([550, 500, 450, 400], first.Packets.Select(p => p.RelayTimeMs));
         Assert.True(first.More);
-        var second = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, Hiking], before: first.Packets[^1].RelayTimeMs - 1, limit: 4))).Value!;
+        var second = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, hikingDirect], before: first.NextBeforeMs, limit: 4))).Value!;
         Assert.Equal([350, 300, 250, 200], second.Packets.Select(p => p.RelayTimeMs));
-        var third = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, Hiking], before: second.Packets[^1].RelayTimeMs - 1, limit: 4))).Value!;
+        var third = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, hikingDirect], before: second.NextBeforeMs, limit: 4))).Value!;
         Assert.Equal([150, 100], third.Packets.Select(p => p.RelayTimeMs));
         Assert.False(third.More);
     }
@@ -158,8 +139,10 @@ public sealed class HistoryServiceTests
     [Fact]
     public async Task Page_RespectsAfterBeforeAndEachConversationsFromMs()
     {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast); await f.KeepAsync(Hiking);
+        using var f = new HistoryFixture();
+        await f.ApproveAsync(Fast);
+        await f.ApproveAsync(Hiking);
+        await f.SyncAsync(Alice, Fast, Hiking);
         for (uint i = 1; i <= 5; i++) { await f.FeedChannelAsync(Fast, 1, i, at: i * 100); await f.FeedChannelAsync(Hiking, 2, 100 + i, at: i * 100 + 50); }
         var r = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Page(Alice, Fast, 300), Chans.Page(Alice, Hiking)], 150, 450, 500));
         // Fast: only after 300 (400, 500 -> 400 within before); Hiking: after 150 and up to 450 (250, 350, 450)
@@ -169,8 +152,9 @@ public sealed class HistoryServiceTests
     [Fact]
     public async Task Page_CarriesTopicPayloadAndTheCurrentAsOf()
     {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast);
+        using var f = new HistoryFixture();
+        await f.ApproveAsync(Fast);
+        await f.SyncAsync(Alice, Fast);
         await f.FeedChannelAsync(Fast, 1, 1, at: HistoryFixture.Epoch + 77);
         var r = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast]))).Value!;
         var p = Assert.Single(r.Packets);
@@ -180,54 +164,43 @@ public sealed class HistoryServiceTests
     }
 
     [Fact]
-    public async Task APage_ForADmTheCallerIsNotIn_IsRefused()
+    public async Task APage_ForAMessageConversationTheCallerIsNotIn_IsRefused()
     {
-        var f = new HistoryFixture();
+        using var f = new HistoryFixture();
         var dm = Person.Dm(Alice, Bob);
-        await LeaseAsync(f, Alice, dm);
+        await f.ApproveAsync(dm);
         await f.FeedDirectAsync(Alice.Node, Bob.Node, 1, at: 100);
-        Assert.Single((await f.Service.PageAsync(Alice.Caller, Page(Alice, [dm]))).Value!.Packets);
-        Assert.Single((await f.Service.PageAsync(Bob.Caller, Page(Bob, [dm]))).Value!.Packets);
+        Assert.Single(await f.AllAsync(Alice, dm));
+        Assert.Single(await f.AllAsync(Bob, dm));
 
         var carol = await f.Service.PageAsync(Carol.Caller, Page(Carol, [dm]));
         Assert.Equal((403, ServicesErrors.Forbidden), (carol.Failure!.Status, carol.Failure.Code));
-        // one foreign DM refuses the whole request: no packets leak next to a legitimate entry
+        // one foreign conversation refuses the whole request: no packets leak next to a legitimate entry
         var mixed = await f.Service.PageAsync(Carol.Caller, Page(Carol, [Fast, dm]));
         Assert.Equal(403, mixed.Failure!.Status);
     }
 
     [Fact]
-    public async Task APage_ForAChannelWithoutACertificate_IsRefused()
+    public async Task APage_ForAChannelWithoutThatSidesCertificate_IsRefused()
     {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast);
+        using var f = new HistoryFixture();
+        var direct = Chans.DirectSide(Fast);
+        await f.ApproveAsync(Fast, direct);
+        await f.SyncAsync(Alice, Fast, direct);
         await f.FeedChannelAsync(Fast, 1, 1, at: 100);
-        Assert.Single((await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast]))).Value!.Packets);
+        await f.FeedDirectChannelAsync(direct, Bob, 2, at: 200);
+        Assert.Single(await f.AllAsync(Alice, Fast));
+        Assert.Single(await f.AllAsync(Alice, direct));
 
-        foreach (var proof in new string?[] { null, Chans.Proof(Bob, Fast), Chans.Proof(Alice, Hiking), "", new string('A', 88) })
-        {
-            var r = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([new PageConversation(Fast.ToString(), null, proof)], 0, null, 500));
-            Assert.Equal((403, ServicesErrors.Forbidden), (r.Failure!.Status, r.Failure.Code));
-        }
+        foreach (var (side, other) in new[] { (Fast, direct), (direct, Fast) })
+            foreach (var proof in new string?[] { null, Chans.Proof(Bob, side), Chans.Proof(Alice, Hiking), Chans.Proof(Alice, other), "", new string('A', 88) })
+            {
+                var r = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([new PageConversation(side.ToString(), null, proof)], 0, null, 500));
+                Assert.Equal((403, ServicesErrors.Forbidden), (r.Failure!.Status, r.Failure.Code));
+            }
         // one entry without a certificate refuses the whole request, a good entry next to it does not help
         var mixed = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Page(Alice, Fast), new PageConversation(Hiking.ToString())], 0, null, 500));
         Assert.Equal(403, mixed.Failure!.Status);
-    }
-
-    [Fact]
-    public async Task Page_ServesAChannelOnlyWhileItsExactKeyIdIsKept()
-    {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast);
-        await f.FeedChannelAsync(Fast, 1, 1, at: 100);
-        Assert.Single((await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast]))).Value!.Packets);
-        // the same (name, hash) with another key id: another group's channel, nothing to read
-        Assert.Empty((await f.Service.PageAsync(Alice.Caller, Page(Alice, [OtherKey(Fast)]))).Value!.Packets);
-        // a channel nobody keeps
-        Assert.Empty((await f.Service.PageAsync(Alice.Caller, Page(Alice, [Hiking]))).Value!.Packets);
-        // once unkept, its packets are gone and it is not served
-        await f.Service.UnkeepAsync(Admin.Caller, Fast.ToString());
-        Assert.Empty((await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast]))).Value!.Packets);
     }
 
     [Theory]
@@ -237,7 +210,7 @@ public sealed class HistoryServiceTests
     [InlineData(10, 50, 40L)]       // before < after
     public async Task Page_RejectsMalformedRequests(int limit, long after, long? before)
     {
-        var f = new HistoryFixture();
+        using var f = new HistoryFixture();
         var r = await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast], after, before, limit));
         Assert.Equal(ServicesErrors.BadRequest, r.Failure!.Code);
     }
@@ -245,474 +218,191 @@ public sealed class HistoryServiceTests
     [Fact]
     public async Task Page_RejectsAnUnparseableConversation_AndTooMany()
     {
-        var f = new HistoryFixture();
+        using var f = new HistoryFixture();
         Assert.Equal(400, (await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([new PageConversation("nonsense")], 0, null, 10))).Failure!.Status);
         Assert.Equal(400, (await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest(Enumerable.Repeat(Chans.Page(Alice, Fast), 201).ToArray(), 0, null, 10))).Failure!.Status);
     }
 
-    // ---- leases ----
+    // ---- what is approved, by the whole id ----
 
     [Fact]
-    public async Task Lease_AddListRemove_AndRemoveAll()
+    public async Task AChannel_IsServedOnlyWhileItsExactIdIsApproved()
     {
-        var f = new HistoryFixture();
-        Assert.Equal((true, true, true), Tuple(await LeaseAsync(f, Alice, Fast)));
-        await LeaseAsync(f, Alice, Hiking);
-        await LeaseAsync(f, Bob, Fast);
-        Assert.Equal([Fast.ToString(), Hiking.ToString()], (await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations);
-        Assert.Equal([Fast.ToString()], (await f.Service.ListLeasesAsync(Bob.Caller)).Value!.Conversations);
-        // adding again changes nothing
-        await LeaseAsync(f, Alice, Fast);
-        Assert.Equal(2, (await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations.Length);
-
-        var removed = (await f.Service.RemoveLeaseAsync(Alice.Caller, Fast.ToString())).Value!;
-        Assert.Equal((true, false), (removed.Stored, removed.Mine)); // Bob still keeps it
-        Assert.Equal(1, (await f.Service.RemoveAllLeasesAsync(Alice.Caller)).Value!.Count);
-        Assert.Empty((await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations);
-        Assert.Single((await f.Service.ListLeasesAsync(Bob.Caller)).Value!.Conversations);
-
-        static (bool, bool, bool) Tuple(HistoryStatus s) => (s.Stored, s.Mine, !s.Kept);
-    }
-
-    [Fact]
-    public async Task Lease_LimitPerIdentity_IsBusy()
-    {
-        var f = new HistoryFixture();
-        var peers = Enumerable.Range(0, ServicesLimits.MaxLeasesPerIdentity).Select(_ => Person.New()).ToArray();
-        foreach (var peer in peers) await LeaseAsync(f, Alice, Person.Dm(Alice, peer));
-        var over = await f.Service.AddLeaseAsync(Alice.Caller, Chans.Lease(Alice, Person.Dm(Alice, Person.New())));
-        Assert.Equal((429, ServicesErrors.Busy), (over.Failure!.Status, over.Failure.Code));
-        // one she already holds is not "new": still fine
-        await LeaseAsync(f, Alice, Person.Dm(Alice, peers[0]));
-        await LeaseAsync(f, Bob, Fast); // another identity has its own budget
-    }
-
-    [Fact]
-    public async Task ALease_NeedsAMember()
-    {
-        var f = new HistoryFixture();
-        var foreign = await f.Service.AddLeaseAsync(Alice.Caller, Chans.Lease(Alice, Person.Dm(Bob, Carol)));
-        Assert.Equal((403, ServicesErrors.Forbidden), (foreign.Failure!.Status, foreign.Failure.Code));
-        Assert.Equal(400, (await f.Service.AddLeaseAsync(Alice.Caller, new LeaseBody("nonsense"))).Failure!.Status);
-
-        // a channel: no certificate, another member's certificate, another channel's certificate
-        foreach (var proof in new string?[] { null, Chans.Proof(Bob, Fast), Chans.Proof(Alice, Hiking) })
-        {
-            var r = await f.Service.AddLeaseAsync(Alice.Caller, new LeaseBody(Fast.ToString(), proof));
-            Assert.Equal((403, ServicesErrors.Forbidden), (r.Failure!.Status, r.Failure.Code));
-        }
-        Assert.Empty((await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations);
-        Assert.Empty((await f.Service.OverviewAsync()).Value!.Leases);
-
-        await LeaseAsync(f, Alice, Fast);
-        await LeaseAsync(f, Alice, Person.Dm(Alice, Bob));
-        Assert.Equal(2, (await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations.Length);
-    }
-
-    [Fact]
-    public async Task ADm_IsStoredOnlyWhileLeased_AndPurgedAtOnce()
-    {
-        var f = new HistoryFixture();
-        var dm = Person.Dm(Alice, Bob);
-        await LeaseAsync(f, Alice, dm);
-        await f.FeedDirectAsync(Alice.Node, Bob.Node, 1, at: 10);
-        Assert.Single(await f.AllAsync(Alice, dm));
-        await f.Service.RemoveLeaseAsync(Alice.Caller, dm.ToString());
-        Assert.Empty(await f.AllAsync(Alice, dm)); // purged at once
-        await f.FeedDirectAsync(Alice.Node, Bob.Node, 2, at: 11);
-        Assert.Empty(await f.AllAsync(Alice, dm));
-        Assert.Equal(0, (await f.Repository.GetUsageAsync()).Total);
-    }
-
-    [Fact]
-    public async Task DmLease_CoversBothMembers()
-    {
-        var f = new HistoryFixture();
-        var dm = Person.Dm(Alice, Bob);
-        await LeaseAsync(f, Alice, dm);                                  // only Alice turned it on
-        await f.FeedDirectAsync(Alice.Node, Bob.Node, 1, at: 10);
-        await f.FeedDirectAsync(Bob.Node, Alice.Node, 2, at: 11);
-        Assert.Equal(2, (await f.AllAsync(Bob, dm)).Count);              // Bob reads it too, on his own device
-        Assert.Equal(2, (await f.AllAsync(Alice, dm)).Count);
-        var bobSync = (await f.Service.SyncAsync(Bob.Caller, new HistorySyncRequest([new ConversationProof(dm.ToString())]))).Value!;
-        Assert.Equal((true, false), (bobSync.Statuses[0].Stored, bobSync.Statuses[0].Mine)); // stored for him, but not his lease
-        Assert.Empty((await f.Service.ListLeasesAsync(Bob.Caller)).Value!.Conversations);
-
-        await LeaseAsync(f, Bob, dm);
-        await f.Service.RemoveLeaseAsync(Alice.Caller, dm.ToString());   // Bob's lease keeps it for both
-        Assert.Equal(2, (await f.AllAsync(Alice, dm)).Count);
-        await f.Service.RemoveLeaseAsync(Bob.Caller, dm.ToString());
-        Assert.Empty(await f.AllAsync(Alice, dm));
-    }
-
-    [Fact]
-    public async Task KeylessChannel_CannotBeKeptOrLeased()
-    {
-        var f = new HistoryFixture();
-        var open = Chans.Make("Open", []);
-        Assert.True(open.IsKeyless);
-        var lease = await f.Service.AddLeaseAsync(Alice.Caller, Chans.Lease(Alice, open));
-        Assert.Equal((409, ServicesErrors.Keyless), (lease.Failure!.Status, lease.Failure.Code));
-        var keep = await f.Service.KeepAsync(Admin.Caller, new AdminKeepBody(open.ToString(), Admin.Key, new string('A', 88)));
-        Assert.Equal((409, ServicesErrors.Keyless), (keep.Failure!.Status, keep.Failure.Code));
-        // so nothing is ever stored for it, even from a radio
-        await f.FeedChannelAsync(open, 1, 1, at: 10);
-        Assert.Empty((await f.Repository.GetUsageAsync()).Buckets);
-        Assert.Equal(403, (await f.Service.PageAsync(Alice.Caller, Page(Alice, [open]))).Failure!.Status); // no one is a member of it
-        Assert.Empty((await f.Service.OverviewAsync()).Value!.Kept);
-        Assert.Empty((await f.Service.OverviewAsync()).Value!.Leases);
-    }
-
-    [Fact]
-    public async Task OneKeyPerChannelBucket_StillHolds()
-    {
-        var f = new HistoryFixture();
+        using var f = new HistoryFixture();
         var other = OtherKey(Fast);
-        await f.KeepAsync(Fast);
-        // a keep, or a lease, on the same (name, hash) with another key id: 409 name-taken
-        var keep = await f.Service.KeepAsync(Admin.Caller, Chans.Keep(Admin, other));
-        Assert.Equal((409, ServicesErrors.NameTaken), (keep.Failure!.Status, keep.Failure.Code));
-        var lease = await f.Service.AddLeaseAsync(Alice.Caller, Chans.Lease(Alice, other));
-        Assert.Equal((409, ServicesErrors.NameTaken), (lease.Failure!.Status, lease.Failure.Code));
-        Assert.Empty((await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations);
-
-        // a lease alone also holds the name
-        await f.Service.UnkeepAsync(Admin.Caller, Fast.ToString());
-        await LeaseAsync(f, Alice, Hiking);
-        var hikingOther = OtherKey(Hiking);
-        Assert.Equal(ServicesErrors.NameTaken, (await f.Service.KeepAsync(Admin.Caller, Chans.Keep(Admin, hikingOther))).Failure!.Code);
-        // a different name or hash is unaffected, and so is the first key once the other keeper is gone
-        await f.Service.RemoveLeaseAsync(Alice.Caller, Hiking.ToString());
-        Assert.True((await f.Service.KeepAsync(Admin.Caller, Chans.Keep(Admin, hikingOther))).IsOk);
-        Assert.True((await f.Service.AddLeaseAsync(Alice.Caller, Chans.Lease(Alice, KeyedConversationId.Channel("LongFast", (byte)(Fast.ChannelHash ^ 1), other.KeyId!)))).IsOk);
-        // the first key's packets were never exposed to the second
+        await f.ApproveAsync(Fast);
+        await f.SyncAsync(Alice, Fast, other);
+        await f.FeedChannelAsync(Fast, 1, 1, at: 100);
+        Assert.Single(await f.AllAsync(Alice, Fast));
+        // the same (name, hash) with another key: another group's channel, nothing to read
         Assert.Empty(await f.AllAsync(Alice, other));
+        Assert.False(Assert.Single((await f.SyncAsync(Alice, other)).Statuses).Stored);
+        // a channel nobody approved, and a side nobody asked for
+        Assert.Empty(await f.AllAsync(Alice, Hiking));
+        Assert.Empty(await f.AllAsync(Alice, Chans.DirectSide(Fast)));
+        await f.TakeBackAsync(Fast);
+        Assert.Empty(await f.AllAsync(Alice, Fast));
+    }
+
+    /// <summary>
+    /// A key whose bytes cancel out leaves the name's own hash: on <c>msh/</c> the channel then looks like the unencrypted one of that
+    /// name, which anybody may name without a proof.
+    /// </summary>
+    [Fact]
+    public async Task NamingAChannelAsUnencrypted_NeverOpensThePacketsOfOneThatHasAKey()
+    {
+        using var f = new HistoryFixture();
+        var open = Chans.Make("Open", []);
+        var keyed = Chans.Make("Open", [7, 7, 9, 9, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6]);
+        Assert.Equal((open.Bucket, true, false), (keyed.Bucket, open.IsKeyless, keyed.IsKeyless));
+        await f.ApproveAsync(keyed);
+        await f.SyncAsync(Alice, keyed);
+        Assert.False(Assert.Single((await f.SyncAsync(Carol, open)).Statuses).Stored); // Carol has no key, and needs none to name it
+        await f.FeedChannelAsync(keyed, 1, 1, at: 100);
+
+        Assert.Single(await f.AllAsync(Alice, keyed));
+        Assert.Empty(await f.AllAsync(Carol, open));
+        Assert.False(Assert.Single((await f.Service.StatusAsync(Carol.Caller, new HistoryStatusRequest([Chans.Entry(Carol, open)]))).Value!.Statuses).Stored);
+        // and the two can never be stored side by side
+        Assert.Equal(ServicesErrors.NameTaken, await f.TryApproveAsync(open));
     }
 
     [Fact]
-    public async Task Keep_SameKeyAgain_IsAccepted()
+    public async Task AnUnencryptedChannel_IsStoredAsRadiosSendIt_AndAnyProvenKeyThatNamesItLoadsIt()
     {
-        var f = new HistoryFixture();
-        Assert.True((await f.Service.KeepAsync(Admin.Caller, Chans.Keep(Admin, Fast))).IsOk);
-        var again = await f.Service.KeepAsync(Admin.Caller, Chans.Keep(Admin, Fast));
-        Assert.True(again.IsOk);
-        Assert.True(again.Value!.Kept);
-        Assert.Single((await f.Service.OverviewAsync()).Value!.Kept);
-        // a user with the same key leases it too, twice
-        await LeaseAsync(f, Alice, Fast);
-        await LeaseAsync(f, Bob, Fast);
-        Assert.True((await f.Service.AddLeaseAsync(Alice.Caller, Chans.Lease(Alice, Fast))).IsOk);
+        using var f = new HistoryFixture();
+        var open = Chans.Make("Open", []);
+        var direct = Chans.DirectSide(open);
+        await f.ApproveAsync(open, direct);
+        await f.SyncAsync(Alice, open, direct);
+        await f.SyncAsync(Carol, open);
+        await f.FeedChannelAsync(open, 1, 1, at: 10);                              // a radio's: the encrypted form, with nothing encrypted
+        await f.FeedChannelAsync(open, 1, 2, at: 20, decoded: true);               // a gateway's open upload: nothing tells whose channel it is
+        await f.FeedDirectChannelAsync(direct, Bob, 3, at: 30);
+
+        Assert.Equal([30L, 10L], (await f.AllAsync(Alice, open, direct)).Select(p => p.RelayTimeMs));
+        Assert.Equal([10L], (await f.AllAsync(Carol, open)).Select(p => p.RelayTimeMs)); // she names it, that is all it takes
+        // its Direct side takes a certificate, as any
+        Assert.Equal(403, (await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(direct.ToString())], 0, null, 10))).Failure!.Status);
+        // and a hash that is not the name's own names no unencrypted channel
+        var wrong = KeyedConversationId.Channel("Open", (byte)(open.ChannelHash ^ 1), ChannelKeyId.Keyless);
+        Assert.Equal(403, (await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(wrong.ToString())], 0, null, 10))).Failure!.Status);
     }
 
     [Fact]
-    public async Task AnAdminKeep_NeedsAMembersCertificate()
+    public async Task AnApprovalForAnotherService_StoresNothing()
     {
-        var f = new HistoryFixture();
-        string?[] proofs = [null, "", Chans.Proof(Alice, Fast), Chans.Proof(Admin, Hiking), new string('A', 88)];
-        foreach (var proof in proofs)
-        {
-            // a certificate that does not verify for the key it names: none, another member's, another channel's, garbage
-            var r = await f.Service.KeepAsync(Admin.Caller, new AdminKeepBody(Fast.ToString(), Admin.Key, proof ?? ""));
-            Assert.Equal((400, ServicesErrors.WrongKey), (r.Failure!.Status, r.Failure.Code));
-        }
-        Assert.Equal(ServicesErrors.WrongKey, (await f.Service.KeepAsync(Admin.Caller, new AdminKeepBody(Fast.ToString(), Bob.Key, Chans.Proof(Alice, Fast)!))).Failure!.Code);
-        Assert.Equal(ServicesErrors.BadRequest, (await f.Service.KeepAsync(Admin.Caller, new AdminKeepBody(Fast.ToString(), "not-a-key", Chans.Proof(Alice, Fast)!))).Failure!.Code);
-        Assert.Empty((await f.Service.OverviewAsync()).Value!.Kept);
-
-        // the member's own key and certificate, as the request of a member the admin is answering carries them
-        Assert.True((await f.Service.KeepAsync(Admin.Caller, new AdminKeepBody(Fast.ToString(), Alice.Key, Chans.Proof(Alice, Fast)!))).IsOk);
-        Assert.Equal([Fast.ToString()], (await f.Service.OverviewAsync()).Value!.Kept.Select(k => k.Conversation));
-    }
-
-    [Fact]
-    public async Task Keep_OnlyChannels_AndBadIds()
-    {
-        var f = new HistoryFixture();
-        var dm = Person.Dm(Alice, Bob).ToString();
-        Assert.Equal(400, (await f.Service.KeepAsync(Admin.Caller, new AdminKeepBody(dm, Alice.Key, "x"))).Failure!.Status);
-        Assert.Equal(400, (await f.Service.KeepAsync(Admin.Caller, new AdminKeepBody("nonsense", Admin.Key, "x"))).Failure!.Status);
-        Assert.Equal(400, (await f.Service.UnkeepAsync(Admin.Caller, dm)).Failure!.Status);
-        Assert.Equal(400, (await f.Service.PurgeAsync(new AdminPurgeBody("nonsense"))).Failure!.Status);
-        Assert.Equal(400, (await f.Service.PurgeAsync(new AdminPurgeBody())).Failure!.Status); // "everything" has to be said
-        Assert.Equal(400, (await f.Service.PurgeAsync(new AdminPurgeBody(Fast.Bucket.ToString(), Everything: true))).Failure!.Status);
-        Assert.Equal(400, (await f.Service.ClearLeaseAsync("nonsense", null)).Failure!.Status);
-        Assert.Equal(400, (await f.Service.ClearLeaseAsync(Fast.ToString(), "not-a-key")).Failure!.Status);
-    }
-
-    // ---- removal, purge, revoke ----
-
-    [Fact]
-    public async Task Unkeep_PurgesAtOnce_UnlessALeaseStillKeepsIt()
-    {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast);
-        await LeaseAsync(f, Alice, Fast);
+        using var f = new HistoryFixture();
+        foreach (var what in ApprovalKinds.All.Except([ApprovalKinds.History])) f.Approvals.Add(what, Fast);
         await f.FeedChannelAsync(Fast, 1, 1, at: 10);
-        var s = (await f.Service.UnkeepAsync(Admin.Caller, Fast.ToString())).Value!;
-        Assert.Equal((true, false, true), (s.Stored, s.Kept, true));
-        Assert.Single(await f.AllAsync(Bob, Fast)); // Alice's lease keeps the packets
-
-        await f.Service.RemoveLeaseAsync(Alice.Caller, Fast.ToString());
-        Assert.Empty(await f.AllAsync(Bob, Fast));
-        Assert.Equal(0, (await f.Repository.GetUsageAsync()).Total);
+        Assert.False(Assert.Single((await f.SyncAsync(Alice, Fast)).Statuses).Stored);
+        Assert.Empty((await f.Repository.GetUsageAsync()).Buckets);
     }
 
     [Fact]
-    public async Task RemovingTheLastLease_OfAnAdminKeptChannel_KeepsThePackets()
+    public async Task AMessageConversation_IsStoredOnlyWhileApproved_ForBothPeople()
     {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast);
-        await LeaseAsync(f, Alice, Fast);
-        await f.FeedChannelAsync(Fast, 1, 1, at: 10);
-        await f.Service.RemoveLeaseAsync(Alice.Caller, Fast.ToString());
-        Assert.Single(await f.AllAsync(Bob, Fast));
+        using var f = new HistoryFixture();
+        var dm = Person.Dm(Alice, Bob);
+        await f.FeedDirectAsync(Alice.Node, Bob.Node, 1, at: 9);
+        await f.ApproveAsync(dm); // only Alice asked
+        await f.FeedDirectAsync(Alice.Node, Bob.Node, 2, at: 10);
+        await f.FeedDirectAsync(Bob.Node, Alice.Node, 3, at: 11);
+        Assert.Equal([11L, 10L], (await f.AllAsync(Alice, dm)).Select(p => p.RelayTimeMs));
+        Assert.Equal([11L, 10L], (await f.AllAsync(Bob, dm)).Select(p => p.RelayTimeMs));
+
+        await f.TakeBackAsync(dm);
+        Assert.Empty(await f.AllAsync(Alice, dm));
+        await f.FeedDirectAsync(Alice.Node, Bob.Node, 4, at: 12);
+        Assert.Empty((await f.Repository.GetUsageAsync()).Buckets);
     }
 
+    // ---- purge and overview ----
+
     [Fact]
-    public async Task AdminPurge_DeletesPacketsButNotTheKeep_OneConversationOrEverything()
+    public async Task AdminPurge_DeletesPacketsButNotTheApproval_OneConversationOrEverything()
     {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast); await f.KeepAsync(Hiking);
+        using var f = new HistoryFixture();
+        await f.ApproveAsync(Fast);
+        await f.ApproveAsync(Hiking);
+        await f.SyncAsync(Alice, Fast, Hiking);
         await f.FeedChannelAsync(Fast, 1, 1, at: 10); await f.FeedChannelAsync(Hiking, 1, 2, at: 11);
         // The bucket as the overview lists it, which is what the admin's page sends back.
         var listed = (await f.Service.OverviewAsync()).Value!.Usage.Single(u => u.Conversation.EndsWith("LongFast")).Conversation;
         Assert.Equal(1, (await f.Service.PurgeAsync(new AdminPurgeBody(listed))).Value!.Count);
+        Assert.Equal([Fast], f.Nudges);
         Assert.Empty(await f.AllAsync(Alice, Fast));
         Assert.Single(await f.AllAsync(Alice, Hiking));
-        await f.FeedChannelAsync(Fast, 1, 3, at: 12); // still kept: stored again
+        await f.FeedChannelAsync(Fast, 1, 3, at: 12); // still approved: stored again
         Assert.Single(await f.AllAsync(Alice, Fast));
+        f.Nudges.Clear();
         Assert.Equal(2, (await f.Service.PurgeAsync(new AdminPurgeBody(Everything: true))).Value!.Count);
-        Assert.Equal(2, (await f.Service.OverviewAsync()).Value!.Kept.Length);
+        Assert.Equal(new HashSet<KeyedConversationId> { Hiking, Fast }, f.Nudges.ToHashSet());
+        Assert.Empty((await f.Service.OverviewAsync()).Value!.Usage);
     }
 
     [Fact]
-    public async Task AdminPurge_OfADm_DeletesBothItsBuckets()
+    public async Task AdminPurge_NeedsOneBucketOrTheWordEverything()
     {
-        var f = new HistoryFixture();
+        using var f = new HistoryFixture();
+        Assert.Equal(400, (await f.Service.PurgeAsync(new AdminPurgeBody("nonsense"))).Failure!.Status);
+        Assert.Equal(400, (await f.Service.PurgeAsync(new AdminPurgeBody())).Failure!.Status); // "everything" has to be said
+        Assert.Equal(400, (await f.Service.PurgeAsync(new AdminPurgeBody(Fast.Bucket.ToString(), Everything: true))).Failure!.Status);
+    }
+
+    [Fact]
+    public async Task AdminPurge_OfAMessageConversation_DeletesBothItsBuckets()
+    {
+        using var f = new HistoryFixture();
         var dm = Person.Dm(Alice, Bob);
-        await LeaseAsync(f, Alice, dm);
+        await f.ApproveAsync(dm);
         await f.FeedPkiAsync(Alice, Bob, 1, at: 10);
         await f.FeedDirectAsync(Bob.Node, Alice.Node, 2, at: 11);
         Assert.Equal(2, (await f.Repository.GetUsageAsync()).Total);
-        f.Nudges.Clear();
         Assert.Equal(2, (await f.Service.PurgeAsync(new AdminPurgeBody(dm.Bucket.ToString()))).Value!.Count);
         Assert.Equal(0, (await f.Repository.GetUsageAsync()).Total);
         Assert.Equal([dm], f.Nudges);
     }
 
     [Fact]
-    public async Task Revoke_RemovesLeasesAndPurges()
+    public async Task Nudges_GoOutWhenWhatIsStoredIsDeleted_NeverPerPacket()
     {
-        var f = new HistoryFixture();
-        var dm = Person.Dm(Alice, Bob);
-        await f.KeepAsync(Hiking);                // an admin keeps this one: it must survive
-        await LeaseAsync(f, Alice, Fast);         // only Alice keeps these two
-        await LeaseAsync(f, Alice, dm);
-        await LeaseAsync(f, Alice, Hiking);
-        await LeaseAsync(f, Bob, Hiking);         // and Bob keeps Hiking too
-        await f.FeedChannelAsync(Fast, 1, 1, at: 10);
-        await f.FeedChannelAsync(Hiking, 1, 2, at: 11);
-        await f.FeedDirectAsync(Alice.Node, Bob.Node, 3, at: 12);
-
-        await f.Service.OnRevokedAsync(Alice.Key);
-
-        Assert.Empty((await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations);
-        Assert.Empty(await f.AllAsync(Bob, Fast));
-        Assert.Empty(await f.AllAsync(Bob, dm));
-        Assert.Single(await f.AllAsync(Bob, Hiking)); // still kept by the admin and Bob
-        Assert.Equal([Hiking.ToString()], (await f.Service.ListLeasesAsync(Bob.Caller)).Value!.Conversations);
-    }
-
-    [Fact]
-    public async Task ARemoval_WhoseCallerGoesAway_StillPurgesWhatNobodyKeepsAnyMore()
-    {
-        var f = new HistoryFixture();
-        await LeaseAsync(f, Alice, Fast);
-        await f.FeedChannelAsync(Fast, 1, 1, at: 10);
-        using var gone = new CancellationTokenSource();
-        f.Hub.Setup(h => h.StatusChangedAsync(It.IsAny<KeyedConversationId>(), It.IsAny<CancellationToken>()))
-            .Returns((KeyedConversationId _, CancellationToken ct) => { gone.Cancel(); ct.ThrowIfCancellationRequested(); return Task.CompletedTask; });
-
-        try { await f.Service.RemoveLeaseAsync(Alice.Caller, Fast.ToString(), gone.Token); }
-        catch (OperationCanceledException) { } // nobody reads the answer
-
-        Assert.Equal(0, (await f.Repository.GetUsageAsync()).Total);
-        Assert.False(await f.Kept.IsKeptAsync(Fast));
-    }
-
-    [Fact]
-    public async Task TheLastKeeperGoing_PurgesTheKeyBucket_AndTheNodeBucketOnlyWhenUnshared()
-    {
-        var f = new HistoryFixture();
-        Assert.Equal(SameNodeOne.Node, SameNodeTwo.Node);
-        var one = Person.Dm(SameNodeOne, Bob);
-        var two = Person.Dm(SameNodeTwo, Bob);          // another DM whose keys map to the same node pair
-        var nodeBucket = one.Bucket.NodeBucket!;
-        Assert.Equal(nodeBucket, two.Bucket.NodeBucket);
-        await LeaseAsync(f, SameNodeOne, one);
-        await LeaseAsync(f, SameNodeTwo, two);
-        await f.FeedPkiAsync(SameNodeOne, Bob, 1, at: 10);
-        await f.FeedPkiAsync(SameNodeTwo, Bob, 2, at: 11);
-        await f.FeedDirectAsync(Bob.Node, SameNodeOne.Node, 3, at: 12); // a radio's: filed by the node pair
-        var buckets = async () => (await f.Repository.GetUsageAsync()).Buckets.Select(b => b.Bucket.ToString()).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(new[] { one.Bucket, two.Bucket, nodeBucket }.Select(b => b.ToString()).Order(StringComparer.Ordinal), await buckets());
-
-        await f.Service.RemoveLeaseAsync(SameNodeOne.Caller, one.ToString());
-        Assert.Equal(new[] { two.Bucket, nodeBucket }.Select(b => b.ToString()).Order(StringComparer.Ordinal), await buckets()); // the key bucket goes, the node bucket is still two's
-
-        await f.Service.RemoveLeaseAsync(SameNodeTwo.Caller, two.ToString());
-        Assert.Empty(await buckets());
-    }
-
-    [Fact]
-    public async Task AccessSubscriber_ARevokeRemovesTheLeases()
-    {
-        var f = new HistoryFixture();
-        await LeaseAsync(f, Alice, Fast);
-        var sub = new HistoryAccessSubscriber(f.Service);
-        await sub.OnRevokedAsync(Alice.Key);
-        Assert.Empty((await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations);
-    }
-
-    [Fact]
-    public async Task ClearLease_OneOwnerOrEveryOwner_AndPurgesTheOrphan()
-    {
-        var f = new HistoryFixture();
-        await LeaseAsync(f, Alice, Fast); await LeaseAsync(f, Bob, Fast);
-        await f.FeedChannelAsync(Fast, 1, 1, at: 10);
-        Assert.Equal(1, (await f.Service.ClearLeaseAsync(Fast.ToString(), Alice.Key)).Value!.Count);
-        Assert.Single(await f.AllAsync(Alice, Fast));
-        Assert.Equal(1, (await f.Service.ClearLeaseAsync(Fast.ToString(), null)).Value!.Count);
-        Assert.Empty(await f.AllAsync(Alice, Fast));
-    }
-
-    // ---- hub nudges ----
-
-    [Fact]
-    public async Task Nudges_GoOutOnKeepUnkeepLeasePurge_NeverPerPacket()
-    {
-        var f = new HistoryFixture();
-        await f.KeepAsync(Fast);
-        Assert.Equal([Fast], f.Nudges);
-        f.Nudges.Clear();
+        using var f = new HistoryFixture();
+        var direct = Chans.DirectSide(Fast);
+        await f.ApproveAsync(Fast, direct);
         for (uint i = 1; i <= 20; i++) await f.FeedChannelAsync(Fast, 1, i, at: i);
+        await f.SyncAsync(Alice, Fast, direct);
         Assert.Empty(f.Nudges);
-
-        await LeaseAsync(f, Alice, Fast);
-        Assert.Equal([Fast], f.Nudges);
-        f.Nudges.Clear();
         await f.Service.PurgeAsync(new AdminPurgeBody(Fast.Bucket.ToString()));
         Assert.Equal([Fast], f.Nudges);
         f.Nudges.Clear();
-        await f.Service.RemoveLeaseAsync(Alice.Caller, Fast.ToString());
-        await f.Service.UnkeepAsync(Admin.Caller, Fast.ToString());
-        Assert.Equal([Fast, Fast], f.Nudges);
-        f.Nudges.Clear();
-        await f.Service.UnkeepAsync(Admin.Caller, Fast.ToString()); // nothing changed: no nudge
-        Assert.Empty(f.Nudges);
+        await f.TakeBackAsync(Fast, direct);
+        Assert.Equal([Fast, direct], f.Nudges);
     }
 
     [Fact]
     public async Task AFailingHub_DoesNotFailTheChange()
     {
-        var f = new HistoryFixture();
+        using var f = new HistoryFixture();
         f.Hub.Setup(h => h.StatusChangedAsync(It.IsAny<KeyedConversationId>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("hub down"));
-        Assert.True((await f.Service.AddLeaseAsync(Alice.Caller, Chans.Lease(Alice, Fast))).IsOk);
-        Assert.Single((await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations);
+        await f.ApproveAsync(Fast);
+        await f.FeedChannelAsync(Fast, 1, 1, at: 10);
+        Assert.Equal(1, (await f.Service.PurgeAsync(new AdminPurgeBody(Everything: true))).Value!.Count);
+        await f.TakeBackAsync(Fast);
     }
 
-    // ---- admin overview ----
-
     [Fact]
-    public async Task Overview_ListsKeptLeasesAndUsage()
+    public async Task Overview_ListsWhatTheStoreHolds_AndItsOwnLimit()
     {
-        var f = new HistoryFixture(maxPackets: 1234);
-        await f.KeepAsync(Fast);
-        await LeaseAsync(f, Alice, Hiking);
+        using var f = new HistoryFixture(maxPackets: 1234);
+        await f.ApproveAsync(Fast);
+        await f.ApproveAsync(Hiking);
+        await f.SyncAsync(Alice, Hiking); // joined, but nothing stored: not listed
         await f.FeedChannelAsync(Fast, 1, 1, at: 100);
-        await f.FeedChannelAsync(Fast, 2, 2, at: 300, source: RelayMetadata.Web);
+        await f.FeedChannelAsync(Fast, 2, 2, at: 300, source: RelayProperties.SourceWeb);
         var o = (await f.Service.OverviewAsync()).Value!;
         Assert.Equal((1234, 2), (o.MaxPackets, o.TotalPackets));
-        var kept = Assert.Single(o.Kept);
-        Assert.Equal((Fast.ToString(), "!" + Admin.Node.ToString("x8")), (kept.Conversation, kept.By));
         var usage = Assert.Single(o.Usage);
-        Assert.Equal(("ch:" + Fast.ChannelHash + ":LongFast", 2, 1, 100L, 300L), (usage.Conversation, usage.Packets, usage.Untrusted, usage.OldestMs, usage.NewestMs));
-        var lease = Assert.Single(o.Leases);
-        Assert.Equal((Hiking.ToString(), "!" + Alice.Node.ToString("x8"), Alice.Key), (lease.Conversation, lease.Owner, lease.OwnerKey));
+        Assert.Equal(("ch:" + Fast.ChannelHash + ":LongFast", 2, 1, 100L, 300L), (usage.Conversation, usage.Packets, usage.Unproven, usage.OldestMs, usage.NewestMs));
     }
-
-    // ---- disabled ----
-
-    [Fact]
-    public async Task Disabled_ARevokeStillRemovesTheLeases_SoTheyAreNotThereWhenItIsEnabledAgain()
-    {
-        var f = new HistoryFixture(connected: false, persist: true); // off: no relay connection is ever made
-        await f.Keep.AddLeaseAsync(Fast, Alice.Key, 1); // from when it was enabled
-        await f.Keep.AddLeaseAsync(Hiking, Bob.Key, 2);
-
-        await f.Service.OnRevokedAsync(Alice.Key);
-
-        var again = await new JsonKeepStore(f.StatePath!, NullLogger<JsonKeepStore>.Instance).GetAsync();
-        Assert.Equal([Bob.Key], again.Leases.Select(l => l.OwnerKey));
-    }
-
-    [Fact]
-    public async Task RemoveLease_RemovesOnlyTheCallersOwnLease_NeedsNoProof_AndTellsANonHolderNothing()
-    {
-        var f = new HistoryFixture();
-        var dm = Person.Dm(Alice, Bob);
-        await LeaseAsync(f, Alice, dm);
-        await LeaseAsync(f, Alice, Fast);
-
-        foreach (var stranger in new[] { Carol, Bob })
-        {
-            var r = await f.Service.RemoveLeaseAsync(stranger.Caller, dm.ToString());
-            Assert.True(r.IsOk);
-            Assert.Equal((false, false, false), (r.Value!.Stored, r.Value.Kept, r.Value.Mine)); // not whether anyone keeps it
-        }
-        Assert.True((await f.Service.RemoveLeaseAsync(Carol.Caller, Fast.ToString())).IsOk);  // no certificate needed, and nothing of Alice's goes
-        Assert.Equal(2, (await f.Service.ListLeasesAsync(Alice.Caller)).Value!.Conversations.Length);
-
-        await LeaseAsync(f, Bob, dm);
-        var mine = (await f.Service.RemoveLeaseAsync(Alice.Caller, dm.ToString())).Value!;
-        Assert.Equal((true, false), (mine.Stored, mine.Mine)); // Bob still keeps it
-    }
-
-    // ---- IKeptConversations ----
-
-    [Fact]
-    public async Task KeptConversations_AnswersForPush_KeptOrLeased_PerExactKeyId()
-    {
-        var f = new HistoryFixture();
-        Assert.True(f.Kept.IsEnabled);
-        var dm = Person.Dm(Alice, Bob);
-        await f.KeepAsync(Fast);
-        await LeaseAsync(f, Alice, dm);
-        Assert.True(await f.Kept.IsKeptAsync(Fast));
-        Assert.False(await f.Kept.IsKeptAsync(OtherKey(Fast)));
-        Assert.False(await f.Kept.IsKeptAsync(Hiking));
-        Assert.True(await f.Kept.IsKeptAsync(dm));
-        Assert.Equal([dm], await f.Kept.GetKeptDirectsAsync(Bob.PublicKey));
-        Assert.Empty(await f.Kept.GetKeptDirectsAsync(Carol.PublicKey));
-    }
-
-    // ---- restart ----
-
-    [Fact]
-    public async Task KeptAndLeased_SurviveARestart_ThroughHistoryJson()
-    {
-        using var f = new HistoryFixture(persist: true);
-        await f.KeepAsync(Fast);
-        await LeaseAsync(f, Alice, Hiking);
-        var reopened = f.ReloadKeep();
-        var s = await reopened.GetAsync();
-        Assert.True(s.IsKept(Fast));
-        Assert.True(s.HasLease(Hiking, Alice.Key));
-        Assert.True(s.IsBucketStored(Hiking.Bucket));
-    }
-}
-
-internal static class RelayMetadata
-{
-    public const string Web = RelayProperties.SourceWeb;
 }

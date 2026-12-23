@@ -1,5 +1,5 @@
 @* A titled group of settings rows on a card (Meshtastic app ExpressiveSection). *@
-<section class="pref-section">
+<section class="pref-section @Class">
     @if (Title is not null) { <h2 class="pref-section-title">@Title</h2> }
     <div class="pref-card">@ChildContent</div>
     @if (Footer is not null) { <div class="pref-footer">@Footer</div> }
@@ -7,6 +7,7 @@
 
 @code {
     [Parameter] public string? Title { get; set; }
+    [Parameter] public string? Class { get; set; }
     [Parameter] public RenderFragment? ChildContent { get; set; }
     [Parameter] public RenderFragment? Footer { get; set; }
 }

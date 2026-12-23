@@ -23,8 +23,8 @@ namespace RelayMessenger.Server.Relay.Broker;
 /// (<see cref="AppHeaderFilter.Accepted"/>). A publish is never refused for one.
 /// </para>
 /// <para>
-/// A <c>web/</c> message gets <c>relay-time-ms</c>, <c>relay-src: web-proven</c> and <c>relay-key</c> the same way: only a
-/// proven session may publish there (<see cref="TopicAcl"/>), under its own key.
+/// Everything on <c>web/</c>, a message or a Direct channel's, gets <c>relay-time-ms</c>, <c>relay-src: web-proven</c> and
+/// <c>relay-key</c> the same way: only a proven session may publish there (<see cref="TopicAcl"/>), under its own key.
 /// </para>
 /// </summary>
 public static class RelayStamp

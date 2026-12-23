@@ -2,7 +2,7 @@ namespace RelayMessenger.Shared.Services;
 
 /// <summary>
 /// The Relay Services SignalR hub (docs/relay-services-plan.md §2 Common): method and group names. The hub never carries
-/// packets; every message is a nudge to fetch over REST.
+/// packets: a message is a nudge to fetch over REST, or the news of an approval.
 /// </summary>
 public static class ServicesHub
 {
@@ -13,13 +13,16 @@ public static class ServicesHub
 
     // ---- Server → client ----
 
-    /// <summary>No arguments. To the key's group: this key's trust changed (approved, denied, revoked); fetch <c>/access/me</c>.</summary>
-    public const string AccessChanged = "AccessChanged";
-
-    /// <summary>One <c>int</c>: pending access requests now. To <see cref="AdminsGroup"/>.</summary>
+    /// <summary>One <c>int</c>: open approval requests now. To <see cref="AdminsGroup"/>.</summary>
     public const string AdminChanged = "AdminChanged";
 
-    /// <summary>One <c>string</c>: a conversation id (text form). To that conversation's group, no body (the status differs per key); fetch it.</summary>
+    /// <summary>
+    /// One <see cref="ApprovalNews"/>. To the conversation's group (for a channel once for each side, under that side's id) and to
+    /// whoever asked: the state of an approval changed.
+    /// </summary>
+    public const string ApprovalChanged = "ApprovalChanged";
+
+    /// <summary>One <c>string</c>: a conversation id (text form). To that conversation's group: what is stored of it changed (deleted, or stored from now on); fetch its status.</summary>
     public const string StatusChanged = "StatusChanged";
 
     // ---- Client → server ----

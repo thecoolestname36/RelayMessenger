@@ -1,0 +1,48 @@
+@* "Join link": a channel's or a contact's link, pasted (the Conversations list, and the new channel page). A channel link goes on to
+   ChannelJoinDialog, which joins, a contact link to its thread. *@
+@inject ChannelInvites Invites
+@inject RelayMessenger.Client.Services.Direct.ContactInvites Contacts
+
+<Modal LabelledBy="import-title" TestId="import-dialog" OnClose="OnClose">
+    <h3 id="import-title">Join from a link</h3>
+    <p>@ThreadText.JoinPrompt</p>
+    <textarea class="form-control settings-mono" rows="3" aria-label="@ThreadText.JoinLabel" @bind="_text" @bind:event="oninput"></textarea>
+    @if (_error is not null) { <p class="text-danger mt-2" role="alert">@_error</p> }
+    <div class="app-modal-actions mt-3">
+        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnClose">Cancel</button>
+        <button type="button" class="btn btn-sm btn-success" disabled="@(string.IsNullOrWhiteSpace(_text) || _busy)" @onclick="ImportAsync">Continue</button>
+    </div>
+</Modal>
+
+@code {
+    [Parameter, EditorRequired] public EventCallback OnClose { get; set; }
+
+    private string _text = "";
+    private string? _error;
+    private bool _busy;
+
+    private async Task ImportAsync()
+    {
+        if (MessageLinks.IsContactLink(_text))
+        {
+            _busy = true;
+            var opened = false;
+            try
+            {
+                opened = await Contacts.OpenAsync(_text);
+                if (!opened) _error = Contacts.Error;
+            }
+            finally
+            {
+                // The reason is shown here, so the host's own dialog for a refused link must not show it a second time.
+                if (!opened || _error is not null) Contacts.Dismiss();
+                _busy = false;
+            }
+            if (opened) await OnClose.InvokeAsync();
+            return;
+        }
+        if (!ChannelLink.TryParse(_text, out _, out var error)) { _error = error; return; }
+        await OnClose.InvokeAsync();
+        Invites.Offer(_text);
+    }
+}

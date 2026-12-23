@@ -9,8 +9,10 @@ namespace RelayMessenger.Client.Services;
 /// Our links carry it in the URL fragment (<c>https://host/#channel=...</c>): a fragment never reaches the web server,
 /// its logs or a proxy, and the key is in it. <c>?channel=...</c> is accepted as well. Each channel also carries its
 /// position precision (<c>module_settings.position_precision</c>, 0 = no position sharing), as the Meshtastic apps do.
-/// A single-channel link of ours may also say the sharer has notifications on (<c>&amp;notify=1</c>): it only presets the
-/// switch on the invite page and grants nothing (a <c>ChannelSettings</c> has no field for it).
+/// A <c>ChannelSettings</c> has no field for what a single-channel link of ours says beside it: the channel's number
+/// (<c>&amp;number=1</c>, 0 to 7, left out when it has none), and that the sharer has notifications on (<c>&amp;notify=1</c>), which
+/// only has the app ask after joining, and grants nothing. How the sharer sends is not in it: everyone starts on Direct.
+/// A radio gets a link of its own (<see cref="RadioUrl"/>): Meshtastic's apps do not open ours.
 /// </summary>
 public static class ChannelLink
 {
@@ -20,23 +22,50 @@ public static class ChannelLink
     /// <summary>The second parameter of a single-channel link: <c>notify=1</c>, the sharer has notifications on.</summary>
     public const string NotifyParam = "notify";
 
+    /// <summary>A parameter of a single-channel link: <c>number=1</c>, the channel's number (docs/conversation-modes-plan.md §4.2).</summary>
+    public const string NumberParam = "number";
+
+    /// <summary>What a link says beside its channels: the first value of each parameter, maybe empty; null when it is not there.</summary>
+    private readonly record struct Extras(string? Notify, string? Number)
+    {
+        public bool Any => Notify is not null || Number is not null;
+    }
+
     /// <summary>Longer input is refused unread: a real link is well under 200 characters.</summary>
     public const int MaxInputLength = 2048;
 
     /// <summary>A Meshtastic radio has 8 channel slots; a link with more is not a real one.</summary>
     public const int MaxChannels = 8;
 
-    /// <summary>The share link for <paramref name="channel"/>: <c>{baseUri}#channel={payload}</c>, with <c>&amp;notify=1</c> when its notifications switch is on (never for a channel with no encryption).</summary>
+    /// <summary>
+    /// The share link for <paramref name="channel"/>: <c>{baseUri}#channel={payload}</c>, with <c>&amp;number=</c> when it has one and
+    /// <c>&amp;notify=1</c> when its notifications switch is on.
+    /// </summary>
     public static string ShareUrl(string baseUri, ChannelConfig channel)
     {
         ArgumentNullException.ThrowIfNull(baseUri);
         var root = baseUri.Split('#', 2)[0].Split('?', 2)[0];
         var link = $"{root}#{Param}={Encode(channel)}";
-        return channel.Notify && !NotificationText.IsKeyless(channel) ? $"{link}&{NotifyParam}=1" : link;
+        if (channel.Number is { } number) link += $"&{NumberParam}={number}";
+        return channel.Notify ? $"{link}&{NotifyParam}=1" : link;
     }
 
     /// <summary>The base64url <c>ChannelSet</c> holding just <paramref name="channel"/>.</summary>
-    public static string Encode(ChannelConfig channel)
+    public static string Encode(ChannelConfig channel) => LinkPayload.Encode(SetOf(channel));
+
+    /// <summary>
+    /// The link for a radio, <c>https://meshtastic.org/e/?add=true#{payload}</c>: the Meshtastic app adds the channel to the ones the
+    /// radio has, in its next free place. A channel without a key says so with Meshtastic's key number 0: an added channel with an
+    /// empty key would take the primary channel's (firmware <c>Channels::getKey</c>).
+    /// </summary>
+    public static string RadioUrl(ChannelConfig channel)
+        => $"https://meshtastic.org/e/?{AddParam}=true#{LinkPayload.Encode(SetOf(channel, ChannelKey.KindOf(channel.Psk) == ChannelKeyKind.None ? [0] : null))}";
+
+    /// <summary>The parameter of a Meshtastic link whose channels are added to those a radio has, in place of a whole set.</summary>
+    private const string AddParam = "add";
+
+    /// <summary>The <c>ChannelSet</c> holding just <paramref name="channel"/>, under its own key or <paramref name="psk"/>.</summary>
+    private static byte[] SetOf(ChannelConfig channel, byte[]? psk = null)
     {
         ArgumentNullException.ThrowIfNull(channel);
         if (!ChannelService.TryValidate(channel, out var error)) throw new ArgumentException(error, nameof(channel));
@@ -44,18 +73,18 @@ public static class ChannelLink
         set.Settings.Add(new ChannelSettings
         {
             Name = channel.Name.Trim(),
-            Psk = ByteString.CopyFrom(Convert.FromBase64String(channel.Psk?.Trim() ?? string.Empty)),
+            Psk = ByteString.CopyFrom(psk ?? Convert.FromBase64String(channel.Psk?.Trim() ?? string.Empty)),
             // Always set, with an explicit 0 when sharing is off: older firmware and apps may read a missing value as precise.
             ModuleSettings = new ModuleSettings { PositionPrecision = (uint)PositionPrecision.WireBits(channel) },
         });
-        return LinkPayload.Encode(set.ToByteArray());
+        return set.ToByteArray();
     }
 
     /// <summary>
     /// Takes an invite out of the address the app was opened with: the <c>channel</c> parameter in the fragment or the
-    /// query, and every <c>notify</c> parameter (so a reload does not offer it again). <paramref name="clean"/> is
+    /// query, and every <c>notify</c> and <c>number</c> parameter (so a reload does not offer it again). <paramref name="clean"/> is
     /// the same address without them. <paramref name="link"/> is what <see cref="TryParse"/> reads: the bare payload, or
-    /// <c>channel=...&amp;notify=1</c> when there was one. A <c>notify</c> without a channel is taken too and does not parse.
+    /// <c>channel=...&amp;number=1&amp;notify=1</c> with those there were. One of them without a channel is taken too and does not parse.
     /// </summary>
     public static bool TryTakeFromUri(string uri, out string link, out string clean)
     {
@@ -70,28 +99,29 @@ public static class ChannelLink
         var query = mark >= 0 ? beforeHash[(mark + 1)..] : string.Empty;
         var path = mark >= 0 ? beforeHash[..mark] : beforeHash;
 
-        var inFragment = TakeNotify(fragment, out var keptFragment);
-        var inQuery = TakeNotify(query, out var keptQuery);
-        var push = inFragment ?? inQuery; // the notify value
+        var inFragment = TakeExtras(fragment, out var keptFragment);
+        var inQuery = TakeExtras(query, out var keptQuery);
+        var extras = new Extras(inFragment.Notify ?? inQuery.Notify, inFragment.Number ?? inQuery.Number);
 
         string? payload = null;
         if (TakeParam(keptFragment, out var fromFragment, out var restFragment))
             (payload, keptFragment) = (fromFragment, restFragment);
         else if (TakeParam(keptQuery, out var fromQuery, out var restQuery))
             (payload, keptQuery) = (fromQuery, restQuery);
-        if (payload is null && push is null) return false;
+        if (payload is null && !extras.Any) return false;
 
-        link = push is null ? payload!
-            : (payload is null ? string.Empty : $"{Param}={Uri.EscapeDataString(payload)}&") + $"{NotifyParam}={Uri.EscapeDataString(push)}";
+        link = !extras.Any ? payload! : string.Join('&', new[] { (Param, payload), (NumberParam, extras.Number), (NotifyParam, extras.Notify) }
+            .Where(p => p.Item2 is not null).Select(p => $"{p.Item1}={Uri.EscapeDataString(p.Item2!)}"));
         clean = path + (keptQuery.Length > 0 ? "?" + keptQuery : string.Empty) + (keptFragment.Length > 0 ? "#" + keptFragment : string.Empty);
         return true;
     }
 
     /// <summary>
     /// Reads the channels from an invite: one of our links, a Meshtastic channel link (<c>meshtastic.org/e/#...</c>)
-    /// or the bare payload. Unnamed channels get their preset's name, as on a radio ("LongFast"). A link with one channel gives
-    /// it <c>Notify</c> on when the link says <c>notify=1</c> (anything else is ignored; so is it on a channel with no
-    /// encryption); a link with several ignores it.
+    /// or the bare payload. Unnamed channels get their preset's name, as on a radio ("LongFast"). A link of ours with one channel gives
+    /// it the link's <c>number</c>, and <c>Notify</c> on when it says <c>notify=1</c> (anything else is ignored; so is that on a
+    /// channel with no encryption); with several it ignores both. A Meshtastic link is a radio's whole set of channels, which
+    /// have the numbers of its order, from 0; one that says <c>add=true</c> gives none.
     /// </summary>
     public static bool TryParse(string? input, out IReadOnlyList<ChannelConfig> channels, out string? error)
     {
@@ -101,7 +131,7 @@ public static class ChannelLink
         if (text.Length == 0) { error = "Paste a channel link."; return false; }
         if (text.Length > MaxInputLength) { error = "That is not a channel link."; return false; }
 
-        var payload = FindPayload(text, out var push);
+        var payload = FindPayload(text, out var extras, out var wholeSet);
         if (string.IsNullOrEmpty(payload)) { error = "That is not a channel link."; return false; }
 
         ChannelSet set;
@@ -119,20 +149,21 @@ public static class ChannelLink
 
         var list = new List<ChannelConfig>();
         var primaryPsk = Convert.ToBase64String(set.Settings[0].Psk.ToByteArray());
-        var index = 0;
+        var place = -1;
         foreach (var s in set.Settings)
         {
             var name = s.Name.Trim();
             if (name.Length == 0) name = PresetName(set.LoraConfig);
             var psk = Convert.ToBase64String(s.Psk.ToByteArray());
             // A secondary (any entry after the first) with an empty PSK borrows the primary's key (firmware Channels::getKey).
-            if (index++ > 0 && s.Psk.IsEmpty) psk = primaryPsk;
+            if (++place > 0 && s.Psk.IsEmpty) psk = primaryPsk;
             // Missing module settings or 0 = off. A set precision turns on position requests (never broadcasting, which the
             // user chooses) and is capped for the key; off keeps the default precision remembered.
             var wire = (int)Math.Min(s.ModuleSettings?.PositionPrecision ?? 0u, (uint)PositionPrecision.Precise);
             var config = wire > PositionPrecision.Off
                 ? new ChannelConfig(name, psk, PositionPrecision.Normalize(wire, psk), BroadcastPosition: false, PositionRequests: true)
                 : new ChannelConfig(name, psk);
+            if (wholeSet) config = config with { Number = place };
             if (!ChannelService.TryValidate(config, out var problem))
             {
                 error = $"Channel \"{name}\" in the link is not usable: {problem}";
@@ -140,8 +171,12 @@ public static class ChannelLink
             }
             if (list.All(c => c.Name != name)) list.Add(config);
         }
-        if (list.Count == 1 && push == "1" && !NotificationText.IsKeyless(list[0]))
-            list[0] = list[0] with { Notify = true };
+        if (list is [var one])
+        {
+            if (extras.Number is [>= '0' and <= '9' and var digit] && digit - '0' <= ChannelService.MaxNumber) one = one with { Number = digit - '0' };
+            if (extras.Notify == "1") one = one with { Notify = true };
+            list[0] = one;
+        }
         channels = list;
         return true;
     }
@@ -162,30 +197,44 @@ public static class ChannelLink
         };
     }
 
-    private static string? FindPayload(string text, out string? push)
+    /// <param name="wholeSet">It is a Meshtastic link that stands for all channels of a radio, not for some to add.</param>
+    private static string? FindPayload(string text, out Extras extras, out bool wholeSet)
     {
-        push = null;
+        extras = default;
+        wholeSet = false;
         if (text.Contains("://", StringComparison.Ordinal))
         {
             if (!TryTakeFromUri(text, out var ours, out _))
             {
-                // Meshtastic: https://meshtastic.org/e/#<payload> (Android adds "?add=true" inside the fragment).
+                // Meshtastic: https://meshtastic.org/e/#<payload>, with "?add=true" before the fragment or at its end.
                 var hash = text.IndexOf('#');
                 if (hash < 0) return null;
-                var path = text[..hash].TrimEnd('/');
-                if (!path.EndsWith("/e", StringComparison.OrdinalIgnoreCase)) return null;
-                return text[(hash + 1)..].Split('?', 2)[0];
+                var before = text[..hash].Split('?', 2);
+                if (!before[0].TrimEnd('/').EndsWith("/e", StringComparison.OrdinalIgnoreCase)) return null;
+                var fragment = text[(hash + 1)..].Split('?', 2);
+                wholeSet = !SaysAdd(before) && !SaysAdd(fragment);
+                return fragment[0];
             }
             text = ours;
         }
-        // A bare payload, or "channel=..." (perhaps with "&notify=1") on its own.
-        push = TakeNotify(text.TrimStart('#', '?'), out var rest);
+        // A bare payload, or "channel=..." (perhaps with "&number=1&notify=1") on its own.
+        extras = TakeExtras(text.TrimStart('#', '?'), out var rest);
         if (TakeParam(rest, out var p, out _)) return p;
-        return push is null ? text.TrimStart('#') : null;
+        return extras.Any ? null : text.TrimStart('#');
+
+        static bool SaysAdd(string[] parts) => parts is [_, var query] && query.Split('&').Contains($"{AddParam}=true", StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>Takes every <c>notify=value</c> out of the parameters and returns the first value (maybe empty), or null when there is none.</summary>
-    private static string? TakeNotify(string parameters, out string rest)
+    /// <summary>Takes every <c>notify</c> and <c>number</c> out of the parameters.</summary>
+    private static Extras TakeExtras(string parameters, out string rest)
+    {
+        var notify = TakeAll(parameters, NotifyParam, out rest);
+        var number = TakeAll(rest, NumberParam, out rest);
+        return new Extras(notify, number);
+    }
+
+    /// <summary>Takes every <c>{name}=value</c> out of the parameters and returns the first value (maybe empty), or null when there is none.</summary>
+    private static string? TakeAll(string parameters, string name, out string rest)
     {
         rest = parameters;
         string? value = null;
@@ -194,7 +243,7 @@ public static class ChannelLink
         {
             var eq = part.IndexOf('=');
             var key = eq >= 0 ? part[..eq] : part;
-            if (!string.Equals(key, NotifyParam, StringComparison.OrdinalIgnoreCase)) kept.Add(part);
+            if (!string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) kept.Add(part);
             else value ??= Uri.UnescapeDataString(eq >= 0 ? part[(eq + 1)..] : string.Empty);
         }
         if (value is not null) rest = string.Join('&', kept);

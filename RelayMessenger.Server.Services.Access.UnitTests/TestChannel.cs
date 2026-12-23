@@ -4,23 +4,39 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Access.UnitTests;
 
-/// <summary>A channel as a web app holds it: a name and a PSK (never sent anywhere), its id and the certificates it can sign.</summary>
+/// <summary>A channel as a web app holds it: a name and a PSK (never sent anywhere), the ids of its two sides and the certificates it can sign.</summary>
 internal sealed class TestChannel
 {
-    private readonly ChannelSigningKey _key;
+    private readonly ChannelSigningKey? _broadcast;
+    private readonly DirectChannelKey _direct;
 
-    public TestChannel(string name)
+    /// <summary>A channel on a random key, or on <paramref name="psk"/> (expanded; empty: a channel with no key).</summary>
+    public TestChannel(string name, byte[]? psk = null)
     {
+        psk ??= RandomNumberGenerator.GetBytes(16);
         Name = name;
-        _key = ChannelSigner.Derive(RandomNumberGenerator.GetBytes(16))!;
-        Id = KeyedConversationId.Channel(name, 0x42, _key.KeyId).ToString();
+        _broadcast = ChannelSigner.Derive(psk);
+        _direct = DirectChannelKeys.Derive(name, psk);
+        Broadcast = ChannelSigner.ConversationId(name, psk).ToString();
+        Direct = KeyedConversationId.DirectChannel(_direct.ChannelId).ToString();
     }
 
     public string Name { get; }
 
-    /// <summary>The conversation id text.</summary>
-    public string Id { get; }
+    /// <summary>The id of its Direct side, <c>dc:…</c>.</summary>
+    public string Direct { get; }
 
-    /// <summary>The member certificate of <paramref name="member"/> (base64), as the web app makes it.</summary>
-    public string Certificate(TestIdentity member) => Convert.ToBase64String(ChannelSigner.SignMember(_key, member.PublicKey, Name));
+    /// <summary>The id of its Broadcast side, <c>ch:…</c>.</summary>
+    public string Broadcast { get; }
+
+    public byte Hash => KeyedConversationId.TryParse(Broadcast, out var id) ? id.ChannelHash : throw new InvalidOperationException();
+
+    /// <summary>The Direct side with the certificate of <paramref name="member"/>, as the web app shows it.</summary>
+    public ConversationProof DirectProof(TestIdentity member) => new(Direct, Convert.ToBase64String(DirectChannelKeys.SignMember(_direct, member.PublicKey)));
+
+    /// <summary>The Broadcast side with the certificate of <paramref name="member"/>; without one when the channel has no key.</summary>
+    public ConversationProof BroadcastProof(TestIdentity member)
+        => new(Broadcast, _broadcast is null ? null : Convert.ToBase64String(ChannelSigner.SignMember(_broadcast, member.PublicKey, Name)));
+
+    public ConversationProof[] BothSides(TestIdentity member) => [DirectProof(member), BroadcastProof(member)];
 }

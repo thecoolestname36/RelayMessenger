@@ -1,5 +1,7 @@
 # History: a load switch and a keeper button
 
+> **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md) §6** (built 2026-12-23): the Keeper button and leases are gone; history is asked of an admin. The load switch stands.
+
 Status: **built.**
 
 Parts replaced by `docs/history-sync-plan.md` are marked below (what loading off does, the watch limit, Implementation §2). The two controls, the starting point and releasing on change stand.

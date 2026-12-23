@@ -27,21 +27,6 @@ public class ChannelShowOnMapTests
     public void Default_IsShown() => Assert.True(new ChannelConfig("A", "AQ==").ShowOnMap);
 
     [Fact]
-    public void AChannelSavedBeforeTheFieldExisted_LoadsAsShown()
-    {
-        var old = JsonSerializer.Deserialize<ChannelConfig>("""{"Name":"A","Psk":"AQ==","PositionPrecision":13,"BroadcastPosition":false,"PositionRequests":false}""")!;
-        Assert.True(old.ShowOnMap);
-    }
-
-    [Fact]
-    public async Task StoredListWithoutTheField_LoadsShown()
-    {
-        _store[Key] = """[{"Name":"A","Psk":"AQ==","PositionPrecision":13,"BroadcastPosition":false,"PositionRequests":false}]""";
-        await _channels.LoadAsync();
-        Assert.True(Assert.Single(_channels.Configs).ShowOnMap);
-    }
-
-    [Fact]
     public async Task SetShowOnMap_SavesImmediately_RaisesEvents_AndIgnoresNoChangeAndUnknownNames()
     {
         await _channels.SaveAsync([new("A", "AQ=="), new("B", Own)]);
@@ -69,7 +54,7 @@ public class ChannelShowOnMapTests
     public async Task OtherSaves_KeepTheFlag()
     {
         await _channels.SaveAsync([new("A", "AQ==", ShowOnMap: false), new("B", Own)]);
-        await _channels.SetBroadcastAsync(0);
+        await _channels.SetBroadcastAsync("A");
         await _channels.SaveAsync([_channels.Configs[1], _channels.Configs[0]]);
         Assert.False(_channels.Find("A")!.ShowOnMap);
         Assert.True(_channels.Find("B")!.ShowOnMap);
@@ -85,14 +70,14 @@ public class ChannelShowOnMapTests
     }
 
     [Fact]
-    public async Task Join_NewChannelIsShown_AndAKeyReplacementKeepsTheSavedValue()
+    public async Task Join_ANewChannelIsShown_AndSoIsOneThatReplacesAHiddenOne()
     {
         await _channels.SaveAsync([new("A", "AQ==", ShowOnMap: false)]);
 
-        await _channels.JoinAsync([new ChannelConfig("A", Own), new ChannelConfig("New", Own)]);
+        await _channels.JoinAsync([new ChannelConfig("A", Own), new ChannelConfig("New", Own)], replace: true);
 
         Assert.Equal(Own, _channels.Find("A")!.Psk);
-        Assert.False(_channels.Find("A")!.ShowOnMap);
+        Assert.True(_channels.Find("A")!.ShowOnMap); // another channel
         Assert.True(_channels.Find("New")!.ShowOnMap);
     }
 

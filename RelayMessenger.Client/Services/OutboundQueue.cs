@@ -13,13 +13,12 @@ public enum OutboundKind
 {
     Text,
     Position,
+    /// <summary>Our NodeInfo to everybody on a channel (ahead of the first thing we send there, or an announce); its slot is the channel.</summary>
     NodeInfo,
-    /// <summary>Our names ahead of the first text we write on a channel since they changed; its slot is the channel.</summary>
-    ChannelNodeInfo,
     /// <summary>A position request to one node; its slot is the node, so a second request to it replaces the first.</summary>
     PositionRequest,
     /// <summary>
-    /// Our NodeInfo to one node (the answer to its request, or for its missing key), not our broadcast announce, which is
+    /// Our NodeInfo to one node (the answer to its request, or for its missing key), not the one to everybody, which is
     /// <see cref="NodeInfo"/>; its slot is the node, so one to another node never replaces it.
     /// </summary>
     NodeInfoReply,
@@ -40,11 +39,13 @@ public enum OutboundKind
     NodeInfoRequest,
     /// <summary>Our acknowledgment of a direct message; its slot is the message, so each has its own.</summary>
     Ack,
-    /// <summary>A Direct text on <c>web/</c>, in the lane of its own; given up as failed like <see cref="Text"/>.</summary>
+    /// <summary>A Direct text or reaction on <c>web/</c>, in the lane of its own; given up as failed like <see cref="Text"/>.</summary>
     WebText,
-    /// <summary>A Direct <c>mode</c> on <c>web/</c>: the app's own answer, so it waits behind texts and goes silently when given up.</summary>
-    WebMode,
-    /// <summary>A Direct <c>ack</c> on <c>web/</c>: like a <see cref="WebMode"/> the app's own answer, last in its lane and silent when given up.</summary>
+    /// <summary>A <c>nodeinfo</c> on <c>web/</c> (an announce in a channel, a question who somebody is, or its answer): it waits behind texts and goes silently when given up.</summary>
+    WebNodeInfo,
+    /// <summary>Our position to a Direct channel: silent when given up, and taken back (<see cref="OutboundQueue.Drop"/>) when location is switched off.</summary>
+    WebPosition,
+    /// <summary>An <c>ack</c> on <c>web/</c>: the app's own answer, last in its lane and silent when given up.</summary>
     WebAck,
 }
 
@@ -64,15 +65,17 @@ public sealed record WebPublish(string Topic, byte[] Payload, uint Id);
 /// one (only the latest matters). Queued packets live in memory: a reload loses them.
 /// </para>
 /// <para>
-/// <c>web/</c> messages (Direct) have a lane of their own, paced by the <c>web/</c> budget: the two lanes run side by side and
-/// neither waits for the other's pacing, tries or failures. Both share one send loop. In the <c>web/</c> lane a text goes before a
-/// <c>mode</c>, so the app's own answers never hold up what the user wrote. Without a proven key (<see cref="WebDmStatus.Unproven"/>)
-/// a text there is given up at once as failed and a <c>mode</c> is dropped; while not connected both wait.
+/// <c>web/</c> messages (Direct, to a person or in a channel) have a lane of their own, paced by the <c>web/</c> budget: the two lanes run side by side and
+/// neither waits for the other's pacing, tries or failures. Both share one send loop. In the <c>web/</c> lane a text goes before
+/// everything else, so the app's own answers never hold up what the user wrote. Without a proven key (<see cref="WebDmStatus.Unproven"/>)
+/// a text there is given up at once as failed and the rest is dropped; while not connected all of it waits.
 /// </para>
 /// <para>
 /// A packet is given up (and reported by <see cref="IsFailed"/>, so its bubble shows "Failed to deliver to mesh") when it can never
 /// go out: the relay rejects it as invalid (<see cref="ArgumentException"/>), or it fails <see cref="MaxConnectedFailures"/>
-/// times while we are connected (the relay refuses it), or it stayed unconfirmed (above).
+/// times while we are connected (the relay refuses it), or it stayed unconfirmed (above). So is one whose Broadcast was refused
+/// (<see cref="BroadcastRefusedException"/>), of any kind and at once; <see cref="OnGivenUp"/> says why, and the router sends a text Direct
+/// instead. This queue never moves anything from one lane to the other.
 /// </para>
 /// </summary>
 public sealed class OutboundQueue : IDisposable
@@ -112,7 +115,7 @@ public sealed class OutboundQueue : IDisposable
         /// <summary>The relay sent us our own copy of it: it has it, whatever becomes of this send.</summary>
         public bool Arrived { get; set; }
         /// <summary>The latest state of something, not an event: it never gets too old to send, a newer one replaces it.</summary>
-        public bool IsState => Kind is OutboundKind.NodeInfo or OutboundKind.ChannelNodeInfo or OutboundKind.Waypoint;
+        public bool IsState => Kind is OutboundKind.NodeInfo or OutboundKind.Waypoint;
         /// <summary>A newer mesh packet of the same kind and slot replaces it while it waits (texts and <c>web/</c> messages never).</summary>
         public bool Replaceable => Mesh is not null && Kind != OutboundKind.Text;
         /// <summary>Failed and reported to the user when given up; the others go silently.</summary>
@@ -165,6 +168,12 @@ public sealed class OutboundQueue : IDisposable
 
     /// <summary>Raised after the relay confirmed a packet, with its kind (the header's location pin pulses on positions) and packet id.</summary>
     public event Action<OutboundKind, uint>? OnSent;
+
+    /// <summary>
+    /// Raised after a packet was given up, with its kind, its id and why Broadcast was refused (<see cref="BroadcastRefusal.None"/> for any
+    /// other reason, and where an earlier try of it may have gone out all the same). A text counts as failed already (<see cref="IsFailed"/>).
+    /// </summary>
+    public event Action<OutboundKind, uint, BroadcastRefusal>? OnGivenUp;
 
     /// <summary>The time kept between publishes: ours, or the relay's if it asks for more.</summary>
     public TimeSpan Interval => _mqtt.MinPublishInterval > _baseInterval ? _mqtt.MinPublishInterval : _baseInterval;
@@ -255,7 +264,7 @@ public sealed class OutboundQueue : IDisposable
         ArgumentNullException.ThrowIfNull(publish);
         if (publish.Payload is null || publish.Topic is null || !publish.Topic.StartsWith("msh/", StringComparison.Ordinal))
             throw new ArgumentException("Outbound packets need a payload and a topic within msh/.", nameof(publish));
-        if (kind is OutboundKind.WebText or OutboundKind.WebMode or OutboundKind.WebAck)
+        if (kind is OutboundKind.WebText or OutboundKind.WebNodeInfo or OutboundKind.WebPosition or OutboundKind.WebAck)
             throw new ArgumentException("A web/ message goes through EnqueueWeb.", nameof(kind));
         bool start;
         lock (_gate)
@@ -281,33 +290,34 @@ public sealed class OutboundQueue : IDisposable
         if (start) _ = RunAsync(_mesh, _disposeCts.Token);
     }
 
-    /// <summary>Takes the waiting mesh packets of these kinds back; one that is on its way already cannot be. Not for texts, which report a failure.</summary>
+    /// <summary>Takes what waits of these kinds back, in both lanes; what is on its way already cannot be. Not for texts, which report a failure.</summary>
     public void Drop(params OutboundKind[] kinds)
     {
         var dropped = false;
         lock (_gate)
         {
-            for (var n = _mesh.Queue.First; n is not null;)
-            {
-                var next = n.Next;
-                if (Array.IndexOf(kinds, n.Value.Kind) >= 0) { _mesh.Queue.Remove(n); dropped = true; }
-                n = next;
-            }
+            foreach (var queue in new[] { _mesh.Queue, _web.Queue })
+                for (var n = queue.First; n is not null;)
+                {
+                    var next = n.Next;
+                    if (Array.IndexOf(kinds, n.Value.Kind) >= 0) { queue.Remove(n); dropped = true; }
+                    n = next;
+                }
         }
         if (dropped) RaiseChanged();
     }
 
     /// <summary>
     /// Queues a <c>web/</c> message in its own lane (<paramref name="kind"/> is <see cref="OutboundKind.WebText"/>,
-    /// <see cref="OutboundKind.WebMode"/> or <see cref="OutboundKind.WebAck"/>). A text goes before every waiting <c>mode</c> and
-    /// a <c>mode</c> before every waiting <c>ack</c>; each keeps its order among its own kind. Throws
+    /// <see cref="OutboundKind.WebNodeInfo"/>, <see cref="OutboundKind.WebPosition"/> or <see cref="OutboundKind.WebAck"/>). A text goes before
+    /// every waiting <c>nodeinfo</c> and position, and those before every waiting <c>ack</c>; each keeps its order among its own kind. Throws
     /// <see cref="ArgumentException"/> for a topic that is not a <c>web/</c> one.
     /// </summary>
     public void EnqueueWeb(WebPublish publish, OutboundKind kind)
     {
         ArgumentNullException.ThrowIfNull(publish);
-        if (kind is not (OutboundKind.WebText or OutboundKind.WebMode or OutboundKind.WebAck))
-            throw new ArgumentException("Only a web/ text, mode or ack goes into the web/ lane.", nameof(kind));
+        if (kind is not (OutboundKind.WebText or OutboundKind.WebNodeInfo or OutboundKind.WebPosition or OutboundKind.WebAck))
+            throw new ArgumentException("Only a web/ text, nodeinfo, position or ack goes into the web/ lane.", nameof(kind));
         if (publish.Payload is null || !WebTopic.TryParse(publish.Topic, out _))
             throw new ArgumentException("A web/ message needs a payload and a web/ topic.", nameof(publish));
         bool start;
@@ -343,8 +353,8 @@ public sealed class OutboundQueue : IDisposable
         }
     }
 
-    /// <summary>Where a <c>web/</c> message stands in line: a text goes first, then a <c>mode</c>, then an <c>ack</c>.</summary>
-    private static int Rank(OutboundKind kind) => kind switch { OutboundKind.WebMode => 1, OutboundKind.WebAck => 2, _ => 0 };
+    /// <summary>Where a <c>web/</c> message stands in line: a text goes first, then a <c>nodeinfo</c> or a position, then an <c>ack</c>.</summary>
+    private static int Rank(OutboundKind kind) => kind switch { OutboundKind.WebNodeInfo or OutboundKind.WebPosition => 1, OutboundKind.WebAck => 2, _ => 0 };
 
     /// <summary>
     /// Puts an item in its lane's line (caller holds the gate). In the <c>web/</c> lane a new item goes before the first waiting
@@ -417,6 +427,13 @@ public sealed class OutboundQueue : IDisposable
                     GiveUp(item, ex, lane);
                     continue;
                 }
+                catch (BroadcastRefusedException ex) when (!item.Arrived)
+                {
+                    // Trying again would only ask again. Held back by our own gate after a try that was never confirmed, it may be on
+                    // the air: then it counts as unconfirmed, and nothing goes out in its place.
+                    GiveUp(item, ex, lane, ex.ByRelay || item.Tries == 0 ? ex.Reason : BroadcastRefusal.None);
+                    continue;
+                }
                 catch (Exception) when (item.Arrived)
                 {
                     // Our own copy came back meanwhile: as good as a confirmation.
@@ -485,13 +502,20 @@ public sealed class OutboundQueue : IDisposable
         }
     }
 
-    private void GiveUp(Item item, Exception? ex, Lane lane)
+    private void GiveUp(Item item, Exception? ex, Lane lane, BroadcastRefusal refusal = BroadcastRefusal.None)
     {
         _logger.LogWarning(ex, "Gave up on outbound packet {PacketId} ({Kind}) after {Tries} unconfirmed tries.", item.Id, item.Kind, item.Tries);
         lock (_gate)
         {
             lane.InFlight = null;
-            if (item.ReportsFailure && !item.Arrived) lane.Failed[item.Id] = item.Tries > 0 ? (object?)item.Mesh ?? item.Web : null; // the others go silently
+            // The others go silently. A refused Broadcast is with nobody, however often it was tried before.
+            if (item.ReportsFailure && !item.Arrived)
+                lane.Failed[item.Id] = item.Tries > 0 && refusal == BroadcastRefusal.None ? (object?)item.Mesh ?? item.Web : null;
+        }
+        if (!item.Arrived)
+        {
+            try { OnGivenUp?.Invoke(item.Kind, item.Id, refusal); }
+            catch (Exception handler) { _logger.LogWarning(handler, "An OnGivenUp handler failed"); }
         }
         RaiseChanged();
     }

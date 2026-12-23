@@ -1,4 +1,5 @@
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Notifications;
 using RelayMessenger.Client.Services.RelayServices;
 using RelayMessenger.Shared.Services;
@@ -6,17 +7,15 @@ using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
-/// <summary>The notification row's states, the texts of docs/relay-services-plan.md §0 and §3, and the popup.</summary>
+/// <summary>The notification row's states, the popup, and the words about approvals.</summary>
 public class NotificationTextTests
 {
-    private static ChatNotificationState S(ChatNotificationAvailability a, bool mine = false, bool trustedOnly = false, string? request = null)
-        => new(a, mine, trustedOnly, request);
+    private static ChatNotificationState S(ChatNotificationAvailability a, bool mine = false, ApprovalState approval = ApprovalState.None)
+        => new(a, mine, approval);
 
     [Fact]
     public void Texts_AreTheDecidedOnes()
     {
-        Assert.Equal("This channel uses a public key that anyone knows, so only approved users can get its notifications.", NotificationText.TrustedOnlyReason);
-        Assert.Equal("This channel has no encryption, so the server does not keep its history or send its notifications.", NotificationText.KeylessReason);
         Assert.Equal("Relay Services offline", NotificationText.Offline);
         Assert.Equal("Waiting for their node info", NotificationText.WaitingForNodeInfo);
         Assert.Equal("Waiting for this node's NODEINFO (public key).", NotificationText.WaitingForPublicKey);
@@ -35,45 +34,23 @@ public class NotificationTextTests
     }
 
     [Fact]
-    public void Unencrypted_DisablesTheSwitch_AndGivesTheReason()
-    {
-        var row = NotificationText.Row(S(ChatNotificationAvailability.Unencrypted));
-        Assert.True(row.ShowSwitch);
-        Assert.False(row.SwitchEnabled);
-        Assert.False(row.SwitchOn);
-        Assert.Equal(NotificationText.KeylessReason, row.Reason);
-    }
-
-    [Fact]
     public void Blocked_SaysHowToAllow()
         => Assert.Equal("Blocked in browser settings.", NotificationText.Row(S(ChatNotificationAvailability.Blocked)).Status);
 
     [Theory]
-    [InlineData(null, "Ask the admin", "ask")]
-    [InlineData(AccessRequestStates.Pending, null, "pending")]
-    [InlineData(AccessRequestStates.Denied, "Ask again", "denied")]
-    public void NeedsTrust_AsksTheAdmin_OrShowsPendingAndDenied(string? request, string? label, string name)
+    [InlineData(ApprovalState.None, false, "Ask the admin", "ask")]
+    [InlineData(ApprovalState.Unknown, false, "Ask the admin", "ask")]
+    [InlineData(ApprovalState.Pending, false, null, "pending")]
+    [InlineData(ApprovalState.Denied, false, "Ask again", "denied")]
+    [InlineData(ApprovalState.None, true, "Approve", "ask")]
+    [InlineData(ApprovalState.Denied, true, "Approve", "denied")]
+    public void NeedsApproval_AsksTheAdmin_OrShowsPendingAndDenied(ApprovalState approval, bool admin, string? label, string name)
     {
-        var row = NotificationText.Row(S(ChatNotificationAvailability.NeedsTrust, request: request));
+        var row = NotificationText.Row(S(ChatNotificationAvailability.NeedsApproval, approval: approval), admin);
         Assert.Equal(name, row.StateName);
         Assert.Equal(label, row.ActionLabel);
         Assert.Equal(label is null ? NotificationRowAction.None : NotificationRowAction.AskAdmin, row.Action);
-    }
-
-    [Fact]
-    public void TrustedOnly_SaysWhy_ToEveryone()
-    {
-        foreach (var a in new[] { ChatNotificationAvailability.NeedsTrust, ChatNotificationAvailability.CanEnable, ChatNotificationAvailability.Enabled })
-            Assert.Equal(NotificationText.TrustedOnlyReason, NotificationText.Row(S(a, trustedOnly: true)).Reason);
-        Assert.Null(NotificationText.Row(S(ChatNotificationAvailability.CanEnable)).Reason);
-    }
-
-    [Fact]
-    public void CanEnable_OffersToKeepHistoryAndNotify_ForAChannelAndADmAlike()
-    {
-        var row = NotificationText.Row(S(ChatNotificationAvailability.CanEnable));
-        Assert.Equal(NotificationRowAction.Enable, row.Action);
-        Assert.Equal("Keep history and notify", row.ActionLabel);
+        Assert.False(row.ShowSwitch);
     }
 
     [Theory]
@@ -89,21 +66,19 @@ public class NotificationTextTests
     }
 
     [Fact]
-    public void ANameTaken409_SaysToRename()
+    public void ARefusal_IsWordedByItsCode()
     {
-        var text = NotificationText.Error(new ServicesResult(409, ServicesErrors.NameTaken), "Ops");
-        Assert.Equal("A channel named Ops is already keeping history on this server. Rename your channel (everyone in it, radios included, needs the new name) to keep its history.", text);
-    }
+        string Words(int status, string? code, string? other = null) => ApprovalText.Refusal(new ServicesResult(status, code), other);
 
-    [Fact]
-    public void Errors_AreWordedByCode()
-    {
-        Assert.Null(NotificationText.Error(new ServicesResult(204)));
-        Assert.Equal(NotificationText.Offline, NotificationText.Error(new ServicesResult(0)));
-        Assert.Equal(NotificationText.KeylessReason, NotificationText.Error(new ServicesResult(409, ServicesErrors.Keyless)));
-        Assert.Equal("Not allowed.", NotificationText.Error(new ServicesResult(403, ServicesErrors.Forbidden)));
-        Assert.Contains("already approved, with another key", NotificationText.Error(new ServicesResult(409, ServicesErrors.NodeBound)));
-        Assert.NotNull(NotificationText.Error(new ServicesResult(500)));
+        Assert.Equal(NotificationText.Offline, Words(0, null));
+        Assert.Contains("the channel Ridge", Words(409, ServicesErrors.SideTaken, "Ridge"));
+        Assert.Contains("another channel", Words(409, ServicesErrors.SideTaken));
+        Assert.Contains("a new channel with another name", Words(409, ServicesErrors.NameTaken)); // a channel cannot be renamed
+        Assert.Contains("Try again", Words(503, ServicesErrors.NotReady));
+        Assert.Contains("waiting", Words(429, ServicesErrors.Busy));
+        Assert.Contains("not allowed", Words(403, ServicesErrors.Forbidden));
+        Assert.Equal(ApprovalText.Changed, Words(409, ServicesErrors.Changed));
+        Assert.NotEmpty(Words(500, null));
     }
 
     [Fact]
@@ -114,13 +89,6 @@ public class NotificationTextTests
         Assert.Equal("Allow", allow.Allow);
         Assert.Equal("Ask the admin", ask.Allow);
         Assert.Contains("Ops", allow.Title);
+        Assert.Equal("Approve", NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.AskAdmin), admin: true).Allow);
     }
-
-    [Theory]
-    [InlineData("AA==", true)]
-    [InlineData("", true)]
-    [InlineData("AQ==", false)]
-    [InlineData("AAECAwQFBgcICQoLDA0ODw==", false)]
-    public void IsKeyless_IsNoEncryption(string psk, bool keyless)
-        => Assert.Equal(keyless, NotificationText.IsKeyless(new ChannelConfig("Ops", psk)));
 }

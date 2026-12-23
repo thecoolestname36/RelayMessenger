@@ -16,7 +16,7 @@ public class MessageRouterLocationTests
     private static readonly GeoPosition Fix = new(40.123456, -75.654321, null);
     private readonly FakeRelay _relay = new();
 
-    private Task<DirectPeer> PeerAsync(string name, bool participating = true) => DirectPeer.StartAsync(_relay, name, null, null, participating);
+    private Task<DirectPeer> PeerAsync(string name, bool announced = true) => DirectPeer.StartAsync(_relay, name, null, null, announced);
 
     /// <summary>Two apps in Broadcast mode (no Direct yet), each with the other's key, the conversation open.</summary>
     private async Task<(DirectPeer A, DirectPeer B)> BroadcastPairAsync()
@@ -101,17 +101,17 @@ public class MessageRouterLocationTests
         await a.Router.Channels.SaveAsync(a.Router.Channels.Configs.Select(c => c.Name == channel.Name ? c with { Psk = privateKey, PositionPrecision = channelBits } : c));
 
         await a.Router.SendLocationAsync(b.Me.NodeNum, Fix, precise: false);
-        await DirectPeer.UntilAsync(() => Published(a).Count >= 2);
+        await DirectPeer.UntilAsync(() => Published(a).Count(p => p.Topic.Contains("/PKI/")) >= 2);
 
-        var pos = PositionOf(Decode(a, b, Published(a)[0]));
+        var pos = PositionOf(Decode(a, b, Published(a).First(p => p.Topic.Contains("/PKI/")))); // (our NodeInfo goes first on a channel with another key)
         Assert.Equal((uint)expected, pos.PrecisionBits);
         Assert.Equal(PositionPrecision.Truncate((int)Math.Round(Fix.Longitude * 1e7), expected), pos.LongitudeI);
     }
 
     [Fact]
-    public async Task ABroadcastShare_WhenNotYetParticipating_SendsOurNodeInfoFirst_ThenOnlyThePkiPair()
+    public async Task ABroadcastShare_ToARadioThatDoesNotKnowUs_SendsOurNodeInfoFirst_ThenOnlyThePkiPair()
     {
-        var a = await PeerAsync("Ann", participating: false);
+        var a = await PeerAsync("Ann", announced: false);
         var b = await PeerAsync("Bob");
         a.Know(b, seen: false); a.OpenThread(b);
 
@@ -242,7 +242,7 @@ public class MessageRouterLocationTests
     // ---- Receiving: Direct ----
 
     private static WebText Shared(int latI, int lonI, long time, string text = "@!x shared their location")
-        => new(text, 1, "Ann", Position: new WebPosition(latI, lonI, 32, time));
+        => new(text, 1, "Ann", "Ann", Position: new WebPosition(latI, lonI, 32, time));
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -402,15 +402,16 @@ public class MessageRouterLocationTests
     }
 
     [Fact]
-    public async Task ABroadcastShare_ResentOnceTheDmIsDirect_GoesAsOneSealedTextWithItsPosition()
+    public async Task ABroadcastShare_ResentOnceTheUserSendsDirect_GoesAsOneSealedTextWithItsPosition()
     {
         var (a, b) = await BroadcastPairAsync();
         a.Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>())).ThrowsAsync(new ArgumentException("rejected"));
         await a.Router.SendLocationAsync(b.Me.NodeNum, Fix, precise: true);
         var failed = a.Thread(b).Single();
         await DirectPeer.UntilAsync(() => a.Router.IsFailed(failed));
-        a.Know(b); b.Know(a); // both are seen on the web app: the DM is Direct now
-        Assert.Equal(DeliveryMode.Direct, a.Delivery.ModeOf(b.Me.NodeNum));
+        a.Know(b); b.Know(a); // both are seen on the web app, which changes nothing by itself
+        Assert.Equal(DeliveryMode.Broadcast, a.Delivery.ModeOf(b.Me.NodeNum));
+        Assert.True(await a.Router.ChooseDirectAsync(ConversationKey.ForDirect(b.Me.NodeNum)));
 
         Assert.True(await a.Router.ResendAsync(failed));
         await DirectPeer.UntilAsync(() => DmPositions(b).Count == 1);
@@ -631,5 +632,5 @@ public class MessageRouterLocationTests
 
     [Fact]
     public void TheSourceRow_OnOurOwnNode_SaysWeSharedIt()
-        => Assert.Equal("You shared this in a DM", PositionSourceText.SharedByYou);
+        => Assert.Equal("You shared this in a message", PositionSourceText.SharedByYou);
 }

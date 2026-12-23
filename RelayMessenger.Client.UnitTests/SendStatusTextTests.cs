@@ -1,4 +1,5 @@
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Direct;
 using Xunit;
 
@@ -10,17 +11,25 @@ public class SendStatusTextTests
     private const DeliveryMode Direct = DeliveryMode.Direct;
     private const DeliveryMode Broadcast = DeliveryMode.Broadcast;
 
+    private const BroadcastRefusal NotApproved = BroadcastRefusal.NotApproved;
+    private const BroadcastRefusal Unchecked = BroadcastRefusal.Unchecked;
+
+    private static ChatMessage Dm(DeliveryMode mode = Broadcast, Receipt receipt = Receipt.None, BroadcastRefusal refused = BroadcastRefusal.None)
+        => new(7, 2, 4, "Me", "hi", null, true, true, DateTime.UtcNow, Mode: mode, Receipt: receipt, Refused: refused);
+
+    private static ChatMessage InChannel(DeliveryMode mode = Broadcast, BroadcastRefusal refused = BroadcastRefusal.None)
+        => Dm(mode, refused: refused) with { IsMessage = false, Channel = "Hikers", To = 0xFFFFFFFF };
+
     [Theory]
     [InlineData(true, false, Receipt.None, SendStatus.Sending)]
     [InlineData(true, true, Receipt.None, SendStatus.Sending)]
     [InlineData(false, true, Receipt.None, SendStatus.Failed)]
-    [InlineData(false, true, Receipt.Ignored, SendStatus.Failed)]
-    [InlineData(false, false, Receipt.Ignored, SendStatus.NotReceived)]
+    [InlineData(false, true, Receipt.NeedsKey, SendStatus.Failed)]
     [InlineData(false, false, Receipt.NeedsKey, SendStatus.NotReceived)]
     [InlineData(false, false, Receipt.Unreadable, SendStatus.NotReceived)]
     [InlineData(false, false, Receipt.None, SendStatus.Delivered)]
     public void Of_WaitingBeatsFailedBeatsNotReceived(bool queued, bool failed, Receipt receipt, SendStatus expected)
-        => Assert.Equal(expected, SendStatusText.Of(queued, failed, receipt));
+        => Assert.Equal(expected, SendStatusText.Of(Dm(receipt: receipt), queued, failed));
 
     [Theory]
     [InlineData(true, false)]
@@ -28,7 +37,10 @@ public class SendStatusTextTests
     [InlineData(true, true)]
     [InlineData(false, false)]
     public void Of_AConfirmationBeatsQueuedAndFailed(bool queued, bool failed)
-        => Assert.Equal(SendStatus.Confirmed, SendStatusText.Of(queued, failed, Receipt.Delivered));
+    {
+        Assert.Equal(SendStatus.Confirmed, SendStatusText.Of(Dm(receipt: Receipt.Delivered), queued, failed));
+        Assert.Equal(SendStatus.Confirmed, SendStatusText.Of(Dm(Direct, Receipt.Delivered, Unchecked), queued, failed)); // also one that fell back
+    }
 
     // ---- The status table: icon, words, name ----
 
@@ -36,11 +48,10 @@ public class SendStatusTextTests
     public void AConfirmedDm_ShowsThePersonWithACheckAndDeliveredToRecipient_AndCannotBeResent()
     {
         Assert.Equal("bi-person-check-fill", SendStatusText.Icon(SendStatus.Confirmed));
-        Assert.Equal("Delivered to recipient", SendStatusText.Title(SendStatus.Confirmed, true, Direct));
+        Assert.Equal("Delivered to recipient", SendStatusText.Title(SendStatus.Confirmed, Dm(Direct)));
         Assert.False(SendStatusText.IsFailure(SendStatus.Confirmed));
-        Assert.False(SendStatusText.CanResend(SendStatus.Confirmed));
-        Assert.Equal(["Alice's device has this message.", "Sent Direct"], SendStatusText.Lines(SendStatus.Confirmed, true, Direct, "Alice"));
-        Assert.Equal(["Alice's device has this message.", "Sent as Broadcast"], SendStatusText.Lines(SendStatus.Confirmed, true, Broadcast, "Alice"));
+        Assert.Equal(["Alice's device has this message.", "Sent Direct"], SendStatusText.Lines(SendStatus.Confirmed, Dm(Direct), "Alice"));
+        Assert.Equal(["Alice's device has this message.", "Sent as Broadcast"], SendStatusText.Lines(SendStatus.Confirmed, Dm(), "Alice"));
     }
 
     [Theory]
@@ -49,8 +60,8 @@ public class SendStatusTextTests
     public void ARelayedDm_ShowsTheCheckCloudAndRelayedNotConfirmed_InEitherMode(DeliveryMode mode, string dataMode)
     {
         Assert.Equal("bi-cloud-check-fill", SendStatusText.Icon(SendStatus.Delivered));
-        Assert.Equal("Relayed, not confirmed by recipient", SendStatusText.Title(SendStatus.Delivered, true, mode));
-        Assert.Equal(dataMode, SendStatusText.DataMode(true, mode));
+        Assert.Equal("Relayed, not confirmed by recipient", SendStatusText.Title(SendStatus.Delivered, Dm(mode)));
+        Assert.Equal(dataMode, SendStatusText.DataMode(mode));
         Assert.Equal(mode == Direct ? "Sent Direct" : "Sent as Broadcast", SendStatusText.SentName(mode));
     }
 
@@ -58,9 +69,8 @@ public class SendStatusTextTests
     public void ARefusedText_ShowsTheFailedIconAndNotReceived()
     {
         Assert.Equal("bi-exclamation-circle-fill conv-status-failed", SendStatusText.Icon(SendStatus.NotReceived));
-        Assert.Equal("Not received", SendStatusText.Title(SendStatus.NotReceived, true, Broadcast));
+        Assert.Equal("Not received", SendStatusText.Title(SendStatus.NotReceived, Dm()));
         Assert.True(SendStatusText.IsFailure(SendStatus.NotReceived));
-        Assert.True(SendStatusText.CanResend(SendStatus.NotReceived));
     }
 
     [Theory]
@@ -69,27 +79,28 @@ public class SendStatusTextTests
     public void AWaitingDm_KeepsTheQueuedIconAndSending_InEitherMode(DeliveryMode mode)
     {
         Assert.Equal("bi-cloud-arrow-up conv-status-queued", SendStatusText.Icon(SendStatus.Sending));
-        Assert.Equal("Sending...", SendStatusText.Title(SendStatus.Sending, true, mode));
+        Assert.Equal("Sending...", SendStatusText.Title(SendStatus.Sending, Dm(mode)));
     }
 
     [Fact]
     public void AFailedDm_SaysFailedToDeliverWhenDirect_AndTodaysWordsWhenBroadcast()
     {
         Assert.Equal("bi-exclamation-circle-fill conv-status-failed", SendStatusText.Icon(SendStatus.Failed));
-        Assert.Equal("Failed to deliver", SendStatusText.Title(SendStatus.Failed, true, Direct));
-        Assert.Equal("Failed to deliver to mesh", SendStatusText.Title(SendStatus.Failed, true, Broadcast));
+        Assert.Equal("Failed to deliver", SendStatusText.Title(SendStatus.Failed, Dm(Direct)));
+        Assert.Equal("Failed to deliver to mesh", SendStatusText.Title(SendStatus.Failed, Dm()));
     }
 
     [Fact]
-    public void AChannelMessage_NeverSaysDeliveredToRecipient_AndHasNoMode()
+    public void AChannelMessage_NeverSaysDeliveredToRecipient_AndADirectOneNothingOfTheMesh()
     {
         // A channel message has no receipt, so it is only ever relayed, queued or failed.
-        var status = SendStatusText.Of(queued: false, failed: false, Receipt.None);
+        var status = SendStatusText.Of(InChannel(), queued: false, failed: false);
         Assert.Equal("bi-cloud-check-fill", SendStatusText.Icon(status));
-        Assert.Equal("Delivered to mesh", SendStatusText.Title(status, false));
-        Assert.Equal("Failed to deliver to mesh", SendStatusText.Title(SendStatus.Failed, false, Direct));
-        Assert.Null(SendStatusText.DataMode(false, Broadcast));
-        Assert.Equal(["The relay has this message and passed it on."], SendStatusText.Lines(status, false));
+        Assert.Equal("Delivered to mesh", SendStatusText.Title(status, InChannel()));
+        Assert.Equal("Relayed", SendStatusText.Title(status, InChannel(Direct)));
+        Assert.Equal("Failed to deliver to mesh", SendStatusText.Title(SendStatus.Failed, InChannel()));
+        Assert.Equal("Failed to deliver", SendStatusText.Title(SendStatus.Failed, InChannel(Direct)));
+        Assert.Equal(["The relay has this message and passed it on."], SendStatusText.Lines(status, InChannel()));
     }
 
     // ---- The dialog ----
@@ -97,59 +108,113 @@ public class SendStatusTextTests
     [Fact]
     public void TheDialogOfARelayedDm_EndsWithHowItWent()
     {
-        var lines = SendStatusText.Lines(SendStatus.Delivered, true, Direct);
+        var lines = SendStatusText.Lines(SendStatus.Delivered, Dm(Direct));
         Assert.Equal("The relay has this message. Whether the recipient got it is not known.", lines[0]);
         Assert.Equal("Sent Direct", lines[^1]);
-        Assert.Equal("Sent as Broadcast", SendStatusText.Lines(SendStatus.Delivered, true, Broadcast)[^1]);
+        Assert.Equal("Sent as Broadcast", SendStatusText.Lines(SendStatus.Delivered, Dm())[^1]);
+        Assert.Empty(SendStatusText.Details(SendStatus.Delivered, Dm())); // the table is about a refused Broadcast only
     }
 
     [Fact]
-    public void TheDialogOfARefusal_GivesTheReasonOfThatRefusal_AndOffersDirectOnlyForADroppedText()
+    public void TheDialogOfARefusal_GivesTheReasonOfThatRefusal()
     {
-        Assert.Equal(["Alice does not have your key yet."],
-            SendStatusText.Lines(SendStatus.NotReceived, true, Direct, "Alice", ownSwitchOff: true, receipt: Receipt.NeedsKey));
-        Assert.Equal(["Alice could not read this message."],
-            SendStatusText.Lines(SendStatus.NotReceived, true, Direct, "Alice", ownSwitchOff: true, receipt: Receipt.Unreadable));
-        Assert.Equal(["Alice's app uses Direct and dropped this message.", "Turn Direct on to reach their app."],
-            SendStatusText.Lines(SendStatus.NotReceived, true, Broadcast, "Alice", ownSwitchOff: true, receipt: Receipt.Ignored));
+        Assert.Equal(["Alice does not have your key yet."], SendStatusText.Lines(SendStatus.NotReceived, Dm(receipt: Receipt.NeedsKey), "Alice"));
+        Assert.Equal(["Alice could not read this message."], SendStatusText.Lines(SendStatus.NotReceived, Dm(receipt: Receipt.Unreadable), "Alice"));
     }
 
+    // ---- A refused Broadcast (docs/conversation-modes-plan.md §4.5) ----
+
     [Fact]
-    public void TheDialogOfANotReceivedText_NamesThePersonAndAsksToTurnDirectOnWhileTheSwitchIsOff()
+    public void ABroadcastThatWentDirect_IsAPartialSuccess_NeitherGreenNorRed_AndSaysWhatHappenedOnEachWayAndWhy()
     {
-        Assert.Equal(["Alice's app uses Direct and dropped this message.", "Turn Direct on to reach their app."],
-            SendStatusText.Lines(SendStatus.NotReceived, true, Broadcast, "Alice", ownSwitchOff: true));
-        Assert.Equal(["Alice's app uses Direct and dropped this message."],
-            SendStatusText.Lines(SendStatus.NotReceived, true, Broadcast, "Alice", ownSwitchOff: false));
+        var text = InChannel(Direct, Unchecked);
+        var status = SendStatusText.Of(text, queued: false, failed: false);
+
+        Assert.Equal(SendStatus.FellBack, status);
+        Assert.Equal("Broadcast failed, sent Direct", SendStatusText.Title(status, text));
+        Assert.Equal("bi-exclamation-triangle", SendStatusText.Icon(status));
+        Assert.False(SendStatusText.IsFailure(status));
+        Assert.Equal([new("Sent as", "Broadcast"), new("Web apps", "Sent", true), new("Radios", "Not sent", false)], SendStatusText.Details(status, text));
+        Assert.Equal(["The server could not check the approval."], SendStatusText.Lines(status, text));
+        Assert.Equal(["Broadcast is no longer approved for this channel."], SendStatusText.Lines(status, InChannel(Direct, NotApproved)));
+        Assert.Equal(["Broadcast is no longer approved for this conversation."], SendStatusText.Lines(status, Dm(Direct, refused: NotApproved), "Alice"));
     }
 
     [Fact]
-    public void ATextOver200BytesThatWouldGoAsBroadcast_CannotBeResent_AndTheDialogSaysWhy()
+    public void WhileTheDirectCopyIsOnItsWay_OrWhenItFailedToo_TheWebAppsDoNotHaveIt()
     {
-        var text = new string('x', 201);
-        Assert.True(SendStatusText.TooLongForBroadcast(text, Broadcast));
-        Assert.False(SendStatusText.TooLongForBroadcast(text, Direct));
-        Assert.False(SendStatusText.TooLongForBroadcast(new string('x', 200), Broadcast));
-        Assert.False(SendStatusText.CanResend(SendStatus.Failed, tooLong: true));
-        Assert.True(SendStatusText.CanResend(SendStatus.Failed));
-
-        var lines = SendStatusText.Lines(SendStatus.Failed, true, Direct, "Alice", ownSwitchOff: true, tooLong: true);
-        Assert.Equal("This message is too long for Broadcast (200 bytes). Turn Direct on to send it again.", lines[^1]);
-        Assert.DoesNotContain("Turn Direct on to reach their app.", SendStatusText.Lines(SendStatus.NotReceived, true, Broadcast, "Alice", true, true, Receipt.Ignored));
+        var text = InChannel(Direct, NotApproved);
+        Assert.Equal(SendStatus.Sending, SendStatusText.Of(text, queued: true, failed: false));
+        Assert.Equal(new SendDetail("Web apps", "Sending..."), SendStatusText.Details(SendStatus.Sending, text)[1]);
+        var failed = SendStatusText.Of(text, queued: false, failed: true);
+        Assert.Equal(("Failed to deliver", true), (SendStatusText.Title(failed, text), SendStatusText.IsFailure(failed)));
+        Assert.Equal(new SendDetail("Web apps", "Not sent", false), SendStatusText.Details(failed, text)[1]);
     }
 
     [Fact]
-    public void TheTooLongLimit_CountsBytesNotCharacters()
-        => Assert.True(SendStatusText.TooLongForBroadcast(new string('é', 101), Broadcast)); // 202 bytes
+    public void AMessageThatCouldGoNowhereElse_IsNotSent_WithTheReason()
+    {
+        var text = Dm(refused: NotApproved);
+        var status = SendStatusText.Of(text, queued: false, failed: true);
+        Assert.Equal((SendStatus.NotSent, "Not sent", true), (status, SendStatusText.Title(status, text), SendStatusText.IsFailure(status)));
+        Assert.Equal(["Broadcast is no longer approved for this conversation."], SendStatusText.Lines(status, text, "Summit"));
+        Assert.Equal(new SendDetail("Web apps", "Not sent", false), SendStatusText.Details(status, text)[1]);
+    }
 
     [Theory]
-    [InlineData(SendStatus.Sending, false)]
-    [InlineData(SendStatus.Delivered, false)]
-    [InlineData(SendStatus.Confirmed, false)]
-    [InlineData(SendStatus.Failed, true)]
-    [InlineData(SendStatus.NotReceived, true)]
-    public void OnlyAFailedOrNotReceivedMessage_CanBeResent(SendStatus status, bool canResend)
-        => Assert.Equal(canResend, SendStatusText.CanResend(status));
+    [InlineData(SendStatus.Sending, true, null, SendOffer.None)]
+    [InlineData(SendStatus.Delivered, true, null, SendOffer.None)]
+    [InlineData(SendStatus.Confirmed, true, null, SendOffer.None)]
+    [InlineData(SendStatus.Failed, true, null, SendOffer.Resend)]
+    [InlineData(SendStatus.Failed, false, ApprovalState.Denied, SendOffer.Resend)] // it goes the way the user sends there now
+    [InlineData(SendStatus.NotReceived, true, null, SendOffer.Resend)]
+    [InlineData(SendStatus.FellBack, true, ApprovalState.Approved, SendOffer.Resend)]
+    [InlineData(SendStatus.FellBack, false, ApprovalState.Denied, SendOffer.AskAdmin)]
+    [InlineData(SendStatus.FellBack, false, ApprovalState.Unknown, SendOffer.AskAdmin)]
+    [InlineData(SendStatus.FellBack, false, ApprovalState.Approved, SendOffer.None)] // the user sends Direct now, and it went Direct
+    [InlineData(SendStatus.NotSent, true, ApprovalState.Approved, SendOffer.TryAgain)]
+    [InlineData(SendStatus.NotSent, false, ApprovalState.None, SendOffer.AskAdmin)]
+    [InlineData(SendStatus.NotSent, false, ApprovalState.Approved, SendOffer.TryAgain)] // the user switched to Direct meanwhile
+    public void TheDialogOffers_WhatCanBeDoneNow(SendStatus status, bool onBroadcast, ApprovalState? approval, SendOffer offer)
+        => Assert.Equal(offer, SendStatusText.Offer(status, onBroadcast, approval));
+
+    [Fact]
+    public void EachOffer_HasItsWord()
+    {
+        SendOffer[] offers = [SendOffer.None, SendOffer.Resend, SendOffer.TryAgain, SendOffer.AskAdmin];
+        Assert.Equal([null, "Resend", "Try again", "Ask the admin"], offers.Select(o => SendStatusText.OfferLabel(o)));
+        Assert.Equal([null, "Resend", "Try again", "Approve"], offers.Select(o => SendStatusText.OfferLabel(o, admin: true)));
+    }
+
+    // ---- What stands in the way of writing ----
+
+    [Theory]
+    [InlineData(ApprovalState.None, "Broadcast needs an admin's approval", "Ask the admin")]
+    [InlineData(ApprovalState.Unknown, "Broadcast needs an admin's approval", "Ask the admin")]
+    [InlineData(ApprovalState.Pending, "Waiting for approval", null)]
+    [InlineData(ApprovalState.Denied, "Not approved by the admin", "Ask again")]
+    [InlineData(ApprovalState.Approved, null, null)]
+    public void AnApproval_SaysWhereItStands_AndWhatToTap(ApprovalState approval, string? state, string? button)
+        => Assert.Equal((state, button), (BroadcastApprovalText.State(approval), BroadcastApprovalText.Button(approval)));
+
+    [Fact]
+    public void AClosedTextField_SaysWhatIsMissing()
+    {
+        Assert.Null(SendBlockText.Of(SendBlock.None, "Summit"));
+        Assert.Contains("public key", SendBlockText.Of(SendBlock.NoKey, "Summit"));
+        Assert.Equal("Messages to Summit go over the mesh. An admin has to approve that.", SendBlockText.Of(SendBlock.NotApproved, "Summit"));
+        Assert.Equal("Summit does not know you yet. Send on Broadcast in a channel it is on.", SendBlockText.Of(SendBlock.DoesNotKnowUs, "Summit"));
+    }
+
+    [Theory]
+    [InlineData(Direct, AnnounceState.Waiting, BroadcastRefusal.None, "Hikers: sending...")]
+    [InlineData(Direct, AnnounceState.Sent, BroadcastRefusal.None, "Hikers: sent Direct, to web apps")]
+    [InlineData(Broadcast, AnnounceState.Sent, BroadcastRefusal.None, "Hikers: sent on Broadcast")]
+    [InlineData(Broadcast, AnnounceState.Failed, BroadcastRefusal.None, "Hikers: not sent")]
+    [InlineData(Direct, AnnounceState.Sent, Unchecked, "Hikers: Broadcast failed, sent Direct. The server could not check the approval.")]
+    [InlineData(Direct, AnnounceState.Failed, NotApproved, "Hikers: not sent. Broadcast is no longer approved for this channel.")]
+    public void AnAnnounce_SaysWhereItWent(DeliveryMode mode, AnnounceState state, BroadcastRefusal refused, string line)
+        => Assert.Equal(line, AnnounceText.Line(new AnnounceLine("Hikers", mode, state, refused)));
 
     // ---- Composer, request, header ----
 
@@ -157,21 +222,13 @@ public class SendStatusTextTests
     public void ThePlaceholder_IsTheSameInADmAndAChannel()
         => Assert.Equal("Type a message", ThreadText.Placeholder);
 
-    [Theory]
-    [InlineData(true, Direct, 2000)]
-    [InlineData(true, Broadcast, 200)]
-    [InlineData(false, Broadcast, 200)]
-    [InlineData(false, Direct, 200)]
-    public void TheLimit_FollowsTheModeOfADm_AndIs200InAChannel(bool dm, DeliveryMode mode, int bytes)
-        => Assert.Equal(bytes, ThreadText.Limit(dm, mode));
-
     [Fact]
     public void ARequestsLine_NamesTheSender()
         => Assert.Equal("Sam Field is not in your conversations yet.", ThreadText.RequestNote("Sam Field"));
 
     [Theory]
-    [InlineData(Direct, "", "Direct message settings · Direct")]
-    [InlineData(Broadcast, " · Stored on the server", "Direct message settings · Broadcast · Stored on the server")]
+    [InlineData(Direct, "", "Message settings · Direct")]
+    [InlineData(Broadcast, " · Stored on the server", "Message settings · Broadcast · Stored on the server")]
     public void TheSettingsPill_GainsTheMode(DeliveryMode mode, string more, string label)
         => Assert.Equal(label, ThreadText.DirectPillLabel(mode, more));
 

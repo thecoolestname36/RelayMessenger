@@ -18,7 +18,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The web app's channel signer (BouncyCastle and Shared only): the pinned vectors, and the signer the checks are made against. -->
+    <!-- The web app's channel keys (BouncyCastle and Shared only): the pinned vectors, and the signers the checks are made against. -->
     <Compile Include="..\RelayMessenger.Client\Services\Mesh\ChannelSigner.cs" Link="Linked\ChannelSigner.cs" />
+    <Compile Include="..\RelayMessenger.Client\Services\Mesh\DirectChannelKeys.cs" Link="Linked\DirectChannelKeys.cs" />
   </ItemGroup>
 </Project>

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Google.Protobuf;
 using Meshtastic.Protobufs;
 using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Client.Services.RelayServices;
@@ -32,7 +33,6 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     internal int InMemoryCap { get; set; } = MaxInMemoryPerConversation;
 
     private const int MaxSeen = 2048;
-    private const int MaxTextBytes = 200;
     /// <summary>A request older than this (by its packet time) is not answered.</summary>
     private static readonly TimeSpan MaxRequestAge = TimeSpan.FromMinutes(5);
     /// <summary>At most this many acknowledgments wait to go out, so a burst of direct messages cannot hold up what the user sends.</summary>
@@ -81,7 +81,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     private readonly OwnLocation? _ownLocation;
     private Task? _startTask;
 
-    // The channels' signing keys, made once: every channel text is signed (docs/no-server-keys-plan.md §2.4).
+    // The channels' keys, made once: they seal and open what goes on web/, and sign every Broadcast text of a channel.
     private readonly ChannelKeyring _keyring;
 
     public MessageRouterService(
@@ -96,7 +96,8 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         IStorageInterop? storage = null,
         IRelayServicesClient? services = null,
         DeliveryModeService? delivery = null,
-        ChannelKeyring? keyring = null)
+        ChannelKeyring? keyring = null,
+        IApprovalStates? approvals = null)
     {
         _keyring = keyring ?? new ChannelKeyring();
         _services = services;
@@ -115,15 +116,20 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         _nodes.RelayNow = () => RelayNowUtc;
         _nodes.Contacts = ContactsWhenKnown;
         // Location switched off, or taken away by the browser: a position of ours that still waits (the relay is away) must not follow.
-        if (_ownLocation is not null) _ownLocation.OnChanged += () => { if (_ownLocation.Current is null) _outbound.Drop(OutboundKind.Position, OutboundKind.PositionReply); };
+        if (_ownLocation is not null) _ownLocation.OnChanged += () => { if (_ownLocation.Current is null) _outbound.Drop(OutboundKind.Position, OutboundKind.WebPosition, OutboundKind.PositionReply); };
 
         _mqtt.RawMessageReceived += OnRawMessage;
         _mqtt.WebMessageReceived += OnWebMessage;
         _mqtt.OnConnectionStatusChanged += OnMqttConnection;
         _outbound.OnChanged += OnOutboundChanged;
         _outbound.OnSent += OnOutboundSent;
-        // Recorded channels, per-channel positions and waypoints are keyed by channel name: they follow a rename.
-        _channels.OnChannelRenamed += _nodes.RenameChannel;
+        _outbound.OnGivenUp += OnOutboundGivenUp;
+        _approvals = approvals;
+        _rule = new BroadcastRule(channels, _delivery, () => _approvals);
+        if (_approvals is not null) _approvals.Changed += OnApprovalsChanged;
+        _channels.OnChannelsChanged += OnApprovalsChanged; // a channel that just came may be approved already
+        // Threads are kept by channel name: the messages of a channel that was replaced by another of its name go with it.
+        _channels.OnChannelReplaced += name => RemoveChannelMessages(name);
     }
 
     // The nodes the user has a conversation with; null while the saved messages are not back yet.
@@ -133,7 +139,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         lock (_gate) { return _messages.DirectPeers().Union(_openedThreads).ToArray(); }
     }
 
-    /// <summary>The clock for the reply throttles (position and NodeInfo), the NodeInfo announce timing and the age of our requests (tests move it).</summary>
+    /// <summary>The clock for the reply throttles (position and NodeInfo) and the age of our requests (tests move it).</summary>
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
     /// <summary>Raised when an outgoing packet is queued or handed to the relay.</summary>
@@ -215,8 +221,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         try
         {
             await _identity.GetAsync(ct).ConfigureAwait(false);
-            // The last announce, from before this page load: the start announce and the 3-hour timer count from it.
-            if (await _identity.GetLastAnnouncedAsync().ConfigureAwait(false) is { } last && last <= Clock()) _lastNodeInfoUtc = last;
+            await NamesReadAsync().ConfigureAwait(false);
             await _channels.EnsureLoadedAsync().ConfigureAwait(false);
             // The saved node database first: keys and removal times must be known before any packet is handled.
             await _nodes.LoadAsync().ConfigureAwait(false);
@@ -246,19 +251,6 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         {
             _logger.LogError(ex, "Failed to connect to MQTT broker");
         }
-
-        try
-        {
-            // A reload soon after an announce stays quiet (a real node announces on boot, not on every page load).
-            if (Clock() - _lastNodeInfoUtc >= StartAnnounceGap)
-                await AnnounceIfParticipatingAsync(ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Initial NODEINFO announce failed");
-        }
-
-        _ = PeriodicAnnounceLoopAsync();
     }
 
     public DecodedMeshPacket? Decode(byte[] payload)
@@ -372,16 +364,16 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             // A radio that missed our acknowledgment sends its message again: answer again, as the firmware does for a repeat
             // straight from the sender (NextHopRouter::shouldFilterReceived), not for a copy that was relayed.
             // The same for a routing packet that asks for an acknowledgment (an answer repeated by a radio that missed ours).
-            if (!replayed && packet.HopStart > 0 && packet.HopStart == packet.HopLimit &&
-                (decoded.Data?.Portnum == PortNum.RoutingApp || (decoded.Data?.Portnum == PortNum.TextMessageApp && !IsIgnoredText(packet.From, packet.Id))))
-                await AnswerWantAckAsync(decoded, me).ConfigureAwait(false);
+            if (!replayed && provenKey is null && packet.HopStart > 0 && packet.HopStart == packet.HopLimit &&
+                decoded.Data?.Portnum is PortNum.RoutingApp or PortNum.TextMessageApp)
+                AnswerWantAck(decoded, me);
             return;
         }
         if (decoded.Data is null && decoded.IsPki && me is not null && packet.To == me.NodeNum && _nodes.GetSenderKey(packet.From) is null)
         {
             // A DM to us from a node whose key we have not learned yet (e.g. history replayed before its NODEINFO):
             // hold it and decode it once that node's NODEINFO arrives, instead of trusting a key in the packet.
-            HoldForKey(packet.From, packet.Id, topic, payload, relayTimeUtc, replayed);
+            HoldForKey(packet.From, new HeldDm(0, packet.Id, topic, payload, relayTimeUtc, replayed, provenKey));
             return;
         }
         // Hops away (Meshtastic "Hops Away"): set when the sender's firmware fills hop_start.
@@ -404,9 +396,9 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         switch (data.Portnum)
         {
             case PortNum.TextMessageApp:
-                // An ignored direct text is not acknowledged: the radio is told nothing about a Direct conversation.
-                if (await HandleTextAsync(decoded, me, replayed, webProven ? provenKey : null).ConfigureAwait(false) && !replayed)
-                    await AnswerWantAckAsync(decoded, me).ConfigureAwait(false);
+                await HandleTextAsync(decoded, me, replayed, provenKey).ConfigureAwait(false);
+                // What a web app sent is confirmed on web/ (HandleTextAsync), at no airtime.
+                if (!replayed && provenKey is null) AnswerWantAck(decoded, me);
                 break;
             case PortNum.PositionApp:
                 await HandlePositionAsync(decoded, me, replayed).ConfigureAwait(false);
@@ -452,17 +444,22 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     /// An answer is acknowledged only when it came straight from its sender (hop limit 0, so it reaches no further) and
     /// without asking in turn.
     /// <para>
+    /// An acknowledgment is a broadcast too: a message gets one only while the user sends on Broadcast to that person and, where this relay
+    /// asks for it, an admin has approved that. What goes back on a channel needs the same of the channel. It tells nobody who we are:
+    /// whoever sealed a message for us has our key.
+    /// </para>
+    /// <para>
     /// RADIO SAFETY: never for history or an old packet (callers pass only live ones, and the age is checked here), and one
     /// that cannot go out in time is dropped: by then the sender's radio has long stopped waiting, and it would only cost airtime.
     /// </para>
     /// </summary>
-    private async Task AnswerWantAckAsync(DecodedMeshPacket decoded, MeshIdentity? me)
+    private void AnswerWantAck(DecodedMeshPacket decoded, MeshIdentity? me)
     {
         var packet = decoded.Packet;
         if (me is null || !packet.WantAck || packet.To != me.NodeNum || IsStaleRequest(decoded)) return;
         var answer = decoded.Data?.Portnum == PortNum.RoutingApp;
         if (answer && (packet.HopStart == 0 || packet.HopStart != packet.HopLimit)) return;
-        if (!await _identity.IsParticipatingAsync().ConfigureAwait(false)) return;
+        if ((decoded.IsPki || !answer) && !SendsOnBroadcast(ConversationKey.ForDirect(packet.From))) return; // a message, also one under a channel's key
         if (_outbound.CountOf(OutboundKind.Ack) >= MaxWaitingAcks) return;
 
         var data = MeshPacketCodec.AckData(packet.Id);
@@ -475,7 +472,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         }
         else
         {
-            if (ArrivalChannel(decoded) is not { } name) return;
+            if (ArrivalChannel(decoded) is not { } name || !SendsBroadcastOn(name)) return;
             ack = MeshPacketCodec.BuildChannelPacket(_mqtt.Region, me, ResolveChannel(name), data, packet.From, hopLimit: hops);
         }
         var now = Clock();
@@ -515,19 +512,23 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
                     ClearNoResponse(packet.From, requestId);
                     break;
                 case Routing.Types.Error.None:
-                    MarkReceipts(packet.From, [requestId], Receipt.Delivered, DeliveryMode.Broadcast);
+                    MarkReceipts(packet.From, [requestId], Receipt.Delivered);
                     break;
                 case Routing.Types.Error.PkiUnknownPubkey:
                     var repair = !replayed && !IsStaleRequest(decoded) && AwaitsConfirmation(packet.From, requestId);
-                    MarkReceipts(packet.From, [requestId], Receipt.NeedsKey, DeliveryMode.Broadcast);
-                    if (repair) await SendNodeInfoForMissingKeyAsync(decoded, me).ConfigureAwait(false);
+                    MarkReceipts(packet.From, [requestId], Receipt.NeedsKey);
+                    if (repair)
+                    {
+                        await _delivery.NoteKnowsUsAsync(packet.From, false).ConfigureAwait(false);
+                        SendNodeInfoForMissingKey(decoded, me);
+                    }
                     break;
                 case Routing.Types.Error.NoChannel:
-                    MarkReceipts(packet.From, [requestId], Receipt.Unreadable, DeliveryMode.Broadcast);
+                    MarkReceipts(packet.From, [requestId], Receipt.Unreadable);
                     break;
             }
         }
-        if (!replayed) await AnswerWantAckAsync(decoded, me).ConfigureAwait(false);
+        if (!replayed) AnswerWantAck(decoded, me);
     }
 
     private void ClearNoResponse(uint from, uint requestId)
@@ -630,12 +631,13 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             }
             // The same message can arrive twice (live echo, replay overlap after a long gap): keep one. A relay copy of
             // our message that still waits for its confirmation, was given up, or came back as failed after a reload, shows
-            // that it did arrive.
-            else if (msg.IsOutgoing && (_unsent.Remove((msg.From, msg.PacketId)) | _outbound.MarkArrived(msg.PacketId)))
+            // that it did arrive. Only the way it goes now: the copy that went Direct says nothing about Broadcast.
+            else if (msg.IsOutgoing && _messages.Find(MessageTombstones.ConversationId(msg), msg.From, msg.PacketId) is { } ours && ours.Mode == msg.Mode
+                && (_unsent.Remove((msg.From, msg.PacketId)) | _outbound.MarkArrived(msg.PacketId)))
             {
                 _unsentSealed.Remove((msg.From, msg.PacketId));
                 _pending.Remove(msg.PacketId);
-                delivered = _messages.Find(MessageTombstones.ConversationId(msg), msg.From, msg.PacketId);
+                delivered = ours;
                 trimmed = [];
             }
             else return;
@@ -687,11 +689,12 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         OnSendQueueChanged?.Invoke();
     }
 
-    /// <summary>Deletes the chat held for a channel (by name). Returns how many messages were removed.</summary>
+    /// <summary>The channel of this name is gone: deletes the chat held for it, and nobody counts as heard on it. Returns how many messages were removed.</summary>
     public int RemoveChannelMessages(string channelName)
     {
         ArgumentNullException.ThrowIfNull(channelName);
-        return RemoveMessages(m => !m.IsDirect && m.Channel == channelName).Count;
+        _nodes.ForgetHeardOn(channelName);
+        return RemoveMessages(m => !m.IsMessage && m.Channel == channelName).Count;
     }
 
     /// <summary>Removes the messages <paramref name="match"/> picks, here and from this device's saved copy. Returns them.</summary>
@@ -729,8 +732,8 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
 
     private void OnOutboundSent(OutboundKind kind, uint packetId)
     {
-        if (kind == OutboundKind.NodeInfo) _ = _identity.SetLastAnnouncedAsync(Clock()); // never throws
-        if (kind is OutboundKind.NodeInfo or OutboundKind.ChannelNodeInfo) ConfirmNames(packetId);
+        if (kind == OutboundKind.NodeInfo) ConfirmNames(packetId);
+        if (kind == OutboundKind.WebNodeInfo) SettleWebAnnounce(packetId, AnnounceState.Sent);
         if (kind == OutboundKind.Position)
         {
             (uint Id, string Key, double Latitude, double Longitude, int Bits)? sent;

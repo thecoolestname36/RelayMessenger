@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using MQTTnet.AspNetCore;
 using MQTTnet.Diagnostics.Logger;
+using RelayMessenger.Server.Relay.Approval;
 using RelayMessenger.Server.Relay.Broker;
 using RelayMessenger.Server.Relay.Hosting;
 using RelayMessenger.Server.Relay.Settings;
@@ -24,7 +25,7 @@ public sealed class Program
         var builder = WebApplication.CreateBuilder(args);
         // Secrets stay out of git: the radio login (RelayAuth:Device) and the service accounts (RelayAuth:Services) go in a
         // git-ignored appsettings.Local.json next to the relay (dotnet publish copies it from the project folder), or in
-        // RelayAuth__Device__Username / __Password and RelayAuth__Services__0__Username / __Password variables.
+        // RelayAuth__Device__Username / __Password and RelayAuth__Services__0__Username / __Password variables. So does Approval:Key.
         builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false);
         // Environment variables and the command line still win over that file, as they do over appsettings*.json (a deploy
         // must not be overridden by a developer's local file).
@@ -64,6 +65,11 @@ public sealed class Program
         builder.Services.Configure<RelayAuthOptions>(builder.Configuration.GetSection(RelayAuthOptions.SectionName));
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<RelayClock>();
+        // Relay Services is registered by its address alone, whether it is up or not. Without one this is a relay alone.
+        var approval = builder.Configuration.GetSection(ApprovalOptions.SectionName);
+        builder.Services.Configure<ApprovalOptions>(approval);
+        var asksForApproval = (approval.Get<ApprovalOptions>() ?? new ApprovalOptions()).IsRegistered;
+        if (asksForApproval) builder.Services.AddSingleton<IBroadcastApproval, HttpBroadcastApproval>();
 
         // WebSocket & Kestrel connection handler for MQTTnet
         builder.Services.AddMqttConnectionHandler();
@@ -96,7 +102,8 @@ public sealed class Program
             var guardsLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RelayMessenger.Server.Relay.Guards");
             // Throws (and so stops start-up) when a service account has the device login's username.
             RelayGuards.Attach(server, app.Services.GetRequiredService<PublishRateLimiter>(), relayAuth,
-                app.Services.GetRequiredService<RelayClock>(), devicePort, guardsLogger);
+                app.Services.GetRequiredService<RelayClock>(), devicePort, guardsLogger,
+                asksForApproval ? app.Services.GetRequiredService<IBroadcastApproval>() : null);
         });
 
         app.MapGet("/", () => Results.Text("RelayMessenger.Relay"));

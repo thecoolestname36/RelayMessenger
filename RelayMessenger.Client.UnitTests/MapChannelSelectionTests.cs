@@ -115,42 +115,13 @@ public class MapChannelSelectionTests
     }
 
     [Fact]
-    public async Task ARenamedChannel_KeepsItsSetting_ShownOrNot()
-    {
-        var s = await LoadedAsync("Alpha", "Beta");
-        await s.SetCheckedAsync("Beta", false);
-
-        // The editor saves the stored record under its new name.
-        await _channels.SaveAsync(_channels.Configs.Select(c => c.Name == "Beta" ? c with { Name = "Bravo" } : c).ToList(), ("Beta", "Bravo"));
-        Assert.Equal(["Alpha"], s.Checked);
-        Assert.False(s.IsChecked("Bravo"));
-
-        await _channels.SaveAsync(_channels.Configs.Select(c => c.Name == "Alpha" ? c with { Name = "Alpha2" } : c).ToList(), ("Alpha", "Alpha2"));
-        Assert.Equal(["Alpha2"], s.Checked);
-    }
-
-    [Fact]
-    public async Task ARenameBeforeTheMapIsEverOpened_KeepsTheSetting()
-    {
-        // The old bug: the selection was read only when the Map tab first opened, so a rename before that lost it.
-        await _channels.SaveAsync([Chan("Alpha"), Chan("Beta") with { ShowOnMap = false }]);
-        await _channels.SaveAsync([Chan("Alpha"), Chan("Bravo") with { ShowOnMap = false }], ("Beta", "Bravo"));
-
-        var s = Create();
-        await s.LoadAsync();
-
-        Assert.Equal(["Alpha"], s.Checked);
-        Assert.False(s.IsChecked("Bravo"));
-    }
-
-    [Fact]
     public async Task ChangingTheBroadcastChannel_DoesNotTouchTheSelection()
     {
         var s = await LoadedAsync("Alpha", "Beta", "Gamma");
         await s.SetCheckedAsync("Gamma", false);
 
-        await _channels.SetBroadcastAsync(1);
-        await _channels.SetBroadcastAsync(0);
+        await _channels.SetBroadcastAsync("Beta");
+        await _channels.SetBroadcastAsync("Alpha");
         await _channels.SetBroadcastAsync(null);
 
         Assert.Equal(["Alpha", "Beta"], s.Checked);
@@ -197,13 +168,13 @@ public class MapChannelSelectionTests
         await s.SetCheckedAsync("Alpha", false); // no change
         await s.ShowAllAsync();
         await s.ShowAllAsync();                  // no change
-        await _channels.SetBroadcastAsync(0);    // a channel change that leaves the set alone
+        await _channels.SetBroadcastAsync("Alpha");    // a channel change that leaves the set alone
 
         Assert.Equal(2, raised);
     }
 
     [Fact]
-    public async Task OnChanged_DoesNotFire_ForAReorderOrARename()
+    public async Task OnChanged_DoesNotFire_ForAnotherOrder()
     {
         var s = await LoadedAsync("Alpha", "Beta", "Gamma");
         await s.SetCheckedAsync("Gamma", false);
@@ -211,10 +182,9 @@ public class MapChannelSelectionTests
         s.OnChanged += () => raised++;
 
         await _channels.SaveAsync([_channels.Configs[1], _channels.Configs[0], _channels.Configs[2]]);
-        await _channels.SaveAsync(_channels.Configs.Select(c => c.Name == "Alpha" ? c with { Name = "Alfa" } : c).ToList(), ("Alpha", "Alfa"));
         Assert.Equal(0, raised);
 
-        await s.SetCheckedAsync("Alfa", false); // still noticed afterwards
+        await s.SetCheckedAsync("Alpha", false); // still noticed afterwards
         Assert.Equal(1, raised);
     }
 

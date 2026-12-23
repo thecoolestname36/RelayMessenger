@@ -3,17 +3,16 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { named, identity, received, sleep, RX_INIT, RUN } from './lib.mjs';
+import { named, identity, received, sleep, broadcastChannel, RX_INIT, RUN } from './lib.mjs';
 import { listen } from './keyless-radio.mjs';
 
 export const TAG = crypto.randomBytes(4).toString('hex');
-const quiet = { PositionPrecision: 13, BroadcastPosition: false, PositionRequests: false };
-const channels = JSON.stringify([{ Name: 'LongFast', Psk: 'AQ==', ...quiet }]);
-/** The relay admin's key (the run's), so that History keeps what this person asks it to keep. */
+const channels = JSON.stringify([broadcastChannel('LongFast', 'AQ==', 0)]);
+/** The admin's key (the run's): what this person asks for is approved at once. */
 export const ADMIN_KEY = () => fs.readFileSync(path.join(RUN, 'admin.key'), 'utf8').trim();
 
 /**
- * The init script of a person's tab: empties the origin once per script run (an earlier script left its own state), then stages LongFast with no
+ * The init script of a person's tab: empties the origin once per script run (an earlier script left its own state), then stages LongFast on Broadcast (number 0) with no
  * position sharing and, for the admin, the run's key. A reopened tab keeps what the checks changed.
  */
 const stage = admin => `try { if (localStorage.getItem('staged_direct') !== '${TAG}') { localStorage.clear(); localStorage.setItem('staged_direct', '${TAG}');
@@ -77,9 +76,9 @@ export async function watch(radio, clients) {
 export const isPki = t => /\/PKI\//.test(t);
 export const isWeb = t => t.startsWith('web/');
 
-/** The titles of the cards under "Direct messages". */
+/** The titles of the message cards (not the channels') in the one list. */
 export const dmTitles = async p => { await p.ev(`document.querySelector('.conv-thread .conv-back')?.offsetParent && document.querySelector('.conv-thread .conv-back').click()`); await p.tab('Conversations');
-  return p.ev(`[...document.querySelectorAll('#conv-sec-direct-messages .conv-card .conv-title')].map(t => t.textContent.trim())`); };
+  return p.ev(`[...document.querySelectorAll('.conv-card[data-kind=message] .conv-title')].map(t => t.textContent.trim())`); };
 
 /**
  * Opens the DM with `other` (a person from `person()`). The card is found by the other's name, short name or the end of their node.
@@ -89,7 +88,7 @@ export async function openDm(p, other) {
   await p.tab('Conversations');
   const names = [other.who.long, other.who.short, other.who.node.slice(-4)];
   const found = await p.ev(`(() => { const names = ${JSON.stringify(names)};
-    const c = [...document.querySelectorAll('#conv-sec-direct-messages .conv-card')].find(c => names.some(n => c.innerText.includes(n))); if (c) c.click(); return !!c; })()`);
+    const c = [...document.querySelectorAll('.conv-card[data-kind=message]')].find(c => names.some(n => c.innerText.includes(n))); if (c) c.click(); return !!c; })()`);
   await p.waitFor(`!!document.querySelector('.conv-thread .conv-composer')`, 10000);
   await sleep(1000);
   return found;

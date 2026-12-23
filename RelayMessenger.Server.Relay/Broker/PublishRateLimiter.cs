@@ -29,7 +29,7 @@ public sealed class PublishRateLimiter
     /// <summary>The rule web sessions are held to (devices have none).</summary>
     public RateLimitRule WebRule => _options.Web;
 
-    /// <summary>The rule for <c>web/</c> publishes (Direct messages), held apart from <see cref="WebRule"/>.</summary>
+    /// <summary>The rule for <c>web/</c> publishes (messages and Direct channels), held apart from <see cref="WebRule"/>.</summary>
     public RateLimitRule WebDirectRule => _options.WebDirect;
 
     /// <summary>The average interval between publishes the rule allows, in ms.</summary>

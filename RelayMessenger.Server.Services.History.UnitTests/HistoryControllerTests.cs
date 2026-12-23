@@ -18,6 +18,13 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     public async Task InitializeAsync() => _host = await TestHost.StartAsync();
     public async Task DisposeAsync() => await _host.DisposeAsync();
 
+    private void Approve(params KeyedConversationId[] sides) => _host.Approvals.Add(ApprovalKinds.History, sides);
+
+    /// <summary>A radio's packet on LongFast.</summary>
+    private Task FeedAsync(uint id, long after)
+        => _host.Services.GetRequiredService<Hosted.HistoryIngest>().OnPacketAsync(new Common.Relay.RelayPacket(TestEnvelope.ChannelTopic("LongFast"),
+            TestEnvelope.Channel(5, id, "LongFast", Fast.ChannelHash), HistoryFixture.Props(RelayProperties.SourceRadio, HistoryFixture.Epoch + after)), CancellationToken.None);
+
     private Task<HttpResponseMessage> SendAsync(HttpMethod method, string url, Person? who, string? trust = null, object? body = null)
         => _host.Client.SendAsync(_host.Request(method, url, who, trust, body));
 
@@ -35,11 +42,8 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     [InlineData("POST", ServicesRoutes.HistoryPage)]
     [InlineData("POST", ServicesRoutes.HistoryStatus)]
     [InlineData("POST", ServicesRoutes.HistoryCursors)]
-    [InlineData("GET", ServicesRoutes.HistoryLeases)]
-    [InlineData("DELETE", ServicesRoutes.HistoryLeases)]
-    [InlineData("POST", ServicesRoutes.HistoryLeases)]
     [InlineData("GET", ServicesRoutes.HistoryAdmin)]
-    [InlineData("POST", ServicesRoutes.HistoryAdminKeep)]
+    [InlineData("POST", ServicesRoutes.HistoryAdminPurge)]
     public async Task EveryRoute_NeedsAToken(string method, string url)
     {
         var r = await SendAsync(new HttpMethod(method), url, who: null, body: method == "POST" ? new CountResponse(0) : null);
@@ -47,20 +51,31 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Policies_LeaseWritesNeedApproved_AdminNeedsAdmin()
+    public async Task WhatIsStored_IsForAdminsToSeeAndToDelete()
     {
-        var body = Chans.Lease(Alice, Fast);
-        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryLeases, Alice, body: body)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryLeases, Alice, "approved", body)).StatusCode);
-        // reading and removing need only a proven key
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, ServicesRoutes.HistoryLeases, Alice)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Delete, ServicesRoutes.HistoryLeases, Alice)).StatusCode);
+        Approve(Fast);
+        await FeedAsync(1, 5);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(HttpMethod.Get, ServicesRoutes.HistoryAdmin, Alice)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, body: new AdminPurgeBody(Everything: true))).StatusCode);
 
-        var keep = Chans.Keep(Alice, Fast);
-        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, "approved", keep)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(HttpMethod.Get, ServicesRoutes.HistoryAdmin, Alice, "approved")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, "admin", keep)).StatusCode);
+        var overview = await ReadAsync<HistoryAdminOverview>(await SendAsync(HttpMethod.Get, ServicesRoutes.HistoryAdmin, Alice, "admin"));
+        Assert.Equal((50_000, 1), (overview.MaxPackets, overview.TotalPackets)); // the store's own limit
+        Assert.Equal(400, (int)(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, "admin", new AdminPurgeBody())).StatusCode);
+        Assert.InRange((int)(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, "admin")).StatusCode, 400, 415); // no body purges nothing
+        var purge = await ReadAsync<CountResponse>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, "admin", new AdminPurgeBody(Everything: true)));
+        Assert.Equal(1, purge.Count);
     }
+
+    /// <summary>What Access does now: asking for history, approving it and taking it back.</summary>
+    [Theory]
+    [InlineData("GET", "/api/v1/history/leases")]
+    [InlineData("POST", "/api/v1/history/leases")]
+    [InlineData("DELETE", "/api/v1/history/leases")]
+    [InlineData("POST", "/api/v1/history/admin/keep")]
+    [InlineData("POST", "/api/v1/history/admin/unkeep")]
+    [InlineData("POST", "/api/v1/history/admin/clear-lease")]
+    public async Task KeepsAndLeases_AreNoRoutesAnyMore(string method, string url)
+        => Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(new HttpMethod(method), url, Alice, "admin", method == "POST" ? new CountResponse(0) : null)).StatusCode);
 
     [Fact]
     public async Task Cursors_AnswerNoContent_OrAProblemForAChannel()
@@ -77,7 +92,7 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     [Fact]
     public async Task Sync_ReturnsStatusesAndTheEpoch_InCamelCase()
     {
-        await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, "admin", Chans.Keep(Alice, Fast));
+        Approve(Fast);
         var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistorySync, Bob, body: Chans.Sync(Bob, Fast));
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         var raw = await r.Content.ReadAsStringAsync();
@@ -101,7 +116,7 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     public async Task Page_ReturnsPackets_AndRefusesADmTheCallerIsNotIn_AndAChannelWithoutACertificate()
     {
         var dm = Person.Dm(Alice, Bob);
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryLeases, Alice, "approved", Chans.Lease(Alice, dm))).StatusCode);
+        Approve(dm);
         var ok = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([new PageConversation(dm.ToString())], 0, null, 10));
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
         Assert.Empty((await ReadAsync<HistoryPageResponse>(ok)).Packets);
@@ -118,15 +133,13 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     [Fact]
     public async Task PackedPackets_AreBase64InJson_AndComeBackByteForByte()
     {
-        var ingest = _host.Services.GetRequiredService<Hosted.HistoryIngest>();
-        await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, "admin", Chans.Keep(Alice, Fast));
-        var payload = TestEnvelope.Channel(5, 6, "LongFast", Fast.ChannelHash);
-        await ingest.OnPacketAsync(new Common.Relay.RelayPacket(TestEnvelope.ChannelTopic("LongFast"), payload,
-            HistoryFixture.Props(RelayProperties.SourceRadio, HistoryFixture.Epoch + 5)), CancellationToken.None);
+        Approve(Fast);
+        await SendAsync(HttpMethod.Post, ServicesRoutes.HistorySync, Bob, body: Chans.Sync(Bob, Fast));
+        await FeedAsync(id: 6, after: 5);
         var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([Chans.Page(Bob, Fast)], 0, null, 10));
         var page = await ReadAsync<HistoryPageResponse>(r);
         var p = Assert.Single(page.Packets);
-        Assert.Equal(payload, p.Payload);
+        Assert.Equal(TestEnvelope.Channel(5, 6, "LongFast", Fast.ChannelHash), p.Payload);
         Assert.Equal(HistoryFixture.Epoch + 5, p.RelayTimeMs);
     }
 
@@ -152,71 +165,12 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Leases_ConflictsCarryTheirCodes()
+    public async Task Status_TellsAMemberWhetherItIsStored()
     {
-        await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, "admin", Chans.Keep(Alice, Fast));
-        var taken = Chans.Sibling(Fast);
-        var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryLeases, Bob, "approved", Chans.Lease(Bob, taken));
-        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
-        Assert.Equal((ServicesErrors.NameTaken, 409), await ProblemAsync(r));
-
-        var keyless = Chans.Make("Open", []);
-        var k = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, "admin", new AdminKeepBody(keyless.ToString(), Alice.Key, new string('A', 88)));
-        Assert.Equal((ServicesErrors.Keyless, 409), await ProblemAsync(k));
-
-        var wrong = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, "admin", Chans.Keep(Bob, Fast) with { MemberKey = Alice.Key });
-        Assert.Equal((ServicesErrors.WrongKey, 400), await ProblemAsync(wrong));
-    }
-
-    [Fact]
-    public async Task Leases_AddListRemoveOne_ByRoute_EvenForANameWithSpecialCharacters()
-    {
-        var odd = Chans.Make("a b:c%d", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
-        foreach (var c in new[] { Fast, odd })
-            Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryLeases, Alice, "approved", Chans.Lease(Alice, c))).StatusCode);
-        var list = await ReadAsync<LeaseListResponse>(await SendAsync(HttpMethod.Get, ServicesRoutes.HistoryLeases, Alice));
-        Assert.Equal(2, list.Conversations.Length);
-
-        var gone = await SendAsync(HttpMethod.Delete, ServicesRoutes.WithConversation(ServicesRoutes.HistoryLease, odd.ToString()), Alice);
-        Assert.Equal(HttpStatusCode.OK, gone.StatusCode);
-        Assert.Equal([Fast.ToString()], (await ReadAsync<LeaseListResponse>(await SendAsync(HttpMethod.Get, ServicesRoutes.HistoryLeases, Alice))).Conversations);
-        var all = await ReadAsync<CountResponse>(await SendAsync(HttpMethod.Delete, ServicesRoutes.HistoryLeases, Alice));
-        Assert.Equal(1, all.Count);
-    }
-
-    [Fact]
-    public async Task Admin_KeepUnkeepPurgeClearOverview()
-    {
-        const string admin = "admin";
-        var keep = await ReadAsync<HistoryStatus>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, admin, Chans.Keep(Alice, Fast)));
-        Assert.True(keep.Kept);
-        await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryLeases, Bob, "approved", Chans.Lease(Bob, Fast));
-
-        var overview = await ReadAsync<HistoryAdminOverview>(await SendAsync(HttpMethod.Get, ServicesRoutes.HistoryAdmin, Alice, admin));
-        Assert.Equal((HistoryOptions_Default, 1, 1), (overview.MaxPackets, overview.Kept.Length, overview.Leases.Length));
-
-        var cleared = await ReadAsync<CountResponse>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminClearLease, Alice, admin, new AdminClearLeaseBody(Fast.ToString(), Bob.Key)));
-        Assert.Equal(1, cleared.Count);
-        var purge = await ReadAsync<CountResponse>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, admin, new AdminPurgeBody(Everything: true)));
-        Assert.Equal(0, purge.Count);
-        Assert.Equal(400, (int)(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, admin, new AdminPurgeBody())).StatusCode);
-        Assert.InRange((int)(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminPurge, Alice, admin)).StatusCode, 400, 415); // no body purges nothing
-        var unkept = await ReadAsync<HistoryStatus>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminUnkeep, Alice, admin, new AdminConversationBody(Fast.ToString())));
-        Assert.False(unkept.Stored);
-
-        var bad = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryAdminKeep, Alice, admin, new AdminKeepBody("nope", Alice.Key, "x"));
-        Assert.Equal((ServicesErrors.BadRequest, 400), await ProblemAsync(bad));
-    }
-
-    private const int HistoryOptions_Default = 50_000;
-
-    [Fact]
-    public async Task Status_AnswersForTheCaller()
-    {
-        await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryLeases, Alice, "approved", Chans.Lease(Alice, Fast));
-        var mine = await ReadAsync<HistoryStatusResponse>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryStatus, Alice, body: new HistoryStatusRequest([Chans.Entry(Alice, Fast)])));
-        var theirs = await ReadAsync<HistoryStatusResponse>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryStatus, Bob, body: new HistoryStatusRequest([Chans.Entry(Bob, Fast)])));
-        Assert.Equal((true, true), (mine.Statuses[0].Stored, mine.Statuses[0].Mine));
-        Assert.Equal((true, false), (theirs.Statuses[0].Stored, theirs.Statuses[0].Mine));
+        var direct = Chans.DirectSide(Fast);
+        Approve(direct);
+        var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryStatus, Alice,
+            body: new HistoryStatusRequest([Chans.Entry(Alice, Fast), Chans.Entry(Alice, direct), Chans.Entry(Bob, direct)]));
+        Assert.Equal([(Fast.ToString(), false), (direct.ToString(), true)], (await ReadAsync<HistoryStatusResponse>(r)).Statuses.Select(s => (s.Conversation, s.Stored)));
     }
 }

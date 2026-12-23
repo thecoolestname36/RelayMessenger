@@ -1,10 +1,11 @@
 // RC: coming back to the app reconnects at once, whatever left it disconnected; the Connection icon and row say while the
-// missed time is loading; and a wake streams only the time that was missed, newest first (docs/history-sync-plan.md).
+// missed time is loading; and a wake streams only the time that was missed, newest first (docs/history-sync-plan.md). The channel
+// is LongFast on Broadcast; the admin approves its history first, so the server holds what is sent while the app is away.
 // A phone's screen lock cannot be had headless, so the page's WebSocket to the relay is wrapped instead (window.__net):
 // a link can go silent (nothing in or out, never closing), be refused, or never finish opening, and the
 // history pages of Relay Services can be held back, so the loading stays running. "Coming back" is the
 // visibilitychange / online events the app listens for, or a DevTools freeze.
-import { open, ok, done, closeAll, sleep, radio, openConversation, nodeCards, waitSynced, syncState, A_URL } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, radio, openConversation, nodeCards, waitSynced, syncState, askApproval, channelSpec, A_URL } from './lib.mjs';
 
 const NET = `(() => {
   const Real = window.WebSocket;
@@ -53,6 +54,15 @@ const reconnected = async (p, before, ms) => {
   return yes ? ((Date.now() - start) / 1000).toFixed(1) : null;
 };
 const logs = [];
+const approved = askApproval('history', channelSpec('LongFast', 'AQ=='));
+/** Waits until the tab knows that LongFast's history is kept and is up to date: Services have then seen its member certificate. */
+async function joined(p) {
+  await p.tab('Conversations');
+  const known = await p.waitFor(`!![...document.querySelectorAll('.conv-card')].find(c => c.querySelector('.conv-title')?.textContent.trim() === 'LongFast')?.querySelector('[data-testid=conv-mark-history]')`, 20000);
+  const synced = await waitSynced(p, 30000);
+  await sleep(3000);
+  return known && synced;
+}
 /** A fresh app tab with the wrapped socket. Each case gets its own, so one stuck client cannot spoil the next. */
 async function fresh(extra = '') {
   await closeAll();
@@ -127,7 +137,7 @@ ok('RC.6 a load that could not connect does as soon as the network is back', too
 // no banner or bar of its own, and nothing on it moves. (Replaces the old map loading bar and "Loading history" banner.)
 p = await fresh();
 await p.waitFor(UP, 30000);
-await waitSynced(p, 30000);
+const joined7 = await joined(p);
 await p.ev(`(window.__net.refuse = true, window.__net.drop(), true)`);
 await p.waitFor(`!(${UP})`, 15000);
 for (const n of [1, 2, 3]) radio('text', 'canon', 'RC21', `rc21 map gap ${n}`);
@@ -144,7 +154,7 @@ await p.tab('Map');
 await sleep(500);
 const during = await p.ev(`({ bar: !!document.querySelector('[data-testid=map-loading]'), banner: !!document.querySelector('.app-sync'), tab: document.querySelector('.app-tab.active .app-tab-label')?.textContent.trim() })`);
 const top1 = await stageTop();
-ok('RC.7 while the missed time streams the Connection icon spins ("Loading history") and its row says loading', streaming && syncing && row.state === 'loading' && row.syncing, JSON.stringify({ streaming, syncing, row }));
+ok('RC.7 while the missed time streams the Connection icon spins ("Loading history") and its row says loading', approved.code === 0 && joined7 && streaming && syncing && row.state === 'loading' && row.syncing, JSON.stringify({ approved: approved.out, joined7, streaming, syncing, row }));
 ok('RC.7b the Map tab shows no loading bar or banner of its own, and the map does not move', during.tab === 'Map' && !during.bar && !during.banner && top1 === top0, JSON.stringify({ during, top0, top1 }));
 await p.ev(`(window.__net.release(), true)`);
 const synced = await waitSynced(p, 30000);
@@ -168,7 +178,7 @@ ok('RC.8 after a first connect that hung, the app connects and receives messages
 // "history" and shows it before the dedupe, so it shows exactly what was delivered.
 p = await fresh();
 await p.waitFor(UP, 30000);
-await waitSynced(p, 30000);
+await joined(p);
 radio('text', 'canon', 'RC21', 'rc21 old A');
 radio('text', 'canon', 'RC21', 'rc21 old B');
 await p.tab('Conversations');

@@ -68,9 +68,9 @@ public static class LocationPin
         {
             LocationSignal.Working => reach switch
             {
-                LocationReach.Precise => "Location is on: your precise position is broadcast",
-                LocationReach.Broadcast => "Location is on: your approximate position is broadcast",
-                LocationReach.Requests => "Location is on: position requests are answered, nothing is broadcast",
+                LocationReach.Precise => "Location is on: your precise position is shared",
+                LocationReach.Broadcast => "Location is on: your approximate position is shared",
+                LocationReach.Requests => "Location is on: position requests are answered, nothing goes out by itself",
                 _ => "Location is on, but no channel shares it",
             },
             LocationSignal.Looking => "Looking for your location",
@@ -94,11 +94,11 @@ public static class LocationPin
     public static string AskText(ChannelConfig c)
     {
         var how = PositionChannelText.IsPrecise(c) ? "precise" : "approximate";
-        var does = c.BroadcastPosition ? $"broadcast your {how} position and answer position requests" : $"answer requests for your {how} position";
+        var does = c.BroadcastPosition ? $"share your {how} position" : $"answer requests for your {how} position";
         return $"\"{c.Name}\" is set to {does}, but this device isn't sharing its location. Your browser and device may ask for permission.";
     }
 
-    public const string SwitchSummary = "Use this device's location: broadcast it and answer position requests, on the channels you choose";
+    public const string SwitchSummary = "Use this device's location: share it and answer position requests, on the channels you choose";
 
     /// <summary>The line under "Share my location": what it does, what it waits for, or what went wrong and what to do.</summary>
     /// <param name="hadFix">A location came since sharing was switched on.</param>

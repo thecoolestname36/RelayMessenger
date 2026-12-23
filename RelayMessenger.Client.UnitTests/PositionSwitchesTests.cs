@@ -3,12 +3,13 @@ using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Options;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Direct;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
 /// <summary>
-/// The two per-channel position switches (Broadcast Position, Enable Position Requests): the channel rules (A1, A1b, A4, A5, A7),
+/// The two per-channel position switches (Share my position, Enable Position Requests): the channel rules (A1, A1b, A4, A5, A7),
 /// the rename event, and the wording every screen shares (A4b, A6, A8, B3, E13).
 /// </summary>
 public class PositionSwitchesTests
@@ -43,7 +44,7 @@ public class PositionSwitchesTests
         var c = New();
         await c.SaveAsync([new("A", Own, 13, true, true), new("B", Own, 13, true, true), new("C", Own, 13, false, true), new("D", Own, 13, false, false)]);
 
-        Assert.Equal(0, c.BroadcastIndex);
+        Assert.Equal("A", c.BroadcastChannel?.Name);
         Assert.Equal([true, false, false, false], c.Configs.Select(x => x.BroadcastPosition));
         Assert.Equal([true, true, true, false], c.Configs.Select(x => x.PositionRequests)); // B lost broadcast, not requests
     }
@@ -51,9 +52,9 @@ public class PositionSwitchesTests
     [Fact]
     public void WithBroadcast_TurnsRequestsOnThere_AndLeavesOthersRequestsAlone()
     {
-        var list = new List<ChannelConfig> { new("A", Own, 13, true, true), new("B", Own, 14, false, false), new("C", Own, 15, false, true) };
+        var list = new List<ChannelConfig> { new("A", Own, 13, true, true, Number: 1, Mode: DeliveryMode.Broadcast), new("B", Own, 14, false, false), new("C", Own, 15, false, true) };
 
-        var moved = ChannelService.WithBroadcast(list, 1);
+        var moved = ChannelService.WithBroadcast(list, "B");
 
         Assert.Equal([false, true, false], moved.Select(x => x.BroadcastPosition));
         Assert.Equal([true, true, true], moved.Select(x => x.PositionRequests)); // A keeps answering (A4), B now answers (A1b)
@@ -63,7 +64,7 @@ public class PositionSwitchesTests
     [Fact]
     public void WithBroadcast_Null_LeavesNoBroadcastChannel_AndEveryChannelKeepsItsRequests()
     {
-        var list = new List<ChannelConfig> { new("A", Own, 13, true, true), new("B", Own, 14, false, true) };
+        var list = new List<ChannelConfig> { new("A", Own, 13, true, true, Number: 1, Mode: DeliveryMode.Broadcast), new("B", Own, 14, false, true) };
 
         var none = ChannelService.WithBroadcast(list, null);
 
@@ -72,14 +73,22 @@ public class PositionSwitchesTests
     }
 
     [Fact]
+    public void WithBroadcast_LeavingADirectChannel_TurnsItsRequestsOffToo_BecauseTheirSwitchDoesNotShowThere()
+    {
+        var left = ChannelService.WithBroadcast([new("A", Own, 13, true, true), new("B", Own, 14)], "B")[0];
+
+        Assert.Equal((false, false), (left.BroadcastPosition, left.PositionRequests));
+    }
+
+    [Fact]
     public async Task EnablingRequests_NeverStartsBroadcasting()
     {
         var c = New();
-        await c.SaveAsync([new("A", Own, 13), new("B", Own, 13)]);
+        await c.SaveAsync([new("A", Own, 13), new("B", Own, 13, Number: 1, Mode: DeliveryMode.Broadcast)]);
 
         await c.SaveAsync([c.Configs[0], c.Configs[1] with { PositionRequests = true }]);
 
-        Assert.Null(c.BroadcastIndex);
+        Assert.Null(c.BroadcastChannel);
         Assert.True(c.AnySharesPosition);
         Assert.True(c.Configs[1].SharesPosition);
     }
@@ -88,7 +97,7 @@ public class PositionSwitchesTests
     public async Task TurningBroadcastOff_LeavesNoBroadcastChannel_AndTheChannelKeepsItsRequests()
     {
         var c = New();
-        await c.SaveAsync([new("A", Own, 13, true, true), new("B", Own, 13)]);
+        await c.SaveAsync([new("A", Own, 13, true, true, Number: 1, Mode: DeliveryMode.Broadcast), new("B", Own, 13)]);
 
         await c.SetBroadcastAsync(null);
 
@@ -104,12 +113,12 @@ public class PositionSwitchesTests
 
         await c.SaveAsync([c.Configs[0], c.Configs[2]]);
 
-        Assert.Null(c.BroadcastIndex);
+        Assert.Null(c.BroadcastChannel);
         Assert.True(c.Configs[1].PositionRequests);
     }
 
     [Fact]
-    public async Task Reordering_KeepsTheBroadcastChannelAndEveryRequestSetting()
+    public async Task SavingTheChannelsInAnotherOrder_KeepsTheBroadcastChannelAndEveryRequestSetting()
     {
         var c = New();
         await c.SaveAsync([new("A", Own, 13, false, true), new("B", Own, 13, true, true), new("C", Own, 13)]);
@@ -137,7 +146,7 @@ public class PositionSwitchesTests
     public async Task Precision_IsUsedByBothSwitches()
     {
         var c = New();
-        await c.SaveAsync([new("A", Own, 17, false, true), new("B", Own, 14, true, true)]);
+        await c.SaveAsync([new("A", Own, 17, false, true, Number: 1, Mode: DeliveryMode.Broadcast), new("B", Own, 14, true, true)]);
 
         Assert.Equal(17, PositionPrecision.WireBits(c.Configs[0]));
         Assert.Equal(14, PositionPrecision.WireBits(c.Configs[1]));
@@ -156,50 +165,6 @@ public class PositionSwitchesTests
         Assert.Equal([true, true], again.Configs.Select(x => x.PositionRequests));
     }
 
-    // --- rename event ---
-
-    [Fact]
-    public async Task ARenameSave_RaisesTheRenameEvent_WithOldAndNew_BeforeChannelsChanged()
-    {
-        var c = New();
-        await c.SaveAsync([new("Old", Own, 13), new("Other", Own, 13)]);
-        var order = new List<string>();
-        c.OnChannelRenamed += (from, to) => order.Add($"renamed {from}>{to}");
-        c.OnChannelsChanged += () => order.Add("changed");
-
-        await c.SaveAsync([c.Configs[0] with { Name = "New" }, c.Configs[1]], ("Old", "New"));
-
-        Assert.Equal(["renamed Old>New", "changed"], order);
-    }
-
-    [Fact]
-    public async Task ASaveWithoutARename_RaisesNoRenameEvent()
-    {
-        var c = New();
-        await c.SaveAsync([new("A", Own, 13)]);
-        var raised = 0;
-        c.OnChannelRenamed += (_, _) => raised++;
-
-        await c.SaveAsync([c.Configs[0] with { PositionRequests = true }]);
-        await c.SaveAsync([c.Configs[0]], ("A", "A"));
-
-        Assert.Equal(0, raised);
-    }
-
-    [Fact]
-    public async Task AFailedRenameSave_RaisesNothing()
-    {
-        var c = New();
-        await c.SaveAsync([new("A", Own, 13)]);
-        var raised = 0;
-        c.OnChannelRenamed += (_, _) => raised++;
-
-        await Assert.ThrowsAsync<ArgumentException>(() => c.SaveAsync([new ChannelConfig("Bad/Name", Own)], ("A", "Bad/Name")));
-
-        Assert.Equal(0, raised);
-        Assert.Equal("A", c.Configs[0].Name);
-    }
-
     // --- DefaultChannel options (A7) ---
 
     [Fact]
@@ -214,7 +179,7 @@ public class PositionSwitchesTests
     }
 
     [Fact]
-    public async Task ADefaultChannelWithRequestsOnly_AnswersButDoesNotBroadcast()
+    public async Task ADefaultChannelWithRequestsOnly_AnswersOnceOnBroadcast_AndSharesNothingByItself()
     {
         var c = New(new DefaultChannelOptions { Name = "Local", Psk = Own, PositionRequests = true, PositionPrecision = 16 });
         await c.LoadAsync();
@@ -223,6 +188,8 @@ public class PositionSwitchesTests
         Assert.True(c.Configs[0].PositionRequests);
         Assert.Equal(16, c.Configs[0].PositionPrecision);
         Assert.Null(c.BroadcastChannel);
+        Assert.False(c.AnySharesPosition); // it starts Direct, where nobody asks
+        await c.SaveAsync([c.Configs[0] with { Number = 1, Mode = DeliveryMode.Broadcast }]);
         Assert.True(c.AnySharesPosition);
     }
 
@@ -248,8 +215,8 @@ public class PositionSwitchesTests
 
     // --- wording ---
 
-    private static ChannelConfig Broadcasting(string name = "LongFast") => new(name, "AQ==", 13, true, true);
-    private static ChannelConfig Answering(string name = "Hike") => new(name, Own, 14, false, true);
+    private static ChannelConfig Broadcasting(string name = "LongFast") => new(name, "AQ==", 13, true, true, Number: 0, Mode: DeliveryMode.Broadcast);
+    private static ChannelConfig Answering(string name = "Hike") => new(name, Own, 14, false, true, Number: 1, Mode: DeliveryMode.Broadcast);
     private static ChannelConfig Silent(string name = "Quiet") => new(name, Own, 14, false, false);
 
     [Fact]
@@ -261,16 +228,16 @@ public class PositionSwitchesTests
         Assert.Equal("pos-off pos-icon", PositionChannelText.HeaderPinClass(Silent())); // the thread header shows it crossed out
         Assert.Equal(PositionChannelText.PinClass(Answering()), PositionChannelText.HeaderPinClass(Answering()));
         Assert.Null(PositionChannelText.PinTitle(Silent()));
-        Assert.StartsWith("Broadcasts your position here", PositionChannelText.PinTitle(Broadcasting()));
+        Assert.StartsWith("Shares your position here", PositionChannelText.PinTitle(Broadcasting()));
         Assert.StartsWith("Answers position requests here", PositionChannelText.PinTitle(Answering()));
     }
 
     [Fact]
     public void ThePin_HasACrosshair_OnlyWhereOurExactPositionIsBroadcast()
     {
-        var precise = new ChannelConfig("Hike", Own, PositionPrecision.Precise, true, true);
+        var precise = new ChannelConfig("Hike", Own, PositionPrecision.Precise, true, true, Number: 1, Mode: DeliveryMode.Broadcast);
         Assert.Equal("pos-precise pos-icon on", PositionChannelText.PinClass(precise));
-        Assert.Contains("broadcasts your precise position", PositionChannelText.SettingsLabel(precise));
+        Assert.Contains("shares your precise position", PositionChannelText.SettingsLabel(precise));
         Assert.Equal("bi-geo-alt-fill pos-icon on", PositionChannelText.PinClass(precise with { Psk = "AQ==" })); // a public key caps it
         Assert.Equal("bi-geo-alt pos-icon on", PositionChannelText.PinClass(precise with { BroadcastPosition = false }));
     }
@@ -279,42 +246,42 @@ public class PositionSwitchesTests
     public void TheThreadHeaderLabel_SaysWhatTheChannelDoesWithYourPosition()
     {
         Assert.Equal("Channel and location settings · does not share your position here", PositionChannelText.SettingsLabel(Silent()));
-        Assert.Contains("broadcasts your position", PositionChannelText.SettingsLabel(Broadcasting()));
+        Assert.Contains("shares your position", PositionChannelText.SettingsLabel(Broadcasting()));
         Assert.Contains("answers position requests", PositionChannelText.SettingsLabel(Answering()));
     }
 
     [Fact]
     public void TheSummaryRow_MarksEachChannelAsBroadcastingOrAnswering()
     {
-        Assert.Equal("LongFast · broadcasting · approximate ±2.9 km", PositionChannelText.Row(Broadcasting()));
+        Assert.Equal("LongFast · shared · approximate ±2.9 km", PositionChannelText.Row(Broadcasting()));
         Assert.Equal("Hike · answering requests · approximate ±1.5 km", PositionChannelText.Row(Answering()));
         Assert.Equal("Quiet", PositionChannelText.Row(Silent()));
-        Assert.Equal("broadcasting", PositionChannelText.Role(Broadcasting()));
+        Assert.Equal("shared", PositionChannelText.Role(Broadcasting()));
         Assert.Null(PositionChannelText.Role(Silent()));
     }
 
     [Fact]
-    public void TheEditorNote_SaysTheOldChannelKeepsAnsweringRequests()
+    public void TheEditorNote_SaysTheOldChannelKeepsAnsweringRequests_WhereTheUserBroadcasts()
     {
-        var note = PositionChannelText.SwitchNote("Hike");
-
-        Assert.Equal("Saving moves broadcasting here from \"Hike\". \"Hike\" keeps answering requests.", note);
+        Assert.Equal("Saving moves it here from \"Hike\". \"Hike\" keeps answering requests.", PositionChannelText.SwitchNote(Answering()));
+        Assert.Equal("Saving moves it here from \"Hike\".", PositionChannelText.SwitchNote(Answering() with { Mode = DeliveryMode.Direct })); // nobody asks there
     }
 
     [Fact]
     public void ThePickerIsRetitled_AndNoSettingsTextSaysMapsShowPrimaryChannelOnly()
     {
-        Assert.Equal("Broadcast position channel", PositionChannelText.PickerTitle);
-        foreach (var text in new[] { PositionChannelText.PickerIntro, PositionChannelText.PickerNone, PositionChannelText.BroadcastSummary,
+        Assert.Equal("Where your position goes", PositionChannelText.PickerTitle);
+        foreach (var text in new[] { PositionChannelText.PickerIntro, PositionChannelText.PickerNone, PositionChannelText.ShareSummary(true), PositionChannelText.ShareSummary(false),
                      PositionChannelText.RequestsSummary, PositionChannelText.RequestsLocked, PositionChannelText.NoChannel,
-                     PositionChannelText.Switched("A", "B"), PositionChannelText.Stopped(true) })
+                     PositionChannelText.Switched("A", Answering("B")), PositionChannelText.Stopped(true) })
             Assert.DoesNotContain("primary-channel", text, StringComparison.OrdinalIgnoreCase); // E13: no "maps show primary-channel positions only" note
     }
 
     [Fact]
     public void SwitchingTheBroadcastChannel_SaysTheOldOneKeepsAnswering_AndStoppingKeepsAnswering()
     {
-        Assert.Contains("\"B\" keeps answering requests", PositionChannelText.Switched("A", "B"));
+        Assert.Contains("\"B\" keeps answering requests", PositionChannelText.Switched("A", Answering("B")));
+        Assert.DoesNotContain("keeps answering", PositionChannelText.Switched("A", Answering("B") with { Mode = DeliveryMode.Direct }));
         Assert.DoesNotContain("keeps answering", PositionChannelText.Switched("A", null));
         Assert.Contains("keep answering", PositionChannelText.Stopped(anyAnswering: true));
         Assert.Equal(PositionChannelText.NoChannel, PositionChannelText.Stopped(anyAnswering: false));
@@ -324,8 +291,8 @@ public class PositionSwitchesTests
     public void ThePickerRow_NeverMentionsChangingPrecision_AndMarksAnsweringChannels()
     {
         Assert.Equal("approximate ±2.9 km", PositionChannelText.PickerRow(Broadcasting()));
-        Assert.Equal("Would broadcast approximate (±1.5 km) · answers requests", PositionChannelText.PickerRow(Answering()));
-        Assert.Equal("Would broadcast approximate (±1.5 km)", PositionChannelText.PickerRow(Silent()));
+        Assert.Equal("Would share approximate (±1.5 km) · answers requests", PositionChannelText.PickerRow(Answering()));
+        Assert.Equal("Would share approximate (±1.5 km)", PositionChannelText.PickerRow(Silent()));
     }
 
     [Theory]

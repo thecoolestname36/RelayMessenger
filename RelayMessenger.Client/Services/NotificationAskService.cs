@@ -6,9 +6,8 @@ namespace RelayMessenger.Client.Services;
 
 /// <summary>
 /// The <c>NotificationAsk</c> popup's queue (docs/relay-services-plan.md §3), after <see cref="LocationSharingService"/>'s ask and
-/// queued behind it. Asked once per chat, remembered per conversation (localStorage) whatever the answer; Skip turns that
-/// chat's notifications off (DM: muted, channel: <c>Notify</c> saved off). Permission already granted and nothing else needed
-/// = no popup.
+/// queued behind it. Asked once per chat, remembered per conversation (localStorage) whatever the answer; Allow turns that chat's
+/// notifications on, Skip turns them off (DM: muted, channel: <c>Notify</c> saved off).
 /// </summary>
 public sealed class NotificationAskService : INotificationAskService
 {
@@ -64,12 +63,10 @@ public sealed class NotificationAskService : INotificationAskService
             if (!onOpen && !await _notifications.UpdateStateAsync(conversation).ConfigureAwait(false)) return;
             var state = _notifications.GetState(conversation);
             if (state.Availability is ChatNotificationAvailability.Hidden or ChatNotificationAvailability.Offline
-                or ChatNotificationAvailability.Unencrypted or ChatNotificationAvailability.Blocked) return;
+                or ChatNotificationAvailability.Blocked) return;
             var enabled = state.Availability == ChatNotificationAvailability.Enabled;
-            if (onOpen && (!enabled || _notifications.Permission != "default")) return; // a push-enabled DM, permission still to ask
-            // Permission granted and nothing else needed: just register, no popup.
-            if (enabled && _notifications.Permission == "granted") { await _notifications.RequestPermissionAsync().ConfigureAwait(false); return; }
-            var askAdmin = state.Availability == ChatNotificationAvailability.NeedsTrust;
+            if (onOpen && (!enabled || _notifications.Permission != "default")) return; // an approved DM, permission still to ask
+            var askAdmin = state.Availability == ChatNotificationAvailability.NeedsApproval;
             lock (_gate)
             {
                 if (_queue.Any(a => a.Conversation == conversation)) return;
@@ -95,9 +92,8 @@ public sealed class NotificationAskService : INotificationAskService
         }
         var permission = _notifications.RequestPermissionAsync();
         await CloseAsync(ask).ConfigureAwait(false);
+        await _notifications.SetMineAsync(ask.Conversation, true).ConfigureAwait(false);
         await permission.ConfigureAwait(false);
-        if (_notifications.GetState(ask.Conversation).Availability == ChatNotificationAvailability.CanEnable)
-            await _notifications.EnableAsync(ask.Conversation).ConfigureAwait(false);
     }
 
     public async Task SkipAsync()

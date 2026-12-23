@@ -1,3 +1,5 @@
+using RelayMessenger.Shared.Services;
+
 namespace RelayMessenger.Client.Services.RelayServices;
 
 /// <summary>
@@ -18,8 +20,8 @@ public enum ServicesState
 }
 
 /// <summary>
-/// The client side of Relay Services (docs/relay-services-plan.md §3): identity token, REST and the hub. Access requests and
-/// approvals go to <c>/access/…</c>, history to <c>/history/…</c>, push to <c>/push/…</c>, all through
+/// The client side of Relay Services (docs/relay-services-plan.md §3): identity token, REST and the hub. Who this key is goes
+/// to <c>/access/me</c>, approvals to <c>/approvals/…</c>, history to <c>/history/…</c>, push to <c>/push/…</c>, all through
 /// <see cref="SendAsync{T}"/> with the routes and records of <c>RelayMessenger.Shared.Services</c>. Never throws for a
 /// network or server failure: every call returns a <see cref="ServicesResult"/>.
 /// </summary>
@@ -37,19 +39,16 @@ public interface IRelayServicesClient
     /// <summary>Configured and answering (last call or the hub). Configured but unreachable is the one "Relay Services offline" state.</summary>
     bool IsReachable { get; }
 
-    /// <summary>This identity's trust (<c>ServicesAccess</c>: admin, approved, anonymous), from <c>/access/me</c> and <see cref="AccessChanged"/>.</summary>
+    /// <summary>Whether this identity is an admin (<c>ServicesAccess</c>), from <c>/access/me</c>, read on every connect.</summary>
     string Access { get; }
 
-    /// <summary>History's <c>epochMs</c> from the last <c>/history/sync</c> (relay time; nothing older exists). Null when unknown.</summary>
-    long? EpochMs { get; }
-
-    /// <summary><see cref="State"/>, <see cref="Access"/> or <see cref="EpochMs"/> changed.</summary>
+    /// <summary><see cref="State"/> or <see cref="Access"/> changed.</summary>
     event Action? OnChanged;
 
-    /// <summary>The hub said this key's trust changed; <see cref="Access"/> is already refreshed when this is raised.</summary>
-    event Action? AccessChanged;
+    /// <summary>The state of an approval changed, for a watched conversation or one this key asked about.</summary>
+    event Action<ApprovalNews>? ApprovalChanged;
 
-    /// <summary>Admins: pending access requests now.</summary>
+    /// <summary>Admins: open approval requests now.</summary>
     event Action<int>? AdminChanged;
 
     /// <summary>A watched conversation's status changed (no body: fetch it).</summary>
@@ -75,7 +74,7 @@ public interface IRelayServicesClient
     Task<string?> GetTokenAsync(CancellationToken ct = default);
 
     /// <summary>Replaces this connection's watched conversations (hub <c>Watch</c>), each with what proves we are in it; sent again after every reconnect.</summary>
-    Task WatchAsync(IReadOnlyCollection<RelayMessenger.Shared.Services.ConversationProof> conversations, CancellationToken ct = default);
+    Task WatchAsync(IReadOnlyCollection<ConversationProof> conversations, CancellationToken ct = default);
 
     /// <summary>
     /// One authenticated call: <paramref name="method"/> to <paramref name="route"/> (a <c>ServicesRoutes</c> value, a

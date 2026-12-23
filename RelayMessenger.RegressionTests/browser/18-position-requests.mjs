@@ -2,17 +2,18 @@
 // position" in B's node details; B answers when its channel has "Enable Position Requests" on and its location is on, once per
 // 3 minutes, and stays silent otherwise. A fake radio then asks B on the same channel: the browser answers on that channel with
 // request_id set (and answers a NodeInfo request addressed to it with its own NodeInfo, to the radio, on the channel it came in on).
-// Both browsers hold only one private channel here, so the request goes out on it whichever way the app picks the channel.
+// Requests are on the mesh, so both browsers send on Broadcast in their one private channel; A learns B there when B announces its
+// node. Where B sends Direct it answers nothing, and where A does, A asks nothing and says why.
 // The fix of B is set per boot (DevTools geolocation override); B's switches are staged in localStorage before the app starts.
 import crypto from 'node:crypto';
-import { open, ok, done, closeAll, sleep, identity, radio, radioTry, radioKey, stubMapHost, A_URL, B_URL } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, identity, radioTry, radioKey, stubMapHost, setSending, broadcastChannel, A_URL, B_URL } from './lib.mjs';
 
 const REQ = 'Req18';
 const KEY = crypto.randomBytes(16).toString('base64');
 const P1 = { latitude: 40.01230, longitude: -105.23450 }, P2 = { latitude: 40.02460, longitude: -105.21980 };
 const fix = p => `${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}`;
 const LOC_ON = JSON.stringify({ Enabled: true, EverEnabled: true, IntervalMinutes: 5, SmartEnabled: true, SmartMinDistanceMeters: 100, SmartMinIntervalSeconds: 30, OptedOut: false });
-const chan = requests => JSON.stringify([{ Name: REQ, Psk: KEY, PositionPrecision: 32, BroadcastPosition: false, PositionRequests: requests }]);
+const chan = (requests, more = {}) => JSON.stringify([broadcastChannel(REQ, KEY, 1, { PositionPrecision: 32, BroadcastPosition: false, PositionRequests: requests, ...more })]);
 
 // Two nodes only A's database knows, with no recorded channel and with a channel that A no longer has.
 const GHOST_NONE = 0x1badf00d, GHOST_GONE = 0x2badf00d;
@@ -24,13 +25,11 @@ const ghosts = `try { if (!sessionStorage.getItem('staged18')) { sessionStorage.
   db.nodes.push({ num: ${GHOST_GONE}, longName: 'Gone18', shortName: 'GN18', userAtMs: now, heardMs: now, infoChannel: 'Removed18', infoChannelAtMs: now });
   localStorage.setItem('node_db', JSON.stringify(db)); } } catch {}`;
 
-const staged = (requests, extra = '') => `try { localStorage.setItem('mesh_channels', ${JSON.stringify(chan(requests))}); localStorage.setItem('mesh_participating', '1'); localStorage.removeItem('mesh_last_announce'); ${extra} } catch {}`;
-// (mesh_last_announce is cleared: a boot within 5 minutes of the last announce, as the earlier scripts leave on this origin, would not announce
-// itself, and A would never learn B's channel from its NodeInfo.)
+const staged = (requests, extra = '', more = {}) => `try { localStorage.setItem('mesh_channels', ${JSON.stringify(chan(requests, more))}); ${extra} } catch {}`;
 const bootA = () => open(A_URL, { seed: false, init: staged(false, `localStorage.removeItem('location_sharing');`) + ghosts });
 // B: its channel with requests on or off, location on at the given fix. Every boot is a new page load (a fresh 3-minute reply allowance).
-const bootB = async (requests, point) => {
-  const p = await open(B_URL, { seed: false, init: staged(requests, `localStorage.setItem('location_sharing', ${JSON.stringify(LOC_ON)});`), geo: point });
+const bootB = async (requests, point, more = {}) => {
+  const p = await open(B_URL, { seed: false, init: staged(requests, `localStorage.setItem('location_sharing', ${JSON.stringify(LOC_ON)});`, more), geo: point });
   await p.waitFor(`/\\b(ok|wait)\\b/.test(document.querySelector('.app-bar .app-loc')?.className ?? '')`, 20000);
   return p;
 };
@@ -58,6 +57,11 @@ let B = await bootB(true, P1);
 const b = await identity(B);
 const bNum = parseInt(b.node.slice(1), 16);
 const bName = await B.ev(`JSON.parse(localStorage.getItem('mesh_identity') || '{}').LongName`);
+
+// Nothing announces by itself: B announces its node, which is how A learns it and the channel it was heard on.
+await B.tab('Settings');
+await B.ev(`document.querySelector('[data-testid=user-announce]').click(); true`);
+await B.waitFor(`!!document.querySelector('[data-testid=user-announced] li[data-state=Sent]')`, 30000);
 
 // 1. A asks B (requests on, location on): B answers, A's message clears and B's position shows.
 const listed = await openNode(A, bNum);
@@ -98,6 +102,18 @@ ok('RQ.6 a node with no recorded channel: "Not heard on a channel yet" at once',
 const gone = await openNode(A, GHOST_GONE);
 await press(A);
 ok('RQ.7 a node last heard on a channel A has removed: "Last heard on Removed18, which you\'ve removed"', gone && await A.waitFor(`window.__seen.includes("Last heard on Removed18, which you've removed")`, 3000) && await statusDanger(A), JSON.stringify(await seen(A)));
+
+// Where A sends Direct in that channel, nothing can be asked over the mesh: A says so at once.
+await setSending(A, REQ, 'direct');
+await openNode(A, bNum);
+await press(A);
+ok('RQ.7b a node last heard on a channel A sends Direct in: it says that asking needs Broadcast there', await A.waitFor(`window.__seen.includes('Last heard on ${REQ}, where you send Direct. Asking needs Broadcast there')`, 3000) && await statusDanger(A), JSON.stringify(await seen(A)));
+
+// Where B sends Direct, it has chosen to put nothing on the air there: a radio's request gets no answer, requests switched on or not.
+await B.close();
+B = await bootB(true, P2, { Mode: 1 });
+const direct = radioTry('posreq', 'canon', 'RQ18', b.node, '--channel', `${REQ}:${KEY}`, '--await', '8');
+ok('RQ.7c B sends Direct in the channel: a radio\'s position request gets no answer', direct.code === 3 && direct.out === 'no reply', `${direct.code} ${direct.out}`);
 
 // 6. A fake radio asks B on the channel (a fresh page load again, so B's 3-minute allowance is unused).
 await B.close();

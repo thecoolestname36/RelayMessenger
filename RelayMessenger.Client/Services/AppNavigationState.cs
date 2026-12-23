@@ -22,7 +22,7 @@ public enum SettingsGroup
     ConnectionDetails,
     RadioSetup,
     ServicesConnection,
-    Access,
+    Approvals,
     History,
     Notifications,
 }
@@ -50,7 +50,7 @@ public sealed record ConversationKey(string? Channel, uint? DirectNode)
 {
     public static ConversationKey ForChannel(string name) => new(name, null);
     public static ConversationKey ForDirect(uint nodeNum) => new(null, nodeNum);
-    public bool IsDirect => DirectNode.HasValue;
+    public bool IsMessage => DirectNode.HasValue;
 }
 
 /// <summary>A node the Map tab should go to, and the channel its pin is on (null: our own node, whose pin needs no channel, or, with InDm, a position that came in a DM: drawn whatever is checked).</summary>
@@ -60,7 +60,7 @@ public sealed record MapTarget(uint Node, string? Channel, bool InDm = false);
 public sealed record NodeReturn(AppView View, uint? Node);
 
 /// <summary>One step of in-app navigation, for the browser's Back button (<see cref="BackNavigation"/>).</summary>
-public sealed record NavStep(AppView View, ConversationKey? Thread, uint? Node, SettingsPage SettingsPage, string? EditingChannel, AppView? SettingsReturnTo, uint? EditingDirect, NodeReturn? NodeReturnTo = null, int? EditingInvite = null);
+public sealed record NavStep(AppView View, ConversationKey? Thread, uint? Node, SettingsPage SettingsPage, string? EditingChannel, AppView? SettingsReturnTo, uint? EditingDirect, NodeReturn? NodeReturnTo = null);
 
 /// <summary>
 /// UI navigation state shared by the shell and its views (scoped = one per browser tab).
@@ -103,13 +103,6 @@ public sealed class AppNavigationState
     /// <summary>The name of the channel being edited on <see cref="SettingsPage.Channel"/> (its place in the list may change meanwhile); null means a new channel.</summary>
     public string? EditingChannel { get; private set; }
 
-    /// <summary>The invite (a number per invite) whose channel <see cref="SettingsPage.Channel"/> offers to join, or null.</summary>
-    public int? EditingInvite { get; private set; }
-
-    /// <summary>The channel of the invite being answered (<see cref="EditingInvite"/>).</summary>
-    public ChannelConfig? InviteChannel { get; private set; }
-
-    private int _lastInvite;
 
     /// <summary>The peer whose direct message settings <see cref="SettingsPage.Direct"/> shows.</summary>
     public uint? EditingDirect { get; private set; }
@@ -126,7 +119,7 @@ public sealed class AppNavigationState
     public event Action? OnChanged;
 
     /// <summary>Where the user is now: tab, open thread, selected node and settings screen.</summary>
-    public NavStep Snapshot() => new(CurrentView, OpenThread, SelectedNode, SettingsPage, EditingChannel, SettingsReturnTo, EditingDirect, NodeReturnTo, EditingInvite);
+    public NavStep Snapshot() => new(CurrentView, OpenThread, SelectedNode, SettingsPage, EditingChannel, SettingsReturnTo, EditingDirect, NodeReturnTo);
 
     /// <summary>Goes back to an earlier <see cref="Snapshot"/> (the browser's Back button).</summary>
     public void Restore(NavStep step)
@@ -140,9 +133,6 @@ public sealed class AppNavigationState
         SettingsReturnTo = step.SettingsReturnTo;
         EditingDirect = step.EditingDirect;
         NodeReturnTo = step.NodeReturnTo;
-        EditingInvite = step.EditingInvite;
-        // An invite that was answered meanwhile cannot be answered again: its page is gone.
-        if (EditingInvite is not null && (InviteChannel is null || EditingInvite != _lastInvite)) ResetSettingsRoute();
         _shown = Snapshot();
         OnChanged?.Invoke();
     }
@@ -194,10 +184,10 @@ public sealed class AppNavigationState
         OnChanged?.Invoke();
     }
 
-    // A sub-page with a draft (the channel editor, or the channel list's order) is being left.
+    // A sub-page with a draft (the channel editor) is being left.
     private bool LeavesDirtyEditor(NavStep from, NavStep to)
         => from.View == AppView.Settings && from.SettingsPage is SettingsPage.Channel or SettingsPage.Channels
-           && (to.View != AppView.Settings || to.SettingsPage != from.SettingsPage || to.EditingChannel != from.EditingChannel || to.EditingInvite != from.EditingInvite)
+           && (to.View != AppView.Settings || to.SettingsPage != from.SettingsPage || to.EditingChannel != from.EditingChannel)
            && !_discarding
            && HasUnsavedEdits?.Invoke() == true;
 
@@ -211,7 +201,6 @@ public sealed class AppNavigationState
         SettingsReturnTo = step.SettingsReturnTo;
         EditingDirect = step.EditingDirect;
         NodeReturnTo = step.NodeReturnTo;
-        EditingInvite = step.EditingInvite;
     }
 
     // Every in-app change ends here: one that would leave the editor's unsaved changes is held (the screen stays)
@@ -315,7 +304,6 @@ public sealed class AppNavigationState
         CurrentView = AppView.Settings;
         SettingsPage = SettingsPage.Channels;
         EditingChannel = null;
-        EditingInvite = null;
         EditingDirect = null;
         SettingsReturnTo = null;
         Changed();
@@ -336,51 +324,38 @@ public sealed class AppNavigationState
         CurrentView = AppView.Settings;
         SettingsPage = SettingsPage.Channel;
         EditingChannel = name;
-        EditingInvite = null;
         EditingDirect = null;
         Changed();
     }
 
-    /// <summary>Opens the channel page with an invite's channel filled in, to be looked over and joined (or cancelled, see <see cref="FinishInvite"/>).</summary>
-    public void OpenChannelInvite(ChannelConfig offered)
-    {
-        ArgumentNullException.ThrowIfNull(offered);
-        FocusPositionSection = false;
-        SettingsReturnTo = CurrentView == AppView.Settings ? SettingsReturnTo : CurrentView;
-        CurrentView = AppView.Settings;
-        SettingsPage = SettingsPage.Channel;
-        EditingChannel = null;
-        EditingDirect = null;
-        InviteChannel = offered;
-        EditingInvite = ++_lastInvite;
-        Changed();
-    }
-
-    /// <summary>True while a change is announced that takes the place of the screen it left (a new channel's page, done): Back must not return there.</summary>
+    /// <summary>True while a change is announced that takes the place of the screen it left (the new channel page, done): Back must not return there.</summary>
     public bool ReplacesStep { get; private set; }
 
-    /// <summary>A channel was added on the new channel page: opens its thread. The caller drops its draft first.</summary>
-    public void OpenAddedChannel(ConversationKey key)
+    private ConversationKey? _shareAsked;
+
+    /// <summary>Whether <paramref name="thread"/> was just made and its share dialog is to open with it; true only once.</summary>
+    public bool TakeShare(ConversationKey thread)
     {
-        ArgumentNullException.ThrowIfNull(key);
-        ResetSettingsRoute();
-        OpenThread = key;
-        CurrentView = AppView.Conversations;
-        ReplacesStep = true;
-        try { Changed(); }
-        finally { ReplacesStep = false; }
+        if (!thread.Equals(_shareAsked)) return false;
+        _shareAsked = null;
+        return true;
     }
 
-    /// <summary>The invite was joined (its thread opens) or cancelled (null: back to where it was opened). The caller drops its draft first.</summary>
-    public void FinishInvite(ConversationKey? joined)
+    /// <summary>
+    /// A channel was added on the new channel page, or joined with a link (<paramref name="share"/> false): opens its thread, a channel just made with
+    /// its share dialog (<see cref="TakeShare"/>). A new channel's page is no step to go back to. The caller drops its draft first.
+    /// </summary>
+    public void OpenAddedChannel(ConversationKey key, bool share = true)
     {
-        if (EditingInvite is null) return;
-        InviteChannel = null;
-        var back = SettingsReturnTo ?? AppView.Conversations;
+        ArgumentNullException.ThrowIfNull(key);
+        var fromNewPage = CurrentView == AppView.Settings && SettingsPage == SettingsPage.Channel && EditingChannel is null;
         ResetSettingsRoute();
-        if (joined is not null) OpenThread = joined;
-        CurrentView = joined is null ? back : AppView.Conversations;
-        Changed();
+        _shareAsked = share ? key : null;
+        OpenThread = key;
+        CurrentView = AppView.Conversations;
+        ReplacesStep = fromNewPage;
+        try { Changed(); }
+        finally { ReplacesStep = false; }
     }
 
     /// <summary>
@@ -394,7 +369,6 @@ public sealed class AppNavigationState
         CurrentView = AppView.Settings;
         SettingsPage = SettingsPage.Direct;
         EditingChannel = null;
-        EditingInvite = null;
         EditingDirect = node;
         Changed();
     }
@@ -412,7 +386,6 @@ public sealed class AppNavigationState
         {
             SettingsPage = SettingsPage == SettingsPage.Channel ? SettingsPage.Channels : SettingsPage.Root;
             EditingChannel = null;
-            EditingInvite = null;
             EditingDirect = null;
         }
         Changed();
@@ -422,7 +395,6 @@ public sealed class AppNavigationState
     {
         SettingsPage = SettingsPage.Root;
         EditingChannel = null;
-        EditingInvite = null;
         EditingDirect = null;
         SettingsReturnTo = null;
     }

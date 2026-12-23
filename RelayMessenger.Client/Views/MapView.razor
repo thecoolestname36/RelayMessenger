@@ -52,6 +52,21 @@
     <div class="map-stage">
         <div id="map" class="map-canvas"></div>
 
+        @if (PinProblems is { Count: > 0 } problems)
+        {
+            <div class="map-pin-notices">
+                @foreach (var (pin, place) in problems)
+                {
+                    <div class="map-pin-notice" role="alert" data-testid="pin-notice" @key="(pin.Id, place.Conversation)">
+                        <span>@MapPinText.Notice(PinName(pin), PlaceName(place), place)</span>
+                        <button type="button" class="btn btn-sm btn-link" data-testid="pin-notice-details" @onclick="() => _detailsPin = pin.Id">Details</button>
+                        <button type="button" class="map-layer-btn" data-testid="pin-notice-dismiss" title="Dismiss" aria-label="Dismiss"
+                                @onclick="() => Router.Pins.Update(pin.Id, place.Conversation, p => p with { Noticed = true })"><i class="bi bi-x-lg"></i></button>
+                    </div>
+                }
+            </div>
+        }
+
         @if (_error is not null)
         {
             <div class="map-overlay-message" role="alert">
@@ -78,7 +93,7 @@
                         var index = i;
                         var channel = Channels.Configs[i];
                         var status = Sync.GetStatus(ConversationKey.ForChannel(channel.Name));
-                        var warning = HistoryNotice.Warning(status, HistoryNotice.IsDefaultKey(channel.Psk));
+                        var warning = HistoryNotice.Warning(status, channel.Psk);
                         var loads = Choices.Loads(ConversationKey.ForChannel(channel.Name));
                         var cloudLabel = HistoryNotice.CloudLabel(status, loads);
                         <label class="map-overlay-option map-channel-option" title="@(Services.IsAvailable ? warning ?? "" : "")">
@@ -148,8 +163,13 @@
 
         @if (_waypoint is { } wpDraft)
         {
-            <WaypointEditor Draft="wpDraft" IsNew="@(wpDraft.Id == 0)" CanDelete="@(wpDraft.Id != 0)" Busy="_waypointBusy" Error="@_waypointError"
+            <WaypointEditor Draft="wpDraft" IsNew="@(wpDraft.Id == 0)" CanDelete="@(wpDraft.Id != 0)" Own="_waypointOwn" Busy="_waypointBusy" Error="@_waypointError"
                             OnSend="SendWaypointAsync" OnDelete="DeleteWaypointAsync" OnCancel="CloseWaypoint" />
+        }
+
+        @if (_detailsPin is { } detailsOf)
+        {
+            <LocationPinDetails PinId="detailsOf" OnClose="() => _detailsPin = null" />
         }
 
     </div>
@@ -178,6 +198,8 @@
     private WaypointDraft? _waypoint;
     private bool _waypointBusy;
     private string? _waypointError;
+    private bool _waypointOwn = true;
+    private uint? _detailsPin;
     private bool _refit;     // the user changed which channels show: the next sync fits the map to them again (unless moved)
 
     protected override void OnInitialized()
@@ -197,7 +219,10 @@
         MeshMap.MessageRequested += OnMessageNode;
         MeshMap.WaypointCreateRequested += OnWaypointCreate;
         MeshMap.WaypointEditRequested += OnWaypointEdit;
+        MeshMap.PinDetailsRequested += OnPinDetails;
         MeshMap.UserMovedMap += OnUserMovedMap;
+        Router.Pins.OnChanged += OnPinsChanged;
+        Router.Pins.OnFocusRequested += OnPinFocus;
     }
 
     // Long press on the map: a new waypoint there.
@@ -205,7 +230,8 @@
     {
         if (_waypointBusy) return;
         _waypointError = null;
-        _waypoint = new WaypointDraft(0, latitude, longitude, "", "", MessageRouterService.DefaultWaypointIcon, false, null); // Channel null: the editor preselects one
+        _waypointOwn = true;
+        _waypoint = new WaypointDraft(0, latitude, longitude, "", "", MessageRouterService.DefaultWaypointIcon, false, null); // To null: the editor ticks one
         StateHasChanged();
     });
 
@@ -214,9 +240,46 @@
     {
         if (_waypointBusy || Nodes.GetWaypoint(id) is not { } w) return;
         _waypointError = null;
-        _waypoint = new WaypointDraft(w.Id, w.Latitude, w.Longitude, w.Name, w.Description, w.Icon, w.LockedTo != 0, w.ExpiresUtc, w.Channel);
+        var pin = Router.Pins.Get(id);
+        _waypointOwn = (pin?.Maker ?? w.From) == Identity.Current?.NodeNum;
+        _waypoint = new WaypointDraft(w.Id, w.Latitude, w.Longitude, w.Name, w.Description, w.Icon, w.LockedTo != 0, w.ExpiresUtc, PlacesOf(w));
         StateHasChanged();
     });
+
+    private IReadOnlyList<ConversationKey> PlacesOf(MeshWaypoint w)
+        => Router.Pins.Get(w.Id) is { } pin ? pin.Places.Select(p => p.Conversation).ToList()
+            : w.Channel is { } channel ? [ConversationKey.ForChannel(channel)] : [];
+
+    private void OnPinDetails(uint id) => _ = InvokeAsync(() => { _detailsPin = id; StateHasChanged(); });
+
+    private List<(PinEntry Pin, PinPlace Place)> PinProblems
+        => Router.Pins.All.SelectMany(pin => pin.Places.Where(p => p.IsProblem && !p.Noticed).Select(p => (pin, p))).ToList();
+
+    private string PinName(PinEntry pin) => Nodes.GetWaypoint(pin.Id)?.Name ?? pin.Content?.Title ?? "Waypoint";
+
+    private string PlaceName(PinPlace place) => place.Peer is { } peer ? Nodes.DisplayName(peer) : place.Channel!;
+
+    private void OnPinsChanged()
+    {
+        OnNodesChanged();
+        _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
+    }
+
+    // A tap on a pin's line in a thread. When this tab is not shown yet, OnActivatedAsync takes it.
+    private void OnPinFocus() => _ = InvokeAsync(async () =>
+    {
+        if (IsActive && _ready) await FocusPinAsync();
+    });
+
+    private async Task FocusPinAsync()
+    {
+        if (Router.Pins.TakeFocus() is not { } id || Nodes.GetWaypoint(id) is not { } w) return;
+        // It must be drawn: its channel checked (a pin in a message shows always) and waypoints switched on.
+        foreach (var channel in PlacesOf(w).Where(p => p.DirectNode is null)) await Selection.EnsureCheckedAsync(channel.Channel);
+        if (!Overlays.Settings.Waypoints) await Overlays.UpdateAsync(Overlays.Settings with { Waypoints = true });
+        await SyncAsync();
+        await MeshMap.FocusWaypointAsync(id);
+    }
 
     private void CloseWaypoint() { _waypoint = null; _waypointError = null; }
 
@@ -224,7 +287,8 @@
     private Task SendWaypointAsync(WaypointDraft draft) => RunWaypointAsync(async () =>
     {
         await Router.SendWaypointAsync(draft);
-        await Selection.EnsureCheckedAsync(draft.Id == 0 ? draft.Channel : Nodes.GetWaypoint(draft.Id)?.Channel);
+        foreach (var place in draft.To ?? [])
+            if (place.DirectNode is null) await Selection.EnsureCheckedAsync(place.Channel);
     });
 
     private Task DeleteWaypointAsync() => _waypoint is { Id: not 0 } w ? RunWaypointAsync(() => Router.DeleteWaypointAsync(w.Id)) : Task.CompletedTask;
@@ -322,12 +386,14 @@
             _ = LoadLayersInBackgroundAsync();
         }
         await Selection.LoadAsync();
+        await Router.LoadPinsAsync();
         var target = Nav.TakeMapTarget();
         if (target is { InDm: false, Channel: { } targetChannel }) await Selection.EnsureCheckedAsync(targetChannel); // a hidden channel has no pin to show; a DM pin and our own need none
         // Nothing is fetched here: the history stream fills NodeService (history-sync-plan.md), and pins follow it.
         if (_dirty) await SyncAsync();
         await MeshMap.RefreshAsync();
         if (target is not null) await MeshMap.FocusNodeAsync(target.Node);
+        await FocusPinAsync();
     }
 
     private void OnHistoryChanged() => _ = InvokeAsync(() => { if (!_disposed) StateHasChanged(); });
@@ -381,7 +447,7 @@
         await MeshMap.SetMeAsync(meMarker);
         await MeshMap.SyncMarkersAsync(reports.Select(ToMarker).ToList(), refit);
         await MeshMap.SetOverlaysAsync(MapOverlayBuilder.Build(
-            Overlays.Settings, shown, Nodes.GetLinks(), Nodes.GetWaypoints(), id => Nodes.DisplayName(id), DateTime.UtcNow, myNum, checkedNames));
+            Overlays.Settings, shown, Nodes.GetLinks(), Nodes.GetWaypoints(), id => Nodes.DisplayName(id), DateTime.UtcNow, myNum, checkedNames, Router.Pins.Get));
     }
 
     // LocationSharingService raises OnChanged for many reasons (status, settings, errors): re-sync only for a new broadcast.
@@ -479,6 +545,9 @@
         MeshMap.MessageRequested -= OnMessageNode;
         MeshMap.WaypointCreateRequested -= OnWaypointCreate;
         MeshMap.WaypointEditRequested -= OnWaypointEdit;
+        MeshMap.PinDetailsRequested -= OnPinDetails;
+        Router.Pins.OnChanged -= OnPinsChanged;
+        Router.Pins.OnFocusRequested -= OnPinFocus;
         Identity.OnIdentityChanged -= OnNodesChanged;
         Own.OnChanged -= OnNodesChanged;
         Location.OnChanged -= OnLocationChanged;

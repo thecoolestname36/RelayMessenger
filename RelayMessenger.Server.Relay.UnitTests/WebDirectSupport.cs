@@ -1,13 +1,15 @@
 using MQTTnet;
 using MQTTnet.Formatter;
+using MQTTnet.Packets;
 using MQTTnet.Protocol;
 using Org.BouncyCastle.Crypto.Parameters;
+using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Relay.UnitTests;
 
-/// <summary>Helpers for the <c>web/</c> (Direct message) tests: sessions with their filters, topics, payloads and the two keys with one node number.</summary>
+/// <summary>Helpers for the <c>web/</c> tests: sessions with their filters, topics, payloads, Direct channels and the two keys with one node number.</summary>
 internal static class WebDirect
 {
     // Two real X25519 keys whose public keys have the same node number (CRC-32), found by generating keys once. Made up for
@@ -23,7 +25,7 @@ internal static class WebDirect
 
     public static string Hex(TestIdentity who) => Convert.ToHexStringLower(who.PublicKey);
 
-    public static WebTopic Topic(string kind, TestIdentity to, TestIdentity from) => WebTopic.Build(kind, to.PublicKey, from.PublicKey);
+    public static WebTopic Topic(string kind, TestIdentity to, TestIdentity from) => WebTopic.ForMessage(kind, to.PublicKey, from.PublicKey);
 
     private static int _counter;
 
@@ -63,10 +65,35 @@ internal static class WebDirect
         Assert.False(probe.Client.IsConnected);
     }
 
-    /// <summary>Subscribes and reports whether the relay closed the connection for it.</summary>
-    public static async Task<bool> SubscribeClosesAsync(this Probe probe, string filter)
+    // ---- Direct channels ----
+
+    /// <summary>The keys every member's app makes from the channel's name and PSK.</summary>
+    public static DirectChannelKey Channel(string name) => DirectChannelKeys.Derive(name, Enumerable.Range(0, 16).Select(i => (byte)i).ToArray());
+
+    public static WebTopic Topic(string kind, DirectChannelKey channel, TestIdentity from) => WebTopic.ForChannel(kind, channel.ChannelId, from.PublicKey);
+
+    /// <summary>The <c>member-proof</c> of this member of the channel.</summary>
+    public static string Proof(DirectChannelKey channel, TestIdentity member) => DirectChannel.MemberProof(channel.ChannelId, DirectChannelKeys.SignMember(channel, member.PublicKey));
+
+    /// <summary>One SUBSCRIBE to the channels, as the app sends it: a filter and a certificate for each, and "not my own" (<c>NoLocal</c>).</summary>
+    public static Task<MqttClientSubscribeResult> JoinAsync(this Probe member, params DirectChannelKey[] channels)
+        => member.SubscribeAsync(channels.Select(c => WebTopic.ChannelFilter(c.ChannelId)), channels.Select(c => Proof(c, member.Identity!)));
+
+    /// <summary>One SUBSCRIBE to these filters with these <c>member-proof</c>s.</summary>
+    public static Task<MqttClientSubscribeResult> SubscribeAsync(this Probe probe, IEnumerable<string> filters, IEnumerable<string> proofs)
+        => probe.Client.SubscribeAsync(new MqttClientSubscribeOptions
+        {
+            TopicFilters = [.. filters.Select(f => new MqttTopicFilterBuilder().WithTopic(f).WithAtLeastOnceQoS().WithNoLocal().Build())],
+            UserProperties = [.. proofs.Select(p => new MqttUserProperty(RelayProtocol.MemberProofProperty, (ReadOnlyMemory<byte>)System.Text.Encoding.UTF8.GetBytes(p)))],
+        });
+
+    /// <summary>Subscribes and reports whether the relay closed the connection for it. A SUBACK that comes first never says "granted".</summary>
+    public static async Task<bool> SubscribeClosesAsync(this Probe probe, string filter, params string[] proofs)
     {
-        try { await probe.SubscribeAsync(filter); } catch (Exception) { /* the relay closes the connection */ }
+        MqttClientSubscribeResult? result = null;
+        try { result = proofs.Length == 0 ? await probe.Client.SubscribeAsync(filter) : await probe.SubscribeAsync([filter], proofs); }
+        catch (Exception) { /* the connection closed first */ }
+        if (result is not null) Assert.False(result.Items.Single().ResultCode <= MqttClientSubscribeResultCode.GrantedQoS2);
         for (var i = 0; i < 100 && probe.Client.IsConnected; i++) await Task.Delay(20);
         return !probe.Client.IsConnected;
     }

@@ -3,6 +3,7 @@ using Microsoft.JSInterop;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Direct;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
@@ -26,10 +27,10 @@ public class LocationSharingServiceTests
     public LocationSharingServiceTests()
     {
         _mqtt.SetupGet(m => m.Region).Returns("US");
-        TestChannels.AlreadyParticipating(_storage);
         var nodes = new NodeService(NullLogger<NodeService>.Instance);
         var identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
-        var channels = TestChannels.WithLongFast(_storage.Object);
+        var channels = TestChannels.WithLongFast(_storage.Object).OnBroadcast();
+        _storage.Invocations.Clear();
         _router = new MessageRouterService(_mqtt.Object, nodes, identity, channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
         _service = new LocationSharingService(new GeolocationInterop(_js), _router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time, ownLocation: _own);
     }
@@ -457,7 +458,7 @@ public class LocationSharingServiceTests
     [Fact]
     public async Task RequestsEnabled_WithNoBroadcastChannel_KeepsRunning_SendsNothing_AndIsNotAnError()
     {
-        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, BroadcastPosition: false, PositionRequests: true)]);
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, BroadcastPosition: false, PositionRequests: true).OnAir(0)]);
         await _service.OnFixAsync(Home);
 
         Assert.Equal(PositionSendReason.None, await _service.EvaluateAndSendAsync(CancellationToken.None));
@@ -471,7 +472,7 @@ public class LocationSharingServiceTests
     public async Task RequestsOnly_WhileSharing_StatusIsActive_NotError_AndTheBannerStaysAway()
     {
         _js.Permission = "granted";
-        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true)]);
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true).OnAir(0)]);
         await _service.LoadAsync();
         await _service.StartSharingAsync();
         try
@@ -491,7 +492,7 @@ public class LocationSharingServiceTests
     [Fact]
     public async Task SendNow_WithRequestsOnly_SaysNoChannelBroadcasts_WithoutBreakingSharing()
     {
-        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true)]);
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true).OnAir(0)]);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _service.SendOnceAsync());
 
@@ -503,14 +504,32 @@ public class LocationSharingServiceTests
     [Fact]
     public async Task TurningOnBroadcast_AfterRequestsOnly_SendsAtOnce()
     {
-        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true)]);
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, false, true).OnAir(0)]);
         await _service.OnFixAsync(Home);
         await _service.EvaluateAndSendAsync(CancellationToken.None);
         VerifyPublished(0);
 
-        await _router.Channels.SetBroadcastAsync(0);
+        await _router.Channels.SetBroadcastAsync("LongFast");
 
         Assert.Equal(PositionSendReason.Initial, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(1);
+    }
+
+    [Fact]
+    public async Task InAChannelTheUserSendsDirectIn_ThePositionGoesToItsWebApps_AndSwitchingToBroadcastSendsItAtOnce()
+    {
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
+        await _router.Channels.SetModeAsync("LongFast", RelayMessenger.Client.Services.Direct.DeliveryMode.Direct);
+        await _service.OnFixAsync(Home);
+
+        Assert.Equal(PositionSendReason.Initial, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        Assert.Equal(PositionSendReason.None, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(0);
+        _mqtt.Verify(m => m.PublishWebAsync(It.Is<string>(t => t.StartsWith("web/1/ch/pos/")), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        _time.Advance(TimeSpan.FromSeconds(31)); // a change waits this long after the last send
+        await _router.Channels.SetModeAsync("LongFast", RelayMessenger.Client.Services.Direct.DeliveryMode.Broadcast);
+        Assert.Equal(PositionSendReason.Changed, await _service.EvaluateAndSendAsync(CancellationToken.None));
         VerifyPublished(1);
     }
 
@@ -678,7 +697,7 @@ public class LocationSharingServiceTests
         });
         var router = new MessageRouterService(_mqtt.Object, new NodeService(NullLogger<NodeService>.Instance),
             new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance),
-            TestChannels.WithLongFast(_storage.Object), NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
+            TestChannels.WithLongFast(_storage.Object).OnBroadcast(), NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
         var service = new LocationSharingService(new GeolocationInterop(_js), router, _storage.Object, NullLogger<LocationSharingService>.Instance, _time, options);
 
         Assert.Equal(new PositionBroadcastSettings(10, false, 250, 60), service.Settings);
@@ -788,7 +807,7 @@ public class LocationSharingServiceTests
     {
         var saved = new Dictionary<string, string>();
         _storage.Setup(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>())).Callback<string, string>((k, v) => saved[k] = v).Returns(Task.CompletedTask);
-        _storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string k) => saved.GetValueOrDefault(k) ?? (k == "mesh_participating" ? "1" : null));
+        _storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string k) => saved.GetValueOrDefault(k));
         return saved;
     }
 
@@ -800,13 +819,13 @@ public class LocationSharingServiceTests
     [InlineData(11)] // and to rougher
     public async Task ChangingThePrecision_SendsAtOnce(int bits)
     {
-        await _router.Channels.SaveAsync([Chan("Hike", 13, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 13, true).OnAir(0)]);
         await _service.OnFixAsync(Home);
         Assert.Equal(PositionSendReason.Initial, await Due());
         _time.Advance(TimeSpan.FromMinutes(1));
         Assert.Equal(PositionSendReason.None, await Due());
 
-        await _router.Channels.SaveAsync([Chan("Hike", bits, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", bits, true).OnAir(0)]);
 
         Assert.Equal(PositionSendReason.Changed, await Due());
         Assert.Equal(PositionSendReason.None, await Due());
@@ -817,12 +836,12 @@ public class LocationSharingServiceTests
     public async Task SeveralChangesInARow_SendOnlyTheLast_HalfAMinuteAfterTheOneBefore()
     {
         await _service.UpdateSettingsAsync(_service.Settings with { SmartMinIntervalSeconds = 3600 }); // a long smart interval does not hold a change back
-        await _router.Channels.SaveAsync([Chan("Hike", 13, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 13, true).OnAir(0)]);
         await _service.OnFixAsync(Home);
         await Due();
-        await _router.Channels.SaveAsync([Chan("Hike", 14, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 14, true).OnAir(0)]);
         Assert.Equal(PositionSendReason.None, await Due());
-        await _router.Channels.SaveAsync([Chan("Hike", 32, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 32, true).OnAir(0)]);
         _time.Advance(TimeSpan.FromSeconds(29));
         Assert.Equal(PositionSendReason.None, await Due());
         _time.Advance(TimeSpan.FromSeconds(1));
@@ -833,15 +852,15 @@ public class LocationSharingServiceTests
     [Fact]
     public async Task MovingTheBroadcast_SendsOnTheNewChannel_AndNotAgainOnTheOldOneWithinTheInterval()
     {
-        await _router.Channels.SaveAsync([Chan("Hike", 13, true), Chan("Camp", 13, false)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 13, true).OnAir(0), Chan("Camp", 13, false).OnAir(1)]);
         await _service.OnFixAsync(Home);
         await Due();
         _time.Advance(TimeSpan.FromMinutes(1));
 
-        await _router.Channels.SaveAsync([Chan("Hike", 13, false), Chan("Camp", 13, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 13, false).OnAir(0), Chan("Camp", 13, true).OnAir(1)]);
         Assert.Equal(PositionSendReason.Changed, await Due());
         _time.Advance(TimeSpan.FromMinutes(1));
-        await _router.Channels.SaveAsync([Chan("Hike", 13, true), Chan("Camp", 13, false)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 13, true).OnAir(0), Chan("Camp", 13, false).OnAir(1)]);
         Assert.Equal(PositionSendReason.None, await Due()); // Hike has it from two minutes ago
         _time.Advance(TimeSpan.FromMinutes(3));
         Assert.Equal(PositionSendReason.Interval, await Due());
@@ -851,7 +870,7 @@ public class LocationSharingServiceTests
     public async Task OpenedAgain_WithinTheInterval_AndNotMoved_SendsNothing_UntilTheIntervalIsOver()
     {
         var saved = Saved();
-        await _router.Channels.SaveAsync([Chan("Hike", 13, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 13, true).OnAir(0)]);
         await _service.OnFixAsync(Home);
         await Due();
         Assert.True(saved.ContainsKey("position_sent"));
@@ -870,7 +889,7 @@ public class LocationSharingServiceTests
     public async Task OpenedAgain_AfterMovingFarEnough_SendsPerSmartPosition()
     {
         Saved();
-        await _router.Channels.SaveAsync([Chan("Hike", 13, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 13, true).OnAir(0)]);
         await _service.OnFixAsync(Home);
         await Due();
         _time.Advance(TimeSpan.FromSeconds(31));
@@ -887,11 +906,11 @@ public class LocationSharingServiceTests
     public async Task ClosedRightAfterSavingAPrecision_TheNextOpenSendsIt()
     {
         Saved();
-        await _router.Channels.SaveAsync([Chan("Hike", 13, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 13, true).OnAir(0)]);
         await _service.OnFixAsync(Home);
         await Due();
         _time.Advance(TimeSpan.FromSeconds(10));
-        await _router.Channels.SaveAsync([Chan("Hike", 32, true)]);
+        await _router.Channels.SaveAsync([Chan("Hike", 32, true).OnAir(0)]);
         Assert.Equal(PositionSendReason.None, await Due()); // too soon, and then the app is closed
 
         _time.Advance(TimeSpan.FromMinutes(1));
@@ -937,7 +956,7 @@ public class LocationSharingServiceTests
     // ---- The header pin, the bar and the pull start ----
 
     private Task Share(params ChannelConfig[] channels) => _router.Channels.SaveAsync(channels.ToList());
-    private static ChannelConfig Own(int bits, bool broadcast, bool requests) => new("Hike", "slKH6EEjI7j/MoID7GWIqA==", bits, broadcast, requests);
+    private static ChannelConfig Own(int bits, bool broadcast, bool requests) => new("Hike", "slKH6EEjI7j/MoID7GWIqA==", bits, broadcast, requests, Number: 1, Mode: DeliveryMode.Broadcast);
 
     [Theory]
     [InlineData(32, true, true, LocationReach.Precise, "pos-precise", "pos-precise-off")]
@@ -960,7 +979,7 @@ public class LocationSharingServiceTests
         Assert.Equal(LocationSignal.Off, _service.Signal); // grey, with the green bar
         Assert.NotNull(_service.Bar);
 
-        await Share(Own(13, false, true)); // joined from a link that shares a position
+        await Share(Own(13, false, true)); // switched on in its settings
         Assert.Equal(LocationSignal.Problem, _service.Signal); // red
         Assert.NotNull(_service.Bar);
     }
@@ -1084,7 +1103,7 @@ public class LocationSharingServiceTests
     }
 
     [Fact]
-    public async Task AddingAChannel_TurnsNothingRed_UntilTheUserTries_AlsoAfterAReload()
+    public async Task LettingAChannelShare_TurnsNothingRed_UntilTheUserTries_AlsoAfterAReload()
     {
         var saved = Saved();
         await Share(Own(13, false, false));
@@ -1092,7 +1111,7 @@ public class LocationSharingServiceTests
         var signals = new List<LocationSignal>();
         _service.OnChanged += () => signals.Add(_service.Signal);
 
-        _service.BeforeAdding();
+        _service.BeforeSharing();
         await Share(Own(13, false, true));
         _service.AskIfNeeded(Own(13, false, true));
         Assert.NotNull(_service.AskFor);
@@ -1117,14 +1136,14 @@ public class LocationSharingServiceTests
     public async Task AddingAChannel_WhileThePinIsRed_LeavesItRed_AndAddingOneThatSharesNothingChangesNothing()
     {
         await _service.LoadAsync(); // LongFast broadcasts, location never set up: red
-        _service.BeforeAdding();
+        _service.BeforeSharing();
         _service.AskIfNeeded(Own(13, false, true));
         _service.CloseAsk();
         Assert.Equal(LocationSignal.Problem, _service.Signal);
 
         await Share(Own(13, false, false));
         Assert.Equal(LocationSignal.Off, _service.Signal);
-        _service.BeforeAdding();
+        _service.BeforeSharing();
         _service.AskIfNeeded(Own(13, false, false));
         await Share(Own(13, false, true)); // later, in the editor
         Assert.Equal(LocationSignal.Problem, _service.Signal);
@@ -1133,7 +1152,7 @@ public class LocationSharingServiceTests
     [Fact]
     public void TheQuestion_SaysWhatTheChannelDoesWithTheLocation()
     {
-        Assert.StartsWith("\"Hike\" is set to broadcast your precise position and answer position requests, but", LocationPin.AskText(Own(32, true, true)));
+        Assert.StartsWith("\"Hike\" is set to share your precise position, but", LocationPin.AskText(Own(32, true, true)));
         Assert.StartsWith("\"Hike\" is set to answer requests for your approximate position, but", LocationPin.AskText(Own(13, false, true)));
     }
 

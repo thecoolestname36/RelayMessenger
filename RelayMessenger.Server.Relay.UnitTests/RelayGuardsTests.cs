@@ -165,14 +165,17 @@ public class RelayGuardsEndToEndTests
     [Fact]
     public void ForwardedWebPackets_KnowsExactRepeats_AndForgetsTheOldestFirst()
     {
-        static System.Buffers.ReadOnlySequence<byte> B(params byte[] b) => new(b);
+        static UInt128 P(string topic, params byte[] b) => ForwardedWebPackets.Fingerprint(topic, new(b));
         var known = new ForwardedWebPackets(capacity: 2);
-        Assert.True(known.TryAdd("msh/a", B(1)));
-        Assert.False(known.TryAdd("msh/a", B(1)));
-        Assert.True(known.TryAdd("msh/b", B(1)));  // another topic
-        Assert.False(known.TryAdd("msh/b", B(1)));
-        Assert.True(known.TryAdd("msh/a", B(2)));  // other bytes; the first packet is forgotten
-        Assert.True(known.TryAdd("msh/a", B(1)));
+        Assert.False(known.Contains(P("msh/a", 1)));
+        Assert.True(known.TryAdd(P("msh/a", 1))); // looking it up did not remember it
+        Assert.True(known.Contains(P("msh/a", 1)));
+        Assert.False(known.TryAdd(P("msh/a", 1)));
+        Assert.True(known.TryAdd(P("msh/b", 1)));  // another topic
+        Assert.False(known.TryAdd(P("msh/b", 1)));
+        Assert.True(known.TryAdd(P("msh/a", 2)));  // other bytes; the first packet is forgotten
+        Assert.False(known.Contains(P("msh/a", 1)));
+        Assert.True(known.TryAdd(P("msh/a", 1)));
     }
 
     [Fact]

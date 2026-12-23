@@ -1,0 +1,20 @@
+@* One thing an admin approves for a conversation, as a row of its card: icon, title and what there is to say, at the end its state or the
+   button that asks, and below what this device chooses for itself (css/prefs.css .svc). *@
+<div class="svc">
+    <span class="svc-icon @Color"><i class="bi @Icon" aria-hidden="true"></i></span>
+    <span class="svc-text">
+        <span class="pref-title">@Title</span>
+        @Summary
+    </span>
+    @if (End is not null) { <span class="svc-end">@End</span> }
+    @ChildContent
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Icon { get; set; } = "";
+    [Parameter] public string Color { get; set; } = "";
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public RenderFragment? Summary { get; set; }
+    [Parameter] public RenderFragment? End { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

@@ -357,23 +357,25 @@ window.relayMessenger = window.relayMessenger || {};
             return div;
         }
 
-        // Waypoint popup: name, description, who made it, expiry, and Edit when we may change it.
+        // Waypoint popup: name, description, who made it, expiry, where it is, Edit when we may change it and Details when we sent it.
         function waypointContent(w) {
             const div = document.createElement('div');
             div.className = 'map-info';
             const exp = w.expiresMs ? `<br><small>Expires ${esc(new Date(w.expiresMs).toLocaleString())}</small>` : '';
             const by = w.by ? `<br><small>By ${esc(w.by)}${w.locked ? ' · <i class="bi bi-lock-fill"></i> locked' : ''}</small>` : '';
-            const channel = w.channel ? `<br><small>Channel: ${esc(w.channel)}</small>` : '';
-            div.innerHTML = `<b>${esc(w.icon || '📍')} ${esc(w.name || 'Waypoint')}</b>${w.description ? '<br>' + esc(w.description) : ''}${by}${channel}${exp}`;
-            if (callbacks && w.editable) {
-                const actions = document.createElement('div');
-                actions.className = 'map-info-actions';
-                actions.appendChild(button('bi-pencil', 'Edit', () => {
-                    closeInfo();
-                    callbacks.invokeMethodAsync('OnEditWaypoint', w.id).catch(err => console.warn('Could not open the waypoint editor', err));
-                }));
-                div.appendChild(actions);
-            }
+            const places = w.places ? `<br><small>In: ${esc(w.places)}</small>` : '';
+            div.innerHTML = `<b>${esc(w.icon || '📍')} ${esc(w.name || 'Waypoint')}</b>${w.description ? '<br>' + esc(w.description) : ''}${by}${places}${exp}`;
+            const actions = document.createElement('div');
+            actions.className = 'map-info-actions';
+            if (callbacks && w.editable) actions.appendChild(button('bi-pencil', 'Edit', () => {
+                closeInfo();
+                callbacks.invokeMethodAsync('OnEditWaypoint', w.id).catch(err => console.warn('Could not open the waypoint editor', err));
+            }));
+            if (callbacks && w.details) actions.appendChild(button('bi-info-circle', 'Details', () => {
+                closeInfo();
+                callbacks.invokeMethodAsync('OnPinDetails', w.id).catch(err => console.warn('Could not open the waypoint details', err));
+            }));
+            if (actions.childElementCount) div.appendChild(actions);
             return div;
         }
 
@@ -869,6 +871,17 @@ window.relayMessenger = window.relayMessenger || {};
                 fitPending = false;
                 map.easeTo({ center: lngLatOf(e), zoom: Math.max(map.getZoom(), FOCUS_ZOOM) });
                 openInfo(e.isMe ? ME_KEY : id);
+            },
+
+            // A tap on a pin's line in a thread: go to it and open its popup.
+            focusWaypoint: function (id) {
+                const w = (ov.waypoints || []).find(x => x.id === id);
+                if (!w) return;
+                reportMoved();
+                fitPending = false;
+                map.easeTo({ center: [w.longitude, w.latitude], zoom: Math.max(map.getZoom(), FOCUS_ZOOM) });
+                openKey = null;
+                showPopup([w.longitude, w.latitude], waypointContent(w), MARKER_OFFSET);
             },
 
             // Node-data overlays: precision circles, neighbour links, waypoints and a heatmap. .NET sends only

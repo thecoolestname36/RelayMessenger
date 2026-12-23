@@ -30,7 +30,7 @@ public class OutboundQueueWebTests
 
     /// <summary>A message whose first payload byte is its id, so the fakes can tell what went out.</summary>
     private static WebPublish Web(uint id, string kind = WebTopic.Text, byte marker = 0)
-        => new(WebTopic.Build(kind, You, Me).Topic, [(byte)id, marker], id);
+        => new(WebTopic.ForMessage(kind, You, Me).Topic, [(byte)id, marker], id);
 
     private static MeshPublish Mesh(byte id)
         => new("msh/US/2/e/LongFast/!1", [id], new Meshtastic.Protobufs.MeshPacket { Id = id });
@@ -54,8 +54,8 @@ public class OutboundQueueWebTests
     {
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.FromMilliseconds(200));
 
-        queue.EnqueueWeb(Web(1, WebTopic.Mode), OutboundKind.WebMode); // goes at once
-        queue.EnqueueWeb(Web(2, WebTopic.Mode), OutboundKind.WebMode);
+        queue.EnqueueWeb(Web(1, WebTopic.NodeInfo), OutboundKind.WebNodeInfo); // goes at once
+        queue.EnqueueWeb(Web(2, WebTopic.NodeInfo), OutboundKind.WebNodeInfo);
         queue.EnqueueWeb(Web(3), OutboundKind.WebText);
         queue.EnqueueWeb(Web(4), OutboundKind.WebText);
 
@@ -68,9 +68,9 @@ public class OutboundQueueWebTests
     {
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.FromMilliseconds(200));
 
-        queue.EnqueueWeb(Web(1, WebTopic.Mode), OutboundKind.WebMode); // goes at once
+        queue.EnqueueWeb(Web(1, WebTopic.NodeInfo), OutboundKind.WebNodeInfo); // goes at once
         queue.EnqueueWeb(Web(2, WebTopic.Ack), OutboundKind.WebAck);
-        queue.EnqueueWeb(Web(3, WebTopic.Mode), OutboundKind.WebMode);
+        queue.EnqueueWeb(Web(3, WebTopic.NodeInfo), OutboundKind.WebNodeInfo);
         queue.EnqueueWeb(Web(4, WebTopic.Ack), OutboundKind.WebAck);
         queue.EnqueueWeb(Web(5), OutboundKind.WebText);
 
@@ -167,12 +167,12 @@ public class OutboundQueueWebTests
     }
 
     [Fact]
-    public async Task WithoutAProvenKey_AWebModeIsDroppedSilently()
+    public async Task WithoutAProvenKey_ANodeInfoIsDroppedSilently()
     {
         _mqtt.SetupGet(m => m.WebDm).Returns(WebDmStatus.Unproven);
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero);
 
-        queue.EnqueueWeb(Web(6, WebTopic.Mode), OutboundKind.WebMode);
+        queue.EnqueueWeb(Web(6, WebTopic.NodeInfo), OutboundKind.WebNodeInfo);
 
         await Until(() => queue.Count == 0);
         Assert.False(queue.IsFailed(6));
@@ -223,13 +223,13 @@ public class OutboundQueueWebTests
     }
 
     [Fact]
-    public async Task AWebModeNeverConfirmed_GoesSilently()
+    public async Task ANodeInfoNeverConfirmed_GoesSilently()
     {
         _mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new PublishUnconfirmedException("no puback"));
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero) { ConnectedRetryDelay = TimeSpan.Zero };
 
-        queue.EnqueueWeb(Web(10, WebTopic.Mode), OutboundKind.WebMode);
+        queue.EnqueueWeb(Web(10, WebTopic.NodeInfo), OutboundKind.WebNodeInfo);
 
         await Until(() => queue.Count == 0);
         Assert.False(queue.IsFailed(10));
@@ -240,10 +240,10 @@ public class OutboundQueueWebTests
     {
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.FromMilliseconds(200));
         queue.EnqueueWeb(Web(1), OutboundKind.WebText); // goes at once
-        queue.EnqueueWeb(Web(2, WebTopic.Mode), OutboundKind.WebMode);
-        queue.EnqueueWeb(Web(3, WebTopic.Mode), OutboundKind.WebMode);
+        queue.EnqueueWeb(Web(2, WebTopic.NodeInfo), OutboundKind.WebNodeInfo);
+        queue.EnqueueWeb(Web(3, WebTopic.NodeInfo), OutboundKind.WebNodeInfo);
 
-        Assert.True(queue.ReplaceWaiting(2, Web(4, WebTopic.Mode)));
+        Assert.True(queue.ReplaceWaiting(2, Web(4, WebTopic.NodeInfo)));
 
         Assert.False(queue.IsQueued(2));
         Assert.True(queue.IsQueued(4));
@@ -289,9 +289,9 @@ public class OutboundQueueWebTests
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero) { ConnectedRetryDelay = TimeSpan.Zero };
         queue.EnqueueWeb(Web(1), OutboundKind.WebText);
         await Until(() => Volatile.Read(ref calls) >= 1);
-        queue.EnqueueWeb(Web(2, WebTopic.Mode), OutboundKind.WebMode);
+        queue.EnqueueWeb(Web(2, WebTopic.NodeInfo), OutboundKind.WebNodeInfo);
 
-        Assert.True(queue.ReplaceWaiting(2, Web(3, WebTopic.Mode))); // never tried: replaced
+        Assert.True(queue.ReplaceWaiting(2, Web(3, WebTopic.NodeInfo))); // never tried: replaced
         Assert.False(queue.ReplaceWaiting(1, Web(4))); // tried: its bytes must go again
         again.SetResult();
     }
@@ -314,12 +314,12 @@ public class OutboundQueueWebTests
         queue.Enqueue(Mesh(1), OutboundKind.Text);
         queue.Enqueue(Mesh(2), OutboundKind.Text);
         queue.EnqueueWeb(Web(3), OutboundKind.WebText);
-        queue.EnqueueWeb(Web(4, WebTopic.Mode), OutboundKind.WebMode);
+        queue.EnqueueWeb(Web(4, WebTopic.NodeInfo), OutboundKind.WebNodeInfo);
         await Until(() => SentWeb().Count == 1 && SentMesh().Count == 1);
 
         Assert.Equal(2, queue.Count);
         Assert.Equal(1, queue.CountOf(OutboundKind.Text));
-        Assert.Equal(1, queue.CountOf(OutboundKind.WebMode));
+        Assert.Equal(1, queue.CountOf(OutboundKind.WebNodeInfo));
         Assert.Equal(0, queue.CountOf(OutboundKind.WebText));
         Assert.True(queue.IsQueued(2));
         Assert.True(queue.IsQueued(4));

@@ -12,7 +12,7 @@ public sealed class ModuleTests
     public async Task TheModule_ResolvesItsServices()
     {
         await using var host = await PushHost.StartAsync();
-        Assert.Equal(["msh/US/2/e/#", "web/1/text/#"], host.Handler.TopicFilters);
+        Assert.Equal(["msh/US/2/e/#", "web/1/dm/text/#", "web/1/ch/text/#"], host.Handler.TopicFilters);
         _ = host.Get<ISubscriptionService>();
         _ = host.Get<IMembership>();
         _ = host.Get<IWebPushClient>();

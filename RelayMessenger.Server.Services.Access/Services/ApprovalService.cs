@@ -1,0 +1,352 @@
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using RelayMessenger.Server.Services.Access.Options;
+using RelayMessenger.Server.Services.Access.Storage;
+using RelayMessenger.Server.Services.Common.Approvals;
+using RelayMessenger.Server.Services.Common.Auth;
+using RelayMessenger.Server.Services.Common.Hub;
+using RelayMessenger.Server.Services.Common.Membership;
+using RelayMessenger.Server.Services.Common.Trust;
+using RelayMessenger.Shared;
+using RelayMessenger.Shared.Services;
+
+namespace RelayMessenger.Server.Services.Access.Services;
+
+/// <summary>
+/// Who asks for what, and what an admin answers (docs/approvals-contract.md §4, docs/conversation-modes-plan.md §6). A member asks for one
+/// service for one conversation; an admin says yes or no. Requests are in memory only (a restart empties them, people ask again); answers
+/// are saved, yes and no (<see cref="ApprovalBook"/>).
+/// <list type="bullet">
+/// <item>Nothing is approved that nobody in the conversation asked for. An admin's own request is approved at once, which is how a channel
+/// is approved in advance: with the certificate that proves the admin is in it.</item>
+/// <item>A no blocks until an admin changes it. It may be asked for again, and stays blocked while that request is open.</item>
+/// <item>A message's Broadcast can name the other person's node number, when it does not follow from their key. An admin approves it like the
+/// rest: another number is another request, and until its answer what was approved goes on holding.</item>
+/// <item>An admin answers the request they were shown, named by its time (<see cref="ApprovalBody.AtMs"/>). Who asked may have asked for something else
+/// since, and nobody approves what they have not seen.</item>
+/// <item>The modules have their say (<see cref="IApprovalRule"/>) when a request comes in, so nobody waits for a yes that cannot be given,
+/// and again before the yes. They hear of every approval that goes.</item>
+/// </list>
+/// Changes run one at a time, and one that has been saved runs to its end (the modules and the hub are told) even when its caller is gone.
+/// </summary>
+internal sealed class ApprovalService(ApprovalBook book, IEnumerable<IApprovalRule> rules, ITrustedUsers trusted, IMembership membership, IHubNotifier notifier,
+    IOptions<AccessOptions> options, TimeProvider time, ILogger<ApprovalService> log) : IApprovalService
+{
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    /// <summary>
+    /// The open requests, oldest first; replaced whole, by the holder of the gate. A reader takes them before the saved answers: a request
+    /// goes only after its answer is saved, so it never looks as if there were neither.
+    /// </summary>
+    private volatile IReadOnlyList<OpenRequest> _open = [];
+
+    /// <summary>The time of the newest request there was, open or not. Under the gate.</summary>
+    private long _lastAtMs;
+
+    /// <summary>
+    /// The time of a request or an answer, under the gate. It is also its name in what an admin sends back (<see cref="ApprovalBody.AtMs"/>),
+    /// so no two have the same, however fast they come.
+    /// </summary>
+    private long NextAtMs() => _lastAtMs = Math.Max(time.GetUtcNow().ToUnixTimeMilliseconds(), _lastAtMs + 1);
+
+    // ---- Whoever is proven ----
+
+    public async Task<Outcome<ApprovalStatus>> RequestAsync(string key, ApprovalRequestBody body, CancellationToken ct = default)
+    {
+        var (what, number) = (body.What, body.Number);
+        var named = new List<KeyedConversationId>();
+        foreach (var entry in body.Conversations)
+        {
+            if (!KeyedConversationId.TryParse(entry?.Id, out var id)) return BadRequest<ApprovalStatus>();
+            named.Add(id);
+        }
+        if (!ApprovalKinds.IsKnown(what) || !Sides.TryOrder(named, out var asked) || !Sides.CanApprove(what, asked, number)) return BadRequest<ApprovalStatus>();
+        if (body.PeerNode is not null && (what != ApprovalKinds.Broadcast || !asked[0].IsMessage)) return BadRequest<ApprovalStatus>();
+        var caller = Convert.FromBase64String(key);
+        for (var i = 0; i < named.Count; i++)
+            if (!membership.IsMember(caller, named[i], body.Conversations[i].Proof)) return Forbidden<ApprovalStatus>();
+        if (!TryReadPeerNode(body.PeerNode, asked[0], caller, out var peerNode)) return BadRequest<ApprovalStatus>();
+
+        var isAdmin = await trusted.GetTrustAsync(key, ct) == TrustLevel.Admin;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var answers = await book.GetAsync(ct);
+            var sides = answers.SidesOf(asked);
+            // Asking again changes nothing: neither what is approved nor a request that is open for the channel, whoever asked.
+            if (!answers.IsApproved(what, sides, peerNode) && (isAdmin || !_open.Any(r => r.What == what && answers.SidesOf(r.Sides)[0] == sides[0])))
+            {
+                if (await RefusalAsync<ApprovalStatus>(answers, what, sides, ct) is { } refusal) return refusal;
+                if (isAdmin) await SaveYesAsync(answers, new Decision(what, sides, true, NodeOf(key), NextAtMs(), number, answers.PeerNodesWith(what, sides[0], peerNode)), ct);
+                else
+                {
+                    if (_open.Count >= options.Value.MaxApprovalRequests || _open.Count(r => r.Key == key) >= ServicesLimits.MaxApprovalRequestsPerKey)
+                        return Outcome<ApprovalStatus>.Fail(StatusCodes.Status429TooManyRequests, ServicesErrors.Busy);
+                    var request = new OpenRequest(what, asked, key, IdentityKeys.NodeOf(key), OpenRequest.CleanLabel(body.Label), NextAtMs(), number, peerNode);
+                    await ChangeAsync(answers, sides, () => { _open = [.. _open, request]; return Task.CompletedTask; });
+                }
+            }
+            return Outcome<ApprovalStatus>.Ok(StatusOf(_open, await book.GetAsync(ct), what, named[0], key));
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<Outcome<ApprovalStatusResponse>> StatusAsync(string key, ApprovalStatusRequest body, CancellationToken ct = default)
+    {
+        if (!ApprovalKinds.IsKnown(body.What)) return BadRequest<ApprovalStatusResponse>();
+        var caller = Convert.FromBase64String(key);
+        var open = _open;
+        var answers = await book.GetAsync(ct);
+        var statuses = new List<ApprovalStatus>();
+        foreach (var entry in body.Conversations)
+            if (KeyedConversationId.TryParse(entry?.Id, out var id) && membership.IsMember(caller, id, entry!.Proof))
+                statuses.Add(StatusOf(open, answers, body.What, id, key));
+        return Outcome<ApprovalStatusResponse>.Ok(new ApprovalStatusResponse([.. statuses]));
+    }
+
+    public async Task<Outcome<ApprovalStatus>> WithdrawRequestAsync(string key, ApprovalBody body, CancellationToken ct = default)
+    {
+        if (!TryRead(body, out var id)) return BadRequest<ApprovalStatus>();
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var answers = await book.GetAsync(ct);
+            // The same answer when there is none and when it is somebody else's: the caller has proven nothing about the conversation.
+            if (!TryFindOpen(answers, body.What, id, key, out var request) || request is null) return BadRequest<ApprovalStatus>();
+            await ChangeAsync(answers, answers.SidesOf(request.Sides), () => { Close(request); return Task.CompletedTask; });
+            return Outcome<ApprovalStatus>.Ok(StatusOf(_open, answers, body.What, id, key));
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<Outcome<ApprovalStatus>> EndAsync(string key, ApprovalBody body, CancellationToken ct = default)
+    {
+        if (!TryRead(body, out var id) || body.What != ApprovalKinds.History) return BadRequest<ApprovalStatus>();
+        // One member must not delete a channel's history for everybody: only an admin ends that.
+        if (!id.IsMessage || !membership.IsMember(Convert.FromBase64String(key), id, proof: null)) return Forbidden<ApprovalStatus>();
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var answers = await book.GetAsync(ct);
+            // Nothing to end is no error: both may do it at once. It never lifts an admin's no.
+            if (answers.ApprovalOf(body.What, id) is { } yes) await SaveGoneAsync(answers, yes, answers.Without(yes.What, yes.Sides), ct);
+            return Outcome<ApprovalStatus>.Ok(StatusOf(_open, await book.GetAsync(ct), body.What, id, key));
+        }
+        finally { _gate.Release(); }
+    }
+
+    // ---- Admin ----
+
+    public async Task<ApprovalsOverview> OverviewAsync(CancellationToken ct = default)
+    {
+        var open = _open;
+        var answers = await book.GetAsync(ct);
+        return new ApprovalsOverview(
+            [.. open.Select(r => (Request: r, Sides: answers.SidesOf(r.Sides))).Select(r => new PendingApproval(r.Request.What, Texts(r.Sides), r.Request.Key,
+                IdentityKeys.NodeText(r.Request.Node), r.Request.Label, r.Request.AtMs, HasPublicKey(r.Sides), r.Request.Number, r.Request.PeerNode?.ToString()))],
+            [.. answers.Decisions.OrderBy(d => d.AtMs).Select(d => new ApprovalDecision(d.What, Texts(d.Sides), d.Approved, d.By, d.AtMs, HasPublicKey(d.Sides), d.Number,
+                d.PeerNodes?.Select(p => p.ToString()).ToArray()))]);
+
+        static string[] Texts(IReadOnlyList<KeyedConversationId> sides) => [.. sides.Select(id => id.ToString())];
+        static bool HasPublicKey(IReadOnlyList<KeyedConversationId> sides) => sides.Any(id => PublicChannelKeys.Contains(id.KeyId));
+    }
+
+    public Task<Outcome<ApprovalsOverview>> ApproveAsync(string adminKey, ApprovalBody body, CancellationToken ct = default)
+        => AnswerAsync(body, async (answers, id) =>
+        {
+            // An open request, else an earlier no. Nothing else: nothing is approved that nobody has asked for.
+            if (!TryFindOpen(answers, body.What, id, asker: null, out var request)) return BadRequest<ApprovalsOverview>();
+            var no = answers.AnswerFor(body.What, id, approved: false);
+            // What the admin was shown: the request, or the no it changes. Another one may be there since.
+            if ((request?.AtMs ?? no?.AtMs) != body.AtMs) return Changed();
+            if ((request?.Sides ?? no?.Sides) is not { } named) return BadRequest<ApprovalsOverview>();
+            var sides = answers.SidesOf(named);
+            var (number, peerNodes) = request is null ? (no!.Number, no.PeerNodes) : (request.Number, answers.PeerNodesWith(body.What, sides[0], request.PeerNode));
+            if (!Sides.CanApprove(body.What, sides, number)) return BadRequest<ApprovalsOverview>();
+            if (await RefusalAsync<ApprovalsOverview>(answers, body.What, sides, ct) is { } refusal) return refusal;
+            await SaveYesAsync(answers, new Decision(body.What, sides, true, NodeOf(adminKey), NextAtMs(), number, peerNodes), ct);
+            return null;
+        }, ct);
+
+    public Task<Outcome<ApprovalsOverview>> DenyAsync(string adminKey, ApprovalBody body, CancellationToken ct = default)
+        => AnswerAsync(body, async (answers, id) =>
+        {
+            if (!TryFindOpen(answers, body.What, id, asker: null, out var request)) return BadRequest<ApprovalsOverview>();
+            if (request?.AtMs != body.AtMs) return Changed();
+            if (request is null) return BadRequest<ApprovalsOverview>();
+            var sides = answers.SidesOf(request.Sides);
+            var no = new Decision(body.What, sides, false, NodeOf(adminKey), NextAtMs(), request.Number, answers.PeerNodesWith(body.What, sides[0], request.PeerNode));
+            if (sides[0].IsMessage && answers.ApprovalOf(body.What, sides[0]) is { } yes)
+            {
+                // The request was for another node number. A no is a no to the conversation, so what was approved goes with it.
+                await SaveGoneAsync(answers, yes, answers.With(no), ct, request);
+                return null;
+            }
+            // A channel's side that is approved stays so: the no is to the rest of the request. Taking an approval back is an answer of its own.
+            no = no with { Sides = [.. sides.Where(side => answers.ApprovalOf(body.What, side) is null)] };
+            await ChangeAsync(answers, sides, async () =>
+            {
+                if (no.Sides.Count > 0) await book.SaveAsync(answers.With(no), ct);
+                Close(request);
+            });
+            return null;
+        }, ct);
+
+    public Task<Outcome<ApprovalsOverview>> TakeBackAsync(string adminKey, ApprovalBody body, CancellationToken ct = default)
+        => AnswerAsync(body, async (answers, id) =>
+        {
+            if (answers.AnswerFor(body.What, id, approved: true) is not { } yes) return BadRequest<ApprovalsOverview>();
+            await SaveGoneAsync(answers, yes, answers.With(yes with { Approved = false, By = NodeOf(adminKey), AtMs = NextAtMs() }), ct);
+            return null;
+        }, ct);
+
+    /// <summary>One answer of an admin, under the gate: null from <paramref name="answer"/> means done, and the admin gets the new overview.</summary>
+    private async Task<Outcome<ApprovalsOverview>> AnswerAsync(ApprovalBody body, Func<SavedAnswers, KeyedConversationId, Task<Outcome<ApprovalsOverview>?>> answer, CancellationToken ct)
+    {
+        if (!TryRead(body, out var id)) return BadRequest<ApprovalsOverview>();
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (await answer(await book.GetAsync(ct), id) is { } refusal) return refusal;
+        }
+        finally { _gate.Release(); }
+        return Outcome<ApprovalsOverview>.Ok(await OverviewAsync(ct));
+    }
+
+    // ---- What speaks against a yes ----
+
+    /// <summary>
+    /// Why these sides cannot be approved, or null: another Broadcast side is paired already, or a module says no, to this service or to
+    /// another one whose approval would grow with the channel. "Not ready" counts only for the service that is asked for: a store that is down
+    /// touches neither Broadcast nor notifications (docs/approvals-contract.md §8), so another service's approval grows all the same.
+    /// </summary>
+    private async Task<Outcome<T>?> RefusalAsync<T>(SavedAnswers answers, string what, IReadOnlyList<KeyedConversationId> sides, CancellationToken ct)
+    {
+        if (answers.TakenSide(sides) is { } taken) return Outcome<T>.Fail(StatusCodes.Status409Conflict, ServicesErrors.SideTaken, taken.ToString());
+        foreach (var service in answers.Growing(what, sides).Prepend(what))
+        {
+            IReadOnlyList<KeyedConversationId> others = [.. answers.Approved(service).Except(sides)];
+            foreach (var rule in rules)
+                if (await rule.CheckAsync(service, sides, others, ct) is { } code && (service == what || code != ServicesErrors.NotReady))
+                    return Outcome<T>.Fail(code == ServicesErrors.NotReady ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status409Conflict, code);
+        }
+        return null;
+    }
+
+    // ---- Changing (under the gate) ----
+
+    /// <summary>Saves a yes, and closes every request it answers, also another person's.</summary>
+    private Task SaveYesAsync(SavedAnswers answers, Decision yes, CancellationToken ct)
+        => ChangeAsync(answers, yes.Sides, async () =>
+        {
+            await book.SaveAsync(answers.With(yes), ct);
+            var now = await book.GetAsync(CancellationToken.None);
+            _open = [.. _open.Where(r => !now.IsApproved(r.What, now.SidesOf(r.Sides), r.PeerNode))];
+        });
+
+    /// <summary>
+    /// Saves that an approval is gone, taken back or ended, and tells the modules, which delete what they have by it.
+    /// <paramref name="answered"/>: the request that a no has answered.
+    /// </summary>
+    private Task SaveGoneAsync(SavedAnswers answers, Decision yes, IReadOnlyList<Decision> next, CancellationToken ct, OpenRequest? answered = null)
+        => ChangeAsync(answers, yes.Sides, async () =>
+        {
+            await book.SaveAsync(next, ct);
+            if (answered is not null) Close(answered);
+            var approved = (await book.GetAsync(CancellationToken.None)).Approved(yes.What);
+            foreach (var rule in rules)
+            {
+                // One module's failure must not stop the others or undo the change.
+                try { await rule.OnGoneAsync(yes.What, yes.Sides, approved, CancellationToken.None); }
+                catch (Exception ex) { log.LogWarning(ex, "A module failed to act on an approval for {What} that is gone.", yes.What); }
+            }
+        });
+
+    private void Close(OpenRequest request) => _open = [.. _open.Where(r => r != request)];
+
+    /// <summary>
+    /// Makes one change to these sides of a conversation and tells what came of it: each side whose state or numbers are others now, for
+    /// each service, to those who watch it and to whoever's request came or went by it; and the admins, when the number of open requests changed.
+    /// </summary>
+    private async Task ChangeAsync(SavedAnswers answers, IReadOnlyList<KeyedConversationId> sides, Func<Task> change)
+    {
+        var (openBefore, before) = (_open, StatesOf(_open, answers, sides));
+        await change();
+        var after = StatesOf(_open, await book.GetAsync(CancellationToken.None), sides);
+        var moved = openBefore.Except(_open).Concat(_open.Except(openBefore)).ToArray();
+        for (var i = 0; i < after.Length; i++)
+        {
+            if (after[i] == before[i]) continue;
+            var (what, id, status, _) = after[i];
+            var news = new ApprovalNews(what, status.Conversation, status.State, status.Number); // no node number: whose it is depends on who reads it
+            string?[] askers = [.. moved.Where(r => r.What == what && r.Sides.Contains(id)).Select(r => r.Key).Distinct()];
+            foreach (var asker in askers.DefaultIfEmpty(null)) await notifier.ApprovalChangedAsync(news, asker, CancellationToken.None);
+        }
+        if (_open.Count != openBefore.Count) await notifier.AdminChangedAsync(_open.Count, CancellationToken.None);
+    }
+
+    // ---- Reading ----
+
+    private static (string What, KeyedConversationId Id, ApprovalStatus Status, string PeerNodes)[] StatesOf(IReadOnlyList<OpenRequest> open, SavedAnswers answers,
+        IReadOnlyList<KeyedConversationId> sides)
+        => [.. ApprovalKinds.All.SelectMany(what => sides.Select(id => (what, id, StatusOf(open, answers, what, id, key: null),
+            string.Join(' ', (answers.ApprovalOf(what, id)?.PeerNodes ?? []).Select(p => $"{p.Key}{p}")))))];
+
+    /// <summary>
+    /// What a member is told of one id: approved, else asked for, else denied, else none. A side of a channel that is approved stays so while a
+    /// request is open that adds the other side. A message that is approved has a request open only for another node number: that one waits.
+    /// </summary>
+    private static ApprovalStatus StatusOf(IReadOnlyList<OpenRequest> open, SavedAnswers answers, string what, KeyedConversationId id, string? key)
+    {
+        var yes = answers.ApprovalOf(what, id);
+        var peerNode = key is null || yes?.PeerNodes is not { } nodes || id.PeerOf(Convert.FromBase64String(key)) is not { } peer
+            ? null : nodes.FirstOrDefault(p => p.Key == Convert.ToHexStringLower(peer))?.ToString();
+        var asked = open.Where(r => Covers(answers, r, what, id)).ToArray();
+        if (yes is not null && (asked.Length == 0 || !id.IsMessage)) return new ApprovalStatus(id.ToString(), ApprovalStates.Approved, yes.Number, PeerNode: peerNode);
+        if (asked.Length > 0) return new ApprovalStatus(id.ToString(), ApprovalStates.Pending, ByMe: asked.Any(r => r.Key == key), PeerNode: peerNode);
+        return new ApprovalStatus(id.ToString(), answers.AnswerFor(what, id, approved: false) is null ? ApprovalStates.None : ApprovalStates.Denied);
+    }
+
+    private static bool Covers(SavedAnswers answers, OpenRequest request, string what, KeyedConversationId id)
+        => request.What == what && answers.SidesOf(request.Sides).Contains(id);
+
+    /// <summary>
+    /// The open request for a conversation that has this id, of <paramref name="asker"/> alone or of anybody; <paramref name="request"/> is null
+    /// when there is none. Two requests can name one Broadcast side, each with another Direct side: then the Direct side tells which is
+    /// meant, and this is false for the Broadcast side, which does not.
+    /// </summary>
+    private bool TryFindOpen(SavedAnswers answers, string what, KeyedConversationId id, string? asker, out OpenRequest? request)
+    {
+        var open = _open.Where(r => Covers(answers, r, what, id) && (asker is null || r.Key == asker)).ToArray();
+        request = open.FirstOrDefault(r => answers.SidesOf(r.Sides)[0] == id) ?? (open.Length == 1 ? open[0] : null);
+        return request is not null || open.Length == 0;
+    }
+
+    private static bool TryRead(ApprovalBody body, out KeyedConversationId id) => KeyedConversationId.TryParse(body.Conversation, out id) && ApprovalKinds.IsKnown(body.What);
+
+    /// <summary>
+    /// The other person's node number as the asker names it, for the key it belongs to. Null for none, and for the number of that key itself,
+    /// which holds anyway. False for one that no node has, or in any other form than <c>!</c> and 8 lower-case hex digits.
+    /// </summary>
+    private static bool TryReadPeerNode(string? text, KeyedConversationId message, byte[] asker, out PeerNode? peerNode)
+    {
+        peerNode = null;
+        if (text is null) return true;
+        if (!PeerNode.TryReadNode(text, out var node)) return false;
+        var peer = message.PeerOf(asker)!;
+        var named = new PeerNode(Convert.ToHexStringLower(peer), node);
+        if (named.ToString() != text || !named.FitsIn(message)) return false;
+        if (node != MeshNodeNumber.FromPublicKey(peer)) peerNode = named;
+        return true;
+    }
+
+    private static string NodeOf(string adminKey) => IdentityKeys.NodeText(IdentityKeys.NodeOf(adminKey));
+
+    private static Outcome<T> BadRequest<T>() => Outcome<T>.Fail(StatusCodes.Status400BadRequest, ServicesErrors.BadRequest);
+
+    /// <summary>The admin answers a request that is not the open one: another one is there, none is, or they did not know of any.</summary>
+    private static Outcome<ApprovalsOverview> Changed() => Outcome<ApprovalsOverview>.Fail(StatusCodes.Status409Conflict, ServicesErrors.Changed);
+
+    private static Outcome<T> Forbidden<T>() => Outcome<T>.Fail(StatusCodes.Status403Forbidden, ServicesErrors.Forbidden);
+}

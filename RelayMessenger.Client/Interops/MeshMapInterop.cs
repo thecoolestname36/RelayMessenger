@@ -136,6 +136,12 @@ public sealed class MeshMapInterop : IAsyncDisposable
     [JSInvokable]
     public void OnEditWaypoint(uint waypointId) => WaypointEditRequested?.Invoke(waypointId);
 
+    /// <summary>"Details" in a waypoint's popup.</summary>
+    public event Action<uint>? PinDetailsRequested;
+
+    [JSInvokable]
+    public void OnPinDetails(uint waypointId) => PinDetailsRequested?.Invoke(waypointId);
+
     /// <summary>The user moved the map (dragged, zoomed, "Me", zoom to a layer): the operator's default view stops applying.</summary>
     public event Action? UserMovedMap;
 
@@ -228,6 +234,9 @@ public sealed class MeshMapInterop : IAsyncDisposable
 
     /// <summary>Pans to a node's marker (mine included), zooms in if needed and opens its info window.</summary>
     public Task FocusNodeAsync(uint id) => InvokeSafeAsync("focusNode", "focus node", id);
+
+    /// <summary>Pans to a waypoint that is drawn and opens its popup.</summary>
+    public Task FocusWaypointAsync(uint id) => InvokeSafeAsync("focusWaypoint", "focus waypoint", id);
 
     /// <summary>True when the map shows its dark style (the system setting, or the user's choice from the toolbar button).</summary>
     public async Task<bool> IsDarkAsync()

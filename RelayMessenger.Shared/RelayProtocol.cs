@@ -59,6 +59,40 @@ public static class RelayProtocol
     /// </summary>
     public const string WebDmProperty = "web-dm";
 
+    // ---- Direct channels (docs/conversation-modes-plan.md §5.1, §5.4) ----
+
+    /// <summary>
+    /// SUBSCRIBE user property, one for each channel of the packet: a <c>DirectChannel.MemberProof</c>, <c>{channel id}:{member certificate}</c>.
+    /// It must be made for the session's own proven key, or the relay closes the connection. It is never sent back.
+    /// </summary>
+    public const string MemberProofProperty = "member-proof";
+
+    /// <summary>CONNACK user property of a web session: how many Direct channels it may hold. The app never asks for one more.</summary>
+    public const string WebChannelsProperty = "web-channels";
+
+    /// <summary>The value of <see cref="WebChannelsProperty"/>.</summary>
+    public const int MaxWebChannels = 50;
+
+    // ---- Broadcast approval (docs/approvals-contract.md §2) ----
+
+    /// <summary>
+    /// CONNACK user property of a web session: <c>1</c> on a relay that has Relay Services registered, whether it is up or not, so
+    /// Broadcast needs an admin's approval. Absent on a relay alone.
+    /// </summary>
+    public const string BroadcastApprovalProperty = "broadcast-approval";
+
+    /// <summary>
+    /// PUBACK user property of a refused Broadcast (<c>NotAuthorized</c>): why, <see cref="BroadcastNotApproved"/> or
+    /// <see cref="BroadcastUnchecked"/>. Every other refusal carries none, and only this one lets a text go Direct instead.
+    /// </summary>
+    public const string BroadcastRefusalProperty = "broadcast";
+
+    /// <summary><see cref="BroadcastRefusalProperty"/>: no admin has approved this channel or conversation for Broadcast.</summary>
+    public const string BroadcastNotApproved = "not-approved";
+
+    /// <summary><see cref="BroadcastRefusalProperty"/>: Relay Services gave no answer, so nobody could check.</summary>
+    public const string BroadcastUnchecked = "unchecked";
+
     // ---- Identity check ----
 
     /// <summary>

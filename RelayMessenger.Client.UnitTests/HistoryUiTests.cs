@@ -1,6 +1,7 @@
 using RelayMessenger.Client.Services.History;
 using Microsoft.Extensions.Logging.Abstractions;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 using Xunit;
@@ -69,7 +70,7 @@ public class HistoryUiTests
             id => $"n{id}", Now, channels: ["LongFast", "Third"]);
 
         Assert.Equal([1u, 4u], p.Waypoints.Select(w => w.Id));
-        Assert.Equal("LongFast", p.Waypoints[0].Channel);
+        Assert.Equal("LongFast", p.Waypoints[0].Places);
     }
 
     [Fact]
@@ -124,10 +125,11 @@ public class HistoryUiTests
     [Fact]
     public void Warning_OnlyWhenStored_AndDefaultKeyIsStronger()
     {
-        var stored = new ConversationStatus("c", true, true);
-        Assert.Null(HistoryNotice.Warning(null, false));
-        Assert.Contains("Only this conversation's members", HistoryNotice.Warning(stored, false));
-        Assert.Contains("public default key", HistoryNotice.Warning(stored, true));
+        var stored = new ConversationStatus("c", true);
+        Assert.Null(HistoryNotice.Warning(null, "AQ=="));
+        Assert.Contains("Only this conversation's members", HistoryNotice.Warning(stored, "AAECAwQFBgcICQoLDA0ODw=="));
+        Assert.Contains("public default key", HistoryNotice.Warning(stored, "AQ=="));
+        Assert.Contains("it has no encryption", HistoryNotice.Warning(stored, ""));
     }
 
     [Theory]
@@ -197,19 +199,19 @@ public class HistoryUiTests
         var (lo, hi) = (MeshNodeNumber.FromPublicKey(Convert.FromHexString(keys.KeyLo!)), MeshNodeNumber.FromPublicKey(Convert.FromHexString(keys.KeyHi!)));
         Assert.Equal($"DM !{lo:x8} / !{hi:x8}", HistoryNotice.ConversationLabel(keys.ToString()));
         Assert.Equal("LongFast", HistoryNotice.ConversationLabel(TestIds.Channel("LongFast", "AQ=="))); // a kept channel, by its key id
+        Assert.Equal("Direct channel 8c81ab4e…", HistoryNotice.ConversationLabel("dc:8c81ab4e" + new string('0', 56))); // its id tells no name
         Assert.Equal("junk", HistoryNotice.ConversationLabel("junk"));
     }
 
     [Fact]
-    public void AccessText() => Assert.Equal(["Admin", "Anonymous", "Approved"],
-        new[] { ServicesAccess.Admin, ServicesAccess.Anonymous, ServicesAccess.Approved }.Select(HistoryNotice.AccessText));
+    public void AccessText() => Assert.Equal(["Admin", "Anonymous"],
+        new[] { ServicesAccess.Admin, ServicesAccess.Anonymous }.Select(HistoryNotice.AccessText));
 
     // ---- Status helper ----
 
-    private static ConversationStatus St(bool stored = false, bool kept = false, bool mine = false, string? request = null)
-        => new("c", stored || kept || mine, kept, mine, request);
+    private static ConversationStatus St(bool stored = false) => new("c", stored);
 
-    // ---- Load switch, keeper button, cloud (docs/history-switch-plan.md) ----
+    // ---- Load switch and cloud (docs/history-switch-plan.md) ----
 
     [Fact]
     public void LoadSwitch_StoredAndLoading_IsOnAndBright()
@@ -222,7 +224,7 @@ public class HistoryUiTests
     [Fact]
     public void LoadSwitch_StoredButTurnedOff_IsMutedOffAndEnabled()
     {
-        var s = HistoryNotice.LoadSwitch(St(kept: true), loading: false);
+        var s = HistoryNotice.LoadSwitch(St(stored: true), loading: false);
         Assert.Equal((HistoryNotice.LoadLook.Off, false, true), (s.Look, s.On, s.Enabled));
     }
 
@@ -231,7 +233,7 @@ public class HistoryUiTests
     [InlineData(false)]
     public void LoadSwitch_NotStoredOrUnknown_IsGreyOffAndDisabled_WhateverTheSavedChoice(bool loading)
     {
-        foreach (var status in new[] { null, St(), St(request: AccessRequestStates.Pending) })
+        foreach (var status in new[] { null, St() })
         {
             var s = HistoryNotice.LoadSwitch(status, loading);
             Assert.Equal((HistoryNotice.LoadLook.Disabled, false, false), (s.Look, s.On, s.Enabled));
@@ -240,95 +242,21 @@ public class HistoryUiTests
         Assert.Contains("not stored", HistoryNotice.LoadSwitch(St(), loading).Text);
     }
 
-    [Fact]
-    public void Keeper_OfflineWhenNotConnectedOrNoStatus_ApartFromWaiting()
-    {
-        foreach (var k in new[]
-        {
-            HistoryNotice.Keeper(St(stored: true, mine: true), ServicesAccess.Approved, connected: false),
-            HistoryNotice.Keeper(null, ServicesAccess.Approved, connected: true),
-            HistoryNotice.Keeper(St(request: AccessRequestStates.Pending), ServicesAccess.Anonymous, connected: false),
-        })
-        {
-            Assert.Equal((HistoryNotice.KeeperLook.Offline, false, HistoryNotice.KeeperAction.None, false, "bi-bookmark"),
-                (k.Look, k.Enabled, k.Tap, k.Confirm, k.Icon));
-            Assert.Contains("offline", k.Label);
-        }
-    }
+    [Theory]
+    [InlineData(ApprovalState.Unknown, false, "Unknown (offline)")]
+    [InlineData(ApprovalState.None, false, "Not stored on the server.")]
+    [InlineData(ApprovalState.Pending, false, "Waiting for the admin's approval.")]
+    [InlineData(ApprovalState.Denied, false, "Not approved by the admin.")]
+    [InlineData(ApprovalState.Approved, false, "Kept on the server for its members.")]
+    [InlineData(ApprovalState.Approved, true, "Kept on the server until both of you have it.")]
+    public void StatusText_ByApproval(ApprovalState state, bool direct, string text) => Assert.Equal(text, HistoryNotice.StatusText(state, direct));
 
     [Fact]
-    public void Keeper_PendingRequest_IsWaitingNotOffline()
-    {
-        var k = HistoryNotice.Keeper(St(request: AccessRequestStates.Pending), ServicesAccess.Anonymous, connected: true);
-        Assert.Equal((HistoryNotice.KeeperLook.Waiting, false, HistoryNotice.KeeperAction.None, "bi-bookmark"), (k.Look, k.Enabled, k.Tap, k.Icon));
-        Assert.Contains("waiting for approval", k.Label);
-        Assert.DoesNotContain("offline", k.Label);
-        Assert.Null(k.Note);
-    }
-
-    [Fact]
-    public void Keeper_Mine_IsGreenFilled_ReleaseConfirmsOnlyWhenTheAdminDoesNotKeepIt()
-    {
-        var mine = HistoryNotice.Keeper(St(stored: true, mine: true), ServicesAccess.Approved, connected: true);
-        Assert.Equal((HistoryNotice.KeeperLook.Keeper, true, HistoryNotice.KeeperAction.Release, true, "bi-bookmark-fill"),
-            (mine.Look, mine.Enabled, mine.Tap, mine.Confirm, mine.Icon));
-        Assert.Contains("keep", mine.Label);
-
-        var alsoAdmin = HistoryNotice.Keeper(St(kept: true, mine: true), ServicesAccess.Admin, connected: true);
-        Assert.Equal((HistoryNotice.KeeperLook.Keeper, HistoryNotice.KeeperAction.Release, false), (alsoAdmin.Look, alsoAdmin.Tap, alsoAdmin.Confirm));
-    }
-
-    [Fact]
-    public void Keeper_NotAKeeper_ApprovedAndAdminLease_AnonymousRequests_AlwaysConfirm()
-    {
-        foreach (var access in new[] { ServicesAccess.Approved, ServicesAccess.Admin })
-        {
-            var k = HistoryNotice.Keeper(St(stored: true), access, connected: true);
-            Assert.Equal((HistoryNotice.KeeperLook.NotKeeper, true, HistoryNotice.KeeperAction.Lease, true, "bi-bookmark"),
-                (k.Look, k.Enabled, k.Tap, k.Confirm, k.Icon));
-        }
-        var anon = HistoryNotice.Keeper(St(), ServicesAccess.Anonymous, connected: true);
-        Assert.Equal((HistoryNotice.KeeperLook.NotKeeper, true, HistoryNotice.KeeperAction.Request, true), (anon.Look, anon.Enabled, anon.Tap, anon.Confirm));
-        Assert.Null(anon.Note);
-    }
-
-    [Fact]
-    public void Keeper_AdminKeptChannel_StillOffersKeeping()
-    {
-        var k = HistoryNotice.Keeper(St(kept: true), ServicesAccess.Approved, connected: true);
-        Assert.Equal((HistoryNotice.KeeperLook.NotKeeper, true, HistoryNotice.KeeperAction.Lease, true), (k.Look, k.Enabled, k.Tap, k.Confirm));
-    }
-
-    [Fact]
-    public void Keeper_Denied_IsYellowAgainWithANoteToAskAgain()
-    {
-        var k = HistoryNotice.Keeper(St(request: AccessRequestStates.Denied), ServicesAccess.Anonymous, connected: true);
-        Assert.Equal((HistoryNotice.KeeperLook.NotKeeper, true, HistoryNotice.KeeperAction.Request), (k.Look, k.Enabled, k.Tap));
-        Assert.Equal("Not approved by the admin. Tap to ask again", k.Note);
-    }
-
-    [Fact]
-    public void StatusText_ByStatus()
-    {
-        Assert.Equal("Unknown (offline)", HistoryNotice.StatusText(null));
-        Assert.Equal("Stored · kept by the admin", HistoryNotice.StatusText(St(kept: true)));
-        Assert.Equal("Stored · kept by the admin", HistoryNotice.StatusText(St(kept: true, mine: true)));
-        Assert.Equal("Stored", HistoryNotice.StatusText(St(stored: true, mine: true)));
-        Assert.Equal("Stored · by another user", HistoryNotice.StatusText(St(stored: true)));
-        Assert.Equal("Not stored on the server", HistoryNotice.StatusText(St()));
-        Assert.Equal("Waiting for the admin's approval", HistoryNotice.StatusText(St(request: AccessRequestStates.Pending)));
-        Assert.Equal("Not approved by the admin", HistoryNotice.StatusText(St(request: AccessRequestStates.Denied)));
-    }
-
-    [Fact]
-    public void CloudIcon_FollowsTheLoadSwitch_NotTheKeeperButton()
+    public void CloudIcon_FollowsTheLoadSwitch()
     {
         Assert.Equal("bi-cloud-check-fill", HistoryNotice.CloudIcon(St(stored: true), loading: true));
-        Assert.Equal("bi-cloud-check-fill", HistoryNotice.CloudIcon(St(kept: true, mine: true), loading: true));
-        Assert.Equal("bi-cloud-check", HistoryNotice.CloudIcon(St(stored: true, mine: true), loading: false));
-        Assert.Equal("bi-cloud-check", HistoryNotice.CloudIcon(St(kept: true), loading: false));
+        Assert.Equal("bi-cloud-check", HistoryNotice.CloudIcon(St(stored: true), loading: false));
         Assert.Equal("bi-cloud-slash", HistoryNotice.CloudIcon(St(), loading: true));
-        Assert.Equal("bi-cloud-slash", HistoryNotice.CloudIcon(St(request: AccessRequestStates.Pending), loading: false));
         Assert.Equal("bi-cloud-slash", HistoryNotice.CloudIcon(null, loading: true));
     }
 
@@ -336,7 +264,6 @@ public class HistoryUiTests
     public void CloudStored_IsGreenWhenStored_GreyOtherwise()
     {
         Assert.True(HistoryNotice.CloudStored(St(stored: true)));
-        Assert.True(HistoryNotice.CloudStored(St(kept: true)));
         Assert.False(HistoryNotice.CloudStored(St()));
         Assert.False(HistoryNotice.CloudStored(null));
     }
@@ -345,44 +272,20 @@ public class HistoryUiTests
     public void CloudLabel_SaysStoredAndLoading()
     {
         Assert.Equal("History: stored, loading", HistoryNotice.CloudLabel(St(stored: true), loading: true));
-        Assert.Equal("History: stored, not loading", HistoryNotice.CloudLabel(St(kept: true), loading: false));
+        Assert.Equal("History: stored, not loading", HistoryNotice.CloudLabel(St(stored: true), loading: false));
         Assert.Equal("History: not stored", HistoryNotice.CloudLabel(St(), loading: true));
         Assert.Equal("History: not stored", HistoryNotice.CloudLabel(null, loading: false));
     }
 
     [Fact]
-    public void TheHistoryTexts_AreTheAcceptedOnes()
+    public void TheHistoryWarning_SaysWhoCanRead()
     {
-        Assert.Equal("Only this conversation's members can download its history from the server. Messages stay encrypted, but the server sees who sent them and when.", HistoryNotice.KeepWarning(false));
-        Assert.Equal("Anyone can read this channel's history: it uses the public default key.", HistoryNotice.KeepWarning(true));
-        Assert.Equal("Only a conversation's members can download its stored history from the server. The messages stay encrypted, but the server sees who sent them and when. A channel that uses the public default key is readable by anyone. A direct message is deleted from the server once every app in it has saved it.", HistoryNotice.WhoCanReadSummary);
+        Assert.StartsWith("Only this conversation's members", HistoryNotice.StoreWarning(false));
+        Assert.StartsWith("The server holds a message only until", HistoryNotice.StoreWarning(false, direct: true));
+        Assert.Contains("public default key", HistoryNotice.StoreWarning(true));
+        Assert.Contains("knows the name", HistoryNotice.StoreWarning(false, keyless: true));
+        Assert.Contains("from when they joined", HistoryNotice.WhoCanReadSummary);
     }
-
-    [Fact]
-    public void KeepPrompt_RequestAddsTheAdminSentence_LeaseIsPlain_DefaultKeyWarns()
-    {
-        Assert.StartsWith("This sends a request to the admin", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Request, false));
-        Assert.StartsWith("Only this conversation's members can download its history from the server. Messages stay encrypted, but the server sees who sent them and when.", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Lease, false));
-        Assert.Contains("public default key", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Lease, true));
-        Assert.Contains("public default key", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Request, true));
-    }
-
-    [Fact]
-    public void ReleaseTexts_AreFixed()
-    {
-        Assert.Equal("If no one else keeps it, the history is deleted.", HistoryNotice.ReleasePrompt);
-        Assert.Equal("Your keep on the server is released; if no one else keeps it, its history is deleted.", HistoryNotice.ChangeReleaseWarning);
-        Assert.Equal("Save the channel to change history settings", HistoryNotice.SaveFirstText);
-    }
-
-    [Theory]
-    [InlineData(ServicesErrors.Forbidden, "not approved")]
-    [InlineData(ServicesErrors.Busy, "busy")]
-    [InlineData(ServicesErrors.NotReady, "starting")]
-    [InlineData("not-connected", "didn't answer")]
-    [InlineData("http-404", "does not offer")]
-    [InlineData("weird", "weird")]
-    public void ErrorMessage_IsSpecific(string error, string contains) => Assert.Contains(contains, HistoryNotice.ErrorMessage(error));
 
     [Fact]
     public void KeyCheck_MatchDifferentNoRecord()
@@ -408,27 +311,5 @@ public class HistoryUiTests
         Assert.Equal("abcdef", HistoryNotice.Fingerprint("XXXXabcdef="));
         Assert.Equal("abc", HistoryNotice.Fingerprint("abc"));
         Assert.Equal("", HistoryNotice.Fingerprint(null));
-    }
-
-    [Fact]
-    public void ADmShowsItsOwnHistoryTexts_AChannelKeepsToday()
-    {
-        Assert.Equal("Held until delivered", HistoryNotice.StatusText(St(stored: true, mine: true), direct: true));
-        Assert.Equal("Held until delivered · by the other person", HistoryNotice.StatusText(St(stored: true), direct: true));
-        Assert.Equal("Stored", HistoryNotice.StatusText(St(stored: true, mine: true), direct: false));
-        Assert.Equal("Stored · by another user", HistoryNotice.StatusText(St(stored: true), direct: false));
-
-        var keeping = HistoryNotice.Keeper(St(stored: true, mine: true), ServicesAccess.Approved, connected: true);
-        var notKeeping = HistoryNotice.Keeper(St(stored: true), ServicesAccess.Approved, connected: true);
-        Assert.Equal("The server holds messages for offline users", HistoryNotice.KeeperNote(keeping, direct: true));
-        Assert.Equal("Ask the server to hold messages for offline users", HistoryNotice.KeeperNote(notKeeping, direct: true));
-        Assert.Equal("You keep this history on the server", HistoryNotice.KeeperNote(keeping, direct: false));
-        Assert.Equal("Ask the server to store this history", HistoryNotice.KeeperNote(notKeeping, direct: false));
-
-        Assert.Equal("The server holds a message only until every app in this conversation has saved it. Only the two of you can download it; it stays encrypted, but the server sees who sent it and when.", HistoryNotice.KeepWarning(false, direct: true));
-        Assert.StartsWith("The server holds a message only until", HistoryNotice.KeepPrompt(HistoryNotice.KeeperAction.Lease, false, direct: true));
-        Assert.Equal("If the other person does not keep it either, messages still waiting on the server are deleted.", HistoryNotice.ReleasePromptFor(direct: true));
-        Assert.Equal("If no one else keeps it, the history is deleted.", HistoryNotice.ReleasePromptFor(direct: false));
-        Assert.Equal("Only this conversation's members can download its history from the server. Messages stay encrypted, but the server sees who sent them and when.", HistoryNotice.KeepWarning(false, direct: false));
     }
 }

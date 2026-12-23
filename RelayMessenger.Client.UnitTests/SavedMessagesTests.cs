@@ -505,7 +505,7 @@ public class SavedMessagesFlowTests
     {
         var archive = new MessageArchive(_store, _storage.Object, NullLogger<MessageArchive>.Instance) { WriteDelay = TimeSpan.FromMilliseconds(5) };
         var identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
-        var channels = TestChannels.WithLongFast(_storage.Object);
+        var channels = TestChannels.WithLongFast(_storage.Object).OnBroadcast();
         var router = new MessageRouterService(_mqtt.Object, _nodes, identity, channels, NullLogger<MessageRouterService>.Instance,
             new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero), archive) { InboundSlice = TimeSpan.MaxValue };
         var conversations = new ConversationService(router, channels, _nodes, archive);
@@ -567,7 +567,7 @@ public class SavedMessagesFlowTests
     public async Task ADirectMessageNotConfirmedAtClose_IsResentWithTheSameBytes()
     {
         var peer = MeshPacketCodecTests.NewIdentity();
-        _nodes.UpdateUser(new MeshUser(peer.NodeNum, "Bob", "BOB", peer.PublicKey, "", DateTime.UtcNow));
+        _nodes.UpdateUser(new MeshUser(peer.NodeNum, "Bob", "BOB", peer.PublicKey, "", DateTime.UtcNow), channel: "LongFast");
         var sent = new List<byte[]>();
         _mqtt.Setup(m => m.PublishAsync(It.Is<string>(t => t.Contains("/PKI/")), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
             .Returns<string, byte[], IReadOnlyDictionary<string, string>, CancellationToken>((_, p, _, _) => { sent.Add(p); return sent.Count == 1 ? new TaskCompletionSource().Task : Task.CompletedTask; });

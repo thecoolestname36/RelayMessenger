@@ -34,7 +34,7 @@ internal sealed class DmCursors
         var due = new List<HistoryCursor>();
         foreach (var s in statuses)
         {
-            if (!s.Stored || !KeyedConversationId.TryParse(s.Conversation, out var id) || !id.IsDirect) continue;
+            if (!s.Stored || !KeyedConversationId.TryParse(s.Conversation, out var id) || !id.IsMessage) continue;
             if (haveUpTo(s.Conversation) is not { } upTo) continue;
             if (_taken.TryGetValue(s.Conversation, out var taken) && (upTo <= taken || _newest.GetValueOrDefault(s.Conversation) <= taken)) continue;
             due.Add(new HistoryCursor(s.Conversation, upTo));

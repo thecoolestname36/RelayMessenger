@@ -27,6 +27,45 @@ public class ConversationIdsTests
     }
 
     [Fact]
+    public void ARadioBefore28_IsFoundByTheNumberItHas_NotByTheOneOfItsKey()
+    {
+        var key = TestIds.Identity(5).PublicKey;
+        const uint radio = 0x00002601; // from its hardware address
+        _nodes.UpdateUser(new MeshUser(radio, "Old", "OLD", key, "X", DateTime.UtcNow));
+        var id = _ids.For(ConversationKey.ForDirect(radio))!;
+        Assert.Equal(ConversationKey.ForDirect(radio), _ids.KeyOf(id));
+
+        // Updated to 2.8 it announces itself under the number of its key, and the conversation is that node's.
+        var updated = TestIds.Identity(5).NodeNum;
+        _nodes.UpdateUser(new MeshUser(updated, "Old", "OLD", key, "X", DateTime.UtcNow.AddMinutes(1)));
+        Assert.Equal(ConversationKey.ForDirect(updated), _ids.KeyOf(id));
+        Assert.Equal(TestIds.Identity(6).NodeNum, _nodes.NodeOf(TestIds.Identity(6).PublicKey)); // nobody on record
+    }
+
+    /// <summary>The server takes the asker's word that two sides are one channel. An admin's device checks where it can.</summary>
+    [Fact]
+    public async Task TwoSides_AreComparedWhereThisDeviceCanTell()
+    {
+        var (own, other) = (Convert.ToBase64String(Enumerable.Repeat((byte)5, 32).ToArray()), Convert.ToBase64String(Enumerable.Repeat((byte)6, 32).ToArray()));
+        await _channels.SaveAsync([.. _channels.Configs, new ChannelConfig("Hikers", own)]);
+        KeyedConversationId Direct(string name, string psk) => _ids.DirectSide(new ChannelConfig(name, psk))!;
+        KeyedConversationId OnAir(string name, string psk) => _ids.Channel(new ChannelConfig(name, psk))!;
+
+        Assert.Equal(ChannelSides.Same, _ids.Compare([Direct("Hikers", own), OnAir("Hikers", own)]));
+        Assert.Equal(ChannelSides.Same, _ids.Compare([Direct("Elsewhere", other)])); // one side: nothing to compare
+        // Somebody's own channel, put together with one this device has, or that everybody can make.
+        Assert.Equal(ChannelSides.Different, _ids.Compare([Direct("Mallory", other), OnAir("Hikers", own)]));
+        Assert.Equal(ChannelSides.Different, _ids.Compare([Direct("Hikers", own), OnAir("Mallory", other)]));
+        foreach (var open in new[] { "AQ==", "Ag==", "" })
+        {
+            Assert.Equal(ChannelSides.Same, _ids.Compare([Direct("Ridge", open), OnAir("Ridge", open)]));
+            Assert.Equal(ChannelSides.Different, _ids.Compare([Direct("Mallory", other), OnAir("Ridge", open)]));
+        }
+        // Two channels nobody here has.
+        Assert.Equal(ChannelSides.Unknown, _ids.Compare([Direct("Mallory", other), OnAir("Elsewhere", other)]));
+    }
+
+    [Fact]
     public void ADmsId_IsItsTwoPublicKeys()
     {
         var peer = TestIds.Learn(_nodes, 3);
@@ -41,19 +80,34 @@ public class ConversationIdsTests
     }
 
     [Fact]
-    public async Task ADmWithoutTheOtherKey_HasNoId_NoHistory_NoNotifications()
+    public void ADmWithoutTheOtherKey_HasNoId()
     {
         var stranger = TestIds.Identity(4).NodeNum; // we have the node's number, never its key
         Assert.Null(_ids.Direct(stranger));
         Assert.Null(_ids.For(ConversationKey.ForDirect(stranger)));
-
-        var services = new FakeRelayServices { Access = ServicesAccess.Approved };
-        var history = new RelayHistoryService(services, new Mock<IMqttService>().Object, _channels, _identity, _ids, _storage.Object, NullLogger<RelayHistoryService>.Instance);
-        Assert.Equal("no-conversation", (await history.AddLeaseAsync(ConversationKey.ForDirect(stranger))).Error); // no history
-        Assert.Equal("no-conversation", (await history.RequestAccessAsync(ConversationKey.ForDirect(stranger))).Error);
-        Assert.Null(history.ConversationIdFor(ConversationKey.ForDirect(stranger)));
-        Assert.Empty(services.Calls); // and nothing was asked of the server: no notification can be enabled either, there is no id to name
+        Assert.Empty(_ids.SidesOf(ConversationKey.ForDirect(stranger)));
         Assert.Null(_ids.ProofOf("dm:00000001:00000002")); // a DM by node numbers is no conversation
+    }
+
+    [Fact]
+    public async Task AChannel_HasItsDirectSide_AndItsBroadcastSideOnlyOnceItWasOnTheAir()
+    {
+        await _channels.EnsureLoadedAsync();
+        var key = ConversationKey.ForChannel("LongFast");
+        var direct = TestIds.DirectSide("LongFast", "AQ==");
+        var broadcast = TestIds.Channel("LongFast", "AQ==");
+        Assert.Equal(direct, _ids.For(key)!.ToString());
+        Assert.Equal([direct], _ids.SidesOf(key).Select(i => i.ToString()));
+
+        var heard = false;
+        var listening = new ConversationIds(_channels, _identity, _nodes, new ChannelKeyring(), _ => heard);
+        Assert.Single(listening.SidesOf(key));
+        heard = true; // a Broadcast message was seen
+        Assert.Equal([direct, broadcast], listening.SidesOf(key).Select(i => i.ToString()));
+
+        await _channels.SetNumberAsync("LongFast", 2); // a number: it may broadcast
+        Assert.Equal([direct, broadcast], _ids.SidesOf(key).Select(i => i.ToString()));
+        Assert.All(_ids.SidesOf(key), side => Assert.Equal(key, _ids.KeyOf(side)));
     }
 
     [Fact]
@@ -68,28 +122,31 @@ public class ConversationIdsTests
     public void AChannelsId_ComesFromItsSigningKey_AndItsCertificateIsMadeOnce()
     {
         var channel = _channels.Channels[0];
-        var id = _ids.Channel(channel)!;
+        var config = _channels.Configs[0];
+        var id = _ids.Channel(config)!;
         var key = ChannelSigner.Derive(channel.Key)!;
         Assert.Equal(key.KeyId, id.KeyId);
         Assert.Equal(ChannelSigner.ConversationId(channel.Name, channel.Key), id);
 
-        var first = _ids.CertificateOf(channel)!;
-        Assert.Same(first, _ids.CertificateOf(channel)); // kept in memory, never made again
+        var first = _ids.CertificateOf(config)!;
+        Assert.Same(first, _ids.CertificateOf(config)); // kept in memory, never made again
         Assert.True(ChannelSignature.VerifyMember(key.PublicKey, Me.PublicKey, channel.Name, Convert.FromBase64String(first)));
         var proof = _ids.ProofOf(id)!;
         Assert.Equal((id.ToString(), first), (proof.Id, proof.Proof));
     }
 
     [Fact]
-    public void ADmsProof_HasNoCertificate_AndAKeylessChannelHasNoProof()
+    public async Task ADmsProof_HasNoCertificate_AKeylessBroadcastSideNeitherButItsDirectSideHasOne()
     {
         var dm = _ids.Direct(TestIds.Learn(_nodes, 3))!;
         Assert.Null(_ids.ProofOf(dm)!.Proof);
 
-        var open = new ChannelConfig("Open", "");
-        Assert.True(_ids.Channel(open)!.IsKeyless);
-        Assert.Null(_ids.CertificateOf(open));
-        Assert.Null(_ids.ProofOf(_ids.Channel(open)!));
+        await _channels.SaveAsync([new ChannelConfig("Open", "").OnAir()]);
+        var sides = _ids.SidesOf(ConversationKey.ForChannel("Open"));
+        var certificate = Convert.FromBase64String(_ids.ProofOf(sides[0])!.Proof!);
+        Assert.True(DirectChannel.VerifyMember(sides[0].ChannelId!, Me.PublicKey, certificate));
+        Assert.True(sides[1].IsKeyless);
+        Assert.Equal(new ConversationProof(sides[1].ToString()), _ids.ProofOf(sides[1]));
     }
 
     [Fact]

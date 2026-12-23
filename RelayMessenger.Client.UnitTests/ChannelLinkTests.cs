@@ -62,7 +62,7 @@ public class ChannelLinkTests
     {
         // The Meshtastic apps' link for an unnamed LongFast primary with the default key.
         Assert.True(ChannelLink.TryParse("https://meshtastic.org/e/#CgMSAQESBggBQANIAQ", out var channels, out var error), error);
-        Assert.Equal(new ChannelConfig("LongFast", "AQ=="), Assert.Single(channels));
+        Assert.Equal(new ChannelConfig("LongFast", "AQ==", Number: 0), Assert.Single(channels)); // a radio's whole set: its first place
     }
 
     [Fact]
@@ -214,7 +214,7 @@ public class ChannelJoinTests
     }
 
     [Fact]
-    public async Task Join_AddsANewChannelAfterTheOthers_NeverAsPrimary()
+    public async Task Join_AddsANewChannelAfterTheOthers()
     {
         var changed = 0;
         _channels.OnChannelsChanged += () => changed++;
@@ -222,19 +222,8 @@ public class ChannelJoinTests
         await _channels.JoinAsync([new ChannelConfig("Ops", KeyA)]);
 
         Assert.Equal(["LongFast", "Ops"], _channels.Configs.Select(c => c.Name));
-        Assert.Equal("LongFast", _channels.Primary!.Name);
         Assert.Equal(1, changed);
         Assert.Contains("Ops", _saved);
-    }
-
-    [Fact]
-    public async Task Join_ReplacesTheKeyOfASavedName_InItsSlot()
-    {
-        await _channels.SaveAsync([new("LongFast", "AQ=="), new("Ops", KeyA), new("Family", KeyA)]);
-
-        await _channels.JoinAsync([new ChannelConfig("Ops", KeyB)]);
-
-        Assert.Equal([new("LongFast", "AQ=="), new("Ops", KeyB), new("Family", KeyA)], _channels.Configs);
     }
 
     [Fact]

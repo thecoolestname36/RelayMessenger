@@ -15,6 +15,10 @@ internal static class TestIds
     /// <summary>The id (text) of a channel on a base64 PSK.</summary>
     public static string Channel(string name, string base64Psk) => ChannelSigner.ConversationId(name, MeshCrypto.ExpandPsk(base64Psk)).ToString();
 
+    /// <summary>The id (text) of a channel's Direct side.</summary>
+    public static string DirectSide(string name, string base64Psk)
+        => KeyedConversationId.DirectChannel(DirectChannelKeys.Derive(name, MeshCrypto.ExpandPsk(base64Psk)).ChannelId).ToString();
+
     /// <summary>Teaches the node database the public key of identity <paramref name="seed"/> (as a NodeInfo would), so a DM with it has an id. Returns its node number.</summary>
     public static uint Learn(RelayMessenger.Client.Services.NodeService nodes, byte seed)
     {

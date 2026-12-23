@@ -32,6 +32,39 @@ public class MembershipTests
         Assert.False(membership.IsMember(alice.PublicKey, hiking.Id, hiking.Certificate(alice)[..80]));
     }
 
+    /// <summary>A Direct side's id has no name, hash or key id of its own kind: a cache that went by those would take one channel for every other.</summary>
+    [Fact]
+    public void ACertificateOfOneDirectChannel_DoesNotPassForAnother_FromTheCache()
+    {
+        var membership = new MembershipCache();
+        var alice = new TestIdentity();
+        var hikers = new TestChannel("Hikers");
+        var ridge = new TestChannel("Ridge");
+        var certificate = hikers.DirectCertificate(alice);
+
+        Assert.True(membership.IsMember(alice.PublicKey, hikers.DirectId, certificate));
+        Assert.True(membership.IsMember(alice.PublicKey, hikers.DirectId, certificate)); // from the cache
+        Assert.Equal(1, membership.CachedCount);
+
+        Assert.False(membership.IsMember(alice.PublicKey, ridge.DirectId, certificate));
+        Assert.False(membership.IsMember(alice.PublicKey, hikers.Id, certificate)); // nor for the channel's other side
+        Assert.False(membership.IsMember(new TestIdentity().PublicKey, hikers.DirectId, certificate));
+        Assert.Equal(1, membership.CachedCount);
+
+        Assert.True(membership.IsMember(alice.PublicKey, hikers.Id, hikers.Certificate(alice)));
+        Assert.Equal(2, membership.CachedCount);
+    }
+
+    [Fact]
+    public void TheBroadcastSideOfAChannelWithNoKey_TakesAnybody_AndNothingIsCached()
+    {
+        var membership = new MembershipCache();
+        var open = RelayMessenger.Client.Services.Mesh.ChannelSigner.ConversationId("Open", []);
+        Assert.True(open.IsKeyless);
+        Assert.True(membership.IsMember(new TestIdentity().PublicKey, open, null));
+        Assert.Equal(0, membership.CachedCount);
+    }
+
     [Fact]
     public void TheCache_IsBounded()
     {

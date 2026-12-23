@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using RelayMessenger.Server.Services.Access;
 using RelayMessenger.Server.Services.Common;
 using RelayMessenger.Server.Services.History;
@@ -49,7 +51,7 @@ public class ModuleRuleTests
 
     /// <summary>
     /// No key on any server (docs/no-server-keys-plan.md §1): no assembly of the relay, Services or the store refers to the web app's channel
-    /// signer, <c>WebMessage.Open</c>/<c>Seal</c>, Meshtastic's PKI or an AES-CTR, AES-CCM or AES-GCM engine. The one exception is Push's Web Push
+    /// signer or its keys of a Direct channel, <c>WebMessage.Open</c>/<c>Seal</c> (also with a channel's key), Meshtastic's PKI or an AES-CTR, AES-CCM or AES-GCM engine. The one exception is Push's Web Push
     /// encryption (RFC 8291), which uses .NET's <c>AesGcm</c> in Push alone.
     /// </summary>
     [Fact]
@@ -62,7 +64,7 @@ public class ModuleRuleTests
         Assert.Equal([("RelayMessenger.Server.Services.Push", "System.Security.Cryptography.AesGcm")], MessageCipherScan.Allowed);
     }
 
-    /// <summary>The guard can fail: this test assembly seals and opens Direct messages and <c>Shared</c> holds their cipher; the scan names both.</summary>
+    /// <summary>The guard can fail: this test assembly seals and opens Direct messages and Direct channels' texts and <c>Shared</c> holds their cipher; the scan names both.</summary>
     [Fact]
     public void TheMessageCipherScan_FindsTheCipherAndTheCallsWhereTheyAre()
     {
@@ -71,6 +73,59 @@ public class ModuleRuleTests
         Assert.Contains("RelayMessenger.Client.Services.Mesh.ChannelSigningKey", own);
         Assert.Contains("WebMessage.Open", own);
         Assert.Contains("WebMessage.Seal", own);
+        Assert.Contains("RelayMessenger.Client.Services.Mesh.DirectChannelKeys", own);
+        Assert.Contains("RelayMessenger.Client.Services.Mesh.DirectChannelKey", own);
+        Assert.Contains("WebMessage.OpenForChannel", own);
+        Assert.Contains("WebMessage.SealForChannel", own);
         Assert.Contains(MessageCipherScan.Findings(typeof(ServicesRoutes).Assembly), f => f.EndsWith(".CcmBlockCipher", StringComparison.Ordinal));
+    }
+
+    // ---- No stored history (docs/conversation-modes-plan.md §7) ----
+
+    /// <summary>The host and every assembly of ours it can load, so a new one is checked without being listed.</summary>
+    private static Assembly[] ServicesAssemblies()
+    {
+        List<Assembly> found = [typeof(Program).Assembly];
+        for (var i = 0; i < found.Count; i++)
+            found.AddRange(Ours(found[i]).Select(name => Assembly.Load(name)).Where(a => !found.Contains(a)).ToArray());
+        return [.. found];
+    }
+
+    /// <summary>
+    /// What in this assembly holds stored history, or can: a type that implements <c>IHistoryRepository</c> other than the store's
+    /// caller, and the store's own memory repository, defined or referred to.
+    /// </summary>
+    private static string[] HistoryHolders(Assembly assembly)
+    {
+        const string contract = "IHistoryRepository";
+        using var file = File.OpenRead(assembly.Location);
+        using var pe = new PEReader(file);
+        var metadata = pe.GetMetadataReader();
+        string NameOf(EntityHandle handle) => handle.Kind switch
+        {
+            HandleKind.TypeReference => metadata.GetString(metadata.GetTypeReference((TypeReferenceHandle)handle).Name),
+            HandleKind.TypeDefinition => metadata.GetString(metadata.GetTypeDefinition((TypeDefinitionHandle)handle).Name),
+            _ => "",
+        };
+        var holders = metadata.TypeDefinitions.Select(metadata.GetTypeDefinition)
+            .Where(type => type.GetInterfaceImplementations().Any(i => NameOf(metadata.GetInterfaceImplementation(i).Interface) == contract))
+            .Select(type => metadata.GetString(type.Name))
+            .Where(name => name != "RemoteHistoryRepository");
+        var memory = metadata.TypeReferences.Select(h => metadata.GetString(metadata.GetTypeReference(h).Name))
+            .Concat(metadata.TypeDefinitions.Select(h => metadata.GetString(metadata.GetTypeDefinition(h).Name)))
+            .Where(name => name == "MemoryHistoryRepository");
+        return [.. holders.Concat(memory).Distinct()];
+    }
+
+    /// <summary>Relay Services stores no history at all: what it takes from the mesh goes to the store, and comes back only in an answer.</summary>
+    [Fact]
+    public void NoServicesAssembly_HoldsStoredHistory()
+    {
+        var assemblies = ServicesAssemblies();
+        Assert.Contains(typeof(History.Storage.IHistoryRepository).Assembly, assemblies); // the walk reaches the library both processes share
+        Assert.DoesNotContain(typeof(Store.Program).Assembly, assemblies);
+        foreach (var assembly in assemblies) Assert.Empty(HistoryHolders(assembly));
+
+        Assert.Equal(["MemoryHistoryRepository"], HistoryHolders(typeof(Store.Program).Assembly)); // the guard can fail
     }
 }

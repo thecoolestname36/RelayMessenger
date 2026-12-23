@@ -14,6 +14,6 @@ public sealed class ServicesOptions
     /// <summary>The root topic after <c>msh/</c> (e.g. <c>US</c>).</summary>
     public string Region { get; set; } = "";
 
-    /// <summary>Where state files live (<c>access.json</c>, <c>history.json</c>, <c>subscriptions.json</c>); relative to the content root.</summary>
+    /// <summary>Where state files live (<c>approvals.json</c>, <c>subscriptions.json</c>); relative to the content root.</summary>
     public string StateDirectory { get; set; } = ".";
 }

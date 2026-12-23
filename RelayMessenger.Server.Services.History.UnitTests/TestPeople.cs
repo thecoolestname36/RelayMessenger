@@ -32,43 +32,49 @@ internal sealed record Person(byte[] PublicKey)
 }
 
 /// <summary>
-/// Channels as the web app makes them (<see cref="ChannelSigner"/>): the id carries the channel's public signing key, and a
-/// member's certificate is made with the key kept here by id. A channel nobody made here has no certificate.
+/// Channels as the web app makes them: a channel's Broadcast side (<see cref="ChannelSigner"/>) and its Direct side
+/// (<see cref="DirectChannelKeys"/>), each with a key of its own, kept here by id so that a member's certificates can be made. A
+/// channel nobody made here has none.
 /// </summary>
 internal static class Chans
 {
-    private static readonly ConcurrentDictionary<string, (ChannelSigningKey Key, byte[] Psk)> Made = new();
+    private sealed record Channel(string Name, byte[] Psk, ChannelSigningKey? Broadcast, DirectChannelKey Direct);
 
+    private static readonly ConcurrentDictionary<KeyedConversationId, Channel> Made = new();
+
+    /// <summary>The channel's Broadcast side.</summary>
     public static KeyedConversationId Make(string name, byte[] psk)
     {
         var id = ChannelSigner.ConversationId(name, psk);
-        if (ChannelSigner.Derive(psk) is { } key) Made[id.KeyId!] = (key, psk);
+        var channel = new Channel(name, psk, ChannelSigner.Derive(psk), DirectChannelKeys.Derive(name, psk));
+        Made[id] = channel;
+        Made[KeyedConversationId.DirectChannel(channel.Direct.ChannelId)] = channel;
         return id;
     }
+
+    /// <summary>The Direct side of the channel with this Broadcast side.</summary>
+    public static KeyedConversationId DirectSide(KeyedConversationId broadcastSide) => KeyedConversationId.DirectChannel(Made[broadcastSide].Direct.ChannelId);
 
     /// <summary>The same name and hash on another key: another group that chose the same name.</summary>
     public static KeyedConversationId Sibling(KeyedConversationId id)
     {
-        var psk = (byte[])Made[id.KeyId!].Psk.Clone();
+        var psk = (byte[])Made[id].Psk.Clone();
         psk[0] ^= 1; psk[1] ^= 1; // the hash is the xor of the name and the key bytes: it does not change
         var other = Make(id.ChannelName!, psk);
-        Assert.Equal(id.ChannelHash, other.ChannelHash);
+        Assert.Equal(id.Bucket, other.Bucket);
         return other;
     }
 
-    /// <summary>The member certificate of <paramref name="who"/> for a channel; null for a DM or a channel not made here.</summary>
+    /// <summary>The member certificate of <paramref name="who"/> for this side of a channel; null for a message, and where there is no key.</summary>
     public static string? Proof(Person who, KeyedConversationId id)
-        => !id.IsDirect && id.KeyId is { } keyId && Made.TryGetValue(keyId, out var made)
-            ? Convert.ToBase64String(ChannelSigner.SignMember(made.Key, who.PublicKey, id.ChannelName!))
+        => !Made.TryGetValue(id, out var channel) ? null
+            : id.ChannelId is not null ? Convert.ToBase64String(DirectChannelKeys.SignMember(channel.Direct, who.PublicKey))
+            : channel.Broadcast is { } key ? Convert.ToBase64String(ChannelSigner.SignMember(key, who.PublicKey, channel.Name))
             : null;
 
     public static ConversationProof Entry(Person who, KeyedConversationId id) => new(id.ToString(), Proof(who, id));
 
     public static PageConversation Page(Person who, KeyedConversationId id, long? fromMs = null) => new(id.ToString(), fromMs, Proof(who, id));
-
-    public static LeaseBody Lease(Person who, KeyedConversationId id) => new(id.ToString(), Proof(who, id));
-
-    public static AdminKeepBody Keep(Person member, KeyedConversationId id) => new(id.ToString(), member.Key, Proof(member, id) ?? "");
 
     public static HistorySyncRequest Sync(Person who, params KeyedConversationId[] ids) => new(ids.Select(i => Entry(who, i)).ToArray());
 }

@@ -11,8 +11,8 @@ public interface IMembership
 {
     /// <summary>
     /// True when the caller, proven as <paramref name="callerKey"/> (its token's key, 32 bytes), is a member of
-    /// <paramref name="conversation"/>: for a channel <paramref name="proof"/> is its member certificate (base64), for a DM
-    /// the key is one of the two. False for a keyless channel and anything malformed; never throws.
+    /// <paramref name="conversation"/>: for one side of a channel <paramref name="proof"/> is that side's member certificate (base64), for
+    /// a DM the key is one of the two; the Broadcast side of a channel with no key takes any caller. False for anything malformed; never throws.
     /// </summary>
     bool IsMember(ReadOnlySpan<byte> callerKey, KeyedConversationId conversation, string? proof);
 }

@@ -11,7 +11,7 @@ namespace RelayMessenger.Server.Relay.Hosting;
 /// </summary>
 public static class PacketSizeLimit
 {
-    /// <summary>Holds the largest packet we take, a Direct message (<c>WebMessage.MaxPayloadLength</c>) with its topic and properties.</summary>
+    /// <summary>Holds the largest packet we take: a SUBSCRIBE to all Direct channels of an app, each with its member certificate (about 13 KB for 50).</summary>
     public const int MaxPacketLength = 32 * 1024;
 
     /// <summary>Put before the MQTT handler of an endpoint.</summary>

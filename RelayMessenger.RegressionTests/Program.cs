@@ -39,30 +39,39 @@ using RelayMessenger.Shared.Services;
 //                                                       one packet each from <count> radios (seeds <prefix>1..), on one connection: a NodeInfo
 //                                                       on the channel, or (dm) a PKI direct message "<prefix> dm N" to <toHex>; prints "... senders: !a:publicKeyBase64 !b:publicKeyBase64 ..."
 //   fill <from> <seed> <count> <text>                   <count> channel texts "<text> N" from one radio, on one connection (a large store)
-//   convid <name>:<pskBase64>                           prints the channel's conversation id (ch:hash:publicSigningKey:name; a keyless one has 64 zeros)
-//   webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] [--noproof]
+//   convid <name>:<pskBase64>                           prints the channel's two conversation ids, "dc:{channel id} ch:{hash}:{publicSigningKey}:{name}" (a
+//                                                       channel with no key has 64 zeros as its Broadcast side's signing key)
+//   webstream --channel <name>:<pskBase64> --side <direct|broadcast> [--starts N] [--keyfile <file>] [--noproof]
 //   webstream --dm <peerPublicKeyBase64> [--starts N] [--keyfile <file>]
 //   webstream --conv <conversationId> [--starts N] [--keyfile <file>]     (any id as written, no certificate)
-//                                                       pages the channel's (with the identity's member certificate; --noproof sends none) or the DM's
+//                                                       pages one side of the channel's (with the identity's member certificate; --noproof sends none) or the DM's
 //                                                       whole stored history from Relay Services (POST /history/page,
 //                                                       SERVICES_URL or SERVICES_PORT, default http://127.0.0.1:5100) N times over as the
 //                                                       identity of the key file; prints "paged: N starts, P packets per start" (exit 4 on a refusal)
-//   weblease [--keyfile <file>] [--noproof] <conversation>...
-//                                                       lease conversations on Relay Services as the identity in the key file (the run's admin key,
-//                                                       run/admin.key): a DM (dm:keyLo:keyHi, must name the identity) is stored only once leased; a channel is
-//                                                       written channel:<name>:<pskBase64> (empty psk = keyless) and goes with the identity's member certificate
-//                                                       (--noproof: none)
-//   webkeep --keyfile <file> --member <publicKeyBase64> [--noproof] channel:<name>:<pskBase64>
-//                                                       the admin keeps a channel (POST /history/admin/keep) from that member's certificate
+//   webask <what> <conversation> --keyfile <file> [--number N]
+//                                                       asks for one service (<what>: broadcast, notifications or history) for one conversation as the identity
+//                                                       in the key file; an admin's own request (run/admin.key) is approved at once, which is how a channel is
+//                                                       approved in advance. <conversation>: channel:<name>:<pskBase64> (empty psk = no key; both sides, each
+//                                                       with its certificate), dm:<publicKeyBase64>:<publicKeyBase64>, or a conversation id. --number: the
+//                                                       channel's number (0 to 7), for a channel's Broadcast. Prints "pending", "approved [number N]", ...
+//   webanswer <approve|deny|withdraw> <what> <conversation> --keyfile <adminFile>
+//                                                       the admin's answer; withdraw takes an approval back. Prints "approved [number N]" or "denied"
+//   webstatus <what> <conversation> --keyfile <file>    prints "none", "pending [mine]", "approved [number N]", "denied" or "not a member"
+//                                                       (webask, webanswer and webstatus exit 3 when refused: "refused: HTTP N <code>")
 //   pushsub --keyfile <file> [--endpoint <name>] [--directs] [--muted <peerPublicKeyHex>] [--channel <name>:<pskBase64>]
-//                                                       registers a stubbed Web Push subscription (endpoint on the fake push service,
+//                                                       registers a stubbed Web Push subscription (a channel by its Direct side; endpoint on the fake push service,
 //                                                       FAKEPUSH_PORT, default 5199; a made-up P-256 key and 16-byte auth) over POST /push/subscribe
 //   fakepush [--out <file>]                             the fake push service: records Web Push POSTs (Topic, TTL, size; the body is encrypted)
 //                                                       in <file> (default $REG_RUN/fakepush.jsonl) until killed; GET /received lists them
 //   pushlog [--out <file>] [--topic <t>] [--path <p>]   prints what the fake push service recorded, then "N pushes"
-//   weblisten --keyfile <file> [--seconds N]            a web session on the relay's WebSocket (RELAY_WS): counts the live mesh packets it hears
+//   weblisten [--channel <name>:<pskBase64>] [--keyfile <file>] [--seconds N]
+//                                                       a web session on the relay's WebSocket (RELAY_WS): counts the live mesh packets it hears ("N packets").
+//                                                       With --channel it also holds that Direct channel with its member-proof: "listening", then a "got <kind>
+//                                                       from <key> id N ..." line for each message and "N messages, N packets" (exit 3: refused)
+//   websay <name>:<pskBase64> <text> [--keyfile <file>]  a web session that holds the Direct channel and publishes a sealed text on web/1/ch/text/...:
+//                                                       "sent id N" (exit 3: refused)
 //
-// --keyfile <file> is the base64 private key of an identity (default for webstream and weblisten: a fresh, anonymous one). On nodeinfo / text /
+// --keyfile <file> is the base64 private key of an identity (default for webstream, weblisten and websay: a fresh, anonymous one). On nodeinfo / text /
 // dm / position / posreq / inforeq it makes the radio hold that key instead of the seed's (a person with one key on a radio and in the web app).
 //
 // Options (anywhere after the command): --precision <bits> sets the position's precision bits (the map's privacy
@@ -88,7 +97,7 @@ var options = new Dictionary<string, string>();
         else if (args[i] == "--emoji") options["emoji"] = "1";
         else if (args[i] == "--noproof") options["noproof"] = "1";
         else if (args[i] == "--position" && i + 2 < args.Length) { options["position"] = args[++i]; options["positionLon"] = args[++i]; }
-        else if (args[i] is "--reply" or "--to" or "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" or "--buckets" or "--dm" or "--conv" or "--member" or "--muted" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
+        else if (args[i] is "--reply" or "--to" or "--side" or "--number" or "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" or "--buckets" or "--dm" or "--conv" or "--muted" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
         else rest.Add(args[i]);
     }
     args = rest.ToArray();
@@ -113,19 +122,23 @@ try
                 var (conversation, proof) = options.TryGetValue("conv", out var raw) ? (raw, null)
                     : options.TryGetValue("dm", out var peer)
                     ? (KeyedConversationId.Direct(PKIEncryption.GetPublicKeyFromPrivateKey(identity), Convert.FromBase64String(peer)).ToString(), null)
-                    : WebCommands.ChannelEntry(Channel(options), PKIEncryption.GetPublicKeyFromPrivateKey(identity), !options.ContainsKey("noproof"));
+                    : ChannelSide(options, PKIEncryption.GetPublicKeyFromPrivateKey(identity));
                 return await WebCommands.PageAllAsync(conversation, proof, identity, int.Parse(options.GetValueOrDefault("starts", "12"), System.Globalization.CultureInfo.InvariantCulture));
             }
         case "convid": return WebCommands.PrintConversationId(Arg(args, 1));
-        case "weblease": return await WebCommands.LeaseAsync(WebKey(options, fresh: false), args.Skip(1).ToArray(), !options.ContainsKey("noproof"));
-        case "webkeep": return await WebCommands.AdminKeepAsync(WebKey(options, fresh: false), Arg(args, 1), options.TryGetValue("member", out var member) ? member : throw new ArgumentException("--member <publicKeyBase64> is needed."), !options.ContainsKey("noproof"));
+        case "webask":
+            return await WebCommands.AskAsync(WebKey(options, fresh: false), Arg(args, 1), Arg(args, 2),
+                options.TryGetValue("number", out var number) ? int.Parse(number, System.Globalization.CultureInfo.InvariantCulture) : null);
+        case "webanswer": return await WebCommands.AnswerAsync(WebKey(options, fresh: false), Arg(args, 1), Arg(args, 2), Arg(args, 3));
+        case "webstatus": return await WebCommands.StatusAsync(WebKey(options, fresh: false), Arg(args, 1), Arg(args, 2));
+        case "websay": return await WebCommands.SayAsync(WebKey(options, fresh: true), WebCommands.ParseChannel(Arg(args, 1), allowKeyless: true), Arg(args, 2));
         case "webusage": return await WebCommands.UsageOfDirectAsync(WebKey(options, fresh: false), Arg(args, 1), Arg(args, 2), int.Parse(options.GetValueOrDefault("seconds", "0"), System.Globalization.CultureInfo.InvariantCulture), int.Parse(options.GetValueOrDefault("buckets", "1"), System.Globalization.CultureInfo.InvariantCulture));
         case "pushsub":
             return await WebCommands.PushSubscribeAsync(WebKey(options, fresh: false), options.GetValueOrDefault("endpoint", "sub"), options.ContainsKey("directs"),
-                options.ContainsKey("channel") ? [Channel(options)] : [], options.GetValueOrDefault("muted"));
+                options.ContainsKey("channel") ? [WebChannel(options)] : [], options.GetValueOrDefault("muted"));
         case "fakepush": return await WebCommands.FakePushAsync(options.GetValueOrDefault("out", FakePushFile()));
         case "pushlog": return WebCommands.PushLog(options.GetValueOrDefault("out", FakePushFile()), options.GetValueOrDefault("topic"), options.GetValueOrDefault("path"));
-        case "weblisten": return await WebCommands.ListenAsync(WebKey(options, fresh: true), int.Parse(options.GetValueOrDefault("seconds", "5"), System.Globalization.CultureInfo.InvariantCulture));
+        case "weblisten": return await WebCommands.ListenAsync(WebKey(options, fresh: true), options.ContainsKey("channel") ? WebChannel(options) : null, int.Parse(options.GetValueOrDefault("seconds", "5"), System.Globalization.CultureInfo.InvariantCulture));
         default: return Usage();
     }
 }
@@ -137,7 +150,7 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> [--reply <id> [--emoji]] | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> [--reply <id> [--emoji]] [--position <lat> <lon> [--precision <bits>]] | dmwait <from> <seed> <peerPubKeyBase64> <ack|nokey|silent>[,...] --await <seconds> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> [--starts N] [--keyfile <file>] [--noproof] | webstream --dm <peerPubKeyBase64> [--keyfile <file>] | webstream --conv <conversationId> [--keyfile <file>] | weblease [--keyfile <file>] [--noproof] <conversation>... | webusage --keyfile <adminFile> <keyABase64> <keyBBase64> [--seconds <s> [--buckets <1|2>]] | webkeep --keyfile <file> --member <pubKeyBase64> [--noproof] channel:<name>:<pskBase64> | convid <name>:<pskBase64> | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--muted <peerPubKeyHex>] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--keyfile <file>] [--seconds N]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
+    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> [--reply <id> [--emoji]] | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> [--reply <id> [--emoji]] [--position <lat> <lon> [--precision <bits>]] | dmwait <from> <seed> <peerPubKeyBase64> <ack|nokey|silent>[,...] --await <seconds> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> --side <direct|broadcast> [--starts N] [--keyfile <file>] [--noproof] | webstream --dm <peerPubKeyBase64> [--keyfile <file>] | webstream --conv <conversationId> [--keyfile <file>] | webask <what> <conversation> --keyfile <file> [--number <0-7>] | webanswer <approve|deny|withdraw> <what> <conversation> --keyfile <adminFile> | webstatus <what> <conversation> --keyfile <file> | webusage --keyfile <adminFile> <keyABase64> <keyBBase64> [--seconds <s> [--buckets <1|2>]] | convid <name>:<pskBase64> | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--muted <peerPubKeyHex>] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--channel <name>:<pskBase64>] [--keyfile <file>] [--seconds N] | websay <name>:<pskBase64> <text> [--keyfile <file>]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
     return 2;
 }
 
@@ -573,6 +586,23 @@ static async Task<int> PublishManyAsync(string[] args, Dictionary<string, string
     }
     await client.DisconnectAsync();
     return 0;
+}
+
+// A web session's or web client's --channel: any channel, one with no key too.
+static (string Name, byte[] Key) WebChannel(Dictionary<string, string> options)
+    => WebCommands.ParseChannel(options.TryGetValue("channel", out var c) ? c : throw new ArgumentException("--channel <name>:<pskBase64> is needed."), allowKeyless: true);
+
+// The side of a channel that webstream pages: each side is stored on its own.
+static (string Id, string? Proof) ChannelSide(Dictionary<string, string> options, byte[] memberKey)
+{
+    var withProof = !options.ContainsKey("noproof");
+    var side = options.GetValueOrDefault("side") switch
+    {
+        "direct" => WebCommands.DirectSide(WebChannel(options), memberKey, withProof),
+        "broadcast" => WebCommands.BroadcastSide(WebChannel(options), memberKey, withProof),
+        _ => throw new ArgumentException("--side direct|broadcast is needed."),
+    };
+    return (side.Id, side.Proof);
 }
 
 // The channel to send on (--channel <name>:<pskBase64>, default LongFast "AQ=="), with its PSK expanded as Meshtastic

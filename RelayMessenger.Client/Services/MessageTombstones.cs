@@ -26,7 +26,7 @@ public sealed class MessageTombstones
     /// <summary>The stable text id of a conversation (also its read marker key): "c:name" or "d:node".</summary>
     public static string ConversationId(ConversationKey key) => key.DirectNode is { } n ? $"d:{n}" : $"c:{key.Channel}";
 
-    public static string ConversationId(ChatMessage m) => m.IsDirect ? $"d:{(m.IsOutgoing ? m.To : m.From)}" : $"c:{m.Channel}";
+    public static string ConversationId(ChatMessage m) => m.IsMessage ? $"d:{(m.IsOutgoing ? m.To : m.From)}" : $"c:{m.Channel}";
 
     public static ConversationKey? KeyOf(string id)
     {

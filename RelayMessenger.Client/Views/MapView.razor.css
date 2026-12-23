@@ -46,3 +46,8 @@
 .map-channel-status, ::deep .map-channel-status { flex: 0 0 20px; text-align: center; color: var(--text-2); }
 .map-channel-status.stored, ::deep .map-channel-status.stored { color: var(--accent); }
 
+
+/* A pin that did not get everywhere: said over the top of the map until dismissed. */
+.map-pin-notices { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 30; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.map-pin-notice { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-size: .85rem; pointer-events: auto; }
+.map-pin-notice > span { flex: 1 1 auto; min-width: 0; }

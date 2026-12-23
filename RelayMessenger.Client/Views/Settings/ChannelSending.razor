@@ -1,0 +1,95 @@
+@* A saved channel's number, key (the page's row, passed in) and "How you send" (docs/conversation-modes-plan.md §4.2), rows of one card.
+   The choice acts at once, never through the page's Save: Direct on the tap, Broadcast after the app said what it means and, for a channel
+   without a number, the user picked one (Shared/BroadcastDialog). Where this relay asks for an admin's approval, choosing Broadcast asks
+   for it, and the channel goes on sending Direct until it is approved (Shared/BroadcastRow says so). *@
+@implements IDisposable
+@inject MessageRouterService Router
+@inject ChannelKeyring Keyring
+@inject IMqttService Mqtt
+@inject IRelayServicesClient Services
+
+<div class="pref-row">
+    <span class="pref-text">
+        <span class="pref-title">@ChannelSendingText.NumberTitle</span>
+        <span class="pref-summary">@(Channel.Number is null ? ChannelSendingText.NoNumberSummary(Router.BroadcastApproval(Key) is not null) : ChannelSendingText.NumberShared)</span>
+    </span>
+    <span class="pref-fixed" data-testid="channel-number-value">@(Channel.Number?.ToString() ?? "None")</span>
+</div>
+@ChildContent
+<div class="pref-row">
+    <span class="pref-text">
+        <span class="pref-title">@ChannelSendingText.Title</span>
+        <span class="pref-summary">@(SendsAs == DeliveryMode.Direct ? ChannelSendingText.DirectSummary : ChannelSendingText.BroadcastSummary)</span>
+    </span>
+    <SendSwitch Mode="SendsAs" DirectTestId="channel-send-direct" BroadcastTestId="channel-send-broadcast" OnDirect="ChooseDirectAsync" OnBroadcast="AskBroadcast" />
+</div>
+<div class="pref-field">
+    @if (Channel.Mode == DeliveryMode.Direct)
+    {
+        <span class="pref-title">@ChannelSendingText.AlsoRadios</span>
+        @if (Router.BroadcastApproval(Key) is { } approval && approval != ApprovalState.Approved)
+        {
+            <span class="pref-summary">@ChannelSendingText.WhoApproves(Admin)</span>
+        }
+    }
+    <span class="pref-summary">@ChannelSendingText.Footer</span>
+</div>
+@if (_error is not null)
+{
+    <div class="pref-field text-danger" role="alert" data-testid="channel-send-error">@_error</div>
+}
+@if (ChannelSendingText.DirectProblem(Status) is { } problem)
+{
+    <div class="pref-field pref-warning" role="note" data-testid="channel-direct-problem"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>@problem</div>
+}
+@if (_asking)
+{
+    <BroadcastDialog Channel="Channel" OnClose="() => _asking = false" />
+}
+
+@code {
+    /// <summary>The channel as it is saved now.</summary>
+    [Parameter, EditorRequired] public ChannelConfig Channel { get; set; } = default!;
+
+    /// <summary>The page's key row, which stands between the number and the choice.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private bool _asking; // Broadcast was tapped and not confirmed yet
+    private string? _error;
+
+    private ConversationKey Key => ConversationKey.ForChannel(Channel.Name);
+    private DeliveryMode SendsAs => Router.SendsAs(Key);
+    private bool Admin => Services.IsAvailable && Services.Access == ServicesAccess.Admin;
+
+    private WebChannelStatus Status => Mqtt.ChannelStatus(Keyring.DirectKeyOf(Channel.Name, MeshCrypto.ExpandPsk(Channel.Psk)).ChannelId);
+
+    protected override void OnInitialized()
+    {
+        Mqtt.OnConnectionStatusChanged += OnConnection;
+        Mqtt.OnChannelStatusChanged += Refresh;
+        Router.OnBroadcastChanged += Refresh;
+    }
+
+    private void OnConnection(bool _) => Refresh();
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    private Task ChooseDirectAsync()
+    {
+        (_asking, _error) = (false, null);
+        return Router.ChooseDirectAsync(Key);
+    }
+
+    private void AskBroadcast()
+    {
+        if (SendsAs == DeliveryMode.Broadcast) return;
+        if (Channel.Mode == DeliveryMode.Broadcast && Router.BroadcastApproval(Key) == ApprovalState.Pending) return; // chosen and asked for: the row below says that it waits
+        (_asking, _error) = (!Router.CannotAskForBroadcast, Router.CannotAskForBroadcast ? SendBlockText.CannotAsk : null);
+    }
+
+    public void Dispose()
+    {
+        Mqtt.OnConnectionStatusChanged -= OnConnection;
+        Mqtt.OnChannelStatusChanged -= Refresh;
+        Router.OnBroadcastChanged -= Refresh;
+    }
+}

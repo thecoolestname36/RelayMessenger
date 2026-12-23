@@ -1,13 +1,14 @@
 @implements IDisposable
+@using RelayMessenger.Client.Services.Approvals
 @using RelayMessenger.Shared.Services
 @inject IMqttService Mqtt
 @inject MessageRouterService Router
-@inject RelayHistoryService History
+@inject ApprovalsClient Approvals
 @inject IRelayServicesClient Services
 @inject IChatNotifications Notifications
 @inject RelayMessenger.Client.Services.History.HistorySync Sync
-@inject ChannelService Channels
 @inject ConversationIds Ids
+@inject MeshIdentityService Identity
 @inject NodeService Nodes
 @inject AppNavigationState Nav
 @inject Microsoft.Extensions.Options.IOptions<RelayMessenger.Client.Options.MqttOptions> MqttOptions
@@ -95,7 +96,7 @@
     </div>
 
     @* Relay Services: the second, optional server, laid out as the relay is: its "Connection details" group (Reconnect skips
-       the retry wait), then one group per module it runs (Access, History, Push), each with its admin part at the bottom. *@
+       the retry wait), then what is approved and one group each for History and Notifications, each with its admin part at the bottom. *@
     <h2 class="pref-section-title">Relay Services</h2>
     <PrefAccordion Group="SettingsGroup.ServicesConnection" Icon="@($"bi-diagram-3 {RowClass(ServicesClass)}")" Title="Connection details" Summary="@ServicesText">
         <div class="pref-card">
@@ -118,27 +119,45 @@
     </PrefAccordion>
     @if (Services.IsAvailable)
     {
-        <PrefAccordion Group="SettingsGroup.Access" Icon="bi-person-badge" Title="Access" Summary="@AccessSummary" OnOpened="RefreshAdminIfAdminAsync">
-            <HeadContent>
-                @if (IsAdmin && PendingRequests > 0) { <span class="conn-badge" role="img" aria-label="@PendingRequests access requests waiting" title="@PendingRequests access requests waiting">@PendingRequests</span> }
-            </HeadContent>
-            <ChildContent>
-                <div class="pref-card">
-                    <InfoRow Icon="bi-person-badge" Title="Server access" Value="@AccessDetail" Mono="false" />
-                </div>
-                @if (IsAdmin)
-                {
-                    <div class="conn-admin" data-testid="admin-access">
-                        @AdminHead
-                        @if (_access is not null)
-                        {
-                            @RequestsPart
-                            @ApprovedPart
-                        }
+        @if (Approvals.IsOffered)
+        {
+            <PrefAccordion Group="SettingsGroup.Approvals" Icon="bi-shield-check" Title="Approvals" Summary="@ApprovalsSummary" OnOpened="OpenApprovalsAsync">
+                <HeadContent>
+                    @if (IsAdmin && PendingRequests > 0) { <span class="conn-badge" role="img" aria-label="@PendingRequests requests waiting" title="@PendingRequests requests waiting">@PendingRequests</span> }
+                </HeadContent>
+                <ChildContent>
+                    <div class="pref-card" data-testid="approvals">
+                        <div class="pref-row">
+                            <span class="pref-icon"><i class="bi bi-shield-check"></i></span>
+                            <span class="pref-text">
+                                <span class="pref-title">@(IsAdmin ? "You are an admin" : "What needs approval")</span>
+                                <span class="pref-summary">@(IsAdmin
+                                    ? "You approve Broadcast, notifications and history for a channel or a conversation. It then holds for everyone in it."
+                                    : "Broadcast, notifications and history, each for one channel or conversation. You ask in its settings. Once the admin approves, it holds for everyone in it.")</span>
+                            </span>
+                        </div>
+                        @OwnPart
                     </div>
-                }
-            </ChildContent>
-        </PrefAccordion>
+                    @if (IsAdmin)
+                    {
+                        <div class="conn-admin" data-testid="admin-approvals">
+                            @AdminHead
+                            @if (!Mqtt.BroadcastNeedsApproval)
+                            {
+                                <div class="conn-admin-note" data-testid="approvals-not-asked">@ApprovalText.RelayDoesNotAsk</div>
+                            }
+                            @if (_overview is null) { <div class="conn-admin-note">@(_adminBusy ? "Loading…" : "Nothing loaded.")</div> }
+                            else
+                            {
+                                @RequestsPart
+                                @ApprovedPart
+                                @RefusedPart
+                            }
+                        </div>
+                    }
+                </ChildContent>
+            </PrefAccordion>
+        }
         <PrefAccordion Group="SettingsGroup.History" Icon="@HistoryIcon" Title="History" Summary="@HistorySummary" OnOpened="RefreshAdminIfAdminAsync">
             <div class="pref-card">
                 @if (Services.IsReachable && SyncRow is { } sync)
@@ -184,6 +203,49 @@
 
 </div>
 
+@if (_pre is { } pre)
+{
+    <Modal LabelledBy="pre-title" TestId="pre-approve-dialog" OnClose="ClosePreApprove">
+        <h3 id="pre-title">Pre-approve a channel</h3>
+        <p>Then nobody has to ask for it there. You prove by its key that you are in the channel.</p>
+        <label class="form-label w-100">Name
+            <input class="form-control" maxlength="@ChannelService.MaxNameBytes" data-testid="pre-name" @bind="pre.Name" @bind:event="oninput" />
+        </label>
+        <label class="form-label w-100">Key (PSK, base64)
+            <span class="d-flex gap-2">
+                <input class="form-control" type="@(pre.Reveal ? "text" : "password")" autocomplete="off" data-testid="pre-key" @bind="pre.Psk" @bind:event="oninput" />
+                <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="@(pre.Reveal ? "Hide the key" : "Show the key")" data-testid="pre-key-show" @onclick="() => pre.Reveal = !pre.Reveal">
+                    <i class="bi @(pre.Reveal ? "bi-eye-slash" : "bi-eye")"></i>
+                </button>
+            </span>
+        </label>
+        <p class="conn-admin-note">It stays on this device. Empty means a channel with no key, which anyone can read.</p>
+        @foreach (var what in ApprovalKinds.All)
+        {
+            <label class="form-check d-block">
+                <input class="form-check-input" type="checkbox" data-testid="@($"pre-{what}")" checked="@pre.Kinds.Contains(what)" @onchange="e => pre.Set(what, e.Value is true)" />
+                <span class="form-check-label">@ApprovalText.Name(what)</span>
+            </label>
+        }
+        @if (pre.Kinds.Contains(ApprovalKinds.Broadcast))
+        {
+            <div class="radio-seg" role="radiogroup" aria-label="Number">
+                @for (var i = 0; i <= ChannelService.MaxNumber; i++)
+                {
+                    var n = i;
+                    <button type="button" role="radio" aria-checked="@(pre.Number == n ? "true" : "false")" class="radio-seg-btn @(pre.Number == n ? "active" : "")" data-testid="@($"pre-number-{n}")" @onclick="() => pre.Number = n">@n</button>
+                }
+            </div>
+            <p class="conn-admin-note">For Broadcast. You select it, and it is the same for every member.</p>
+        }
+        @if (pre.Error is not null) { <div class="conn-error" role="alert" data-testid="pre-error">@pre.Error</div> }
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="pre-cancel" @onclick="ClosePreApprove">Cancel</button>
+            <button type="button" class="btn btn-sm btn-success" data-testid="pre-approve-yes" disabled="@(_adminBusy || pre.Name.Trim().Length == 0 || pre.Kinds.Count == 0)" @onclick="PreApproveAsync">Approve</button>
+        </div>
+    </Modal>
+}
+
 @if (_confirm is { } confirm)
 {
     <ConfirmDialog Ask="confirm" OnCancel="CloseConfirm" OnConfirm="RunConfirmAsync" />
@@ -200,70 +262,29 @@
         ? (MqttOptions.Value.DeviceTls ? "On (the relay's certificate must be valid for this address)" : "Off (plain TCP)")
         : Mqtt.BrokerUrl.StartsWith("wss://", StringComparison.OrdinalIgnoreCase) ? "Off (the wss:// address is already encrypted)" : "Off";
 
-    // ---- Admin (only rendered for an admin, at the bottom of each module's group; the data loads up front for the Access
+    // ---- Admin (only rendered for an admin, at the bottom of each group; the data loads up front for the Approvals
     // badge, and again whenever one of the groups is opened) ----
     private bool _adminBusy;
     private string? _adminError;      // what the last action said
     private string? _adminLoadError;  // the last load failed
     private string? _adminNote;
     private HistoryAdminOverview? _history;
-    private AccessAdminOverview? _access;
+    private ApprovalsOverview? _overview;
     private PushAdminOverview? _push;
     private ConfirmAsk? _confirm;
 
-    // The top of each module's admin part: the "Admin" strip, then what the last load or action said.
+    // The top of each group's admin part: the "Admin" strip, then what the last load or action said.
     private RenderFragment AdminHead => __builder =>
     {
         <div class="conn-admin-strip"><i class="bi bi-shield-check" aria-hidden="true"></i> Admin</div>
         @if ((_adminError ?? _adminLoadError) is { } error) { <div class="conn-error" role="alert">@error</div> }
         @if (_adminNote is not null) { <div class="conn-admin-note" role="status">@_adminNote</div> }
-        @if (_access is null) { <div class="conn-admin-note">@(_adminBusy ? "Loading…" : "Nothing loaded.")</div> }
     };
 
-    // History's admin part: kept channels, the users' leases, storage and purge.
+    // History's admin part: storage and purge. Which conversations are stored is under Approvals.
     private RenderFragment HistoryAdminPart => __builder =>
     {
         if (_history is null) return;
-        @* An opt-in / opt-out table in two groups. Kept: every kept channel (also ones kept by another admin that this device
-           does not have), with Stop keeping. Not kept: my channels the relay does not keep, each with Keep (folded after KeepableShown). *@
-        <div class="pref-subtitle">Kept channels</div>
-        var keepable = KeepableChannels();
-        <div class="conn-keep-table" data-testid="keep-table">
-            <div class="conn-keep-group conn-keep-group-in">
-                <i class="bi bi-cloud-check-fill" aria-hidden="true"></i> Kept <span class="conn-keep-count">@_history.Kept.Length</span>
-            </div>
-            @if (_history.Kept.Length == 0) { <div class="conn-keep-empty">None yet: the server stores no channel.</div> }
-            @foreach (var k in _history.Kept)
-            {
-                var label = SubjectLabel(k.Conversation);
-                <div class="conn-keep-row" data-keep-row="@label" data-kept="true">
-                    <span class="pref-text">
-                        <span class="pref-title">@label</span>
-                        <span class="pref-summary">By @k.By · @FmtMs(k.AtMs)</span>
-                    </span>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy" aria-label="Stop keeping @label" @onclick="() => AskUnkeep(k)">Stop keeping</button>
-                </div>
-            }
-            <div class="conn-keep-group conn-keep-group-out">
-                <i class="bi bi-cloud-slash" aria-hidden="true"></i> Not kept <span class="conn-keep-count">@keepable.Count</span>
-            </div>
-            @if (keepable.Count == 0) { <div class="conn-keep-empty">All your channels are kept.</div> }
-            @foreach (var c in _showAllKeepable ? keepable : keepable.Take(KeepableShown))
-            {
-                <div class="conn-keep-row" data-keep-row="@c.Label" data-kept="false">
-                    <span class="pref-text"><span class="pref-title">@c.Label</span></span>
-                    <button type="button" class="btn btn-sm btn-success" disabled="@_adminBusy" aria-label="Keep @c.Label" @onclick="() => KeepAsync(c.Key)">Keep</button>
-                </div>
-            }
-            @if (keepable.Count > KeepableShown)
-            {
-                <button type="button" class="conn-keep-more" aria-expanded="@(_showAllKeepable ? "true" : "false")" @onclick="() => _showAllKeepable = !_showAllKeepable">
-                    @(_showAllKeepable ? "Show fewer" : $"Show {keepable.Count - KeepableShown} more")
-                    <i class="bi @(_showAllKeepable ? "bi-chevron-up" : "bi-chevron-down")"></i>
-                </button>
-            }
-        </div>
-        @LeasesPart
         <div class="pref-subtitle">Storage</div>
         <div class="conn-admin-note">@_history.TotalPackets of @_history.MaxPackets packets stored</div>
         @foreach (var u in _history.Usage)
@@ -271,7 +292,7 @@
             <div class="conn-admin-row">
                 <span class="pref-text">
                     <span class="pref-title">@SubjectLabel(u.Conversation)</span>
-                    <span class="pref-summary">@u.Packets packets@(u.Untrusted > 0 ? $" · {u.Untrusted} untrusted" : "")@RangeText(u)</span>
+                    <span class="pref-summary">@u.Packets packets@(u.Unproven > 0 ? $" · {u.Unproven} unproven" : "")@RangeText(u)</span>
                 </span>
                 <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="() => AskPurge(u)">Purge</button>
             </div>
@@ -281,16 +302,65 @@
         </div>
     };
 
-    private int PendingRequests => _access?.Requests?.Length ?? 0;
+    private int PendingRequests => _overview?.Requests.Length ?? 0;
 
-    private static string ModuleLabel(string module) => module == ServicesModules.Push ? "notifications" : module;
+    // ---- Approvals ----
 
-    /// <summary>A conversation in words: a channel's name, or the two nodes of a direct message; the text itself when it is neither.</summary>
-    private string SubjectLabel(string subject) => HistoryNotice.ConversationLabel(subject, Nodes.DisplayName);
+    // What this device asked for and has no yes to.
+    private RenderFragment OwnPart => __builder =>
+    {
+        var own = Approvals.OwnRequests();
+        if (own.Count == 0) return;
+        <div class="conn-admin" data-testid="approvals-mine">
+            <div class="pref-subtitle">You asked for</div>
+            @foreach (var r in own)
+            {
+                var waiting = r.View.State == ApprovalState.Pending;
+                var title = ApprovalText.Title(r.What, OwnLabel(r.Conversation), r.View.AskedNumber);
+                <div class="conn-admin-row" data-testid="my-request" data-what="@r.What">
+                    <span class="pref-text">
+                        <span class="pref-title">@title</span>
+                        <span class="pref-summary">@(waiting ? ApprovalText.Waiting : ApprovalText.Refused)@(waiting && r.View.AskedAtMs is { } at ? $" · {FmtMs(at)}" : "")</span>
+                    </span>
+                    @if (waiting && r.View.ByMe)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="my-request-cancel" disabled="@_askBusy" aria-label="Cancel @title"
+                                @onclick="() => RunOwnAsync(() => Approvals.WithdrawAsync(r.What, r.Conversation))">Cancel</button>
+                    }
+                    else if (!waiting)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-success" data-testid="my-request-again" disabled="@_askBusy" aria-label="Ask again for @title"
+                                @onclick="() => RunOwnAsync(() => Approvals.AskAsync(r.What, r.Conversation, r.View.AskedNumber))">@ApprovalText.Button(IsAdmin, refused: true)</button>
+                    }
+                </div>
+            }
+            @if (_askError is not null) { <div class="conn-error" role="alert" data-testid="my-request-error">@_askError</div> }
+        </div>
+    };
+
+    private string OwnLabel(ConversationKey key) => key.Channel ?? Nodes.DisplayName(key.DirectNode!.Value);
+
+    /// <summary>A conversation the server names, in words: a channel by its name on this device or in its id, a message by its two people.</summary>
+    private string Label(IReadOnlyList<string> conversations)
+    {
+        var ids = conversations.Select(c => KeyedConversationId.TryParse(c, out var id) ? id : null).OfType<KeyedConversationId>().ToArray();
+        if (ids.Length == 0) return SubjectLabel(conversations.FirstOrDefault() ?? "");
+        if (ids[0].IsMessage) return $"{PersonName(ids[0].KeyLo!)} and {PersonName(ids[0].KeyHi!)}";
+        return ids.Select(i => Ids.KeyOf(i)?.Channel).FirstOrDefault(n => n is not null)
+            ?? ids.Select(i => i.ChannelName).FirstOrDefault(n => n is not null)
+            ?? SubjectLabel(conversations[0]);
+    }
+
+    private string PersonName(string keyHex) => Nodes.DisplayName(MeshNodeNumber.FromPublicKey(Convert.FromHexString(keyHex)));
+
+    /// <summary>A stored bucket in words: a channel's name, or the two nodes of a direct message; the text itself when it is neither.</summary>
+    private string SubjectLabel(string subject)
+        => KeyedConversationId.TryParse(subject, out var id) && !id.IsMessage && Ids.KeyOf(id)?.Channel is { } name
+            ? name : HistoryNotice.ConversationLabel(subject, Nodes.DisplayName);
 
     private RenderFragment RequestsPart => __builder =>
     {
-        var requests = _access?.Requests ?? [];
+        var requests = _overview!.Requests;
         <div class="pref-subtitle">Requests</div>
         @if (requests.Length == 0) { <div class="conn-admin-note">No one is waiting for approval.</div> }
         @foreach (var r in requests)
@@ -298,76 +368,186 @@
             var node = ParseNode(r.Node);
             var name = Nodes.DisplayName(node);
             var check = HistoryNotice.CheckKey(r.Key, node != 0 ? Nodes.GetPublicKey(node) : null);
-            var keepBody = RelayHistoryService.KeepBodyFor(r);
-            <div class="conn-request" data-module="@r.Module">
+            var subject = Label(r.Conversations);
+            var title = ApprovalText.Title(r.What, subject, r.Number);
+            var sides = SidesOf(r.Conversations);
+            <div class="conn-request" data-testid="approval-request" data-what="@r.What">
                 <span class="pref-text">
-                    <span class="pref-title">@(string.IsNullOrWhiteSpace(r.Label) ? name : r.Label) · @r.Node · key …@HistoryNotice.Fingerprint(r.Key)</span>
-                    <span class="pref-summary" data-testid="request-subject">wants @ModuleLabel(r.Module) for @SubjectLabel(r.Subject) · @FmtMs(r.AtMs)</span>
+                    <span class="pref-title">@title</span>
+                    <span class="pref-summary">@(string.IsNullOrWhiteSpace(r.Label) ? name : r.Label) · @r.Node · key …@HistoryNotice.Fingerprint(r.Key) · @FmtMs(r.AtMs)</span>
                     <span class="conn-keycheck @(check == HistoryNotice.KeyMatch.Matches ? "ok" : check == HistoryNotice.KeyMatch.Different ? "bad" : "")">@HistoryNotice.KeyCheckText(check, name)</span>
-                    @if (r.NodeCollides) { <span class="conn-keycheck bad" role="alert" data-testid="request-collides">@NotificationText.NodeCollides</span> }
+                    @WhatAYesHolds(r.What, r.Conversations, r.PublicKey, r.PeerNode is { } node1 ? [node1] : [])
+                    @if (NameUnknown(r.Conversations))
+                    {
+                        <span class="pref-summary">Id @r.Conversations[0].Substring(3, 8)…, the server does not know its name</span>
+                    }
                 </span>
                 <span class="conn-request-actions">
-                    <button type="button" class="btn btn-sm btn-primary" disabled="@(_adminBusy || r.NodeCollides)" @onclick="() => ApproveAsync(r.Key)">Approve user</button>
-                    @if (keepBody is not null)
+                    @if (sides != ChannelSides.Different)
                     {
-                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy" data-testid="request-keep"
-                                @onclick="() => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminKeep, keepBody))">Keep @SubjectLabel(r.Subject)</button>
+                        <button type="button" class="btn btn-sm btn-success" data-testid="approval-approve" disabled="@_adminBusy" aria-label="Approve @title"
+                                @onclick="() => RunAdminAsync(() => Approvals.ApproveAsync(r))">Approve</button>
                     }
-                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="() => RunAdminAsync(() => PostAsync(ServicesRoutes.AccessAdminDeny, new AdminKeyBody(r.Key)))">Deny</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger" data-testid="approval-deny" disabled="@_adminBusy" aria-label="Deny @title"
+                            @onclick="() => RunAdminAsync(() => Approvals.DenyAsync(r))">Deny</button>
                 </span>
-            </div>
-        }
-        @if (requests.Length > 1)
-        {
-            <div class="conn-admin-row">
-                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy"
-                        @onclick="() => RunAdminAsync(() => PostAsync(ServicesRoutes.AccessAdminClearRequests, null))">Clear all requests</button>
             </div>
         }
     };
+
+    private ChannelSides SidesOf(string[] conversations)
+        => Ids.Compare(conversations.Select(c => KeyedConversationId.TryParse(c, out var id) ? id : null).OfType<KeyedConversationId>().ToArray());
+
+    /// <summary>What an admin says yes to beside the words of the title: the same for a request and for a no that is turned into a yes.</summary>
+    private RenderFragment WhatAYesHolds(string what, string[] conversations, bool publicKey, string[] peerNodes) => __builder =>
+    {
+        @if (ApprovalText.Sides(SidesOf(conversations), conversations) is { } sides)
+        {
+            <span class="conn-keycheck @(SidesOf(conversations) == ChannelSides.Different ? "bad" : "")" data-testid="request-sides">@sides</span>
+        }
+        @if (publicKey)
+        {
+            <span class="conn-keycheck" data-testid="request-public-key">@(what == ApprovalKinds.Notifications
+                ? "Default key: anyone can join, and anyone's text would alert everybody who turned them on."
+                : "Default key: anyone can join and read it.")</span>
+        }
+        @if (peerNodes.Length > 0)
+        {
+            <span class="conn-keycheck" data-testid="request-peer-node">@ApprovalText.PeerNodes(peerNodes)</span>
+        }
+    };
+
+    // A Direct side alone tells the server no name.
+    private static bool NameUnknown(string[] conversations) => conversations is [var only] && only.StartsWith("dc:", StringComparison.Ordinal);
 
     private RenderFragment ApprovedPart => __builder =>
     {
-        var approved = _access?.Approved ?? [];
-        <div class="pref-subtitle">Approved users</div>
-        @if (approved.Length == 0) { <div class="conn-admin-note">No one is approved yet.</div> }
-        @foreach (var a in approved)
+        <div class="pref-subtitle">Approved</div>
+        <button type="button" class="btn btn-sm btn-outline-secondary mb-2" data-testid="pre-approve" disabled="@_adminBusy" @onclick="() => _pre = new PreApproval()">Pre-approve a channel</button>
+        <div class="conn-keep-table" data-testid="approved-table">
+            @foreach (var what in ApprovalKinds.All)
+            {
+                var approved = _overview!.Decisions.Where(d => d.Approved && d.What == what).ToArray();
+                var all = _expanded.Contains(what);
+                <div class="conn-keep-group conn-keep-group-in">
+                    <i class="bi @ApprovalText.Icon(what)" aria-hidden="true"></i> @ApprovalText.Name(what) <span class="conn-keep-count">@approved.Length</span>
+                </div>
+                @if (approved.Length == 0) { <div class="conn-keep-empty">None.</div> }
+                @foreach (var d in all ? approved : approved.Take(ApprovedShown))
+                {
+                    var subject = Label(d.Conversations);
+                    <div class="conn-keep-row" data-testid="approved-row" data-what="@what">
+                        <span class="pref-text">
+                            <span class="pref-title">@subject</span>
+                            <span class="pref-summary">@(d.Number is { } n ? $"Number {n} · " : "")@(d.PeerNodes is { Length: > 0 } nodes ? $"Node {string.Join(", ", nodes)} · " : "")By @AdminName(d.By) · @FmtMs(d.AtMs)@(d.PublicKey ? " · default key" : "")</span>
+                        </span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="take-back" disabled="@_adminBusy" aria-label="Take back @ApprovalText.Name(what) for @subject"
+                                @onclick="() => AskTakeBack(d)">Take back</button>
+                    </div>
+                }
+                @if (approved.Length > ApprovedShown)
+                {
+                    <button type="button" class="conn-keep-more" data-testid="approved-more" aria-expanded="@(all ? "true" : "false")" @onclick="() => { if (!_expanded.Remove(what)) _expanded.Add(what); }">
+                        @(all ? "Show fewer" : $"Show {approved.Length - ApprovedShown} more")
+                        <i class="bi @(all ? "bi-chevron-up" : "bi-chevron-down")"></i>
+                    </button>
+                }
+            }
+        </div>
+    };
+
+    // A no blocks until an admin changes it.
+    private RenderFragment RefusedPart => __builder =>
+    {
+        var refused = _overview!.Decisions.Where(d => !d.Approved).ToArray();
+        if (refused.Length == 0) return;
+        <div class="pref-subtitle">Not approved</div>
+        @foreach (var d in refused)
         {
-            <div class="conn-admin-row">
+            var title = ApprovalText.Title(d.What, Label(d.Conversations), d.Number);
+            <div class="conn-admin-row" data-testid="refused-row" data-what="@d.What">
                 <span class="pref-text">
-                    <span class="pref-title">@(string.IsNullOrWhiteSpace(a.Label) ? Nodes.DisplayName(ParseNode(a.Node)) : a.Label) · @a.Node</span>
-                    <span class="pref-summary">key …@HistoryNotice.Fingerprint(a.Key) · by @a.By · @FmtMs(a.AtMs)</span>
+                    <span class="pref-title">@title</span>
+                    <span class="pref-summary">By @AdminName(d.By) · @FmtMs(d.AtMs)</span>
+                    @WhatAYesHolds(d.What, d.Conversations, d.PublicKey, d.PeerNodes ?? [])
                 </span>
-                <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy" @onclick="() => AskRevoke(a)">Revoke</button>
+                @if (SidesOf(d.Conversations) != ChannelSides.Different)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="approve-refused" disabled="@_adminBusy" aria-label="Approve @title"
+                            @onclick="() => RunAdminAsync(() => Approvals.ApproveAsync(d))">Approve</button>
+                }
             </div>
         }
     };
 
-    // Every history lease, each with the chat it is for.
-    private RenderFragment LeasesPart => __builder =>
+    private string AdminName(string node) => ParseNode(node) == Identity.Current?.NodeNum ? "you" : Nodes.DisplayName(ParseNode(node));
+
+    /// <summary>Approved conversations listed for a service before "Show n more".</summary>
+    private const int ApprovedShown = 3;
+    private readonly HashSet<string> _expanded = [];
+
+    private void AskTakeBack(ApprovalDecision d)
     {
-        var leases = _history?.Leases ?? [];
-        <div class="pref-subtitle">Leases</div>
-        @if (leases.Length == 0) { <div class="conn-admin-note">No conversation is kept by a user.</div> }
-        @foreach (var l in leases)
+        var subject = Label(d.Conversations);
+        var history = d.What == ApprovalKinds.History;
+        var body = d.What switch
         {
-            <div class="conn-admin-row" data-kind="lease">
-                <span class="pref-text">
-                    <span class="pref-title">@SubjectLabel(l.Conversation)</span>
-                    <span class="pref-summary">By @OwnerName(l) · @FmtMs(l.AtMs)</span>
-                </span>
-                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_adminBusy"
-                        @onclick="() => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminClearLease, new AdminClearLeaseBody(l.Conversation, l.OwnerKey)))">Clear</button>
-            </div>
-        }
-        @foreach (var conversation in leases.Select(l => l.Conversation).Distinct().Where(c => leases.Count(l => l.Conversation == c) > 1))
+            ApprovalKinds.History => "The server deletes the stored history at once. This can't be undone. Messages on people's devices stay.",
+            ApprovalKinds.Notifications => "Nothing alerts for it any more.",
+            _ => "Web apps can no longer send on Broadcast there.",
+        };
+        _confirm = new ConfirmAsk($"Take back {ApprovalText.Name(d.What).ToLowerInvariant()} for {subject}?", body + " Anyone in it can ask again.",
+            history ? "Take back and delete" : "Take back", () => RunAdminAsync(() => Approvals.TakeBackAsync(d)));
+    }
+
+    private sealed class PreApproval
+    {
+        public string Name = "", Psk = "";
+        public bool Reveal;
+        public int Number;
+        public string? Error;
+        public HashSet<string> Kinds { get; } = [ApprovalKinds.Broadcast];
+        public void Set(string what, bool on) { if (on) Kinds.Add(what); else Kinds.Remove(what); }
+    }
+
+    private PreApproval? _pre;
+
+    private void ClosePreApprove() => _pre = null;
+
+    private async Task PreApproveAsync()
+    {
+        if (_pre is not { } pre) return;
+        _adminBusy = true;
+        pre.Error = null;
+        try
         {
-            <div class="conn-admin-row">
-                <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_adminBusy"
-                        @onclick="() => AskClearAll(conversation)">Clear all on @SubjectLabel(conversation)</button>
-            </div>
+            await Approvals.PreApproveAsync(pre.Name, pre.Psk, pre.Kinds, pre.Number);
+            _pre = null;
         }
-    };
+        catch (InvalidOperationException ex) { pre.Error = ex.Message; }
+        finally { _adminBusy = false; }
+        await RefreshAdminAsync();
+    }
+
+    // ---- What the user asked for ----
+
+    private bool _askBusy;
+    private string? _askError;
+
+    private async Task RunOwnAsync(Func<Task> action)
+    {
+        _askBusy = true;
+        _askError = null;
+        try { await action(); }
+        catch (InvalidOperationException ex) { _askError = ex.Message; }
+        finally { _askBusy = false; }
+    }
+
+    private async Task OpenApprovalsAsync()
+    {
+        await Approvals.RefreshAsync();
+        await RefreshAdminIfAdminAsync();
+    }
 
     private RenderFragment PushAdminPart => __builder =>
     {
@@ -375,58 +555,14 @@
         <div class="conn-admin-note">@_push.Subscriptions @(_push.Subscriptions == 1 ? "device" : "devices") registered</div>
     };
 
-    private string OwnerName(LeaseEntry l)
-        => _access?.Approved?.FirstOrDefault(a => a.Key == l.OwnerKey) is { } a && !string.IsNullOrWhiteSpace(a.Label) ? $"{a.Label} ({l.Owner})" : l.Owner;
-
     /// <summary>"!a1b2c3d4" as a node number; 0 when it isn't one.</summary>
     private static uint ParseNode(string? id)
         => id is { Length: > 1 } && id[0] == '!' && uint.TryParse(id.AsSpan(1), System.Globalization.NumberStyles.HexNumber, null, out var n) ? n : 0;
-
-    private void AskRevoke(TrustedUser a)
-        => _confirm = new ConfirmAsk($"Revoke {a.Label}?",
-            $"{a.Label} ({a.Node}) can no longer keep conversations or turn on notifications, and their leases are cleared too.", "Revoke",
-            () => RunAdminAsync(() => PostAsync(ServicesRoutes.AccessAdminRevoke, new AdminKeyBody(a.Key))));
-
-    private void AskClearAll(string conversation)
-        => _confirm = new ConfirmAsk("Clear all leases?",
-            $"Removes every user's lease on {SubjectLabel(conversation)}. Its history is deleted if nothing else keeps it.", "Clear all",
-            () => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminClearLease, new AdminClearLeaseBody(conversation))));
-
-    /// <summary>Not-kept channels listed before "Show n more".</summary>
-    private const int KeepableShown = 5;
-    private bool _showAllKeepable;
 
     private static string FmtMs(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime.ToString("g");
 
     private static string RangeText(StorageUsageEntry u)
         => u is { OldestMs: { } o, NewestMs: { } n } ? $" · {FmtMs(o)} to {FmtMs(n)}" : "";
-
-    /// <summary>My channels the relay does not keep yet, with their conversation id (a channel with no encryption cannot be kept).</summary>
-    private List<(string Key, string Label)> KeepableChannels()
-    {
-        var kept = _history?.Kept.Select(k => k.Conversation).ToHashSet() ?? [];
-        return Channels.Configs
-            .Where(c => !NotificationText.IsKeyless(c))
-            .Select(c => (Key: Ids.Channel(c)?.ToString(), Label: c.Name))
-            .Where(c => c.Key is not null && !kept.Contains(c.Key))
-            .Select(c => (Key: c.Key!, Label: c.Label))
-            .ToList();
-    }
-
-    private Task ApproveAsync(string key) => RunAdminAsync(() => PostAsync(ServicesRoutes.AccessAdminApprove, new AdminKeyBody(key)), done: "Approved.");
-
-    private Task<ServicesResult> PostAsync(string route, object? body) => Services.SendAsync(HttpMethod.Post, route, body);
-
-    // The admin is in the channel: their own key and certificate prove it.
-    private Task KeepAsync(string key)
-        => History.OwnKeepBody(key) is { } body
-            ? RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminKeep, body))
-            : Task.CompletedTask;
-
-    private void AskUnkeep(KeptChannelEntry k)
-        => _confirm = new ConfirmAsk("Stop keeping this channel?",
-            $"The server will delete the stored history of {SubjectLabel(k.Conversation)}. This can't be undone.", "Stop keeping and delete",
-            () => RunAdminAsync(() => PostAsync(ServicesRoutes.HistoryAdminUnkeep, new AdminConversationBody(k.Conversation))));
 
     private void AskPurge(StorageUsageEntry u)
         => _confirm = new ConfirmAsk("Purge this conversation?",
@@ -454,14 +590,14 @@
         _adminBusy = true;
         try
         {
-            var access = await Services.SendAsync<AccessAdminOverview>(HttpMethod.Get, ServicesRoutes.AccessAdmin);
+            var approvals = await Services.SendAsync<ApprovalsOverview>(HttpMethod.Get, ServicesRoutes.ApprovalsAdmin);
             var history = await Services.SendAsync<HistoryAdminOverview>(HttpMethod.Get, ServicesRoutes.HistoryAdmin);
             var push = await Services.SendAsync<PushAdminOverview>(HttpMethod.Get, ServicesRoutes.PushAdmin);
             // 404: that module is off on this server, which is no error.
-            var failed = !access.Ok ? new ServicesResult(access.Status, access.Code)
+            var failed = !approvals.Ok && approvals.Status != 404 ? new ServicesResult(approvals.Status, approvals.Code)
                 : !history.Ok && history.Status != 404 ? new ServicesResult(history.Status, history.Code) : null;
-            _adminLoadError = failed is null ? null : "Couldn't load the admin data. " + NotificationText.Error(failed);
-            if (failed is null) (_access, _history, _push) = (access.Value, history.Value, push.Value);
+            _adminLoadError = failed is null ? null : "Couldn't load the admin data. " + ApprovalText.Refusal(failed);
+            if (failed is null) (_overview, _history, _push) = (approvals.Value, history.Value, push.Value);
         }
         finally { _adminBusy = false; }
         if (_adminReloadPending)
@@ -472,7 +608,7 @@
     }
 
     /// <summary>Runs an admin action, then reloads the list; a failure shows inline.</summary>
-    private async Task RunAdminAsync(Func<Task<ServicesResult>> action, string? done = null)
+    private async Task RunAdminAsync(Func<Task<ServicesResult>> action)
     {
         _adminBusy = true;
         _adminError = null;
@@ -480,7 +616,7 @@
         try
         {
             var result = await action();
-            if (result.Ok) _adminNote = done; else _adminError = NotificationText.Error(result);
+            if (!result.Ok) _adminError = ApprovalText.Refusal(result);
         }
         finally { _adminBusy = false; }
         await RefreshAdminAsync();
@@ -505,8 +641,8 @@
     private string ServicesClass => ServicesView.Class;
     private string ServicesText => ServicesView.Text;
     private string ServicesDetail => ServicesView.Detail;
-    private string AccessSummary => ServicesStatusText.AccessSummary(Services.State, Services.Access, PendingRequests);
-    private string AccessDetail => ServicesStatusText.AccessDetail(Services.Access);
+    private string ApprovalsSummary => ServicesStatusText.ApprovalsSummary(Services.State, Services.Access,
+        IsAdmin ? PendingRequests : Approvals.OwnRequests().Count(r => r.View.State == ApprovalState.Pending));
     private string HistorySummary => ServicesStatusText.HistorySummary(Services.State, SyncRow);
     private string HistoryIcon => ServicesStatusText.HistoryIcon(Services.State, SyncRow);
     private string NotificationsSummary => ServicesStatusText.NotificationsSummary(Services.State, Notifications.IsOffered, Notifications.IsAvailable, Notifications.Permission, Notifications.DeviceEnabled, Notifications.Problem is not null);
@@ -545,7 +681,7 @@
         Services.OnChanged += OnStatusChanged;
         Services.AdminChanged += OnAdminRequestsChanged;
         Router.OnSendQueueChanged += OnQueue;
-        History.OnChanged += OnStatusChanged;
+        Approvals.Changed += OnStatusChanged;
         // Bursty while a stream runs: a few renders a second at most.
         _syncThrottle = new RefreshThrottle(() => InvokeAsync(StateHasChanged), TimeSpan.FromMilliseconds(250));
         Sync.OnChanged += _syncThrottle.Request;
@@ -566,7 +702,7 @@
     private void OnStatusChanged()
     {
         _ = InvokeAsync(StateHasChanged);
-        if (IsAdmin && _access is null && !_adminBusy) _ = LoadAdminInBackgroundAsync(); // access became admin after connect
+        if (IsAdmin && _overview is null && !_adminBusy) _ = LoadAdminInBackgroundAsync(); // access became admin after connect
     }
 
     private async Task LoadAdminInBackgroundAsync()
@@ -603,7 +739,7 @@
         Notifications.OnChanged -= OnStatusChanged;
         Mqtt.OnConnectionStatusChanged -= OnStatus;
         Router.OnSendQueueChanged -= OnQueue;
-        History.OnChanged -= OnStatusChanged;
+        Approvals.Changed -= OnStatusChanged;
         Services.OnChanged -= OnStatusChanged;
         Services.AdminChanged -= OnAdminRequestsChanged;
         if (_syncThrottle is { } t) { Sync.OnChanged -= t.Request; t.Dispose(); }

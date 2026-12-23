@@ -24,6 +24,7 @@
         <p class="text-danger" role="alert">Couldn't copy: select the link below and copy it.</p>
         <p class="share-link-text">@Url</p>
     }
+    @Below
     @if (_shareFailed) { <p role="status">Couldn't open sharing here: tap the link to copy it instead.</p> }
     <div class="app-modal-actions share-actions">
         @Actions
@@ -53,6 +54,9 @@
 
     /// <summary>What the link gives away, above the code.</summary>
     [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>What stands below the link (another form of it).</summary>
+    [Parameter] public RenderFragment? Below { get; set; }
 
     /// <summary>Buttons before Close.</summary>
     [Parameter] public RenderFragment? Actions { get; set; }

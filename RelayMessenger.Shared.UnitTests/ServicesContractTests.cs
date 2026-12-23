@@ -42,9 +42,9 @@ public class ServicesWireTests
     public void EveryRequestRecord_HasDataAnnotationsOnItsConstructorParameters()
     {
         // MVC validates positional records through their constructor parameters (attributes on properties are refused).
-        foreach (var type in new[] { typeof(TokenRequest), typeof(AccessRequestBody), typeof(AdminKeyBody), typeof(HistorySyncRequest),
-                     typeof(HistoryStatusRequest), typeof(HistoryPageRequest), typeof(PageConversation), typeof(LeaseBody),
-                     typeof(AdminConversationBody), typeof(AdminKeepBody), typeof(AdminClearLeaseBody), typeof(PushRegistration),
+        foreach (var type in new[] { typeof(TokenRequest), typeof(ApprovalRequestBody), typeof(ApprovalStatusRequest), typeof(ApprovalBody), typeof(HistorySyncRequest),
+                     typeof(HistoryStatusRequest), typeof(HistoryPageRequest), typeof(PageConversation), 
+                     typeof(PushRegistration),
                      typeof(PushUnregisterBody), typeof(ConversationProof) })
         {
             var parameters = type.GetConstructors().Single().GetParameters();
@@ -55,19 +55,41 @@ public class ServicesWireTests
     }
 
     [Fact]
+    public void Approvals_AsJson()
+    {
+        static string Json<T>(T value) => Encoding.UTF8.GetString(ServicesJson.Serialize(value));
+        var request = new ApprovalRequestBody(ApprovalKinds.Broadcast, [new("dc:x", "p"), new("ch:y")], "Ann", 0);
+        Assert.Equal("{\"what\":\"broadcast\",\"conversations\":[{\"id\":\"dc:x\",\"proof\":\"p\"},{\"id\":\"ch:y\"}],\"label\":\"Ann\",\"number\":0}", Json(request)); // number 0 is a number
+        Assert.Equal(0, ServicesJson.Deserialize<ApprovalRequestBody>(ServicesJson.Serialize(request))!.Number);
+        Assert.Equal("{\"what\":\"broadcast\",\"conversations\":[{\"id\":\"dm:x\"}],\"peerNode\":\"!00002601\"}", Json(new ApprovalRequestBody(ApprovalKinds.Broadcast, [new("dm:x")], PeerNode: "!00002601")));
+        Assert.Equal("{\"conversation\":\"dm:x\",\"state\":\"approved\",\"byMe\":false,\"peerNode\":\"!00002601\"}", Json(new ApprovalStatus("dm:x", ApprovalStates.Approved, PeerNode: "!00002601")));
+        Assert.Equal("{\"what\":\"history\",\"conversations\":[]}", Json(new ApprovalStatusRequest(ApprovalKinds.History, [])));
+        Assert.Equal("{\"conversation\":\"dc:x\",\"state\":\"approved\",\"number\":3,\"byMe\":false}", Json(new ApprovalStatus("dc:x", ApprovalStates.Approved, 3)));
+        Assert.Equal("{\"what\":\"broadcast\",\"conversation\":\"dc:x\",\"state\":\"none\"}", Json(new ApprovalNews(ApprovalKinds.Broadcast, "dc:x", ApprovalStates.None)));
+        Assert.Equal("{\"what\":\"history\",\"conversation\":\"dc:x\"}", Json(new ApprovalBody(ApprovalKinds.History, "dc:x")));
+        Assert.Equal("{\"what\":\"history\",\"conversation\":\"dc:x\",\"atMs\":7}", Json(new ApprovalBody(ApprovalKinds.History, "dc:x", 7)));
+        Assert.All(ApprovalKinds.All, what => Assert.True(ApprovalKinds.IsKnown(what)));
+        Assert.False(ApprovalKinds.IsKnown("Broadcast"));
+        Assert.False(ApprovalKinds.IsKnown(null));
+    }
+
+    [Fact]
+    public void TheRelaysQuestion_AsJson()
+    {
+        var web = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
+        Assert.Equal("{\"channel\":\"Hikers\",\"hash\":113}", System.Text.Json.JsonSerializer.Serialize(new BroadcastQuestion("Hikers", 113), web));
+        Assert.Equal("{\"from\":\"07a3\",\"to\":\"!00002601\"}", System.Text.Json.JsonSerializer.Serialize(new BroadcastQuestion(From: "07a3", To: "!00002601"), web));
+        Assert.True(System.Text.Json.JsonSerializer.Deserialize<BroadcastAnswer>("{\"allowed\":true}", web)!.Allowed);
+        Assert.Null(System.Text.Json.JsonSerializer.Deserialize<BroadcastAnswer>("{}", web)!.Allowed); // says nothing: no answer
+        Assert.StartsWith("/internal/", BroadcastCheck.Route); // apart from what browsers may reach
+    }
+
+    [Fact]
     public void Routes_AreUnderApiV1_ExceptHealth()
     {
         foreach (var field in typeof(ServicesRoutes).GetFields().Where(f => f.IsLiteral && f.Name is not ("Base" or "HealthLive" or "HealthReady")))
             Assert.StartsWith("/api/v1/", (string)field.GetValue(null)!);
         Assert.Equal("/api/v1/hub", ServicesHub.Path);
-    }
-
-    [Fact]
-    public void WithConversation_EscapesTheId()
-    {
-        var keyId = new string('c', ChannelKeyId.Length);
-        Assert.Equal($"/api/v1/history/leases/ch%3A8%3A{keyId}%3Aa%2Fb",
-            ServicesRoutes.WithConversation(ServicesRoutes.HistoryLease, $"ch:8:{keyId}:a/b"));
     }
 
     [Fact]

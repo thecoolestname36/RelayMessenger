@@ -19,6 +19,8 @@ export const B_URL = process.env.B_URL ?? 'http://127.0.0.1:5001/';
 // request itself (WebSocket, fetch, XMLHttpRequest), so the app and the scripts' own wrappers see 5000 and 5100.
 export const RELAY_PORT = process.env.RELAY_PORT ?? '5000';
 export const SERVICES_PORT = process.env.SERVICES_PORT ?? '5100';
+/** Whether this stack's relay has Relay Services registered (start-stack.sh --registered): a web app's Broadcast then needs an admin's approval. */
+export const REGISTERED = fs.existsSync(path.join(RUN, 'approval.key'));
 const TO_STACK = `(() => {
   const re = u => String(u).replace(':5000/', ':${RELAY_PORT}/').replace(':5100/', ':${SERVICES_PORT}/');
   const Real = window.WebSocket; window.WebSocket = class extends Real { constructor(url, protocols) { super(re(url), protocols); } };
@@ -39,13 +41,23 @@ export function ok(id, pass, detail = '') {
 /** Ends a script: exit code 1 when any check failed. */
 export function done() { process.exit(failures ? 1 : 0); }
 
+/** A channel as the app saves it (`mesh_channels`), sending Direct, without a number: `more` adds or changes fields (PositionPrecision, BroadcastPosition, Notify, ...). */
+export const directChannel = (Name, Psk, more = {}) => ({ Name, Psk, PositionPrecision: 13, Mode: 1, ...more });
+/** The same on Broadcast with a number: what is sent there goes on msh/, on a registered stack once it is approved. */
+export const broadcastChannel = (Name, Psk, Number, more = {}) => ({ Name, Psk, PositionPrecision: 13, Mode: 0, Number, ...more });
+/** The channel most scripts start with: LongFast on the default key, number 0, on Broadcast, sharing the position. */
+export const LONGFAST = broadcastChannel('LongFast', 'AQ==', 0, { BroadcastPosition: true, PositionRequests: true });
+/** The init script that gives a browser without saved channels these ones before the app starts. `always`: also over saved ones. */
+export const channelsInit = (channels, { always = false } = {}) =>
+  `try { if (${always} || !localStorage.getItem('mesh_channels')) localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(channels))}); } catch {}`;
+
 /**
  * Opens a new tab (phone-sized) and waits until the app has rendered its tabs. With { app: false } it also accepts the
  * "open in another tab" screen (only one tab per origin runs the app; see 06-tabs.mjs).
  *
- * A browser with no saved channels starts, as the app does, with "Default" on the default key and position off.
- * Most checks were written for LongFast sharing its position, so by default a tab with no saved channels is given that
- * one before the app starts (as an operator's DefaultChannel setting would). { seed: false } leaves the app's own start alone.
+ * A browser with no saved channels starts, as the app does, with "Default" on the default key, on Direct and position off.
+ * Most checks are about a channel with radios in it, so by default a tab with no saved channels is given LONGFAST (on Broadcast)
+ * before the app starts. { seed: false } leaves the app's own start alone; channelsInit([...]) as `init` stages others.
  * { init: '<js>' } runs a script before the app starts (after the seed), e.g. to stage localStorage the app reads at load.
  * { geo: { latitude, longitude } } allows location for the tab's origin and gives the tab that fix before the app starts
  * (the app reads the permission at load, and a DevTools position override belongs to the tab).
@@ -64,7 +76,7 @@ export async function open(url, { app = true, seed = true, init = '', geo = null
   const moved = RELAY_PORT !== '5000' || SERVICES_PORT !== '5100';
   if (seed || init || moved) await send('Page.enable');
   if (moved) await send('Page.addScriptToEvaluateOnNewDocument', { source: TO_STACK }); // first: the scripts' wrappers go around it
-  if (seed) await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (!localStorage.getItem('mesh_channels')) localStorage.setItem('mesh_channels', JSON.stringify([{ Name: 'LongFast', Psk: 'AQ==', PositionPrecision: 13, BroadcastPosition: true, PositionRequests: true }])); } catch {}` });
+  if (seed) await send('Page.addScriptToEvaluateOnNewDocument', { source: channelsInit([LONGFAST]) });
   if (init) await send('Page.addScriptToEvaluateOnNewDocument', { source: init });
   if (geo) {
     await send('Browser.grantPermissions', { origin: new URL(url).origin, permissions: ['geolocation'] });
@@ -90,6 +102,7 @@ export async function open(url, { app = true, seed = true, init = '', geo = null
     /** "app" (this tab runs the app), "elsewhere" (the one-active-tab screen) or "" (neither yet). */
     state: () => ev(`document.querySelector('.app-tab') ? 'app' : document.querySelector('[data-testid=tab-elsewhere]') ? 'elsewhere' : ''`),
   };
+  if (url === 'about:blank') return page; // the script goes elsewhere from here
   if (!app) { await page.waitFor(`document.querySelector('.app-tab, [data-testid=tab-elsewhere]') !== null`, 60000); await sleep(1000); return page; }
   await page.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
   await sleep(5000); // connect, identity check and first NodeInfo
@@ -177,22 +190,34 @@ function expandPsk(pskBase64) {
   if (key.length !== 16 && key.length !== 32 && key.length !== 0) throw new Error('a channel needs a 16 or 32 byte key (or an empty one: no encryption)');
   return key;
 }
-/** A channel's public signing key (hex): Ed25519 from HKDF-SHA256(expanded PSK, no salt, "relaymessenger/channel-sign/v1"); 64 zeros for a keyless channel. */
+/** The public half (32 bytes) of the Ed25519 key with this seed. */
+function ed25519Public(seed) {
+  const priv = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
+  return crypto.createPublicKey(priv).export({ format: 'der', type: 'spki' }).subarray(-32);
+}
+const hkdf = (input, info) => Buffer.from(crypto.hkdfSync('sha256', input, Buffer.alloc(0), info, 32));
+/** The public signing key (hex) of a channel's Broadcast side: Ed25519 from HKDF-SHA256(expanded PSK, no salt, "relaymessenger/channel-sign/v1"); 64 zeros for a keyless channel. */
 export function channelKeyId(pskBase64) {
   const psk = expandPsk(pskBase64);
   if (psk.length === 0) return '0'.repeat(64);
-  const seed = Buffer.from(crypto.hkdfSync('sha256', psk, Buffer.alloc(0), 'relaymessenger/channel-sign/v1', 32));
-  const priv = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
-  return crypto.createPublicKey(priv).export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+  return ed25519Public(hkdf(psk, 'relaymessenger/channel-sign/v1')).toString('hex');
 }
 /**
- * The id Relay Services know a channel by (`ch:{hash}:{public signing key}:{name}`): hash = xor(name) ^ xor(expanded key). A key of
+ * The id of a channel's Broadcast side (`ch:{hash}:{public signing key}:{name}`): hash = xor(name) ^ xor(expanded key). A key of
  * 16 or 32 bytes, a one-byte shorthand ('AQ==' is the default key) or none ('AA==' or empty: keyless, the key part is 64 zeros).
  */
 export function channelConversation(name, pskBase64) {
   return `ch:${xorOf(Buffer.from(name, 'utf8')) ^ xorOf(expandPsk(pskBase64))}:${channelKeyId(pskBase64)}:${name}`;
 }
-/** The tool's name for a channel it must prove membership of (`weblease`, `webkeep`): it signs the member certificate from the PSK. */
+/**
+ * The id of a channel's Direct side (`dc:{channel id}`): the public half of the signing key made from the channel's name and key
+ * (docs/conversation-modes-plan.md §5.2), for a channel with no key too.
+ */
+export function directConversation(name, pskBase64) {
+  const secret = hkdf(expandPsk(pskBase64), 'relaymessenger/channel-secret/v1' + name);
+  return `dc:${ed25519Public(hkdf(secret, 'relaymessenger/direct-channel-sign/v1')).toString('hex')}`;
+}
+/** The tool's name for a channel it must prove membership of (`webask`, `webanswer`, `webstatus`): it makes the certificates of both sides from the PSK. */
 export const channelSpec = (name, pskBase64) => `channel:${name}:${pskBase64}`;
 /** The id of the direct messages between two web identities, by their public keys (base64): `dm:{keyLo}:{keyHi}`, 64 lower-case hex each, the lower first. */
 export function dmConversation(keyA, keyB) {
@@ -224,8 +249,16 @@ export const radioAsync = (...args) => new Promise(resolve => execFile('dotnet',
  * `ready` resolves once it is subscribed (a DM sent before would not be heard), `done` to every line it printed when its time is up (the last one is
  * "N dms, N acks, N nodeinfos").
  */
-export function radioListen(...args) {
-  const child = spawn('dotnet', [RADIO, 'dmwait', ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
+export const radioListen = (...args) => listening('dmwait', ...args);
+/**
+ * Starts a web session that holds a Direct channel (`weblisten --channel`) for `seconds`, as radioListen() does a radio: `done` resolves to
+ * its lines, a "got <kind> from <key> id N ..." for each message and at the end "N messages, N packets". `keyfile`: the session's identity.
+ */
+export const channelListen = (name, pskBase64, seconds, keyfile = null) =>
+  listening('weblisten', '--channel', `${name}:${pskBase64}`, '--seconds', String(seconds), ...(keyfile ? ['--keyfile', keyfile] : []));
+/** A tool command that prints "listening" once it is subscribed: { ready, done (every line, when it ends) }. */
+function listening(...args) {
+  const child = spawn('dotnet', [RADIO, ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
   let out = '', listening;
   const ready = new Promise(r => { listening = r; });
   child.stdout.setEncoding('utf8');
@@ -245,8 +278,12 @@ export async function identity(p) {
     stored: JSON.parse(await p.ev(`localStorage.getItem('mesh_identity')`) || 'null'),
   };
 }
-/** "Admin", "Approved" or "Anonymous", from the Connection tab (its row is in the collapsible Access group: read all text). */
-export async function access(p) { await p.tab('Connection'); await sleep(500); return ((await p.all()).match(/Server access\s*\n?\s*(\w+)/) || [])[1]; }
+/** "Admin" or "Anonymous", from the Connection tab's Approvals group (read collapsed too); undefined when Relay Services say nothing. */
+export async function access(p) {
+  await p.tab('Connection'); await sleep(500);
+  const t = await p.ev(`document.querySelector('[data-testid=approvals]')?.textContent ?? ''`);
+  return /You are an admin/.test(t) ? 'Admin' : /What needs approval/.test(t) ? 'Anonymous' : undefined;
+}
 /** Draws the whole Nodes list (the open tab shows 50 cards at first, more as its end comes into view). */
 export async function drawAllNodes(p) {
   for (let i = 0; i < 60 && await p.ev(`(()=>{const m=document.querySelector('[data-testid=nodes-more]'); m?.scrollIntoView({ block: 'end' }); return !!m})()`); i++) await sleep(150);
@@ -288,22 +325,20 @@ export async function closeHistory(p) {
   await sleep(500);
 }
 /**
- * What the History section of the open settings page shows: the status line, the load switch and the keeper button (looks
- * and state), the note under the keeper, the confirm step, the error and the privacy warning.
+ * What the History row of the open settings page shows: its words, the approval ('approved', 'pending', 'denied', 'none', ...) and the label of the
+ * button that asks (null: none), the load switch (null: nothing is stored yet), whether a request can be cancelled and a message's history
+ * ended, the confirm step's words, the error and the privacy warning.
  */
 export const historyState = p => p.ev(`(()=>{
   const q = s => document.querySelector('[data-testid=' + s + ']');
-  const k = q('history-keeper'), l = q('history-load'), st = q('history-status');
-  const rgb = e => e ? getComputedStyle(e).color : null;
+  const l = q('history-load');
   return {
-    status: st?.textContent.trim() ?? null, statusIcon: st?.querySelector('i')?.className ?? '', statusStored: st?.classList.contains('stored') ?? false,
-    disabledText: q('history-disabled')?.textContent.trim() ?? null,
+    status: q('history-status')?.textContent.trim() ?? null, offline: !!q('history-offline'),
+    approval: q('history-approval')?.dataset.state ?? null, ask: q('history-ask')?.textContent.trim() ?? null,
     loadChecked: l?.checked ?? null, loadDisabled: l?.disabled ?? null, loadLabel: l?.getAttribute('aria-label') ?? null,
-    loadMuted: l?.closest('.pref-switch')?.classList.contains('pref-switch-muted') ?? false, loadBg: l ? getComputedStyle(l).backgroundColor : null,
-    keeperIcon: k?.querySelector('i')?.className ?? '', keeperClass: k?.className ?? '', keeperLabel: k?.getAttribute('aria-label') ?? '',
-    keeperDisabled: k?.disabled ?? null, keeperColor: rgb(k), note: q('history-keeper-note')?.textContent.trim() ?? '',
-    confirm: q('history-keeper-confirm')?.innerText.trim() ?? null, error: q('history-error')?.textContent.trim() ?? null,
-    warning: q('history-warning')?.textContent.trim() ?? null,
+    canCancel: !!q('history-cancel'), canEnd: !!q('history-end'),
+    confirm: (q('history-ask-confirm') ?? q('history-end-confirm'))?.innerText.trim() ?? null,
+    error: q('history-error')?.textContent.trim() ?? null, warning: q('history-warning')?.textContent.trim() ?? null,
   };
 })()`);
 /** The thread header pill's cloud (a channel's or a direct message's): its icon, whether it is the green "stored" one, and the pill's label (null when no thread pill is shown). */
@@ -315,20 +350,34 @@ export const pillCloud = p => p.ev(`(()=>{
 /** The computed colour of the app's accent (green) as rgb(), to compare with what an icon shows. */
 export const accentRgb = p => p.ev(`(()=>{const d=document.createElement('div'); d.style.color='var(--accent)'; document.body.appendChild(d); const c=getComputedStyle(d).color; d.remove(); return c})()`);
 /**
- * Taps the keeper button on the open thread's settings page, confirms with the button whose text includes `confirm`
- * ("Ask the admin", "Keep history", "Stop keeping"), waits for the relay's answer and goes back to the thread. Channels and
- * direct messages alike. Returns whether the confirm button was found and tapped.
+ * Asks for history on the open thread's settings page (the row's button, then its confirm step), waits for the answer and goes back to
+ * the thread. An admin's own request is approved at once. Returns the approval's state after it ('approved' or 'pending'), or null when
+ * there was no button to tap (approved already, or offline).
  */
-export async function keepHistory(p, confirm) {
+export async function askHistory(p) {
   await openHistory(p);
-  await p.waitFor(`document.querySelector('[data-testid=history-keeper]')?.disabled === false`, 10000);
-  await p.ev(`document.querySelector('[data-testid=history-keeper]')?.click()`);
-  await p.waitFor(`!!document.querySelector('[data-testid=history-keeper-confirm]')`, 5000);
-  const clicked = await p.clickText('[data-testid=history-keeper-confirm] button', confirm);
-  await p.waitFor(`!document.querySelector('[data-testid=history-keeper-confirm]') && document.querySelector('[data-testid=history-keeper]')?.disabled !== undefined`, 10000);
-  await sleep(2500);
+  if (!await p.waitFor(`document.querySelector('[data-testid=history-ask]')?.disabled === false`, 10000)) { await closeHistory(p); return null; }
+  await p.ev(`document.querySelector('[data-testid=history-ask]').click(); true`);
+  await p.waitFor(`!!document.querySelector('[data-testid=history-ask-yes]')`, 5000);
+  await p.ev(`document.querySelector('[data-testid=history-ask-yes]')?.click(); true`);
+  await p.waitFor(`/approved|pending/.test(document.querySelector('[data-testid=history-approval]')?.dataset.state ?? '')`, 10000);
+  await sleep(1500);
+  const { approval } = await historyState(p);
   await closeHistory(p);
-  return clicked;
+  return approval;
+}
+/** Ends the history of the open message thread on its settings page ("End", then its confirm step) and goes back. Returns whether it could be tapped. */
+export async function endHistory(p) {
+  await openHistory(p);
+  const there = await p.waitFor(`!!document.querySelector('[data-testid=history-end]')`, 10000);
+  if (there) {
+    await p.ev(`document.querySelector('[data-testid=history-end]').click(); true`);
+    await p.waitFor(`!!document.querySelector('[data-testid=history-end-yes]')`, 5000);
+    await p.ev(`document.querySelector('[data-testid=history-end-yes]')?.click(); true`);
+    await sleep(2500);
+  }
+  await closeHistory(p);
+  return there;
 }
 /** Switches "Share my location" on in the settings the header's pin opens, waits for a location and returns whether one came. */
 export async function shareLocation(p) {
@@ -341,8 +390,17 @@ export async function shareLocation(p) {
 export async function openGroup(p, group) {
   return p.ev(`(()=>{ const d = document.querySelector('details.pref-acc[data-group=${group}]'); if (!d) return false; if (!d.open) d.querySelector('summary').click(); return true })()`);
 }
-/** Opens the Relay Services groups of the Connection tab (Access, History, Notifications), each with its admin part (coming back to the tab reloads the admin data). */
-export async function openAdmin(p) { await p.tab('Conversations'); await p.tab('Connection'); for (const g of ['Access', 'History', 'Notifications']) await openGroup(p, g); await sleep(2000); }
+/** Opens the Relay Services groups of the Connection tab (Approvals, History, Notifications), each with its admin part (coming back to the tab reloads the admin data). */
+export async function openAdmin(p) { await p.tab('Conversations'); await p.tab('Connection'); for (const g of ['Approvals', 'History', 'Notifications']) await openGroup(p, g); await sleep(2000); }
+/** The requests an admin's open Approvals group lists (after openAdmin): [{ what ('broadcast' | 'notifications' | 'history'), text }]. */
+export const pendingRequests = p => p.ev(`[...document.querySelectorAll('[data-testid=approval-request]')].map(r => ({ what: r.dataset.what, text: r.innerText.replace(/\\s*\\n\\s*/g, ' | ') }))`);
+/** Taps Approve (or, with `answer` 'deny', Deny) on the request for `what` whose text includes `text`, as the admin reads the list. Returns whether it was there. */
+export async function answerRequest(p, what, text, answer = 'approve') {
+  const found = await p.ev(`(()=>{ const r = [...document.querySelectorAll('[data-testid=approval-request]')].find(x => x.dataset.what === ${JSON.stringify(what)} && x.innerText.includes(${JSON.stringify(text)}));
+    r?.querySelector('[data-testid=approval-${answer}]')?.click(); return !!r })()`);
+  await sleep(2000);
+  return found;
+}
 
 // ---- History sync (docs/history-sync-plan.md §6): the Connection tab's row and sync arrows, the thread's loading row ----
 
@@ -462,7 +520,43 @@ export function pushesFor(name) {
  */
 export const resetOrigin = (p, { all = false } = {}) => p.ev(all
   ? `localStorage.clear(); true`
-  : `['mesh_channels', 'history_sync', 'notify_asked', 'notify_asked_admin', '__perm', '__sub'].forEach(k => localStorage.removeItem(k)); true`);
+  : `['mesh_channels', 'history_sync', 'notify_asked', '__perm', '__sub'].forEach(k => localStorage.removeItem(k)); true`);
+
+// ---- Approvals and how a member sends in a channel (docs/approvals-contract.md, docs/conversation-modes-plan.md §4.2) ----
+
+/** The run's admin key file. */
+export const ADMIN_KEYFILE = path.join(RUN, 'admin.key');
+// A conversation for the three below: channelSpec(name, psk), dmConversation(keyA, keyB) or any conversation id.
+/**
+ * Asks for one service ('broadcast', 'notifications' or 'history') as the identity in `keyfile`. The default is the admin, whose own request
+ * is approved at once: that is how a channel is approved in advance. `number`: the channel's number, for a channel's Broadcast.
+ * Returns { code, out }: out is "pending", "approved number 0", ... or "refused: ..." (code 3).
+ */
+export const askApproval = (what, conversation, { keyfile = ADMIN_KEYFILE, number = null } = {}) =>
+  radioTry('webask', what, conversation, '--keyfile', keyfile, ...(number === null ? [] : ['--number', String(number)]));
+/** As the admin, answers what somebody asked: 'approve' (the default), 'deny' or 'withdraw' (takes an approval back). Returns { code, out }. */
+export const answerAsAdmin = (what, conversation, answer = 'approve') => radioTry('webanswer', answer, what, conversation, '--keyfile', ADMIN_KEYFILE);
+/** How far one service is approved, as the identity in `keyfile` is told: { code, out } ("none", "pending mine", "approved number 0", ...). */
+export const approvalStatus = (what, conversation, { keyfile = ADMIN_KEYFILE } = {}) => radioTry('webstatus', what, conversation, '--keyfile', keyfile);
+
+/**
+ * Chooses how this tab's user sends in a channel, on its settings page: `mode` 'broadcast' or 'direct', `number` the channel number to pick
+ * where the page offers a choice (null keeps the offered one), and Confirm where the page asks. Back to the thread after. Returns whether the
+ * choice was there. On a registered stack a Broadcast waits for the admin's approval (answerAsAdmin).
+ */
+export async function setSending(p, channel, mode, { number = null } = {}) {
+  if (!await openCard(p, channel)) return false;
+  await p.ev(`document.querySelector('[data-testid=channel-settings-button]')?.click(); true`);
+  const choice = `document.querySelector('[data-testid=channel-send-${mode}]')`;
+  if (!await p.waitFor(`!!${choice}`, 10000)) return false;
+  await p.ev(`${choice}.click(); true`);
+  await sleep(600);
+  if (number !== null) { await p.ev(`document.querySelector('[data-testid=channel-number-${number}]')?.click(); true`); await sleep(300); }
+  await p.ev(`document.querySelector('[data-testid=channel-send-confirm]')?.click(); true`);
+  await sleep(1500);
+  await closeHistory(p); // Back: the same head on every settings page
+  return true;
+}
 
 // ---- Direct messages (docs/direct-delivery-plan.md): what a client received, the thread's composer, requests and contact links ----
 
@@ -494,7 +588,7 @@ export async function named(url, longName, shortName, opts = {}) {
   return p;
 }
 
-/** Answers "Notify about X?" (the app asks once a conversation is kept) with Skip, so it does not stand over what the script taps next. */
+/** Answers "Notify about X?" (the app asks once per conversation) with Skip, so it does not stand over what the script taps next. */
 export async function skipNotifyAsk(p) {
   if (await p.ev(`/^Notify about/.test(document.querySelector('.app-modal h3, .app-modal')?.innerText ?? '')`)) { await p.clickExact('.app-modal button', 'Skip'); await sleep(500); }
 }
@@ -565,17 +659,20 @@ export async function denyRequest(p) {
   return was;
 }
 
-/** Opens the open thread's DM settings page and reads the Delivery section: { checked, disabled, mode ('direct' | 'broadcast'), text, unproven }. */
+/**
+ * Opens the open message thread's settings page and reads "How you send": { mode ('direct' | 'broadcast'), directDisabled, text, unproven,
+ * approval (the Broadcast row's state on a registered stack, null when it does not show) }.
+ */
 export async function deliveryState(p) {
   await skipNotifyAsk(p);
   await p.ev(`document.querySelector('[data-testid=direct-settings-button]')?.click(); true`);
-  await p.waitFor(`!!document.querySelector('[data-testid=direct-switch]')`, 10000);
+  await p.waitFor(`!!document.querySelector('[data-testid=direct-mode]')`, 10000);
   await sleep(600);
-  return p.ev(`(() => { const s = document.querySelector('[data-testid=direct-switch]'), m = document.querySelector('[data-testid=direct-mode]');
-    return { checked: s?.checked ?? null, disabled: s?.disabled ?? null, mode: m?.dataset.mode ?? null, text: m?.innerText.trim() ?? '', unproven: !!document.querySelector('[data-testid=direct-unproven]') }; })()`);
+  return p.ev(`(() => { const q = s => document.querySelector('[data-testid=' + s + ']'), m = q('direct-mode');
+    return { mode: m?.dataset.mode ?? null, directDisabled: q('direct-send-direct')?.disabled ?? null, text: m?.innerText.trim() ?? '', unproven: !!q('direct-unproven'), approval: q('direct-approval')?.dataset.state ?? null }; })()`);
 }
-/** Taps the Direct switch on the open settings page. */
-export async function toggleDirect(p) { await p.ev(`document.querySelector('[data-testid=direct-switch]')?.click(); true`); await sleep(1200); }
+/** Chooses 'direct' or 'broadcast' on the open settings page of a message (deliveryState() opens it). On a registered stack Broadcast asks the admin first. */
+export async function chooseDelivery(p, mode) { await p.ev(`document.querySelector('[data-testid=direct-send-${mode}]')?.click(); true`); await sleep(1200); }
 /** Back from a DM settings page to its thread. */
 export const backToThread = p => closeHistory(p);
 

@@ -3,8 +3,8 @@ namespace RelayMessenger.Shared.Services;
 /// <summary>
 /// Every Relay Services route (docs/relay-services-plan.md §2). <c>RelayServices:Url</c> is the origin only
 /// (<c>https://host</c>); a route here is appended to it. Controllers use these strings in their attributes (absolute
-/// templates, leading <c>/</c>); the client calls them. A conversation in a route is its text form, URL-escaped
-/// (<see cref="WithConversation"/>).
+/// templates, leading <c>/</c>); the client calls them. No route names a conversation: they
+/// go in the body.
 /// </summary>
 public static class ServicesRoutes
 {
@@ -23,26 +23,44 @@ public static class ServicesRoutes
     /// <summary>GET (<c>Proven</c>) → <see cref="AccessMeResponse"/>.</summary>
     public const string AccessMe = Base + "/access/me";
 
+    // ---- Approvals (docs/approvals-contract.md §4) ----
+
     /// <summary>
-    /// POST <see cref="AccessRequestBody"/> (<c>Proven</c>, not yet trusted, a member of the subject) → <see cref="AccessMeResponse"/>.
-    /// 400 <see cref="ServicesErrors.BadRequest"/> when the caller is not a member, 429 <see cref="ServicesErrors.Busy"/> when the list is full.
+    /// POST <see cref="ApprovalRequestBody"/> (<c>Proven</c>, a member of every side named) → <see cref="ApprovalStatus"/> of the first.
+    /// Asking again changes nothing; an admin's own request is approved at once. 400 <see cref="ServicesErrors.BadRequest"/>, 403
+    /// <see cref="ServicesErrors.Forbidden"/> for a non-member, 409 <see cref="ServicesErrors.SideTaken"/> /
+    /// <see cref="ServicesErrors.NameTaken"/>, 429 <see cref="ServicesErrors.Busy"/>, 503 <see cref="ServicesErrors.NotReady"/> (history without a store).
     /// </summary>
-    public const string AccessRequests = Base + "/access/requests";
+    public const string ApprovalRequests = Base + "/approvals/requests";
 
-    /// <summary>GET (<c>Admin</c>) → <see cref="AccessAdminOverview"/>.</summary>
-    public const string AccessAdmin = Base + "/access/admin";
+    /// <summary>POST <see cref="ApprovalStatusRequest"/> (<c>Proven</c>) → <see cref="ApprovalStatusResponse"/>; an entry the caller is not a member of is skipped.</summary>
+    public const string ApprovalStatus = Base + "/approvals/status";
 
-    /// <summary>POST <see cref="AdminKeyBody"/> (<c>Admin</c>) → <see cref="AccessAdminOverview"/>. 409 <see cref="ServicesErrors.NodeBound"/> for a colliding node.</summary>
-    public const string AccessAdminApprove = Base + "/access/admin/approve";
+    /// <summary>POST <see cref="ApprovalBody"/> (<c>Proven</c>, who asked) → <see cref="ApprovalStatus"/>: takes the request back.</summary>
+    public const string ApprovalRequestsWithdraw = Base + "/approvals/requests/withdraw";
 
-    /// <summary>POST <see cref="AdminKeyBody"/> (<c>Admin</c>) → <see cref="AccessAdminOverview"/>.</summary>
-    public const string AccessAdminDeny = Base + "/access/admin/deny";
+    /// <summary>
+    /// POST <see cref="ApprovalBody"/> (<c>Proven</c>, one of the two people of a message conversation; <see cref="ApprovalKinds.History"/>
+    /// only) → <see cref="ApprovalStatus"/>: ends the approval and deletes what was stored. No denial: either may ask again. 403
+    /// <see cref="ServicesErrors.Forbidden"/> for a channel.
+    /// </summary>
+    public const string ApprovalEnd = Base + "/approvals/end";
 
-    /// <summary>POST <see cref="AdminKeyBody"/> (<c>Admin</c>) → <see cref="AccessAdminOverview"/>. Notifies every <c>IAccessSubscriber</c>.</summary>
-    public const string AccessAdminRevoke = Base + "/access/admin/revoke";
+    /// <summary>GET (<c>Admin</c>) → <see cref="ApprovalsOverview"/>.</summary>
+    public const string ApprovalsAdmin = Base + "/approvals/admin";
 
-    /// <summary>POST, no body (<c>Admin</c>) → <see cref="CountResponse"/>.</summary>
-    public const string AccessAdminClearRequests = Base + "/access/admin/clear-requests";
+    /// <summary>
+    /// POST <see cref="ApprovalBody"/> (<c>Admin</c>) → <see cref="ApprovalsOverview"/>: answers an open request or changes an earlier no. 400
+    /// <see cref="ServicesErrors.BadRequest"/> when nobody has asked; 409 <see cref="ServicesErrors.Changed"/> when the open request is not the
+    /// one the admin saw (<see cref="ApprovalBody.AtMs"/>), as for a deny; other 409 and 503 as <see cref="ApprovalRequests"/>.
+    /// </summary>
+    public const string ApprovalsAdminApprove = Base + "/approvals/admin/approve";
+
+    /// <summary>POST <see cref="ApprovalBody"/> (<c>Admin</c>) → <see cref="ApprovalsOverview"/>: answers an open request with a no, which is saved and blocks.</summary>
+    public const string ApprovalsAdminDeny = Base + "/approvals/admin/deny";
+
+    /// <summary>POST <see cref="ApprovalBody"/> (<c>Admin</c>) → <see cref="ApprovalsOverview"/>: takes an approval back, which is a no from then on.</summary>
+    public const string ApprovalsAdminWithdraw = Base + "/approvals/admin/withdraw";
 
     // ---- History ----
 
@@ -70,34 +88,11 @@ public static class ServicesRoutes
     /// </summary>
     public const string HistoryCursors = Base + "/history/cursors";
 
-    /// <summary>
-    /// GET (<c>Proven</c>) → <see cref="LeaseListResponse"/> (mine). POST <see cref="LeaseBody"/> (<c>Approved</c>, a member) →
-    /// <see cref="HistoryStatus"/>; 403 <see cref="ServicesErrors.Forbidden"/> for a non-member, 409
-    /// <see cref="ServicesErrors.NameTaken"/> / <see cref="ServicesErrors.Keyless"/>.
-    /// DELETE (<c>Proven</c>) → <see cref="CountResponse"/>: every lease of mine.
-    /// </summary>
-    public const string HistoryLeases = Base + "/history/leases";
-
-    /// <summary>DELETE (<c>Proven</c>) → <see cref="HistoryStatus"/>: my lease on that conversation. Template; use <see cref="WithConversation"/>.</summary>
-    public const string HistoryLease = Base + "/history/leases/{conversation}";
-
     /// <summary>GET (<c>Admin</c>) → <see cref="HistoryAdminOverview"/>.</summary>
     public const string HistoryAdmin = Base + "/history/admin";
 
-    /// <summary>
-    /// POST <see cref="AdminKeepBody"/> (<c>Admin</c>, a channel; the certificate must verify for its member key) →
-    /// <see cref="HistoryStatus"/>; 400 <see cref="ServicesErrors.WrongKey"/> for a certificate that does not, 409 as a lease.
-    /// </summary>
-    public const string HistoryAdminKeep = Base + "/history/admin/keep";
-
-    /// <summary>POST <see cref="AdminConversationBody"/> (<c>Admin</c>, a channel) → <see cref="HistoryStatus"/>.</summary>
-    public const string HistoryAdminUnkeep = Base + "/history/admin/unkeep";
-
     /// <summary>POST <see cref="AdminPurgeBody"/> (<c>Admin</c>) → <see cref="CountResponse"/> packets deleted.</summary>
     public const string HistoryAdminPurge = Base + "/history/admin/purge";
-
-    /// <summary>POST <see cref="AdminClearLeaseBody"/> (<c>Admin</c>) → <see cref="CountResponse"/>.</summary>
-    public const string HistoryAdminClearLease = Base + "/history/admin/clear-lease";
 
     // ---- Push ----
 
@@ -106,8 +101,8 @@ public static class ServicesRoutes
 
     /// <summary>
     /// POST <see cref="PushRegistration"/> (<c>Proven</c>) → <see cref="PushStatesResponse"/>. Replaces the whole registration of
-    /// this endpoint. One bad channel refuses it whole: 400 <see cref="ServicesErrors.BadRequest"/> (does not parse), 409
-    /// <see cref="ServicesErrors.Keyless"/>, 400 <see cref="ServicesErrors.WrongKey"/> (a certificate that does not verify).
+    /// this endpoint. One bad channel refuses it whole: 400 <see cref="ServicesErrors.BadRequest"/> (does not parse, or is no Direct
+    /// side), 400 <see cref="ServicesErrors.WrongKey"/> (a certificate that does not verify).
     /// </summary>
     public const string PushSubscribe = Base + "/push/subscribe";
 
@@ -126,8 +121,4 @@ public static class ServicesRoutes
 
     /// <summary>Ready while every enabled module's relay connection is up.</summary>
     public const string HealthReady = "/health/ready";
-
-    /// <summary>A <c>{conversation}</c> template with the conversation's text form filled in, URL-escaped.</summary>
-    public static string WithConversation(string template, string conversation)
-        => template.Replace("{conversation}", Uri.EscapeDataString(conversation), StringComparison.Ordinal);
 }

@@ -66,33 +66,4 @@ public class MessageRequestsTests
     [Fact]
     public void FiftyRequests_NoneGivesWay()
         => Assert.Empty(MessageRequests.RequestsToDrop(Enumerable.Range(0, 50).Select(i => new WaitingRequest((uint)i, i)).ToList()));
-
-    [Fact]
-    public void Approve_SeesThePersonFromTheEarliestDirectText()
-    {
-        var a = MessageRequests.Approve([new(ArrivalPath.Web, 900), new(ArrivalPath.Web, 400), new(ArrivalPath.Mesh, 100)], seenBefore: false, off: false);
-        Assert.Equal(400, a.SeenFromMs);
-    }
-
-    [Fact]
-    public void Approve_OwesOneEmptyMode_WhenTheDmIsDirectAndHoldsBroadcastTexts()
-    {
-        var a = MessageRequests.Approve([new(ArrivalPath.Web, 900), new(ArrivalPath.Mesh, 100)], seenBefore: false, off: false);
-        Assert.True(a.OwesEmptyMode);
-    }
-
-    [Fact]
-    public void Approve_OwesNothing_ForBroadcastTextsOfSomeoneNeverSeen()
-    {
-        var a = MessageRequests.Approve([new(ArrivalPath.Mesh, 100)], seenBefore: false, off: false);
-        Assert.Null(a.SeenFromMs);
-        Assert.False(a.OwesEmptyMode);
-    }
-
-    [Fact]
-    public void Approve_OwesNothing_WhenOnlyDirectTextsAreHeld_OrWhenOff()
-    {
-        Assert.False(MessageRequests.Approve([new(ArrivalPath.Web, 100)], false, false).OwesEmptyMode);
-        Assert.False(MessageRequests.Approve([new(ArrivalPath.Web, 100), new(ArrivalPath.Mesh, 50)], true, off: true).OwesEmptyMode);
-    }
 }

@@ -4,6 +4,7 @@ using Microsoft.JSInterop;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Direct;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
@@ -31,16 +32,6 @@ public class ChannelHistoryChoiceTests
     public void Default_LoadsHistory_WithNoStartingPoint()
     {
         var c = new ChannelConfig("A", "AQ==");
-        Assert.True(c.LoadHistory);
-        Assert.Null(c.HistoryFromMs);
-    }
-
-    [Fact]
-    public async Task AChannelSavedBeforeTheFieldsExisted_LoadsAsOnWithNoStartingPoint()
-    {
-        _store[Key] = """[{"Name":"A","Psk":"AQ==","PositionPrecision":13,"BroadcastPosition":false,"PositionRequests":false,"ShowOnMap":true}]""";
-        await _channels.LoadAsync();
-        var c = Assert.Single(_channels.Configs);
         Assert.True(c.LoadHistory);
         Assert.Null(c.HistoryFromMs);
     }
@@ -94,7 +85,7 @@ public class ChannelHistoryChoiceTests
     }
 
     [Fact]
-    public async Task Reorder_KeepsTheChoiceAndStartingPoint()
+    public async Task SavingTheChannelsInAnotherOrder_KeepsTheChoiceAndStartingPoint()
     {
         await _channels.SaveAsync([new("A", "AQ=="), new("B", Own)]);
         await _channels.SetHistoryChoiceAsync("B", false, 55);
@@ -107,19 +98,29 @@ public class ChannelHistoryChoiceTests
     }
 
     [Fact]
-    public async Task MergeHistory_TakesTheStoredChoice_NotTheDraftsStaleCopy()
+    public async Task ADraftsSave_KeepsEverythingThatActsAtOnce_AsItIsNow()
     {
-        await _channels.SaveAsync([new("A", "AQ==")]);
-        var draft = _channels.Find("A")! with { PositionRequests = true }; // opened with the switch on
-        await _channels.SetHistoryChoiceAsync("A", false, 7); // flipped meanwhile
+        await _channels.SaveAsync([new("A", Own)]);
+        var draft = _channels.Find("A")! with { PositionRequests = true, PositionPrecision = 17, ShowOnMap = false }; // opened before the rest changed
+        await _channels.SetHistoryChoiceAsync("A", false, 7);
+        await _channels.SetNotifyAsync("A", true);
+        await _channels.SetNumberAsync("A", 3);
+        await _channels.SetModeAsync("A", DeliveryMode.Broadcast);
 
-        var merged = ChannelService.MergeHistory(draft, _channels.Find("A"));
-        await _channels.SaveAsync([merged]);
+        await _channels.SaveAsync([ChannelService.MergeStored(draft, _channels.Find("A")!)]);
 
-        Assert.True(_channels.Find("A")!.PositionRequests);
-        Assert.False(_channels.Find("A")!.LoadHistory);
-        Assert.Equal(7, _channels.Find("A")!.HistoryFromMs);
-        Assert.Equal(draft, ChannelService.MergeHistory(draft, null));
+        Assert.Equal(new ChannelConfig("A", Own, 17, PositionRequests: true, ShowOnMap: false, LoadHistory: false, HistoryFromMs: 7, Notify: true, Number: 3, Mode: DeliveryMode.Broadcast), _channels.Find("A"));
+    }
+
+    [Fact]
+    public async Task AReplacedChannel_StartsWithTheDefaults()
+    {
+        await _channels.SaveAsync([new("A", Own)]);
+        await _channels.SetHistoryChoiceAsync("A", false, 5);
+
+        await _channels.JoinAsync([new ChannelConfig("A", Other)], replace: true); // another key is another channel
+
+        Assert.Equal(new ChannelConfig("A", Other), _channels.Find("A"));
     }
 
     [Fact]
@@ -135,59 +136,7 @@ public class ChannelHistoryChoiceTests
     }
 
     [Fact]
-    public async Task Rename_KeepsTheSwitch_AndClearsTheStartingPoint()
-    {
-        await _channels.SaveAsync([new("A", Own), new("B", Other)]);
-        await _channels.SetHistoryChoiceAsync("A", false, 5);
-        await _channels.SetHistoryChoiceAsync("B", true, 8);
-
-        await _channels.SaveAsync([_channels.Find("A")! with { Name = "A2" }, _channels.Find("B")!], ("A", "A2"));
-
-        var renamed = _channels.Find("A2")!;
-        Assert.False(renamed.LoadHistory);
-        Assert.Null(renamed.HistoryFromMs);
-        Assert.Equal(8, _channels.Find("B")!.HistoryFromMs); // the other channel is untouched
-    }
-
-    [Fact]
-    public async Task KeyChange_KeepsTheSwitch_AndClearsTheStartingPoint()
-    {
-        await _channels.SaveAsync([new("A", Own)]);
-        await _channels.SetHistoryChoiceAsync("A", false, 5);
-
-        await _channels.SaveAsync([_channels.Find("A")! with { Psk = Other }]);
-
-        Assert.False(_channels.Find("A")!.LoadHistory);
-        Assert.Null(_channels.Find("A")!.HistoryFromMs);
-    }
-
-    [Fact]
-    public async Task ReplacingTheKeyFromAnInvite_KeepsTheSwitch_AndClearsTheStartingPoint()
-    {
-        await _channels.SaveAsync([new("A", Own)]);
-        await _channels.SetHistoryChoiceAsync("A", false, 5);
-
-        await _channels.JoinAsync([new ChannelConfig("A", Other)]);
-
-        Assert.Equal(Other, _channels.Find("A")!.Psk);
-        Assert.False(_channels.Find("A")!.LoadHistory);
-        Assert.Null(_channels.Find("A")!.HistoryFromMs);
-    }
-
-    [Fact]
-    public async Task AnInviteThatOnlyChangesPosition_KeepsTheStartingPoint()
-    {
-        await _channels.SaveAsync([new("A", Own)]);
-        await _channels.SetHistoryChoiceAsync("A", false, 5);
-
-        await _channels.JoinAsync([new ChannelConfig("A", Own, 13, false, true)]);
-
-        Assert.True(_channels.Find("A")!.PositionRequests);
-        Assert.Equal(5, _channels.Find("A")!.HistoryFromMs);
-    }
-
-    [Fact]
-    public async Task ARenamedChannelThatIsAddedAgain_StartsWithTheDefaults()
+    public async Task AChannelThatIsAddedAgain_StartsWithTheDefaults()
     {
         await _channels.SaveAsync([new("A", Own), new("B", Other)]);
         await _channels.SetHistoryChoiceAsync("B", false, 5);

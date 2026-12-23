@@ -1,5 +1,5 @@
 @* Settings → Device → "Delete all saved messages": a card that is its one action (no group), next to Node database: both clear
-   what this device keeps. Asks first; every thread is emptied, direct message threads leave the list, channels stay. *@
+   what this device keeps. Asks first; every thread is emptied, message threads leave the list, channels stay. *@
 @inject ConversationService Conversations
 @inject AppNavigationState Nav
 
@@ -22,13 +22,13 @@
     private bool _asking;
 
     private ConfirmAsk Question => new("Delete all saved messages?",
-        "Every message in every conversation is deleted from this device, and direct message threads leave the list. Channels stay, empty. This can't be undone.", "Delete all", DeleteAllAsync);
+        "Every message in every conversation is deleted from this device, and message threads leave the list. Channels stay, empty. This can't be undone.", "Delete all", DeleteAllAsync);
 
     private async Task DeleteAllAsync()
     {
         _asking = false;
         await Conversations.DeleteAllAsync();
-        // An open direct message thread must not stay open (it would come back into the list), as when one is deleted.
+        // An open message thread must not stay open (it would come back into the list), as when one is deleted.
         if (Nav.OpenThread is { DirectNode: not null }) Nav.CloseConversation();
     }
 }

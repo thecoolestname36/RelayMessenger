@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
 using Xunit;
 
@@ -24,11 +25,11 @@ public class MessageRouterPagesTests
     {
         _mqtt.SetupGet(m => m.Region).Returns("US");
         _mqtt.SetupGet(m => m.IsConnected).Returns(true);
-        TestChannels.AlreadyParticipating(_storage);
         _identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
-        _channels = TestChannels.WithLongFast(_storage.Object);
+        TestChannels.AlreadyAnnounced(_storage, _identity);
+        _channels = TestChannels.WithLongFast(_storage.Object).OnBroadcast();
         _router = new MessageRouterService(_mqtt.Object, _nodes, _identity, _channels, NullLogger<MessageRouterService>.Instance,
-            new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero)) { InboundSlice = TimeSpan.MaxValue };
+            new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero)) { InboundSlice = TimeSpan.MaxValue, AskRadioDelay = () => TimeSpan.Zero };
     }
 
     private static MeshIdentity Other() => MeshPacketCodecTests.NewIdentity();
@@ -150,11 +151,11 @@ public class MessageRouterPagesTests
         await Until(() => UserInfoRequests().Count == 1);
     }
 
-    /// <summary>A request carries our NodeInfo: a browser that only looks on (history brought the DM) announces nothing by itself.</summary>
+    /// <summary>A request carries our NodeInfo: a user who sends Direct in the only channel the radio was heard on tells it nothing.</summary>
     [Fact]
-    public async Task HeldDm_AsksNobody_UntilTheUserTakesPart()
+    public async Task HeldDm_AsksNobody_UntilTheUserSendsOnBroadcastThere()
     {
-        _storage.Setup(s => s.GetItemAsync("mesh_participating")).ReturnsAsync((string?)null);
+        await _channels.SetModeAsync("LongFast", DeliveryMode.Direct);
         await _router.StartAsync();
         var me = _identity.Current!;
         var friend = Other();
@@ -165,9 +166,8 @@ public class MessageRouterPagesTests
         _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
         await Task.Delay(100);
         Assert.Equal(0, Publishes());
-        Assert.False(await _identity.IsParticipatingAsync());
 
-        await _router.SendTextAsync("here I am");
+        await _channels.SetModeAsync("LongFast", DeliveryMode.Broadcast);
         await Until(() => UserInfoRequests().Count == 1);
     }
 
@@ -175,7 +175,7 @@ public class MessageRouterPagesTests
     [Fact]
     public async Task HeldDm_IsNotAskedAboutAgain_ByTheNextPageLoad()
     {
-        var saved = new Dictionary<string, string> { ["mesh_participating"] = "1" };
+        var saved = new Dictionary<string, string>();
         var storage = new Mock<IStorageInterop>();
         storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string k) => { lock (saved) return saved.GetValueOrDefault(k); });
         storage.Setup(s => s.SetItemAsync(It.IsAny<string>(), It.IsAny<string>())).Returns((string k, string v) => { lock (saved) saved[k] = v; return Task.CompletedTask; });
@@ -185,8 +185,8 @@ public class MessageRouterPagesTests
         {
             var identity = new MeshIdentityService(storage.Object, NullLogger<MeshIdentityService>.Instance);
             var nodes = new NodeService(NullLogger<NodeService>.Instance);
-            var router = new MessageRouterService(_mqtt.Object, nodes, identity, TestChannels.WithLongFast(storage.Object), NullLogger<MessageRouterService>.Instance,
-                new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero), storage: storage.Object) { InboundSlice = TimeSpan.MaxValue, Clock = () => now };
+            var router = new MessageRouterService(_mqtt.Object, nodes, identity, TestChannels.WithLongFast(storage.Object).OnBroadcast(), NullLogger<MessageRouterService>.Instance,
+                new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero), storage: storage.Object) { InboundSlice = TimeSpan.MaxValue, Clock = () => now, AskRadioDelay = () => TimeSpan.Zero };
             nodes.NoteHeardOn(friend.NodeNum, "LongFast", now, null);
             await router.StartAsync();
             return router;
@@ -241,7 +241,7 @@ public class MessageRouterPagesTests
         var live = MeshPacketCodec.BuildChannelPacket("US", other, _chan, MeshPacketCodec.NodeInfoData(other));
         _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(live.Topic, live.Payload, null, false)); // no relay time: not reported
         _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(live.Topic, live.Payload, meshAt, false));
-        _mqtt.Raise(m => m.WebMessageReceived += null, new WebDelivery("web/1/text/aa/bb", [1], webAt));
+        _mqtt.Raise(m => m.WebMessageReceived += null, new WebDelivery("web/1/dm/text/aa/bb", [1], webAt));
 
         await Until(() => { lock (reported) return reported.Count == 2; });
         await Task.Delay(50);

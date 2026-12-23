@@ -1,101 +1,111 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using RelayMessenger.Server.Services.Common.Options;
-using RelayMessenger.Server.Services.History.Hosted;
 using RelayMessenger.Server.Services.History.Services;
-using RelayMessenger.Server.Services.History.Storage;
-using RelayMessenger.Server.Services.History.Storage.Remote;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.History.UnitTests;
 
-/// <summary>History with its packets in the store process (docs/store-plan.md): restarts of either side, and a store that does not answer.</summary>
+/// <summary>History and the store process (docs/store-plan.md): restarts of either side, and a store that does not answer.</summary>
 public sealed class StoreOutageTests
 {
-    private static HistorySyncRequest SyncFast(Person who) => Chans.Sync(who, HistoryFixture.Fast);
+    private static readonly KeyedConversationId Fast = HistoryFixture.Fast;
+    private static readonly KeyedConversationId Hiking = HistoryFixture.Hiking;
+    private static readonly Person Alice = Person.New();
 
-    private static HistoryPageRequest PageFast(Person who) => new([Chans.Page(who, HistoryFixture.Fast)], 0, null, 10);
+    private static HistoryPageRequest PageFast(Person who) => new([Chans.Page(who, Fast)], 0, null, 10);
 
     [Fact]
     public async Task WhileTheStoreIsDown_ReadsAre503_AndPacketsAreSkippedWithoutAFailure()
     {
         using var f = new HistoryFixture();
-        var who = Person.New();
-        await f.KeepAsync(HistoryFixture.Fast);
-        await f.FeedChannelAsync(HistoryFixture.Fast, 1, 1, HistoryFixture.Epoch + 10);
+        await f.ApproveAsync(Fast);
+        await f.SyncAsync(Alice, Fast);
+        await f.FeedChannelAsync(Fast, 1, 1, HistoryFixture.Epoch + 10);
 
-        f.Flaky.Down = true;
-        await f.FeedChannelAsync(HistoryFixture.Fast, 1, 2, HistoryFixture.Epoch + 20); // does not throw
-        Assert.Equal(503, (await f.Service.SyncAsync(who.Caller, SyncFast(who))).Failure!.Status);
-        Assert.Equal(503, (await f.Service.PageAsync(who.Caller, PageFast(who))).Failure!.Status);
+        f.Link.Down = true;
+        await f.FeedChannelAsync(Fast, 1, 2, HistoryFixture.Epoch + 20); // does not throw
+        Assert.Equal(503, (await f.Service.SyncAsync(Alice.Caller, Chans.Sync(Alice, Fast))).Failure!.Status);
+        Assert.Equal(503, (await f.Service.PageAsync(Alice.Caller, PageFast(Alice))).Failure!.Status);
         Assert.Equal(503, (await f.Service.OverviewAsync()).Failure!.Status);
-        Assert.Equal(503, (await f.Service.PurgeAsync(new RelayMessenger.Shared.Services.AdminPurgeBody(Everything: true))).Failure!.Status);
+        Assert.Equal(503, (await f.Service.PurgeAsync(new AdminPurgeBody(Everything: true))).Failure!.Status);
         f.Connect(HistoryFixture.Epoch + 25); // a relay reconnect meanwhile does not throw either
 
-        f.Flaky.Down = false;
-        await f.FeedChannelAsync(HistoryFixture.Fast, 1, 3, HistoryFixture.Epoch + 30);
-        Assert.Equal([HistoryFixture.Epoch + 30, HistoryFixture.Epoch + 10], (await f.AllAsync(who, HistoryFixture.Fast)).Select(p => p.RelayTimeMs));
-        Assert.Equal(HistoryFixture.Epoch, (await f.Service.SyncAsync(who.Caller, SyncFast(who))).Value!.EpochMs);
+        f.StoreIsBack();
+        await f.FeedChannelAsync(Fast, 1, 3, HistoryFixture.Epoch + 30);
+        Assert.Equal([HistoryFixture.Epoch + 30, HistoryFixture.Epoch + 10], (await f.AllAsync(Alice, Fast)).Select(p => p.RelayTimeMs));
+        Assert.Equal(HistoryFixture.Epoch, (await f.SyncAsync(Alice, Fast)).EpochMs);
     }
 
     [Fact]
-    public async Task ServicesRestarts_TheStoreKeepsItsPacketsAndItsEpoch()
+    public async Task ServicesRestarts_TheStoreKeepsItsPacketsItsEpochAndItsMembers()
     {
         using var before = new HistoryFixture();
-        await before.KeepAsync(HistoryFixture.Fast);
-        await before.FeedChannelAsync(HistoryFixture.Fast, 1, 1, HistoryFixture.Epoch + 10);
+        await before.ApproveAsync(Fast);
+        await before.SyncAsync(Alice, Fast);
+        await before.FeedChannelAsync(Fast, 1, 1, HistoryFixture.Epoch + 10);
 
-        using var after = new HistoryFixture(connected: false, repository: before.Repository);
-        await after.KeepAsync(HistoryFixture.Fast);
+        using var after = new HistoryFixture(connected: false, store: before.Store);
+        after.Approvals.Add(ApprovalKinds.History, Fast); // Access has it saved
         after.Connect(HistoryFixture.Epoch + 60_000);
-        var who = Person.New();
-        Assert.Equal(HistoryFixture.Epoch, (await after.Service.SyncAsync(who.Caller, SyncFast(who))).Value!.EpochMs);
-        Assert.Single(await after.AllAsync(who, HistoryFixture.Fast));
+        await after.Service.TidyAsync(); // deletes nothing of it
+        Assert.Equal(HistoryFixture.Epoch, (await after.SyncAsync(Alice, Fast)).EpochMs);
+        Assert.Single(await after.AllAsync(Alice, Fast));
+        Assert.Empty(await after.AllAsync(Person.New(), Fast));
     }
 
     [Fact]
     public async Task TheStoreRestarts_TheNextSyncSaysNothingOlderExists()
     {
-        using var f = new HistoryFixture(connected: false, repository: new MemoryHistoryRepository(10));
+        using var f = new HistoryFixture(connected: false);
         f.Relay.Connected(new Common.Relay.RelayConnected(HistoryFixture.Epoch, Common.Relay.Moment.Now(f.Time))); // the store came up empty after History connected
         f.Time.Advance(TimeSpan.FromMinutes(10));
-        var who = Person.New();
-        var sync = (await f.Service.SyncAsync(who.Caller, SyncFast(who))).Value!;
-        Assert.Equal(HistoryFixture.Epoch + 600_000 - HistoryRelayState.AliveMarginMs, sync.EpochMs);
+        Assert.Equal(HistoryFixture.Epoch + 600_000 - HistoryRelayState.AliveMarginMs, (await f.SyncAsync(Alice, Fast)).EpochMs);
     }
 
     [Fact]
-    public async Task AnUnkeepTheStoreMissed_StillStands_AndItsPacketsGoWhenItAnswers()
+    public async Task ADeletionTheStoreMissed_IsMadeWhenItAnswers_AndUntilThenNothingIsApprovedOnTopOfIt()
     {
         using var f = new HistoryFixture();
-        await f.KeepAsync(HistoryFixture.Fast);
-        await f.KeepAsync(HistoryFixture.Hiking);
-        await f.FeedChannelAsync(HistoryFixture.Fast, 1, 1, HistoryFixture.Epoch + 10);
-        await f.FeedChannelAsync(HistoryFixture.Hiking, 1, 2, HistoryFixture.Epoch + 20);
+        await f.ApproveAsync(Fast);
+        await f.ApproveAsync(Hiking);
+        await f.SyncAsync(Alice, Fast, Hiking);
+        await f.FeedChannelAsync(Fast, 1, 1, HistoryFixture.Epoch + 10);
+        await f.FeedChannelAsync(Hiking, 1, 2, HistoryFixture.Epoch + 20);
         await f.Service.TidyAsync();
-        Assert.Equal(2, (await f.Repository.GetUsageAsync()).Total); // what is kept is left alone
+        Assert.Equal(2, (await f.Repository.GetUsageAsync()).Total); // what is approved is left alone
 
-        f.Flaky.Down = true;
-        Assert.True((await f.Service.UnkeepAsync(HistoryFixture.Admin.Caller, HistoryFixture.Fast.ToString())).IsOk);
+        f.Link.Down = true;
+        await f.TakeBackAsync(Fast);
+        Assert.Equal([Fast], f.Nudges);
         await f.Service.TidyAsync();                         // still down: tried again later
-        f.Flaky.Down = false;
+        f.StoreIsBack();
         Assert.Equal(2, (await f.Repository.GetUsageAsync()).Total);
+        Assert.Empty(await f.AllAsync(Alice, Fast)); // not served, although it is there
+        Assert.Equal(ServicesErrors.NotReady, await f.TryApproveAsync(Fast));
+        Assert.Equal(ServicesErrors.NotReady, await f.TryApproveAsync(Chans.Sibling(Fast))); // another group's channel must never get to see it
+        Assert.Null(await f.TryApproveAsync(Chans.DirectSide(Fast)));
+
         await f.Service.TidyAsync();
-        Assert.Equal(HistoryFixture.Hiking.Bucket, Assert.Single((await f.Repository.GetUsageAsync()).Buckets).Bucket);
+        Assert.Equal(Hiking.Bucket, Assert.Single((await f.Repository.GetUsageAsync()).Buckets).Bucket);
+        Assert.Null(await f.TryApproveAsync(Fast));
     }
 
-    [Theory]
-    [InlineData(null, typeof(MemoryHistoryRepository), false)]
-    [InlineData("", typeof(MemoryHistoryRepository), false)]
-    [InlineData("http://192.168.1.13:5200", typeof(RemoteHistoryRepository), true)]
-    public void StoreUrl_DecidesWhereThePacketsLive(string? url, Type repository, bool tidies)
+    [Fact]
+    public async Task WhatIsLeftFromBeforeAStart_IsDeleted_AlsoABucketWithNoPacket()
     {
-        var services = Module(url, "secret");
-        Assert.Equal(tidies, services.Any(s => s.ServiceType == typeof(IHostedService) && s.ImplementationType == typeof(HistoryTidy)));
-        using var sp = services.BuildServiceProvider();
-        Assert.IsType(repository, sp.GetRequiredService<IHistoryRepository>());
+        using var before = new HistoryFixture();
+        await before.ApproveAsync(Fast);
+        await before.ApproveAsync(Hiking);
+        await before.SyncAsync(Alice, Fast, Hiking);
+        await before.FeedChannelAsync(Fast, 1, 1, HistoryFixture.Epoch + 10);
+
+        using var after = new HistoryFixture(store: before.Store); // its approvals went while it was off
+        Assert.Equal(ServicesErrors.NotReady, await after.TryApproveAsync(Fast));
+        await after.Service.TidyAsync();
+        Assert.Empty((await after.Repository.GetUsageAsync()).Buckets);
+        Assert.Null(await after.TryApproveAsync(Fast));
     }
 
     [Theory]
@@ -105,15 +115,10 @@ public sealed class StoreOutageTests
     [InlineData("http://192.168.1.13:5200", "two words")]
     public void ABadStoreSetting_FailsValidation(string url, string key)
     {
-        using var sp = Module(url, key).BuildServiceProvider();
-        Assert.Throws<OptionsValidationException>(() => sp.GetRequiredService<IOptions<StoreOptions>>().Value);
-    }
-
-    private static ServiceCollection Module(string? url, string key)
-    {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHistoryModule(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Store:Url"] = url, ["Store:Key"] = key }).Build());
-        return services;
+        using var sp = services.BuildServiceProvider();
+        Assert.Throws<OptionsValidationException>(() => sp.GetRequiredService<IOptions<StoreOptions>>().Value);
     }
 }

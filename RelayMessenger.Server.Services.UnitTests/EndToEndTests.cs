@@ -17,11 +17,11 @@ namespace RelayMessenger.Server.Services.UnitTests;
 
 /// <summary>
 /// The relay and Relay Services together (docs/relay-services-plan.md, wave 2): history over REST, radio safety, isolation
-/// and trust end to end. The relay is the real broker with its guards (<see cref="TestRelay"/>); Services is the real host.
+/// notifications and approvals end to end. The relay is the real broker with its guards (<see cref="TestRelay"/>); Services is the
+/// real host, and history is in the real store. The relay is a relay alone here: <see cref="TogetherTests"/> has it ask.
 /// </summary>
 public sealed class EndToEndTests
 {
-
     private static Task RadioSendsAsync(Probe radio, uint from, uint id, string channel = "LongFast", byte hash = 8)
         => radio.Client.PublishBinaryAsync(TestRelay.TopicOf(channel), TestEnvelope.Build(from, id, channel, hash), MqttQualityOfServiceLevel.AtMostOnce);
 
@@ -43,27 +43,35 @@ public sealed class EndToEndTests
 
     private static ConversationProof DirectOf(TestIdentity a, TestIdentity b) => new(KeyedConversationId.Direct(a.PublicKey, b.PublicKey).ToString());
 
+    /// <summary>The admin approves history for the channel; then these members' apps sync, and have joined it.</summary>
+    private static async Task ApproveHistoryAsync(ServicesStack stack, TestChannel channel, params TestIdentity[] members)
+    {
+        await stack.ApproveAsync(stack.Admin, ApprovalKinds.History, channel.SidesFor(stack.Admin));
+        foreach (var member in members) await stack.SyncAsync(member, channel.SidesFor(member));
+    }
+
+    private static Task ApproveHistoryAsync(ServicesStack stack, TestIdentity member, ConversationProof direct)
+        => stack.ApproveAsync(member, ApprovalKinds.History, [direct]);
+
     [Fact]
     public async Task HistorySync_OverRest_ServesWhatTheRelayStamped_NewestFirst()
     {
-        await using var stack = await ServicesStack.StartAsync();
-        Assert.Equal(HttpStatusCode.OK, await stack.KeepAsync(TestChannel.LongFast));
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var user = TestIdentity.Create(); // a member (it holds the channel's key) may sync and page it
+        await ApproveHistoryAsync(stack, TestChannel.LongFast, user);
+        var proof = TestChannel.LongFast.ProofFor(user);
+        var sync = await stack.SyncAsync(user, proof);
+        Assert.True(Assert.Single(sync.Statuses).Stored);
+        Assert.True(sync.EpochMs > 0);
 
         var watcher = await stack.Relay.ServiceAsync("services", TestRelay.ServicePassword); // MQTT 5: sees relay-time-ms
         await watcher.SubscribeAsync();
         var radio = await stack.Relay.RadioAsync();
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
         await RadioSendsAsync(radio, 0x1001, 1);
         stack.Relay.Time.Advance(TimeSpan.FromSeconds(5));
         await RadioSendsAsync(radio, 0x1002, 2);
         await watcher.WaitForMeshAsync(2);
-
-        var user = TestIdentity.Create(); // a member (it holds the channel's key) may sync and page it
-        var proof = TestChannel.LongFast.ProofFor(user);
-        var (status, sync) = await stack.CallAsync<HistorySyncResponse>(user, HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest([proof]));
-        Assert.Equal(HttpStatusCode.OK, status);
-        var longFast = Assert.Single(sync!.Statuses);
-        Assert.True(longFast.Stored && longFast.Kept);
-        Assert.True(sync.EpochMs > 0);
 
         var page = await stack.WaitStoredAsync(user, proof, 2);
         var live = watcher.Mesh();
@@ -77,17 +85,15 @@ public sealed class EndToEndTests
     [Fact]
     public async Task WithAStore_ServicesRestarts_AndServesWhatWasStoredBefore_ToNobodyOnTheRadio()
     {
-        var url = $"http://127.0.0.1:{TestRelay.FreePort()}";
-        await using var store = Store.Program.Build([$"--Kestrel:Endpoints:Store:Url={url}", $"--Store:Key={ServicesStack.StoreKey}"]);
-        await store.StartAsync();
-        await using var stack = await ServicesStack.StartAsync(storeUrl: url);
-        Assert.Equal(HttpStatusCode.OK, await stack.KeepAsync(TestChannel.LongFast));
-        var radio = await stack.Relay.RadioAsync();
-        await RadioSendsAsync(radio, 0x1001, 1);
+        await using var stack = await ServicesStack.StartAsync(store: true);
         var user = TestIdentity.Create();
+        await ApproveHistoryAsync(stack, TestChannel.LongFast, user);
+        var radio = await stack.Relay.RadioAsync();
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
+        await RadioSendsAsync(radio, 0x1001, 1);
         var proof = TestChannel.LongFast.ProofFor(user);
         var before = await stack.WaitStoredAsync(user, proof, 1);
-        var epoch = await EpochAsync();
+        var epoch = (await stack.SyncAsync(user, proof)).EpochMs;
 
         var gateway = await stack.Relay.RadioAsync();
         await gateway.SubscribeAsync();
@@ -97,23 +103,75 @@ public sealed class EndToEndTests
         await gateway.WaitForMeshAsync(1);
         await stack.StartServicesAsync();
 
+        // The approval and when the user joined are still there.
         Assert.Equal(before.Packets[0].Payload, Assert.Single((await stack.PageAsync(user, proof)).Packets).Payload);
-        Assert.Equal(epoch, await EpochAsync());
+        Assert.Equal(epoch, (await stack.SyncAsync(user, proof)).EpochMs);
         stack.Relay.Time.Advance(TimeSpan.FromSeconds(5));
         await RadioSendsAsync(radio, 0x1001, 3);
         Assert.Equal(2, (await stack.WaitStoredAsync(user, proof, 2)).Packets.Length);
         await gateway.WaitForMeshAsync(2);
         Assert.Equal(2, gateway.Mesh().Length); // live traffic only: nothing stored came back to a radio
+    }
 
-        async Task<long> EpochAsync() => (await stack.CallAsync<HistorySyncResponse>(user, HttpMethod.Post, ServicesRoutes.HistorySync,
-            new HistorySyncRequest([proof]))).Body!.EpochMs;
+    [Fact]
+    public async Task HistoryTakenBack_DeletesWhatWasStored_AlsoWhileHistoryIsOff()
+    {
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var channel = new TestChannel("Hiking");
+        var user = TestIdentity.Create();
+        await ApproveHistoryAsync(stack, channel, user);
+        var radio = await stack.Relay.RadioAsync();
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
+        await RadioSendsAsync(radio, 0x1001, 1, "Hiking", channel.Hash);
+        await stack.WaitStoredAsync(user, channel.ProofFor(user), 1);
+
+        using var http = new HttpClient();
+        var store = stack.StoreRepository(http);
+        Assert.Equal(1, (await store.GetUsageAsync()).Total);
+
+        await stack.StopServicesAsync();
+        stack.Settings["History:Enabled"] = "false";
+        await stack.StartServicesAsync();
+        await stack.TakeBackAsync(ApprovalKinds.History, channel.ProofFor(user));
+
+        Assert.Equal(0, (await store.GetUsageAsync()).Total);
+    }
+
+    [Fact]
+    public async Task ADirectChannelsTexts_AreStored_AndServedToMembersOnly_FromWhenTheyJoined()
+    {
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var channel = new TestChannel("Hiking");
+        var (writer, late, outsider) = (TestIdentity.Create(), TestIdentity.Create(), TestIdentity.Create());
+        await ApproveHistoryAsync(stack, channel, writer);
+
+        var gateway = await stack.Relay.RadioAsync();
+        await gateway.SubscribeAsync();
+        var session = await stack.Relay.WebAsync(writer);
+        await session.JoinAsync(channel.Direct);
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
+        var topic = await SendToChannelAsync(session, channel, id: 7, "hello");
+
+        var page = await stack.WaitStoredAsync(writer, channel.DirectProofFor(writer), 1);
+        var stored = Assert.Single(page.Packets);
+        Assert.Equal(topic.Topic, stored.Topic);
+        Assert.Equal("hello", ReadText(WebMessage.OpenForChannel(channel.Direct.SealingKey, topic, stored.Payload)!));
+
+        // A certificate of the other side is worth nothing here.
+        var wrongSide = new ConversationProof(channel.DirectId.ToString(), channel.ProofFor(outsider).Proof);
+        Assert.Equal(HttpStatusCode.Forbidden, (await stack.TryPageAsync(outsider, wrongSide)).Status);
+        // Somebody who joins now gets nothing from before.
+        Assert.Empty((await stack.PageAsync(late, channel.DirectProofFor(late))).Packets);
+
+        await stack.Relay.SentinelAsync(await stack.Relay.RadioAsync(), gateway);
+        Assert.Single(gateway.Mesh()); // only the sentinel: nothing on web/ reaches a radio
     }
 
     [Fact]
     public async Task EveryModule_HasItsOwnRelayConnection()
     {
         // AddHostedService dedupes by implementation type: a second module's connection was once silently dropped.
-        await using var stack = await ServicesStack.StartAsync();
+        await using var stack = await ServicesStack.StartAsync(store: true); // History connects only with a store
         string[] ids = [];
         for (var i = 0; i < 250 && ids.Length < 2; i++)
         {
@@ -129,10 +187,10 @@ public sealed class EndToEndTests
     public async Task Dm_FromAWebApp_ReachesTheRecipientsPushEndpoint_EndToEnd()
     {
         using var fakePush = new FakePush();
-        await using var stack = await ServicesStack.StartAsync(fakePushOrigin: fakePush.Origin);
-        var (me, sender) = (stack.Admin, TestIdentity.Create()); // the admin is trusted, so it may keep the DM
+        await using var stack = await ServicesStack.StartAsync(fakePushOrigin: fakePush.Origin); // no store: notifications need none
+        var (me, sender) = (TestIdentity.Create(), TestIdentity.Create());
         var direct = DirectOf(me, sender);
-        Assert.Equal(HttpStatusCode.OK, await stack.LeaseAsync(me, direct));
+        await stack.ApproveAsync(me, ApprovalKinds.Notifications, [direct]);
         var states = await stack.SubscribeAsync(me, fakePush.Endpoint("me"), [], allDirects: true);
         Assert.Contains(direct.Id, states.EnabledDirects);
 
@@ -144,16 +202,18 @@ public sealed class EndToEndTests
     }
 
     [Fact]
-    public async Task AWebAppsSignedText_AlertsThroughRelayAndPush()
+    public async Task AWebAppsTextInAChannel_AlertsThroughRelayAndPush_SignedOnBroadcast_AndOnWeb()
     {
         using var fakePush = new FakePush();
-        await using var stack = await ServicesStack.StartAsync(fakePushOrigin: fakePush.Origin);
+        await using var stack = await ServicesStack.StartAsync(fakePushOrigin: fakePush.Origin, store: true);
         var channel = new TestChannel("Hiking");
-        Assert.Equal(HttpStatusCode.OK, await stack.KeepAsync(channel));
         var (listener, sender) = (TestIdentity.Create(), TestIdentity.Create());
-        var states = await stack.SubscribeAsync(listener, fakePush.Endpoint("listener"), [channel.ProofFor(listener)]);
+        await stack.ApproveAsync(stack.Admin, ApprovalKinds.Notifications, channel.SidesFor(stack.Admin));
+        await ApproveHistoryAsync(stack, channel, listener);
+        var states = await stack.SubscribeAsync(listener, fakePush.Endpoint("listener"), [channel.DirectProofFor(listener)]);
         Assert.True(Assert.Single(states.Channels).Enabled);
         var session = await stack.Relay.WebAsync(sender);
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
 
         // Said to be a text but not signed by the channel's key, signed by another channel's key, or sent with no headers at all: no alert.
         await PublishWithAsync(session, TestRelay.TopicOf("Hiking"), TestEnvelope.Build(sender.Node, 1, "Hiking", channel.Hash), (AppHeaders.Kind, AppHeaders.KindText));
@@ -162,10 +222,12 @@ public sealed class EndToEndTests
         await session.Client.PublishBinaryAsync(TestRelay.TopicOf("Hiking"), TestEnvelope.Build(sender.Node, 3, "Hiking", channel.Hash), MqttQualityOfServiceLevel.AtLeastOnce);
         await WebTextAsync(session, channel, 4);
 
-        var requests = await fakePush.WaitAsync(1);
-        Assert.Equal("/push/listener", Assert.Single(requests).Path);
+        Assert.Equal("/push/listener", Assert.Single(await fakePush.WaitAsync(1)).Path);
         await stack.WaitStoredAsync(listener, channel.ProofFor(listener), 4); // every packet was stored: the alert is the headers' doing
-        Assert.False(File.Exists(Path.Combine(stack.StateDirectory, "push.json"))); // no key, no lease: Push keeps subscriptions only
+
+        await session.JoinAsync(channel.Direct);
+        await SendToChannelAsync(session, channel, id: 5, "hello"); // Direct: no headers, only a member can publish there
+        Assert.Equal(2, (await fakePush.WaitAsync(2)).Length);
         Assert.True(File.Exists(Path.Combine(stack.StateDirectory, "subscriptions.json")));
     }
 
@@ -191,11 +253,13 @@ public sealed class EndToEndTests
     public async Task ARadiosText_AlertsNobody()
     {
         using var fakePush = new FakePush();
-        await using var stack = await ServicesStack.StartAsync(fakePushOrigin: fakePush.Origin);
+        await using var stack = await ServicesStack.StartAsync(fakePushOrigin: fakePush.Origin, store: true);
         var channel = new TestChannel("Hiking");
-        Assert.Equal(HttpStatusCode.OK, await stack.KeepAsync(channel));
         var (listener, member) = (TestIdentity.Create(), TestIdentity.Create());
-        await stack.SubscribeAsync(listener, fakePush.Endpoint("listener"), [channel.ProofFor(listener)]);
+        await stack.ApproveAsync(stack.Admin, ApprovalKinds.Notifications, channel.SidesFor(stack.Admin));
+        await ApproveHistoryAsync(stack, channel, listener);
+        await stack.SubscribeAsync(listener, fakePush.Endpoint("listener"), [channel.DirectProofFor(listener)]);
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
 
         // A radio on MQTT 5 puts a member's exact, valid headers on its text: the relay strips them, and a radio is never proven.
         var radio = await stack.Relay.RadioAsync(version: MqttProtocolVersion.V500);
@@ -211,11 +275,11 @@ public sealed class EndToEndTests
     [Fact]
     public async Task AWebDm_IsStoredUnderItsKeys_AndPagedByItsTwoPartiesOnly()
     {
-        await using var stack = await ServicesStack.StartAsync();
-        var (me, peer, third) = (stack.Admin, SameNode.SameNodeOne, SameNode.SameNodeTwo); // third has the peer's node number
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var (me, peer, third) = (TestIdentity.Create(), WebDirect.SameNodeOne, WebDirect.SameNodeTwo); // third has the peer's node number
         Assert.Equal(peer.Node, third.Node);
         var direct = DirectOf(me, peer);
-        Assert.Equal(HttpStatusCode.OK, await stack.LeaseAsync(me, direct));
+        await ApproveHistoryAsync(stack, me, direct);
 
         var session = await stack.Relay.WebAsync(peer);
         await WebPkiTextAsync(session, me, 10);                   // stored under the two keys
@@ -223,24 +287,22 @@ public sealed class EndToEndTests
         await SendDirectAsync(session, me, id: 12, "hello");      // a web/ message: the topic names both keys
 
         var page = await stack.WaitStoredAsync(me, direct, 2); // 11 went before 12, so it was refused by now
-        Assert.Equal([WebTopic.Build(WebTopic.Text, me.PublicKey, peer.PublicKey).Topic, TestRelay.TopicOf("PKI")], page.Packets.Select(p => p.Topic));
+        Assert.Equal([WebTopic.ForMessage(WebTopic.Text, me.PublicKey, peer.PublicKey).Topic, TestRelay.TopicOf("PKI")], page.Packets.Select(p => p.Topic));
         Assert.Equal(page.Packets.Select(p => p.Payload), (await stack.PageAsync(peer, direct)).Packets.Select(p => p.Payload));
 
         // A third key that shares the peer's node number is no member of this DM, and its own DM with me holds nothing.
         Assert.Equal(HttpStatusCode.Forbidden, (await stack.TryPageAsync(third, direct)).Status);
         Assert.Empty((await stack.PageAsync(third, DirectOf(me, third))).Packets);
-        var (status, sync) = await stack.CallAsync<HistorySyncResponse>(third, HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest([direct]));
-        Assert.Equal(HttpStatusCode.OK, status);
-        Assert.Empty(sync!.Statuses); // skipped: not a member
+        Assert.Empty((await stack.SyncAsync(third, direct)).Statuses); // skipped: not a member
     }
 
     [Fact]
     public async Task ARadiosDm_IsStoredAndPaged()
     {
-        await using var stack = await ServicesStack.StartAsync();
-        var (me, radioKey, stranger) = (stack.Admin, TestIdentity.Create(), TestIdentity.Create()); // the radio's public key, as its NodeInfo told the app
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var (me, radioKey, stranger) = (TestIdentity.Create(), TestIdentity.Create(), TestIdentity.Create()); // the radio's public key, as its NodeInfo told the app
         var direct = DirectOf(me, radioKey);
-        Assert.Equal(HttpStatusCode.OK, await stack.LeaseAsync(me, direct));
+        await ApproveHistoryAsync(stack, me, direct);
 
         var radio = await stack.Relay.RadioAsync();
         await radio.Client.PublishBinaryAsync(TestRelay.TopicOf("PKI"), TestEnvelope.Build(radioKey.Node, 5, "PKI", 0, me.Node), MqttQualityOfServiceLevel.AtLeastOnce);
@@ -254,21 +316,19 @@ public sealed class EndToEndTests
     [Fact]
     public async Task AnIdentityWithOnlyAChannelsId_PagesNothing()
     {
-        await using var stack = await ServicesStack.StartAsync();
+        await using var stack = await ServicesStack.StartAsync(store: true);
         var channel = new TestChannel("Hiking");
-        Assert.Equal(HttpStatusCode.OK, await stack.KeepAsync(channel));
         var (member, outsider) = (TestIdentity.Create(), TestIdentity.Create());
+        await ApproveHistoryAsync(stack, channel, member, outsider); // the outsider's app has the key too, later: its join is from now
         var memberProof = channel.ProofFor(member);
         await stack.Relay.PublishAsync(await stack.Relay.WebAsync(member), member.Node, 1, "Hiking", channel.Hash);
         await stack.WaitStoredAsync(member, memberProof, 1);
 
         // Knowing the id is not enough: no certificate, a member's certificate (made for another key) or one made up.
-        foreach (var proof in new[] { new ConversationProof(channel.Conversation), memberProof, new ConversationProof(channel.Conversation, new string('A', 88)) })
+        foreach (var proof in new[] { new ConversationProof(memberProof.Id), memberProof, new ConversationProof(memberProof.Id, new string('A', 88)) })
         {
             Assert.Equal(HttpStatusCode.Forbidden, (await stack.TryPageAsync(outsider, proof)).Status);
-            var (status, sync) = await stack.CallAsync<HistorySyncResponse>(outsider, HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest([proof]));
-            Assert.Equal(HttpStatusCode.OK, status);
-            Assert.Empty(sync!.Statuses);
+            Assert.Empty((await stack.SyncAsync(outsider, proof)).Statuses);
         }
         Assert.Single((await stack.PageAsync(outsider, channel.ProofFor(outsider))).Packets); // its own certificate: a member
     }
@@ -291,7 +351,7 @@ public sealed class EndToEndTests
         }
 
         // Running: while History stores and serves, no service session publishes and a radio gets only live traffic.
-        await using var stack = await ServicesStack.StartAsync();
+        await using var stack = await ServicesStack.StartAsync(store: true);
         var servicePublishes = 0;
         stack.Relay.Server.InterceptingPublishAsync += e =>
         {
@@ -299,13 +359,14 @@ public sealed class EndToEndTests
                 Interlocked.Increment(ref servicePublishes);
             return Task.CompletedTask;
         };
-        Assert.Equal(HttpStatusCode.OK, await stack.KeepAsync(TestChannel.LongFast));
+        var reader = TestIdentity.Create();
+        await ApproveHistoryAsync(stack, TestChannel.LongFast, reader);
         var gateway = await stack.Relay.RadioAsync();
         await gateway.SubscribeAsync();
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
         for (uint i = 1; i <= 5; i++) await RadioSendsAsync(gateway, 0x2000 + i, i);
         await gateway.WaitForMeshAsync(5);
 
-        var reader = TestIdentity.Create();
         var readerProof = TestChannel.LongFast.ProofFor(reader);
         await stack.WaitStoredAsync(reader, readerProof, 5);
         for (var i = 0; i < 3; i++) Assert.Equal(5, (await stack.PageAsync(reader, readerProof)).Packets.Length);
@@ -343,58 +404,33 @@ public sealed class EndToEndTests
         Assert.Equal(3, radio.Mesh().Count(m => MeshEnvelope.TryReadHeader(m.Topic, m.Payload, out var h) && h.From == web.Identity.Node));
     }
 
-    [Fact]
-    public async Task TrustFollowsApproval_EndToEnd()
-    {
-        await using var stack = await ServicesStack.StartAsync();
-        Assert.Equal(HttpStatusCode.OK, await stack.KeepAsync(TestChannel.LongFast));
-        var user = TestIdentity.Create();
-        var session = await stack.Relay.WebAsync(user);
-        var peer = TestIdentity.Create();
-        var direct = DirectOf(user, peer);
-        var longFast = TestChannel.LongFast.ProofFor(user);
+    private static string ReadText(byte[] content) => System.Text.Json.JsonSerializer.Deserialize<WebText>(content, ServicesJson.Options)!.Text;
 
-        // Not trusted yet: what the user sends is stored as untrusted, and a lease is refused.
-        await stack.Relay.PublishAsync(session, user.Node, 1);
-        await stack.WaitStoredAsync(user, longFast, 1);
-        Assert.Equal(1, (await UsageAsync(stack)).Untrusted);
-        Assert.Equal(HttpStatusCode.Forbidden, await stack.LeaseAsync(user, direct));
-
-        // Asks, is approved: trusted at once, with no reconnect.
-        var asked = await stack.CallAsync<AccessMeResponse>(user, HttpMethod.Post, ServicesRoutes.AccessRequests, new AccessRequestBody(ServicesModules.History, direct.Id, "Bob"));
-        Assert.Equal(AccessRequestStates.Pending, asked.Body!.Request!.State);
-        Assert.Equal(HttpStatusCode.OK, (await stack.CallAsync<AccessAdminOverview>(stack.Admin, HttpMethod.Post, ServicesRoutes.AccessAdminApprove, new AdminKeyBody(user.PublicKeyBase64))).Status);
-        Assert.Equal(ServicesAccess.Approved, (await stack.CallAsync<AccessMeResponse>(user, HttpMethod.Get, ServicesRoutes.AccessMe)).Body!.Access);
-        await stack.Relay.PublishAsync(session, user.Node, 2);
-        await stack.WaitStoredAsync(user, longFast, 2);
-        Assert.Equal(1, (await UsageAsync(stack)).Untrusted); // the new packet is trusted
-        var leased = await stack.CallAsync<HistoryStatus>(user, HttpMethod.Post, ServicesRoutes.HistoryLeases, new LeaseBody(direct.Id));
-        Assert.Equal(HttpStatusCode.OK, leased.Status);
-        Assert.True(leased.Body!.Mine && leased.Body.Stored);
-
-        // Revoked: anonymous again, the lease is gone and new leases are refused.
-        Assert.Equal(HttpStatusCode.OK, (await stack.CallAsync<AccessAdminOverview>(stack.Admin, HttpMethod.Post, ServicesRoutes.AccessAdminRevoke, new AdminKeyBody(user.PublicKeyBase64))).Status);
-        Assert.Equal(ServicesAccess.Anonymous, (await stack.CallAsync<AccessMeResponse>(user, HttpMethod.Get, ServicesRoutes.AccessMe)).Body!.Access);
-        Assert.Empty((await stack.CallAsync<LeaseListResponse>(user, HttpMethod.Get, ServicesRoutes.HistoryLeases)).Body!.Conversations);
-        Assert.Equal(HttpStatusCode.Forbidden, await stack.LeaseAsync(user, direct));
-    }
+    private static byte[] TextContent(string text) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new WebText(text, 1, "Sender", "S"), ServicesJson.Options);
 
     /// <summary>A sealed Direct text from <paramref name="from"/>, published by a proven web session as the app does.</summary>
     private static Task SendDirectAsync(Probe session, TestIdentity to, uint id, string text)
     {
         var from = session.Identity!;
-        var topic = WebTopic.Build(WebTopic.Text, to.PublicKey, from.PublicKey);
-        var content = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new WebText(text, 1, "Sender"), ServicesJson.Options);
-        return session.Client.PublishBinaryAsync(topic.Topic, WebMessage.Seal(from.PrivateKey, topic, id, content), MqttQualityOfServiceLevel.AtLeastOnce);
+        var topic = WebTopic.ForMessage(WebTopic.Text, to.PublicKey, from.PublicKey);
+        return session.Client.PublishBinaryAsync(topic.Topic, WebMessage.Seal(from.PrivateKey, topic, id, TextContent(text)), MqttQualityOfServiceLevel.AtLeastOnce);
+    }
+
+    /// <summary>A sealed text in a Direct channel; the session holds the channel.</summary>
+    private static async Task<WebTopic> SendToChannelAsync(Probe session, TestChannel channel, uint id, string text)
+    {
+        var topic = WebTopic.ForChannel(WebTopic.Text, channel.Direct.ChannelId, session.Identity!.PublicKey);
+        await session.Client.PublishBinaryAsync(topic.Topic, WebMessage.SealForChannel(channel.Direct.SealingKey, topic, id, TextContent(text)), MqttQualityOfServiceLevel.AtLeastOnce);
+        return topic;
     }
 
     [Fact]
-    public async Task ADirectText_FromAProvenWebClient_IsKept_PagedByBothMembers_AndRefusedToAThird()
+    public async Task ADirectText_FromAProvenWebClient_IsStored_PagedByBothMembers_AndRefusedToAThird()
     {
-        await using var stack = await ServicesStack.StartAsync();
-        var (me, peer, third) = (stack.Admin, TestIdentity.Create(), TestIdentity.Create()); // the admin may lease the DM
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var (me, peer, third) = (TestIdentity.Create(), TestIdentity.Create(), TestIdentity.Create());
         var direct = DirectOf(me, peer);
-        Assert.Equal(HttpStatusCode.OK, await stack.LeaseAsync(me, direct));
+        await ApproveHistoryAsync(stack, me, direct);
 
         var gateway = await stack.Relay.RadioAsync();
         await gateway.SubscribeAsync();
@@ -404,11 +440,11 @@ public sealed class EndToEndTests
         await SendDirectAsync(session, me, id: 6, "again");
 
         var page = await stack.WaitStoredAsync(me, direct, 2);
-        Assert.All(page.Packets, p => Assert.Equal(WebTopic.Build(WebTopic.Text, me.PublicKey, peer.PublicKey).Topic, p.Topic));
+        Assert.All(page.Packets, p => Assert.Equal(WebTopic.ForMessage(WebTopic.Text, me.PublicKey, peer.PublicKey).Topic, p.Topic));
         var forPeer = await stack.PageAsync(peer, direct);
         Assert.Equal(page.Packets.Select(p => p.Payload), forPeer.Packets.Select(p => p.Payload));
-        var topic = WebTopic.Build(WebTopic.Text, me.PublicKey, peer.PublicKey);
-        Assert.Equal("hello", System.Text.Json.JsonSerializer.Deserialize<WebText>(WebMessage.Open(me.PrivateKey, topic, page.Packets[1].Payload)!, ServicesJson.Options)!.Text);
+        var topic = WebTopic.ForMessage(WebTopic.Text, me.PublicKey, peer.PublicKey);
+        Assert.Equal("hello", ReadText(WebMessage.Open(me.PrivateKey, topic, page.Packets[1].Payload)!));
 
         Assert.Equal(HttpStatusCode.Forbidden, (await stack.TryPageAsync(third, direct)).Status);
         await stack.Relay.SentinelAsync(await stack.Relay.WebAsync(), gateway);
@@ -416,15 +452,15 @@ public sealed class EndToEndTests
     }
 
     [Fact]
-    public async Task AnAck_FromAProvenWebClient_OfAKeptDm_IsPagedToItsRecipient()
+    public async Task AnAck_FromAProvenWebClient_OfAStoredDm_IsPagedToItsRecipient()
     {
-        await using var stack = await ServicesStack.StartAsync();
-        var (me, peer) = (stack.Admin, TestIdentity.Create());
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var (me, peer) = (TestIdentity.Create(), TestIdentity.Create());
         var direct = DirectOf(me, peer);
-        Assert.Equal(HttpStatusCode.OK, await stack.LeaseAsync(me, direct));
+        await ApproveHistoryAsync(stack, me, direct);
 
         var session = await stack.Relay.WebAsync(peer);
-        var topic = WebTopic.Build(WebTopic.Ack, me.PublicKey, peer.PublicKey);
+        var topic = WebTopic.ForMessage(WebTopic.Ack, me.PublicKey, peer.PublicKey);
         var content = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new WebAck([5]), ServicesJson.Options);
         await session.Client.PublishBinaryAsync(topic.Topic, WebMessage.Seal(peer.PrivateKey, topic, 9, content), MqttQualityOfServiceLevel.AtLeastOnce);
 
@@ -434,28 +470,26 @@ public sealed class EndToEndTests
     }
 
     [Fact]
-    public async Task AFullPageOf16KilobyteDirectMessages_PassesTheStoreAndServices_Whole()
+    public async Task AFullPageOfTheLargestDirectMessages_PassesTheStoreAndServices_Whole()
     {
-        var url = $"http://127.0.0.1:{TestRelay.FreePort()}";
-        await using var store = Store.Program.Build([$"--Kestrel:Endpoints:Store:Url={url}", $"--Store:Key={ServicesStack.StoreKey}"]);
-        await store.StartAsync();
-        await using var stack = await ServicesStack.StartAsync(storeUrl: url);
-        var (me, peer) = (stack.Admin, TestIdentity.Create());
-        var direct = KeyedConversationId.Direct(me.PublicKey, peer.PublicKey);
-        Assert.Equal(HttpStatusCode.OK, await stack.LeaseAsync(me, new ConversationProof(direct.ToString())));
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var (me, peer) = (TestIdentity.Create(), TestIdentity.Create());
+        var direct = DirectOf(me, peer);
+        await ApproveHistoryAsync(stack, me, direct);
 
         // What History would have stored, put in straight away: sending 500 of them through the relay would take minutes at its pace.
-        var topic = WebTopic.Build(WebTopic.Text, me.PublicKey, peer.PublicKey).Topic;
-        using var http = new HttpClient { BaseAddress = new Uri(url), Timeout = TimeSpan.FromSeconds(5) };
-        var repository = new Server.Services.History.Storage.Remote.RemoteHistoryRepository(http, ServicesStack.StoreKey);
+        var topic = WebTopic.ForMessage(WebTopic.Text, me.PublicKey, peer.PublicKey).Topic;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var repository = stack.StoreRepository(http);
+        var bucket = ConversationId.DirectKeys(me.PublicKey, peer.PublicKey);
         for (var i = 1; i <= ServicesLimits.MaxPageLimit; i++)
         {
             var payload = new byte[WebMessage.MaxPayloadLength];
             payload[0] = WebMessage.Version;
-            Assert.True(await repository.AddAsync(new StoredPacket(topic, payload, 10_000_000_000 + i, peer.Node, (uint)i, direct.Bucket, true)));
+            Assert.True(await repository.AddAsync(new StoredPacket(topic, payload, 10_000_000_000 + i, peer.Node, (uint)i, bucket, true)));
         }
 
-        var page = await stack.PageAsync(me, new ConversationProof(direct.ToString()));
+        var page = await stack.PageAsync(me, direct);
         Assert.Equal(ServicesLimits.MaxPageLimit, page.Packets.Length);
         Assert.All(page.Packets, p => Assert.Equal(WebMessage.MaxPayloadLength, p.Payload.Length));
     }
@@ -472,10 +506,10 @@ public sealed class EndToEndTests
     [Fact]
     public async Task AWebDm_LeavesTheServer_OnceTheOtherPartyHasIt()
     {
-        await using var stack = await ServicesStack.StartAsync();
-        var (me, peer) = (stack.Admin, TestIdentity.Create());
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var (me, peer) = (TestIdentity.Create(), TestIdentity.Create());
         var direct = DirectOf(me, peer);
-        Assert.Equal(HttpStatusCode.OK, await stack.LeaseAsync(me, direct));
+        await ApproveHistoryAsync(stack, me, direct);
         await SendDirectAsync(await stack.Relay.WebAsync(me), peer, id: 5, "hello");
         var mine = Assert.Single((await stack.WaitStoredAsync(me, direct, 1)).Packets).RelayTimeMs;
         stack.Relay.Time.Advance(TimeSpan.FromSeconds(2));
@@ -491,10 +525,10 @@ public sealed class EndToEndTests
     [Fact]
     public async Task ARadiosDm_LeavesTheServer_OnTheWebAppsCursorAlone()
     {
-        await using var stack = await ServicesStack.StartAsync();
-        var (me, radioKey) = (stack.Admin, TestIdentity.Create());
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var (me, radioKey) = (TestIdentity.Create(), TestIdentity.Create());
         var direct = DirectOf(me, radioKey);
-        Assert.Equal(HttpStatusCode.OK, await stack.LeaseAsync(me, direct));
+        await ApproveHistoryAsync(stack, me, direct);
         var radio = await stack.Relay.RadioAsync();
         await radio.Client.PublishBinaryAsync(TestRelay.TopicOf("PKI"), TestEnvelope.Build(radioKey.Node, 5, "PKI", 0, me.Node), MqttQualityOfServiceLevel.AtLeastOnce);
         var at = Assert.Single((await stack.WaitStoredAsync(me, direct, 1)).Packets).RelayTimeMs;
@@ -507,13 +541,10 @@ public sealed class EndToEndTests
     [Fact]
     public async Task WithAStore_ServicesRestarts_AndTheReadersAreStillThere()
     {
-        var url = $"http://127.0.0.1:{TestRelay.FreePort()}";
-        await using var store = Store.Program.Build([$"--Kestrel:Endpoints:Store:Url={url}", $"--Store:Key={ServicesStack.StoreKey}"]);
-        await store.StartAsync();
-        await using var stack = await ServicesStack.StartAsync(storeUrl: url);
-        var (me, peer) = (stack.Admin, TestIdentity.Create());
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var (me, peer) = (TestIdentity.Create(), TestIdentity.Create());
         var direct = DirectOf(me, peer);
-        Assert.Equal(HttpStatusCode.OK, await stack.LeaseAsync(me, direct));
+        await ApproveHistoryAsync(stack, me, direct);
         await SendDirectAsync(await stack.Relay.WebAsync(me), peer, id: 5, "hello"); // names both keys as readers
         var at = Assert.Single((await stack.WaitStoredAsync(me, direct, 1)).Packets).RelayTimeMs;
 
@@ -524,12 +555,5 @@ public sealed class EndToEndTests
         Assert.Single((await stack.PageAsync(me, direct)).Packets); // the peer is still a reader: the store kept it
         await MoveCursorAsync(stack, peer, direct, at);
         Assert.Empty((await stack.PageAsync(me, direct)).Packets);
-    }
-
-    private static async Task<StorageUsageEntry> UsageAsync(ServicesStack stack)
-    {
-        var (status, overview) = await stack.CallAsync<HistoryAdminOverview>(stack.Admin, HttpMethod.Get, ServicesRoutes.HistoryAdmin);
-        Assert.Equal(HttpStatusCode.OK, status);
-        return Assert.Single(overview!.Usage);
     }
 }

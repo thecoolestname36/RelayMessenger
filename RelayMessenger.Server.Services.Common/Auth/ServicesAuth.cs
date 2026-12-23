@@ -12,10 +12,7 @@ public static class ServicesAuth
     /// <summary>Policy: a valid identity token (the caller proved its X25519 key).</summary>
     public const string Proven = "Proven";
 
-    /// <summary>Policy: proven, and the key is approved or admin, checked against <see cref="Trust.ITrustedUsers"/> at request time.</summary>
-    public const string Approved = "Approved";
-
-    /// <summary>Policy: proven, and the key is an admin key, checked at request time.</summary>
+    /// <summary>Policy: proven, and the key is an admin key, checked against <see cref="Trust.ITrustedUsers"/> at request time.</summary>
     public const string Admin = "Admin";
 
     /// <summary>Claim: the proven X25519 public key, base64.</summary>

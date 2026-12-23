@@ -132,9 +132,9 @@ public class AppHeaderTests
         var b = TestIdentity.Create();
         var sender = await relay.WebAsync(a);
         var service = await relay.ServiceAsync();
-        await service.SubscribeAsync("web/1/text/#");
+        await service.SubscribeAsync("web/1/dm/text/#");
 
-        var builder = new MqttApplicationMessageBuilder().WithTopic($"web/1/text/{Convert.ToHexString(b.PublicKey).ToLowerInvariant()}/{Convert.ToHexString(a.PublicKey).ToLowerInvariant()}")
+        var builder = new MqttApplicationMessageBuilder().WithTopic($"web/1/dm/text/{Convert.ToHexString(b.PublicKey).ToLowerInvariant()}/{Convert.ToHexString(a.PublicKey).ToLowerInvariant()}")
             .WithPayload([1, 2, 3]).WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce);
         foreach (var (name, value) in ChannelText()) builder.WithUserProperty(name, (ReadOnlyMemory<byte>)Encoding.UTF8.GetBytes(value));
         await sender.Client.PublishAsync(builder.Build());

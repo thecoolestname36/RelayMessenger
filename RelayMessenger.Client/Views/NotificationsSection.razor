@@ -1,6 +1,6 @@
 @* Connection → Relay Services → Notifications (the group's body; Push is a Relay Services module): "Notifications on this
    device", one switch, auto-saved (it never reaches the mesh). Off turns every notification off here and clears the browser
-   subscription; turning single chats off keeps the registration, so new DMs still arrive. A third row says that a message
+   subscription; turning single chats off keeps the registration, so a chat approved later still arrives. A third row says that a message
    sent from a radio does not notify. A browser without Web Push gets a line saying so. *@
 @implements IDisposable
 @inject IChatNotifications Notifications
@@ -23,7 +23,7 @@
         <span class="pref-icon"><i class="bi bi-chat-dots"></i></span>
         <span class="pref-text">
             <span class="pref-title">Which chats</span>
-            <span class="pref-summary">Turn a chat's notifications on in its settings (the bell in its thread header). New direct messages notify too.</span>
+            <span class="pref-summary">@NotificationText.WhichChats</span>
         </span>
     </div>
     <div class="pref-row" data-testid="radio-notify-note">

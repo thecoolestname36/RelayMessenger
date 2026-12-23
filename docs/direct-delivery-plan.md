@@ -1,5 +1,7 @@
 # Direct messages between web apps
 
+> **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md)** (built 2026-12-23): topics (§5.3), Groups (§5), how a message's mode is chosen and what is shown in either (§4.3), the `mode` notice, and sizes (200 bytes).
+
 Status: built. Decided 2026-12-16.
 
 This page describes the first build. Later work changed a few parts, each marked where it stands: the status line, the composer, the kind `ack`
@@ -48,6 +50,8 @@ Channels are out of scope: a channel has no single recipient.
   field: see On your own messages and Composer below.)
 
 ## Topics
+
+> Replaced: [conversation-modes-plan.md](conversation-modes-plan.md) §5.3 (`web/1/{scope}/{kind}/{address}/{from}`).
 
 `web/1/{kind}/{to}/{from}`: `to` and `from` are whole X25519 public keys, 64 lower-case hex digits.
 
@@ -479,6 +483,8 @@ label gains the mode. The conversation list's cards do not change.
 - **Relay Services still sees who writes to whom**, as now. Other web clients and radios do not.
 
 ## Groups (next, not built yet)
+
+> Replaced: a Direct channel, [conversation-modes-plan.md](conversation-modes-plan.md) §5.
 
 A group is a Direct conversation with several people. **Recommended: every message goes to each member's own inbox, sealed
 for that member, exactly as a Direct text.** There is no group topic and no group key.

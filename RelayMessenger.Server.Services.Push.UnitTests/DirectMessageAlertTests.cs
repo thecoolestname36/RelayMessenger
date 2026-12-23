@@ -2,7 +2,7 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Push.UnitTests;
 
-/// <summary>Direct messages (<c>web/</c>): alerted from the topic alone, only to the subscription of the topic's <c>to</c> key.</summary>
+/// <summary>Messages between two people on <c>web/</c>: alerted from the topic alone, only to the subscription of the topic's <c>to</c> key.</summary>
 public sealed class DirectMessageAlertTests : IAsyncLifetime
 {
     private readonly TestBrowser _anna = new("https://fcm.googleapis.com/fcm/send/anna");
@@ -17,8 +17,8 @@ public sealed class DirectMessageAlertTests : IAsyncLifetime
         _host = await PushHost.StartAsync();
         foreach (var who in new[] { _anna, _bert, _one })
             Assert.True((await _host.SubscribeAsync(who, [], allDirects: true)).IsSuccessStatusCode);
-        _host.Keep(KeyedConversationId.Direct(_bert.PublicKey, _anna.PublicKey));
-        _host.Keep(KeyedConversationId.Direct(_bert.PublicKey, _one.PublicKey));
+        _host.Approve(KeyedConversationId.Direct(_bert.PublicKey, _anna.PublicKey));
+        _host.Approve(KeyedConversationId.Direct(_bert.PublicKey, _one.PublicKey));
     }
 
     public async Task DisposeAsync() => await _host.DisposeAsync();
@@ -64,19 +64,19 @@ public sealed class DirectMessageAlertTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ADirectText_OfADmNobodyKept_ForADeviceWithoutDirects_OrAMode_DoesNotAlert()
+    public async Task ADirectText_OfADmNobodyApproved_ForADeviceWithoutDirects_OrAnotherKind_DoesNotAlert()
     {
         var carl = new TestBrowser("https://fcm.googleapis.com/fcm/send/carl");
         Assert.True((await _host.SubscribeAsync(carl, [], allDirects: true)).IsSuccessStatusCode);
-        Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.Text, to: carl, from: _bert)));          // not kept
+        Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.Text, to: carl, from: _bert)));          // not approved
 
         Assert.True((await _host.SubscribeAsync(_anna, [TestChannel.Hiking.Proof(_anna)], allDirects: false)).IsSuccessStatusCode);
         Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.Text, to: _anna, from: _bert, id: 2)));  // does not take direct messages
 
         Assert.True((await _host.SubscribeAsync(_anna, [], allDirects: true)).IsSuccessStatusCode);
-        Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.Mode, to: _anna, from: _bert, id: 3)));  // a mode is no message
-        Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.Ack, to: _anna, from: _bert, id: 4)));
-        Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.React, to: _anna, from: _bert, id: 6))); // a reaction never alerts
+        uint id = 10;
+        foreach (var kind in WebTopic.KindsOf(WebTopic.Message).Where(k => k != WebTopic.Text))
+            Assert.Empty(await _host.FeedAsync(Mesh.Web(kind, to: _anna, from: _bert, id: id++)));
         Assert.Single(await _host.FeedAsync(Mesh.Web(WebTopic.Text, to: _anna, from: _bert, id: 5)));
     }
 
@@ -106,12 +106,5 @@ public sealed class DirectMessageAlertTests : IAsyncLifetime
         Assert.Single(await _host.FeedAsync(Mesh.Web(WebTopic.Text, to: _anna, from: _bert, id: 9)));
         Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.Text, to: _anna, from: _bert, id: 9)));
         Assert.Single(await _host.FeedAsync(Mesh.Web(WebTopic.Text, to: _anna, from: _bert, id: 10)));
-    }
-
-    [Fact]
-    public async Task ADirectText_WhileHistoryIsOff_DoesNotAlert()
-    {
-        _host.HistoryEnabled = false;
-        Assert.Empty(await _host.FeedAsync(Mesh.Web(WebTopic.Text, to: _anna, from: _bert)));
     }
 }

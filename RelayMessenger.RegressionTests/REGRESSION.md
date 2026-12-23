@@ -2,25 +2,43 @@
 
 The history was squashed on 2026-12-21 into v0.1 and v0.2, so this page names no older versions.
 
-The end-to-end regression run: the real relay, Relay Services, the real web client in headless Chromium, and fake Meshtastic
+The end-to-end regression run: the real relay, Relay Services, the store, the real web client in headless Chromium, and fake Meshtastic
 radios on the relay's radio port. It covers what unit tests cannot: two browsers with their own identities, the relay's identity
-check, Services' access and history state, history sync after a reload, and radio traffic arriving in any order.
+check, what an admin approves, history sync after a reload, and radio traffic arriving in any order.
 
 ## The stack
 
 Each group of scripts runs on its own stack (`scripts/start-stack.sh`): the MQTT relay (`RelayMessenger.Server.Relay`, Development:
-radio login, web identity proof, service accounts `history` and `push`, no state), Relay Services (`RelayMessenger.Server.Services`,
-Development: the run's admin key as `Access:AdminKeys`, state in `run/state/`: `access.json`, `history.json`,
-`subscriptions.json`; no key of any message is on a server, so no file holds one), a fake push service (`fakepush`, records Web Push POSTs in `run/fakepush.jsonl`; push endpoints are allowed
-through `Push:ExtraEndpointOrigins`), the client host and Chromium. History, leases and access are REST on Services; the tool's
-web session only carries live mesh traffic. Push is checked with a stubbed subscription (`pushsub`): headless Chromium cannot
-subscribe. The tool also makes the ids and certificates the web app makes (`ChannelSigner.cs` is linked in; `convid <name>:<psk>` prints a
-channel's id, `ch:{hash}:{public signing key}:{name}`; a DM is `dm:{keyLo}:{keyHi}`, the two identity public keys), so a script can page
-or keep a conversation as a member (`weblease`, `webstream`, `webkeep`, `pushsub` send the member certificate; `--noproof` sends none).
-`webusage <keyA> <keyB> --keyfile run/admin.key [--seconds S [--buckets N]]` reads the admin's storage numbers (`GET /history/admin`) for the DM of two keys: the packets in its key-pair bucket and in its node-pair bucket, once or as a watch (`peak keys K nodes N, last keys K nodes N`).
-Ports per group n: relay 5000+10(n-1), radio 1883+10(n-1), Services 5100+10(n-1), fake push 5199+10(n-1), DevTools 9333+10(n-1).
+radio login, web identity proof, service accounts `history` and `push`, no state), the store (`RelayMessenger.Server.Store`, which
+holds the stored packets), Relay Services (`RelayMessenger.Server.Services`, Development: the run's admin key as `Access:AdminKeys`,
+state in `run/state/`: `approvals.json`, `subscriptions.json`; no key of any message is on a server, so no file holds one), a fake
+push service (`fakepush`, records Web Push POSTs in `run/fakepush.jsonl`; push endpoints are allowed through
+`Push:ExtraEndpointOrigins`), the client host and Chromium.
 
-Run it before a commit that touches identity, the relay, history, the node database or saved preferences, and after
+There are two kinds of stack:
+
+| Kind | Started by | On `msh/`, what a web app sends | Scripts |
+|---|---|---|---|
+| relay alone (the default) | `start-stack.sh` | passes; nobody approves anything | every script without `-registered` in its name |
+| registered: the relay has Relay Services registered (`Approval:Url`, with a key made for the run) | `start-stack.sh --registered` | passes only for a channel or conversation an admin approved for Broadcast | `NN-registered-*.mjs` |
+
+On both, what radios send passes, and history and notifications need an admin's approval, one by one, for a channel or a
+conversation. `run-all.sh` runs the registered scripts as one group on one registered stack, and approves Broadcast in LongFast there
+with the tool before the setup scripts 01 to 03.
+
+History is REST on Services; the tool's web session carries live traffic and Direct channels. Push is checked with a stubbed
+subscription (`pushsub`): headless Chromium cannot subscribe. The tool also makes the ids and certificates the web app makes
+(`ChannelSigner.cs` and `DirectChannelKeys.cs` are linked in). A channel has two sides: `dc:{channel id}` (Direct) and
+`ch:{hash}:{public signing key}:{name}` (on the air); `convid <name>:<psk>` prints both. A message conversation is `dm:{keyLo}:{keyHi}`,
+the two identity public keys. `webask`, `webanswer` and `webstatus` ask for, answer and read an approval; `webstream` pages one side of
+a channel or a conversation as a member (`--noproof` sends no certificate); `weblisten` and `websay` hold a Direct channel.
+`webusage <keyA> <keyB> --keyfile run/admin.key [--seconds S [--buckets N]]` reads the admin's storage numbers (`GET /history/admin`)
+for the DM of two keys: the packets in its key-pair bucket and in its node-pair bucket, once or as a watch
+(`peak keys K nodes N, last keys K nodes N`).
+Ports per group n (from the seventh on as if one more: browsers refuse port 5060): relay 5000+10(n-1), radio 1883+10(n-1), Services 5100+10(n-1), store 5200+10(n-1), fake push 5199+10(n-1),
+DevTools 9333+10(n-1).
+
+Run it before a commit that touches identity, the relay, approvals, history, the node database or saved preferences, and after
 any change to the browser-visible flows below. How to run it: [AGENTS.md](AGENTS.md).
 
 Each check has an ID; the scripts print `PASS`/`FAIL` with that ID. Scripts run in order and build on each other.
@@ -39,47 +57,55 @@ Browser A (`http://localhost:5001/`).
 | ID.5b | Paste key field | Not `type=password` (no browser "save password" prompt), `autocomplete=off`, masked by CSS |
 | ID.6–ID.7 | Paste the run's admin private key | Public key = admin key, node = `crc32(admin key)` |
 | ID.8 | Saved form after the paste | Still the three fields; names kept |
-| ID.9 | Server access | Reconnects as **Admin** |
+| ID.9 | Server access | Reconnects as **Admin** of Relay Services |
 
-## 02-access: approval, the relay state file, Regenerate (`browser/02-access.mjs`)
+## 02-approvals: asking, answering, the server's file, Regenerate (`browser/02-approvals.mjs`)
 
-Browser A (admin) and browser B (`http://127.0.0.1:5001/`, another origin, so its own identity).
+Browser A (admin) and browser B (`http://127.0.0.1:5001/`, another origin, so its own identity, with a stubbed push). History
+and notifications are asked for and answered for a conversation, here LongFast. It leaves what later scripts build on: A the
+admin, LongFast's history approved, its notifications not (taken back), and B with an identity of its own that was in LongFast
+while its history was approved, so it has joined it.
 
 | ID | Check | Expected |
 |---|---|---|
-| AC.1 | B's node | `crc32(B's key)` |
-| AC.2 | Server access | A Admin, B Anonymous |
-| AC.2b | B's LongFast header | The settings pill carries a slashed grey cloud; no cloud button (`history-button`), no storage bar under the header |
-| AC.2c | The settings page (pill → channel editor, History section) | "Not stored on the server" and the public default key warning, before anything is turned on; the load switch is grey, off and disabled; the keeper button is the yellow outline bookmark and enabled |
-| AC.3 | B taps the yellow bookmark on LongFast's settings page and confirms "Ask the admin" | The request is sent |
-| AC.3b | The page again | The keeper button is dimmed and disabled ("Waiting for approval"), the status says the admin has to approve |
-| AC.4 | A's request list | Shows B's derived node and key fingerprint |
-| AC.5 | A approves | Done |
-| AC.6–AC.7 | `run/state/access.json`, `run/state/history.json` | Approval and lease hold the key only (`key` / `ownerKey`), no `node` / `owner` |
-| AC.8 | B | Reconnects as **Approved** |
-| AC.8b | B's Connection tab | The history sync row says "Up to date" again after the reconnect (new in wave 5) |
-| AC.9 | A's admin list | B under its derived node |
-| AC.10b | The pill's cloud | Filled and green (stored, B loads it) |
-| AC.10 | B's LongFast settings page | Kept by B: the filled green bookmark (accent colour), the load switch on and enabled |
-| AC.11 | Regenerate warning | Says B becomes a new node and loses approval or admin access tied to the old key |
-| AC.12 | After Regenerate | New key and node; node = `crc32(new key)` |
-| AC.13 | B's access | **Anonymous** (the approval belonged to the old key) |
+| AP.1 | B's node | `crc32(B's key)` |
+| AP.2 | Connection → Approvals | A is an admin, B is not |
+| AP.3 | B's LongFast header | The settings pill carries a slashed grey cloud, "History: not stored" |
+| AP.4 | The settings page | "Needs the admin's approval": History "Not stored on the server." with "Ask the admin" and the public default key warning, no load switch; Notifications "Not asked for yet." with "Ask the admin" |
+| AP.4b | The Broadcast row | Nothing to ask: a relay alone needs no approval, and on the registered stack `run-all.sh` has LongFast approved in advance (54 tests the request) |
+| AP.5 | B asks for history (the row, then its confirm step) | Waiting for the admin |
+| AP.6 | B asks for notifications too | Both rows say they wait; history's request can be cancelled |
+| AP.7 | Connection → Approvals, "You asked for" | Both, waiting |
+| AP.8–AP.8b | A's list of requests | Both, with B's name, node and key fingerprint and the warning that the default key lets anyone join; the header says "Admin · 2 requests waiting" |
+| AP.9 | A approves history, denies notifications | History under Approved ("By you"), notifications under "Not approved", none waiting |
+| AP.10 | `run/state/approvals.json` | Both answers, the no too, each naming both sides of LongFast (`dc:` and `ch:` ids) and the admin's node |
+| AP.11 | The same file | Only `what`, `conversations`, `approved`, `by`, `at`, `number`, `peerNodes`: no channel key, nothing of who asked |
+| AP.12 | B's LongFast header | The cloud is filled and green: "History: stored, loading" |
+| AP.13 | B's settings page | History "Kept on the server for its members." with the load switch on and no End; notifications "Not approved by the admin." with "Ask again" |
+| AP.14–AP.15 | B asks again; A approves | Waiting; then B has its own switch, on, and the file says approved |
+| AP.16 | A takes notifications back | Asked first ("Take back notifications for LongFast?"); gone from Approved, written down as a no |
+| AP.17 | B | The switch is gone, the row says no; history is untouched |
+| AP.18 | Regenerate warning | Says B becomes a new node and loses approval or admin access tied to the old key |
+| AP.19 | After Regenerate | New key and node; node = `crc32(new key)` |
+| AP.20 | B | Not an admin |
+| AP.21 | The new identity's LongFast | Stored and loaded at once: an approval is the channel's. It has joined it |
 
 ## 03-radio: fake radios and firmware 2.8 renumbering (`browser/03-radio.mjs`)
 
 Fake radios publish on `127.0.0.1:1883` with the device login. `canon` = the key's `crc32` number; `5eed00xx` = an
-old, pre-2.8 number of the same radio. The admin keeps LongFast first, so `04-reload.mjs` can have the history stream bring this
-traffic back (newest first: a DM can arrive before its sender's NodeInfo). Unchanged in wave 5: these checks read live traffic.
+old, pre-2.8 number of the same radio. LongFast's history is approved first and A has joined it, so `04-reload.mjs` can have the
+history stream bring this traffic back (newest first: a DM can arrive before its sender's NodeInfo). The checks here read live
+traffic.
 
 | ID | Check | Expected |
 |---|---|---|
-| RA.1 | A taps Keep on LongFast's row (Admin → Kept channels, "Not kept" group) | LongFast moves to the "Kept" group ("By !node"), its Keep button is gone (so 04 can replay it) |
+| RA.1 | The admin's request for LongFast's history (approved at once; 02 left it approved) | Its settings page says "Kept on the server for its members." and A's header cloud is green: A has joined, so what follows is stored for it |
 | RA.2 | Radio channel text | Shows in LongFast |
 | RA.3 | NodeInfo from an old number | Shown as a node |
 | RA.4 | Then NodeInfo from `crc32(key)` with the same key | Only the crc32 number is shown |
 | RA.5 | crc32 number first, then the old number | The old number is ignored |
 | RA.6 | Old number holding another key; a third key's NodeInfo arrives under it | It keeps its own key and name |
-| RA.7–RA.8 | A opens a DM with an old number and keeps it (the DM thread's pill → settings page → yellow bookmark → Keep history) | Lease taken |
+| RA.7–RA.8 | A opens a DM with an old number and asks for its history (the DM's settings page) | Approved at once, as the admin's own |
 | RA.9 | Live DM from the old number | Decrypts |
 | RA.10 | The radio is renumbered, then another DM from the old number | Decrypts (the key the old number announced) |
 | RA.11 | Nodes | The radio shows once, under its crc32 number |
@@ -96,6 +122,7 @@ history sync then streams only what is missing, newest first, and the Connection
 | RL.0 | After the reload | The sync row says "Up to date" |
 | RL.1 | Open the old number's DM thread first | Both DMs decrypt (the old number's key is saved in `node_db`) |
 | RL.2 | LongFast | Shows the radio text |
+| RL.2b | LongFast's card in the list | Marked as having its history stored (the cloud) |
 | RL.3 | Nodes after the old NodeInfos are handled again | Old numbers stay hidden |
 | RL.4 | The number holding another key | Still shown |
 | RL.5 | The DM thread again | Still decrypts |
@@ -109,6 +136,7 @@ history sync then streams only what is missing, newest first, and the Connection
 | ID | Check | Expected |
 |---|---|---|
 | PR.1 | A saved `location_sharing` preference | Loads as saved (20 min, 250 m, 60 s) |
+| PR.1b | A saved channel list that does not say how its channels send (no `Mode`) | Dropped, not migrated: the app starts with "Default" on Direct |
 | PR.2 | Map with a removed old key (`map_layers_hidden`) in storage | Map and layers panel work |
 | PR.3 | That old key | Ignored, not migrated |
 | PR.4 | Nodes tab | The search bar has no database menu |
@@ -118,7 +146,7 @@ history sync then streams only what is missing, newest first, and the Connection
 | PR.8 | First visit to Settings | Every accordion collapsed |
 | PR.9 | Header profile button | Settings with only User expanded |
 | PR.10 | Tap the active Settings tab | Every accordion collapsed again |
-| PR.10b | First visit to Connection | Two sections, Relay Broker and Relay Services, each opening with its Connection details group; Connection details, Set up a radio, Connection details, Access, History and Notifications are collapsed groups (the state is inside, out of sight); the packet stream is a card that is its switch; no Debug section |
+| PR.10b | First visit to Connection | Two sections, Relay Broker and Relay Services, each opening with its Connection details group; Connection details, Set up a radio, Connection details, Approvals, History and Notifications are collapsed groups (the state is inside, out of sight); the packet stream is a card that is its switch; no Debug section |
 | PR.10e | The two Connection details rows, collapsed | Broker: Wi-Fi icon, Services: diagram-3 icon, each on a green circle (`conn-ic-ok`); summary "Connected", no address |
 | PR.10f | Open both Connection details | Each starts with its state: network icon, "Connected", Reconnect |
 | PR.10c | Open Connection details and Set up a radio, switch to Map and back | Both still open |
@@ -145,27 +173,28 @@ DevTools: check them by hand with an installed app.
 | TB.8 | Its identity | The saved one (same node, key and new name), never a stale copy |
 | TB.9 | HTTPS or localhost | No HTTP warning |
 | TB.12–TB.12b | F5 on the active tab | Starts as the active tab again, and stays so |
-| TB.13–TB.13b | A tab opened with a channel invite (`#channel=`) while another tab is the node | Runs the app and opens the channel page with "Tab06" filled in and Join; the old tab waits |
+| TB.13–TB.13b | A tab opened with a channel invite (`#channel=`) while another tab is the node | Runs the app and joins, asking nothing: the thread of "Tab06" is open; the old tab waits |
 | TB.10–TB.11 | Plain http on the machine's network address (`INSECURE_URL` to override) | The app runs with a persistent warning: "Not secure (HTTP): use one tab only", and to use HTTPS |
 
 ## 07-location: location sharing is opt-in (`browser/07-location.mjs`)
 
 Browser A, with its location preference and prompt dismissal cleared. Permissions and the position are set through
 DevTools (`Browser.grantPermissions` / `setPermission`, `Emulation.setGeolocationOverride`); a real permission
-prompt cannot be answered in headless Chromium, so the "prompt" state is covered by unit tests.
+prompt cannot be answered in headless Chromium, so the "prompt" state is covered by unit tests. The one channel is on
+Broadcast, where a channel can both share the position and answer requests for it.
 
 | ID | Check | Expected |
 |---|---|---|
 | LO.1 | New user, no channel shares a position | Grey crossed-out pin; a thin green bar "You can share your location on the map. Settings" |
 | LO.1b | Its X; open the app again; then a channel that answers requests | Gone, and stays away; the red bar shows |
-| LO.2a-LO.2c | New user, a channel answers requests / broadcasts / broadcasts precisely | Red pin: hollow / filled / with a crosshair; red bar "You're not sharing your location."; nothing is switched on |
+| LO.2a-LO.2c | New user, a channel answers requests / shares the position / shares it precisely | Red pin: hollow / filled / with a crosshair; red bar "You're not sharing your location."; nothing is switched on |
 | LO.2d | The bar | At most 40 px high, right under the header, an arrow under the pin |
 | LO.3-LO.3b | Its X; open the app again | Bar and arrow gone, nothing opens; then it is back |
 | LO.4 | Tap the bar elsewhere | Settings → Position: the switch is off and red, its note says to turn it on |
-| LO.4d | Settings → Position | Share my location is listed before the "Broadcast position channel" row |
+| LO.4d | Settings → Position | Share my location is listed before the "Where your position goes" row |
 | LO.5 | Tap the pin (the browser allows location) | Opens the same settings, starts nothing |
 | LO.6 | Switch on | Switch on and green, saved; pin green with the crosshair; no bar |
-| LO.7a-LO.7c | Location works; approximate broadcast / requests only / no channel shares it | Green pin: filled / hollow / hollow (not an error) |
+| LO.7a-LO.7c | Location works; an approximate position shared / requests only / no channel shares it | Green pin: filled / hollow / hollow (not an error) |
 | LO.8a-LO.8c | Switch off | Grey pin, the same shape crossed out; no bar |
 | LO.9-LO.9b | Switch on, the browser refuses | Off and red again, the note and the bar say the browser blocks it; the steps to allow it, for this device only, right under the switch |
 | LO.9c | Switch on again while blocked, positions noted every frame | Nothing on the page moves |
@@ -184,7 +213,7 @@ layers, Message from a popup) is `11-map`.
 | MC.2 | Tap Chat on a phone | The chat is above the map and takes half the height |
 | MC.3 | Docked chat | The conversation list, one pane at a time |
 | MC.4 | Map tab | Its accessible label says the conversations are docked; no visual mark on the nav |
-| MC.5 | Open a conversation in it | The thread opens inside the chat; the map stays |
+| MC.5 | Open a channel in it | The thread opens inside the chat; the map stays |
 | MC.6 | Switch to Conversations | The same thread is open there |
 | MC.16 | Type in the thread on the Conversations tab, switch to the Map (docked), type more, switch back | The draft is in the docked chat's field, and the longer one back on the tab |
 | MC.7 | Back in the chat | Returns to the list |
@@ -196,34 +225,40 @@ layers, Message from a popup) is `11-map`.
 | MC.14 | (removed) | The "Loading history" banner is gone (history streams in the background; progress is the Connection icon's sync arrows and the Connection tab's sync row), so there is nothing to overlay; the number is not reused |
 | MC.15 | 1700 px wide, Conversations | The page fills the content width (no empty side bands) |
 
-## 09-invite: channel invite links (`browser/09-invite.mjs`)
+## 09-invite: channel links (`browser/09-invite.mjs`)
 
-Browser A shares a channel with its own AES-256 key; browser B (its own origin) opens the link.
+Browser A shares its channels from their thread headers: "Invite09" (its own AES-256 key, number 1, on Broadcast), and channels
+without a number for the other cases. Browser B (its own origin) has another channel with number 1 and opens the links. The QR
+code is checked for being drawn for the link, not decoded.
 
 | ID | Check | Expected |
 |---|---|---|
-| IN.1 | A's channel thread header | A Share button next to the gear |
-| IN.2 | Share dialog | The link is `<origin>/#channel=...` (fragment, no query); a channel with its own key gets the red danger note ("contain the channel's key") |
-| IN.2b | Share dialog of a channel with no position setting | `share-position` says "This link does not share a position" |
-| IN.3 | Share dialog | The link is not a text box: the whole link is one Copy button (Share… only where `navigator.share` exists) |
-| IN.4–IN.4b | B opens the link; then Cancel | The channel page ("Join channel") with the link's name and key, Cancel in orange instead of the arrow, Join on the right, no popup; Cancel joins nothing and asks nothing |
+| IN.1 | Share dialog | The link is `<origin>/#channel=...` (fragment, no query); a channel with its own key gets the red danger note ("contain the channel's key") |
+| IN.2 | Share dialog | The link is not a text box: the whole link is one Copy button |
+| IN.2b | Link and QR code | Carry `&number=` when the channel has a number, else none |
+| IN.2c | Below them | A Meshtastic link for a radio (`https://meshtastic.org/e/?add=true#…`) with the name and key, and a Copy button |
+| IN.2d | A channel that shares no position | "This link does not share a position" |
+| IN.4 | B opens the link | Joins and opens the thread, asking nothing |
+| IN.6 | B's channels | Name, key and number as the link says, Direct, after the others; the channel that already had number 1 keeps it |
 | IN.5 | B's address bar | The invite is gone from it |
-| IN.6–IN.6b | Join; then Back | Added after B's channels (primary unchanged), its thread opens; Back does not return to the invite |
-| IN.7 | A sends on the channel | B reads it |
-| IN.8 | B opens the same link again | No question, the thread opens |
+| IN.6b | Back | The conversation list, not the invite and not out of the app |
+| IN.7–IN.7b | A sends on Broadcast, then switches to Direct and sends | B reads both, marked Broadcast and Direct |
+| IN.8 | B opens the same link again | The thread opens, nothing changes |
+| IN.17 | A link with the same name and another key | "Replace "Invite09"?", "Invite09 is on this device with another key.", and that Replace removes the channel with its messages here |
+| IN.17b | Cancel | Nothing changes |
+| IN.17c | Replace | The link's channel takes its place, without the old messages |
 | IN.9 | A damaged link | "Can't read this invite" |
-| IN.10 | "+" → Join from a link, a Meshtastic link (default LongFast) | Read; already joined, so the LongFast thread opens. B's channels share no position here (the link carries none): a link that changed that would ask (IN.13) |
-| IN.11 | Share dialog of a channel that answers requests (16 bits) | "Includes position sharing: ±… m/km" |
-| IN.12–IN.12d | B opens that link; changes the position switches; leaves | "This channel will share your position (±…)" below the Cancel and Join row and above the fields (`invite-position`); it follows the switches ("precise", gone when off); leaving after a change asks "Discard changes?" |
-| IN.12b | B joins | Position requests on at the link's precision, broadcasting never |
-| IN.13a | A turns both switches off, shares again | "This link does not share a position" |
-| IN.13, IN.13c | B (same channel, same key, requests on) opens that link; types another name | The page says B already has it, with "Position sharing will turn off on this channel" and an Update button; another name makes it Join (a channel of its own) |
-| IN.13b | Update | B's position requests are off |
-| IN.14 | A link with two channels | The dialog, listing both |
-| IN.15-IN.15b | Join a channel that shares a position while location is off; Skip | Joined, "Turn on location?" over its thread; the pin stays grey (hollow, crossed out) and the bar green, with the question open and after Skip |
-| IN.15c-IN.15d | Enable, refused; Enable, allowed | One attempt, then the thread: pin red and the bar says the browser blocks it; pin green, no bar |
-| IN.15e-IN.15f | Add a channel by hand with requests on, location working; then switched off | Nothing asked; asked, over the new channel's thread |
-| IN.16-IN.16b | A link reaches the app while it is open (only the fragment changes); Cancel | Offered without a reload, the link and its key out of the address; back in the app |
+| IN.18 | "Join link" with a link of a channel without a number | Joined without one, no question |
+| IN.10–IN.10b | A Meshtastic link that adds (`add=true`); one for LongFast, already there | Joined without a number; LongFast just opens |
+| IN.14 | A Meshtastic set of two channels | Both joined without a question, numbers 0 and 1 |
+| IN.14b–IN.14c | A set where one name is here with another key; Cancel | A dialog listing both; neither is joined |
+| IN.16 | A link reaches the app while it is open (only the fragment changes) | Joined without a reload, the link and its key out of the address |
+| IN.19–IN.19b | A link with `notify=1`; Skip | Joined, then "Notify about Note09?" with "Ask the admin" and Skip; Skip leaves notifications off |
+| IN.11 | Share dialog of a channel that shares a position (16 bits) | "Includes position sharing: ±… m/km" |
+| IN.12–IN.12b | B opens that link; Close | Joined, then "The link asks for your position in InvPos09 (±…). It stays off until you turn it on."; nothing shared or answered, the link's precision kept |
+| IN.15–IN.15b | "Position settings", switch on and Save with location off; Skip | "Turn on location?" over the thread; the pin stays as it was (grey, crossed out) and the bar green, with the question open and after Skip |
+| IN.15c–IN.15d | Enable, refused; Enable, allowed | One attempt, then the thread: pin red and the bar says the browser blocks it; pin green, no bar |
+| IN.15e–IN.15f | Turn sharing on in another channel while location works; then with location switched off | Nothing asked; asked, over the channel's thread |
 
 ## 10-radio-setup: Connection → "Set up a radio" (`browser/10-radio-setup.mjs`)
 
@@ -263,7 +298,7 @@ geolocation override gives "me". The map's layers are read through `window.relay
 | MP.15 | Node details | Opens the node on the Nodes tab |
 | MP.16 | Message with the chat docked | The DM opens in the docked chat, the Map tab stays |
 | MP.17–MP.18 | Chat docked | The map resizes: shorter on a phone, narrower at 1280 px |
-| MP.19–MP.23 | Waypoints | Right-click opens the new-waypoint editor at that place; Send shows the waypoint; its popup has Edit; Edit opens the editor; a touch long press opens it too |
+| MP.19–MP.23 | Waypoints | Right-click opens the new-waypoint editor at that place, with LongFast (the channel that shares our position) ticked under "Send to"; Send shows the waypoint; its popup says who made it and "In: LongFast" and has Edit; Edit opens the editor; a touch long press opens it too |
 | MP.24–MP.26 | KML | An imported KML (file chooser) and the packaged layer add `rm-…` GeoJSON/image sources and layers; the packaged layer starts off and not downloaded (no `Map:DefaultLayers` in Development) until it is turned on |
 | MP.27–MP.32 | Overlays | The precision circles are on at first (MP.27, MP.28: were off before), neighbour links and the heatmap off; links and heatmap add their layers; the draw order holds; switching the circles off removes theirs |
 | MP.33–MP.36 | Light/dark (`prefers-color-scheme`) | The style is swapped and every custom layer and chip is back; controls stay dark; back to light likewise |
@@ -271,66 +306,71 @@ geolocation override gives "me". The map's layers are read through `window.relay
 | MP.39 | Network | Only the stubbed style URLs were asked of the tile host; no other outside request |
 | MP.40–MP.41 | Light/dark button | The toolbar button forces the other style, redraws our layers and is remembered (`map_theme`); tapping again returns to the system look and clears it |
 
-## 13-position-channel: broadcast and request switches per channel (`browser/13-position-channel.mjs`)
+## 13-position-channel: share and request switches per channel (`browser/13-position-channel.mjs`)
 
-The pill's label ends with the history cloud's ("History: stored, loading", "stored, not loading" or "not stored"); the checks accept any of them.
+The pill's label is the position wording, then how the user sends ("Direct" / "Broadcast"), then the history cloud's and the
+bell's; the checks accept any of the latter.
 
-Browser A with two saved channels (LongFast on the default key, "Hike13" with its own key, remembered 17 bits) and
-browser B (another origin) on the same channels, which reads what A sent from its saved node database. A's location is set
-through DevTools. Rounding is computed in the script as firmware does (`lat_i & (UINT32_MAX << (32 - bits))` plus half a step).
-Each channel has "Broadcast Position" (`position-enabled`; one channel at most) and "Enable Position Requests"
-(`position-requests`; locked on while broadcasting). Pins: filled `channel-position-pin` = broadcasts, outline
-`channel-requests-pin` = answers requests only, none = both off (the thread header: `channel-off-pin`, crossed out).
+Browser A with two saved channels on Broadcast (LongFast on the default key, number 0; "Hike13" with its own key, number 1,
+remembered 17 bits) and browser B (another origin) on the same channels, which reads what A sent from its saved node database.
+A's location is set through DevTools. Rounding is computed in the script as firmware does (`lat_i & (UINT32_MAX << (32 -
+bits))` plus half a step). Each channel has "Share my position" (`position-enabled`; one channel at most) and, where the user
+sends on Broadcast, "Enable Position Requests" (`position-requests`; locked on while sharing). Pins: filled
+`channel-position-pin` = shares it, outline `channel-requests-pin` = answers requests only, none = both off (the thread header:
+`channel-off-pin`, crossed out).
 
 | ID | Check | Expected |
 |---|---|---|
-| PC.1 | Thread header, broadcast channel | One settings pill (history cloud + location pin + bell + gear), pin filled in the accent green, "Channel and location settings · broadcasts your position here · History: … · Notifications: …"; no other location button |
-| PC.2 | A channel with both switches off | The grey crossed-out pin, "Channel and location settings · does not share your position here · History: … · Notifications: …" |
-| PC.3 | Pill size (on the broadcast channel: cloud, pin, bell and gear) | About 114 px wide (110–118), as tall as Share, inside the header at 412 and 320 px without wrapping; the title keeps room |
-| PC.3b | Tap the pill | Opens the channel editor at the top; the Position section comes right after name and key |
+| PC.1 | Thread header, the sharing channel | One settings pill (cloud, mode, location pin, bell, gear), pin filled in the accent green, "Channel and location settings · shares your position here · Broadcast · …"; no other location button |
+| PC.2 | A channel with both switches off | The grey crossed-out pin, "… · does not share your position here · …" |
+| PC.3 | Pill size | About 139 px wide (134–144), as tall as Share, inside the header at 412 and 320 px without wrapping; the title keeps room |
+| PC.9 | The channel on the default key | Precision capped at 15: Precise disabled with "Not available on a channel that is not securely encrypted"; slider max 15 |
+| PC.3b | Tap the pill | The channel's settings at the top; name, number, key, then Position |
+| PC.9b–PC.9c | Name and key | Cannot be changed; the key is no password field, hidden and masked until Show |
 | PC.4a | Both switches off | The precise switch and slider are hidden |
 | PC.4b | Both switches off | "Enable Position Requests" is off and can be changed |
-| PC.4d | Requests on alone (a draft) | The precision controls show, nothing broadcasts, no "moves broadcasting" note, nothing saved |
+| PC.4d | Requests on alone (a draft) | The precision controls show, no note about moving, nothing saved |
 | PC.4e | Requests off again | The precision controls are hidden |
-| PC.4c | Broadcast Position on | Requests turn on and are locked on ("On while this channel broadcasts") |
+| PC.4c | "Share my position" on | Requests turn on and are locked on ("On while this channel shares your position") |
 | PC.4–PC.5 | Own-key channel | Precise available, slider 10 to 19, showing the remembered precision and its radius |
-| PC.6 | Broadcast on | A draft: nothing saved, Save turns on; note `Saving moves broadcasting here from "LongFast". "LongFast" keeps answering requests.` |
-| PC.7 | Editor title bar | Make primary, Save, Remove in that order; Save disabled until something changes |
+| PC.6 | Sharing on | A draft: nothing saved, Save turns on; note `Saving moves it here from "LongFast". "LongFast" keeps answering requests.` |
+| PC.7 | Title bar | Share, Save, Remove in that order; Save disabled until something changes |
 | PC.8 | Slider | Radius label follows; still unsaved |
-| PC.9 | Key typed as the default key | Precision capped at 15 on screen; Precise disabled with "Not available on a channel that is not securely encrypted"; slider max 15 |
-| PC.9b | Channel key field | Not `type=password` (no browser "save password" prompt on Save), `autocomplete=off`, masked by CSS |
-| PC.10 | Name another channel uses | Refused with an error, also by Save; the saved name stays |
-| PC.10g | Typing a name | A live count under the field reads "8/11" for "LongFast"; the field takes at most 11 characters |
-| PC.10b | Back with unsaved changes | "Discard changes?"; Keep editing stays in the editor |
-| PC.10c | Save | Broadcasting moves to Hike13 (requests on there); LongFast stops broadcasting but keeps answering requests; each keeps its precision; the editor closes |
-| PC.10c2 | LongFast's thread header after that | The green outline pin (not the filled one), "Channel and location settings · answers position requests here · History: …" |
+| PC.10b | Back with unsaved changes | "Discard changes?"; Keep editing stays |
+| PC.10c | Save | Sharing moves to Hike13 (requests on there); LongFast stops sharing but keeps answering requests; each keeps its precision; the page closes |
+| PC.10h | Right after, location off | "Turn on location?" for Hike13 |
+| PC.10c2 | LongFast's thread header after that | The green outline pin, "… · answers position requests here · …" |
 | PC.10c3 | Hike13's thread header | The filled pin |
-| PC.10c4 | Hike13 at full precision | The filled pin with a crosshair, as large as the gear; "broadcasts your precise position here" |
+| PC.10c4 | Hike13 at full precision | The filled pin with a crosshair, as large as the gear; "shares your precise position here" |
 | PC.10d | Another tab with unsaved changes | Asks too; Discard goes to the tab and nothing is saved |
-| PC.10e–PC.10f | Make primary | A draft toggle: nothing moves until Save, which makes the channel the first one |
-| PC.11 | Settings → Channels | A filled pin on the broadcast channel only (the other has requests off, so no outline pin) |
-| PC.12 | Settings → Position | The row "Broadcast position channel": "LongFast · broadcasting · approximate ±2.9 km" |
-| PC.13 | Picker | Titled "Broadcast position channel", channels + None |
-| PC.14 | Picking another channel | Saves it, keeps each precision, LongFast keeps requests on; the notice says `Now broadcasting your position on "Hike13" instead of "LongFast". "LongFast" keeps answering requests.` and how it goes out |
-| PC.14b | Picker | No map note: the old PC.15 ("primary-channel positions only") is gone, since the map shows every channel |
-| PC.16 | None | Nothing broadcasts, both channels keep their requests on, the notice says channels with requests on keep answering them |
-| PC.16b | "Change precision…" | Offered only on the broadcast channel (none now) |
+| PC.10g, PC.10 | The new channel's page, with "LongFast" typed as name | A live count reads "8/11", the field takes at most 11 characters; Add refuses the taken name |
+| PC.11 | Settings → Channels | A filled pin on the sharing channel only |
+| PC.12 | Settings → Position | The row "Where your position goes": "LongFast · shared · approximate ±2.9 km" |
+| PC.13 | Picker | Titled "Where your position goes", channels + None |
+| PC.14 | Picking another channel | Saves it, keeps each precision, LongFast keeps requests on; the notice says `Your position now goes to "Hike13" instead of "LongFast". "LongFast" keeps answering requests.` and how it goes out |
+| PC.14b | Picker | No map note: the map shows every channel |
+| PC.16 | None | Nothing goes out by itself, both channels keep their requests on, the notice says so |
+| PC.16b | "Change precision…" | Offered only on the sharing channel (none now) |
 | PC.16c | Both switches off on every channel | The row says "No channel shares your position" |
-| PC.17 | "Change precision…" | Opens that channel's editor with the Position section focused |
-| PC.18–PC.19 | Send now | B sees A's position on the broadcast channel only, 13 bits, rounded and centred like firmware |
+| PC.17 | "Change precision…" | Opens that channel's settings with the Position section focused |
+| PC.18–PC.19 | Send now | B sees A's position on the sharing channel only, 13 bits, rounded and centred like firmware |
 | PC.20 | Switch channel, send | Goes out on the new channel at its remembered 17 bits |
-| PC.21 | No broadcast channel, send | Nothing is sent (B still has the old position) |
-| PC.22 | A requests-only channel | Its thread header shows the outline pin and says it answers requests here |
+| PC.21 | No sharing channel, send | Nothing is sent (B still has the old position) |
+| PC.21b | A sends Direct in Hike13, shares there, Send now (a radio listens) | B gets the position; the radio hears nothing from A |
+| PC.21c | Hike13's settings then | No "Enable Position Requests"; sharing says "With this channel's members, by itself" |
+| PC.22 | A requests-only channel on Broadcast | Its thread header shows the outline pin and says it answers requests here |
 | PC.23 | Settings → Channels | The outline pin on that channel, no filled pin anywhere |
-| PC.24 | Location on, requests on, no broadcast channel | Settings → Position says "Answering requests only" (`position-answering-only`) and lists "LongFast · answering requests · approximate ±2.9 km" |
-| PC.25 | Send now there | Nothing is sent; "No channel broadcasts your position" |
+| PC.24 | Location on, requests on, no sharing channel | Settings → Position says "Answering requests only" (`position-answering-only`) and lists "LongFast · answering requests · approximate ±2.9 km" |
+| PC.25 | Send now there | Nothing is sent; "Your position goes out on no channel by itself" |
 
 ## Saved messages: `12-saved-messages.mjs` (SM)
 
-Chat is kept in the browser (IndexedDB, newest 500 per conversation) and can be deleted as in the Meshtastic Android app.
+Chat is kept in the browser (IndexedDB, newest 5,000 per conversation) and can be deleted as in the Meshtastic Android app.
 History is synced, not fetched (`docs/history-sync-plan.md`): a busy conversation keeps up to 50,000 texts in memory while
-the device saves 500, and scrolling to the top of a reloaded thread streams the older ones back. B has a channel the relay does not keep, so what it shows after a reload comes from its own storage; A (admin, LongFast
-kept on the relay) checks the merge with relay history. Long press is a touch gesture handled in `gestures.js`; the script
+the device saves them, and scrolling to the top of a reloaded thread streams the older ones back. B has a channel whose history
+nobody approved, so what it shows after a reload comes from its own storage; A (admin) approves LongFast's history and checks
+the merge with the server's. A member gets what is stored from when the server saw it in the approved channel, so A shows up
+there before the radios talk. Both channels are on Broadcast. Long press is a touch gesture handled in `gestures.js`; the script
 uses right-click (`contextmenu`), which selects the same way.
 
 | ID | Check | Expected |
@@ -342,99 +382,97 @@ uses right-click (`contextmenu`), which selects the same way.
 | SM.12–SM.16 | Delete conversations | Right-click selects a card, a tap adds one, Cancel leaves; "Delete conversation?"; the DM thread leaves the list, a channel is emptied but stays; both after a reload |
 | SM.17–SM.21 | Delete all | New traffic after a deletion shows; Settings → Device has "Delete all saved messages" with a confirm; every thread is empty, DM threads gone, the storage empty, also after a reload |
 | SM.22–SM.23 | Cap | A thread of 5,020 saved messages opens with its newest 500 drawn; the storage is cut to the newest 5,000 (`MessageArchive.MaxPerConversation`) |
-| SM.24–SM.28 | Relay history | A reload shows the saved LongFast thread at once; the relay's history adds no duplicates; after deleting the conversation, opening the thread (which fetches nothing now; was: a relay fetch) brings nothing back; only newer traffic remains after a reload |
-| SM.29–SM.32 | Busy conversation (new in the history sync) | A (admin) keeps a new private channel; 600 texts arrive while A is closed (then a minute passes so the next connect's 60 s overlap does not stream them again). Back, the card shows the newest and an unread count of 600; the thread opens with its newest 500 drawn and, scrolled to the top, holds all 600, each once; the device saves all 600 |
+| SM.24–SM.28 | The server's history | A has LongFast's history approved, then is away while a radio says two texts: they come from the server. A reload shows the saved LongFast thread at once; the server's history adds no duplicates; after deleting the conversation, opening the thread (which fetches nothing) brings nothing back; only newer traffic remains after a reload |
+| SM.29–SM.32 | Busy conversation (new in the history sync) | A (admin) has a new private channel's history approved; 600 texts arrive while A is closed (then a minute passes so the next connect's 60 s overlap does not stream them again). Back, the card shows the newest and an unread count of 600; the thread opens with its newest 500 drawn and, scrolled to the top, holds all 600, each once; the device saves all 600 |
 | SM.33–SM.35 | Scrolling back past what the device kept | The script trims the saved copy to the newest 500 texts the way the archive does at its limit (oldest by relay time, noted in `mesh_messages_meta`; reaching the real 5,000 would take thousands of texts), and saves a 👍 from someone on each of the newest 40 (SM.33b: 40 chips), so the thread holds 540 but draws 500 bubbles: the top must still ask for more (an earlier build counted the reactions, "grew" by nothing and stalled). After a reload the thread holds exactly the newest 500 texts and nothing streams the rest back by itself; at the top of the thread the older texts stream back (all 600, the earlier 500 still there, the older ones above them); the text near the top of the screen (the 12th oldest) does not move, although the cut falls inside a burst, so dropped and kept texts share a second |
 | SM.36–SM.38 | Priority | While A is closed 300 more texts arrive. The page starts hidden (no stream; `visibilityState` overridden), the thread is open with its 500; made visible and scrolled to the top in one step, the older texts are in (all of them) before the newer connect hole finishes (a recorder in the page samples the thread every 20 ms; the 300 late ones are not all in yet when the older ones are); in the end the thread has all 300 late and all 600 earlier texts, each once |
-| SM.39 | Reinstall the app | A message that exists only on this device is gone, and no `mesh_messages_meta` is left (was SM.29). Changed: it no longer asks for an empty store, because the reinstalled app joins LongFast as a first run and the relay still keeps that history, so LongFast texts stream back in |
+| SM.39 | Reinstall the app | A message that exists only on this device is gone, and no `mesh_messages_meta` is left (was SM.29). Changed: it no longer asks for an empty store, because the reinstalled app may hold new traffic by the time it is read |
 | SM.40 | Reinstall the app, the app still saving | Before the reinstall, the app's save on `pagehide` writes `history_sync`; after `relayMessenger.storage.close()` (which the reinstall does before it clears the storage) it writes nothing, so the old install cannot leave state for the new one |
 
 The device trims to the newest 500 by relay time and asks below the lowest relay time it kept, so SM.34 and SM.38 expect every text back even when the radios' clocks or arrival order differ. The 600 and 300 texts are sent by eight fake-radio processes at a time (about 0.13 s per text; one at a time it is 0.64 s, over six minutes), so texts of one wave may swap places or share a second. The old SM.29 (Reinstall) is now SM.39.
 
-## 22-history-switch: the load switch and the keeper button (`browser/22-history-switch.mjs`)
+## 22-history-approval: the approval and the load switch (`browser/22-history-approval.mjs`)
 
-Two controls per conversation on its settings page (a channel's editor, a direct message's page): "Load history" (this
-device only) and the keeper bookmark (asks the relay to store it). A is the admin, B a second user (anonymous at first, revoked
-again at the end so the script can run twice); fake radios talk on a private channel the admin keeps. Channel names are new on
-every run. B stays away (tab closed) while a radio talks, so what it shows then comes from the relay and not from its own
-saved copy. The state files of Services (`run/state/`) are read to see which keeps exist.
+The History row of a conversation's settings page (a channel's editor, a message's page): an admin approves that it is stored
+(`docs/conversation-modes-plan.md` §6, §7), and "Load history" is this device's own switch. A is the admin, B a second user; fake
+radios talk on private channels on Broadcast (new names every run). B stays away (tab closed) while a radio talks, so what it
+shows then comes from the server and not from its own saved copy. The admin's storage list (Connection → History) shows what is
+stored.
 
 History is synced, not fetched (`docs/history-sync-plan.md`): every connect streams the holes of the loaded conversations,
 so a thread is filled before it is opened, a switch decides whether a conversation is in the sync set, and turning it back on
-sets a starting point (`fromMs` = now) that older history never crosses. Several checks wait for the Connection row's "Up to
-date" (`waitSynced`) so a stream that has not finished cannot make a "not there" check pass by accident. Changed in wave 5:
-HS.3 and HS.11-HS.13 used to rely on a fetch when a thread opened (and on the map loading its own history); they now read what
-the stream brought.
+sets a starting point (`fromMs` = now) that older history never crosses. A member of a channel is served what was stored from
+when the server first saw it in the approved channel. Several checks wait for the Connection row's "Up to date" (`waitSynced`)
+so a stream that has not finished cannot make a "not there" check pass by accident.
 
 | ID | Check | Expected |
 |---|---|---|
 | HS.0 | Setup | A is Admin, B Anonymous; both have the private channel |
-| HS.1 | Nothing stored (A's settings page) | Load switch grey, off, disabled (not the muted green); keeper = yellow outline bookmark, enabled; own-key privacy warning |
-| HS.1b–HS.2 | A keeps it (bookmark → "Keep history") | Keeper = filled bookmark in the accent green; load switch on, bright and enabled; status "Stored", filled cloud |
-| HS.3a | B (it ran before, so this is not a first run) was away when a radio sent a text; B reopens, waits for the sync, and looks at the Conversations list | The stored text streamed in by itself (the card shows it) and counts as unread (badge 1): the time away is unread |
-| HS.3–HS.3b | B (not approved) opens the stored channel | Its history is already there (the stream brought it; opening fetches nothing, no "Loading earlier messages…" row) and nobody was asked (no lease or request made); pill cloud filled green; switch on; "Stored · by another user"; keeper yellow and enabled |
-| HS.4a–HS.4b | B taps the yellow bookmark | A confirm that says it asks the admin (with the privacy warning); then the button is dimmed "Waiting for approval" |
-| HS.4 | The admin's list | The request names B's node and the channel |
-| HS.5–HS.5a | The admin denies | B's **open** settings page shows "Not approved by the admin. Tap to ask again" at once: yellow, enabled, no reload |
-| HS.6–HS.6a | B asks again, the admin approves | The keeper turns green on the page that is open (B reconnects as Approved); a lease holds B's key |
-| HS.7–HS.7b | B taps the green bookmark | A confirm "If no one else keeps it, the history is deleted."; Cancel keeps the lease |
-| HS.8 | Stop keeping | Yellow again, lease gone, the load switch left alone (still on) |
-| HS.9–HS.9b | A, the last keeper, stops | B's open settings page turns the load switch grey (disabled, off) and says "Not stored on the server" with no reload; B's saved choice is not changed to off |
-| HS.9c–HS.9e | A keeps again, then stops again | B's switch comes back on live; B's open **thread** pill cloud follows both ways without a reload |
-| HS.10–HS.10b | B turns loading off | Switch off in the muted green (not grey, not bright), still enabled; the pill cloud is the hollow green `bi-cloud-check` ("stored, not loading"); saved `LoadHistory: false` |
-| HS.11–HS.11d | B's tab was closed while a radio sent a text and a position; B reopens | **Switch off = no history:** the sync is up to date with no hole for the conversation (no loading row, no unread badge), the thread and the map have no old text or position; a live text still arrives in the open thread; the Layers panel shows the hollow green cloud ("stored, not loading") |
-| HS.12–HS.12d | Loading on again | The starting point (`HistoryFromMs`) is saved; the conversation joins with no hole (sync up to date, no loading row); the older text and position do not come back, not on the thread, after a reload (the connect hole reaches back past the starting point, the relay streams nothing older than it) or on the map (what arrived live stays) |
-| HS.12e | Off, a text sent while B is away, on again, reload | The text from just before the new starting point is inside the 60 s connect overlap but does not come back (new in wave 5: the exact `fromMs` clip) |
-| HS.13a | Another text sent while B is away, B reopens (list, thread not opened) | **Only time away is unread:** the card's badge is 1 and its preview is the new text |
+| HS.1 | Nothing stored (A's settings page) | "Not stored on the server.", no load switch, the button reads "Approve", slashed cloud; its confirm step says who can read what is stored (own key) |
+| HS.1b–HS.2b | A approves it | Approved at once: "Kept on the server for its members.", the load switch on and enabled, no button asks; the thread's cloud filled and green |
+| HS.3a | B, seen in the approved channel, was away when a radio sent a text; B reopens | The stored text streamed in by itself (the card shows it) and counts as unread (badge 1) |
+| HS.3–HS.3b | B opens the channel | Its history is already there (no "Loading earlier messages…" row); cloud filled green, switch on; B has asked nobody and is offered nothing to ask or to take back |
+| HS.4a–HS.4b | B asks for another channel | A confirm that says who can read it, with "Ask the admin"; then "Waiting for the admin's approval.", "Cancel request", no switch |
+| HS.4 | The admin's list | The request names B's node and the channel, for History |
+| HS.5–HS.5a | The admin denies | B's **open** page shows "Not approved by the admin." with "Ask again", no reload |
+| HS.6–HS.6a | B asks again, the admin approves | B's open page turns to kept with the load switch on, no reload |
+| HS.7 | A taps "Take back" | The question says the stored history is deleted at once, for all members; Cancel keeps it approved |
+| HS.8–HS.8b | A confirms | "Not approved by the admin.", no switch, "Approve" offered; the admin's storage list, which held the channel, holds it no more |
+| HS.9–HS.9b | B's open page | Follows with no reload; B's saved choice is not changed to off |
+| HS.9c–HS.9e | A approves again, then takes back again | B's switch comes back on live; B's open **thread** pill cloud follows both ways without a reload |
+| HS.10–HS.10b | B turns loading off | Switch off in the muted green, still enabled; the pill cloud is the hollow green `bi-cloud-check`; saved `LoadHistory: false` |
+| HS.11–HS.11d | B's tab was closed while a radio sent a text and a position; B reopens | **Switch off = no history:** up to date with no hole for the conversation (no loading row, no unread badge), no old text or position in the thread or on the map; a live text still arrives; the Layers panel shows the hollow green cloud ("stored, not loading") |
+| HS.12–HS.12d | Loading on again | The starting point (`HistoryFromMs`) is saved; the conversation joins with no hole; the older text and position do not come back, on the thread, after a reload or on the map (what arrived live stays) |
+| HS.12e | Off, a text sent while B is away, on again, reload | The text from just before the new starting point is inside the 60 s connect overlap but does not come back |
+| HS.13a | Another text sent while B is away, B reopens | **Only time away is unread:** badge 1, the preview is the new text |
 | HS.13–HS.13b | The same | The later text and position stream in; the earlier ones still do not |
-| HS.14–HS.14b | Loading off, B taps the yellow bookmark and confirms | B keeps it **and** loading turns on with a new starting point; releasing afterwards leaves a switch B turned off as it is |
-| HS.15a–HS.15 | B (approved) joins a stored channel from an invite | No keep is added: the keeper is still yellow ("Tap to keep"), the relay has no lease of B for it |
-| HS.15b–HS.15c | The admin keeps a channel and a radio sends a text; B adds the channel in Settings → Channels → Add, without opening it | **A joined channel arrives read:** its stored text streams in by itself and the card shows it with no unread badge |
-| HS.15d–HS.15e | A radio sends another text; B opens the channel | The badge is 1 (not 2: only what came after the join is unread); the thread holds both texts |
-| HS.16a–HS.16c | A types a new key in the channel editor | The editor warns that the keep is released and its history may be deleted, and the History section is disabled ("Save the channel to change history settings"); saving releases A's lease on the old conversation (B's stays) |
-| HS.17–HS.17b | B opens an invite with another key for the same name | The channel page says B has the name with a different key, the button reads "Replace key", and the same release warning (`invite-release`); replacing releases B's lease |
-| HS.18a–HS.18 | A removes a kept channel | Its Remove confirm carries the release warning (`channel-remove-release`); the lease is gone |
-| HS.19a–HS.19d | A renames a kept channel whose load switch is off and has a starting point | The editor warns (`channel-release-note`) and disables the History section; saving releases the keep on the old name; the new name has no starting point, the switch keeps its position (off); its page says not stored |
-| HS.20 | A DM thread header (after the radio's first DM, a request, is approved) | One settings pill with cloud, the mode's icon and gear (no location pin), no encryption lock (the mode is on the settings page), no cloud button |
-| HS.24 | A DM with a radio whose NodeInfo the app never saw (so no public key, so no id) | The settings page says calmly "Waiting for this node's NODEINFO (public key)."; no error; nothing can be kept or notified yet |
-| HS.21 | The pill | Opens the DM settings page: the other person's name as title, Back, no Save or other actions, the same History section |
-| HS.22–HS.22d | Back; keeping the DM; its load switch | Back returns to the thread in Conversations; the keeper turns green and the status says "Held until delivered" (a DM's words); turning loading off is saved (`history_dm_choice`) and shows muted |
+| HS.14–HS.14b | Loading off, the admin takes back, B asks again, the admin approves; later taken back and approved with the switch off | Asking turns loading on with a new starting point; taking back and approving leaves a switch B turned off as it is |
+| HS.15a–HS.15 | A approves a third channel and a radio talks; B joins it by the channel's link | No question, the number with it; nothing asked of the admin; **nothing from before B joined** |
+| HS.15b | B is away while a radio talks | It reaches B (badge 1); still nothing from before B joined |
+| HS.15c–HS.15d | B removes the channel, a radio talks, B adds it again by the link | Everything since B **first** joined streams in, already read (no badge), still nothing older; a live text then makes the badge 1 |
+| HS.20 | A message thread header (after a radio's first DM, a request, is approved) | One settings pill with cloud, the mode's icon and gear (no location pin), no encryption lock |
+| HS.21 | The pill | The settings page: the other person's name as title, Back, no Save or other actions, the same History row, "Only the two of you can read the stored messages." |
+| HS.22–HS.22d | Back; approving; the load switch | Back returns to the thread; "Kept on the server until both of you have it.", "End" offered; turning loading off is saved (`history_dm_choice`) and shows muted |
 | HS.23–HS.23c | The same from the chat docked on the Map tab | The page opens; Back and the browser's Back return to the Map tab with the thread open in the docked chat |
+| HS.24 | A message with a radio whose NodeInfo the app never saw | The page says calmly "Waiting for this node's NODEINFO (public key)."; no error; nothing can be asked for |
+| HS.25a–HS.25b | A, one of two web users, asks for their history (admin: approved at once) | B, no admin, sees it kept and is offered "End" |
+| HS.25c | B ends it | The question says what is deleted; B's page and A's **open** page say "Not stored on the server.", no reload; either can ask again |
+| HS.25d | B asks again, approved; A away, B writes; B ends it again | The text waited on the server, is deleted at once, and never reaches A |
 
 ## 25-history-sync: what the stream brings (`browser/25-history-sync.mjs`)
 
-History is synced, not fetched (`docs/history-sync-plan.md`). A is the admin (the run's admin key) and keeps two private
-channels (new names every run): a small one for NodeInfos and a large one for thousands of texts. A is closed while the fake
-radios talk, so everything it shows afterwards came from the sync. The tool's `weblease` makes History store a DM (a DM is
-kept only once someone leases it, `POST /history/leases` as the admin identity); `webstream` pages a channel's whole stored history
-from `POST /history/page` again and again as a proven identity (REST; there is no per-connection stream guard any more, so
-HS.S5-HS.S7 check that nothing cuts a client off, not a guard). IDs are `HS.S*` because 22 already uses `HS.0`-`HS.23`.
+History is synced, not fetched (`docs/history-sync-plan.md`). A is the admin (the run's admin key) and has the history of two
+private channels on Broadcast approved (new names every run): a small one for NodeInfos and a large one for thousands of texts.
+A is closed while the fake radios talk, so everything it shows afterwards came from the sync. The tool's `webask` makes History
+store a message conversation (one of its two people asks; the admin's request is approved at once); `webstream` pages a channel's
+stored history from `POST /history/page` again and again as a proven identity (REST; nothing cuts a client off). IDs are `HS.S*`
+because 22 already uses `HS.0`-`HS.25`.
 
 | ID | Check | Expected |
 |---|---|---|
-| HS.S0 | Setup | A is Admin and keeps both channels (pill cloud filled) |
+| HS.S0 | Setup | A is Admin and has the history of both channels approved (pill cloud filled) |
 | HS.S1 | A NodeInfo sent while the tab was closed | On the Nodes tab after reopening, with no thread or map opened first |
-| HS.S2 | A first DM from a stranger (its NodeInfo, older, never seen live; the DM leased by the admin) | Arrives through the stream and shows in Conversations (name from the NodeInfo, the text as preview) |
-| HS.S3 | 66 DMs from 66 new senders, each newer than its sender's NodeInfo (so the stream brings every DM first and holds it for the key) | Each is a first DM, so a request, and at most 50 requests wait: exactly the newest 50 (`hs25c dm 17`–`66`) are listed. (Was: all 66 shown, none dropped by the router's 64 hold cap; the cap is now the request limit, `docs/direct-delivery-plan.md`) |
+| HS.S2 | A first DM from a stranger (its NodeInfo, older, never seen live; the conversation's history approved by the admin) | Arrives through the stream and shows in Conversations (name from the NodeInfo, the text as preview) |
+| HS.S3 | 66 DMs from 66 new senders, each newer than its sender's NodeInfo (so the stream brings every DM first and holds it for the key) | Each is a first DM, so a request, and at most 50 requests wait: exactly the newest 50 (`hs25c dm 17`–`66`) are listed |
 | HS.S4 | 8,000 texts stored (`HS_FILL`) while the tab is closed; the tab reloads at 6x CPU throttle (`HS_THROTTLE`), and while the stream runs (the Connection icon's sync arrows show) a live text is sent | The live text shows on the large channel's card within 8 s (including about 1 s for the radio tool to start) and the stream was still running when it did |
 | HS.S4b | Afterwards | The sync says "Up to date" again (the hole completes) |
-| HS.S5 | Eight channel joins in a row (each a new sync set) and thread opens | The app stays connected and synced (Admin), the sync row says "Up to date". (Before wave 4 this also asserted the relay logged no `History guard` line: the guard no longer exists.) |
-| HS.S6 | `webstream` on the small channel, 14 starts | Never refused; every pass returns the same packets |
-| HS.S7 | `webstream` on the large channel: the whole set (8,000+ packets) 10 times over | Never refused or cut off: each pass returns the whole set. (Replaces "disconnected with MQTT reason 0x97 after a few starts": the relay's per-connection stream guard is gone, request rates are the firewall's job.) |
-| HS.S7b | The app, meanwhile | Still connected as Admin. (Replaces HS.S7b "reconnects and resumes" and HS.S7c: there is no disconnect to resume from.) |
-| HS.S8a, HS.S8 | `webstream` of the small channel with the member certificate; then as an identity that only knows the channel's id (`--noproof`) | The member pages it; the other is refused at the first page, no packet |
-| HS.S9 | A fresh identity pages the DM between the admin and the radio of HS.S2 (`--conv`) | Refused, no packet: only the two keys in the id are members |
-| HS.S10 | The admin, one of the two keys, pages that DM | Let in: the page call answers (exit 0, any count). The admin's app has the hello and its cursor has cleared the server's copy, so the count is not asserted |
+| HS.S5 | Eight channel joins in a row (each a new sync set) and thread opens | The app stays connected and synced (Admin), the sync row says "Up to date" |
+| HS.S6 | `webstream` of the small channel's Broadcast side as the admin's identity, 14 starts | Never refused; every pass returns the same packets |
+| HS.S7 | The same of the large channel: the whole set (8,000+ packets) 10 times over | Never refused or cut off: each pass returns the whole set |
+| HS.S7b | The app, meanwhile | Still connected as Admin |
+| HS.S8a, HS.S8 | `webstream` of the small channel as a fresh identity with the member certificate; then as one that only knows the channel's id (`--noproof`) | The first is let in and gets nothing from before it joined; the other is refused at the first page |
+| HS.S9 | A fresh identity pages the messages between the admin and the radio of HS.S2 (`--conv`) | Refused, no packet: only the two keys in the id are members |
+| HS.S10 | The admin, one of the two keys, pages them | Let in: the page call answers (exit 0, any count). The admin's app has the hello and its cursor has cleared the server's copy, so the count is not asserted |
 
 ## 26-responsiveness: using the app while history streams in (`browser/26-responsiveness.mjs`)
 
-A keeps four channels and three DM threads, its tab goes away, and the script's own radio publishes 5,000 packets from 150
+A has the history of four channels on Broadcast and of three message threads approved, its tab goes away, and the script's own radio publishes 5,000 packets from 150
 nodes. The tab comes back with the CPU slowed 4x and is used (tabs, a thread, scrolling) while they stream in. Targets for a
 Release build: no freeze over about 100 ms, every tap answered within about 200 ms. The limits below are for the slower Debug build.
 
 | ID | Step | Expected |
 |---|---|---|
-| UR.0–2 | Setup | A is the admin, seven conversations are kept (the three DMs are first DMs from radios, so requests: the script approves each before it keeps it), a live text from the script's radio arrives |
+| UR.0–2 | Setup | A is the admin, the history of four channels and three message threads is approved (the three DMs are first DMs from radios, so requests: the script approves each before it asks), a live text from the script's radio arrives |
 | UR.3 | The tab comes back | The app starts, connects, and the sync arrows show the stream |
 | UR.4 | Main-thread long tasks during the stream | None over 300 ms |
 | UR.5 | The probes | At least 5 tab switches, 2 thread opens and 6 scrolls fell within the stream |
@@ -477,41 +515,45 @@ Browser A, phone-sized (the last check at 1280 px), in LongFast. Writes `run/mes
 | MS.13 | 180 and 201 bytes typed | The count shows only from 180/200; over the limit the field is red and Send is off |
 | MS.14 | A radio's text with two web addresses and an invite link | Three links, the text as sent; the web ones open in a new tab (`noopener`) |
 | MS.15 | Right-click a message, tap a link | The message with the link is selected too; nothing opens |
-| MS.16 | Tap the invite link, then Cancel | The channel's invite page in the same tab; the thread again |
+| MS.16 | Tap the invite link | Its channel is added without a question and its thread opens in the same tab; a link without a number gives a channel on Direct, without one |
 
 ## 29-relay-restart: the relay and Services are replaced while the app is open (`browser/29-relay-restart.mjs`)
 
 What every deployment does. `scripts/start-relay.sh --stop --with-services` / `--start --with-services` end and start the stack's own relay and
-Relay Services (Services stopped first, started after the relay): new processes with the same state folder (`run/state/`), so the keeps and
-leases survive and the stored packets (memory only) do not.
+Relay Services (Services stopped first, started after the relay): new processes with the same state folder (`run/state/`), so the approvals
+survive. The stored packets are in the store, which goes on running. The admin approves LongFast's history first. A (the admin's key) and B
+(an identity of its own) join it; B is then closed until the end.
 
 | Check | Action | Expected |
 |---|---|---|
-| RR.0 | Setup | Connected, a text arrives |
+| RR.0 | Setup: a text before B joins, both join, a text after | Connected, the texts arrive |
 | RR.1–RR.2 | Both stop; a message is written | Not connected, the thread stays; the message waits ("Sending...") |
 | RR.3–RR.5 | Both start again; the app is left alone | It reconnects by itself, the sync (against the restarted Services) ends "Up to date", access is Admin again |
 | RR.6–RR.8 | The thread | The waiting message went out, live texts arrive, every text is there exactly once |
-| RR.9 | A text sent while the app was closed | Arrives on the next load (the restarted Services still keep the channel), next to the saved ones |
-| RR.10 | A browser (the second origin) that was not open before the restart | Loads what was sent after it (the waiting text, the live text, the text sent while A was closed) from the restarted Services, and nothing from before it (the packets were in memory) |
+| RR.9 | A text sent while the app was closed | Arrives on the next load (the channel is still approved), next to the saved ones |
+| RR.10 | B, which joined before the restart and was closed all through it, opens | Loads what was stored while it was away, before and after the restart, and nothing from before it joined |
 
 ## 30-history-recovery: history sync out of order (`browser/30-history-recovery.mjs`)
 
-The cases of the 2026-12-10 code review that need a real relay. The tool's `weblease` has Services keep the three channels (`POST /history/leases`). The page's WebSocket and
-`fetch` are wrapped to go offline (the relay's socket and Relay Services both refuse), to slow `/history/page` answers down (one per second) and to count the packets the pages
-carry (history is paged over HTTPS now; the old script counted `relay-replay` packets on the MQTT socket).
+History sync out of order, with a real relay. The admin approves the history of three channels (`webask`), and the tool joins
+the admin's identity on their Broadcast side (`webstream`) before the radios talk, so what was stored is the app's to load whenever
+it adds them. A channel is added with "Join link" (a link with its number, so that its Broadcast side is loaded). The page's
+WebSocket and `fetch` are wrapped to go offline (the relay's socket and Relay Services both refuse), to slow `/history/page`
+answers down (one per second) and to count the packets the pages carry.
 
 | Check | Action | Expected |
 |---|---|---|
-| HR.0 | Setup | Services store the three channels; the app is up to date |
+| HR.0 | Setup | The three channels are approved for history; the app is up to date |
 | HR.1 | Add a channel while offline, then connect | Its older history arrives, already read |
 | HR.2–HR.2b | Turn "Load history" off while only that channel pages in (5,000 texts, 200 a page, a page a second) | The app asks for no more pages; the sync is up to date |
-| HR.3 | A DM from a node whose key is unknown, reload, then its NodeInfo | The DM shows (nobody leases it, so it cannot come from Services) |
+| HR.3 | A DM from a node whose key is unknown, reload, then its NodeInfo | The DM shows (nobody asked for its history, so it cannot come from Services) |
 | HR.4 | Reconnect while hidden, live texts a minute later, then show the page | Only the text missed while away is paged in; every text is there once. The minute counts from the last history sync, not from the relay's reconnect: until 60 s after it the app pages live texts again on purpose and drops the copies |
 
 ## 31-release: the Release build (`browser/31-release.mjs`)
 
 Publishes the client in Release from a copy of the tracked files (so never with an operator's git-ignored settings), serves it as
-static files on `http://localhost:5080` and goes through the basics. The page refuses any WebSocket that is not to this machine.
+static files on `http://localhost:5080` and goes through the basics.
+A channel is Direct until it is put on Broadcast. The page refuses any WebSocket that is not to this machine.
 
 | Check | Action | Expected |
 |---|---|---|
@@ -520,12 +562,13 @@ static files on `http://localhost:5080` and goes through the basics. The page re
 | RB.16 | The published `_headers`, served as Cloudflare Pages does | A Content-Security-Policy with the hash of every inline script of `index.html`, no `unsafe-inline` for scripts, `frame-ancestors 'none'` |
 | RB.17 | First visit while the runtime's files cannot be fetched | "RelayMessenger could not start" with the reason and Reload; Reload starts the app |
 | RB.2–RB.3 | First visit | Starts, connects, "Up to date" |
-| RB.4–RB.5 | A radio's text; a message of its own | Shown; arrives in another browser |
+| RB.4–RB.5 | A radio's text on LongFast, which the Release build has on Direct; a message of its own | Shown; arrives in another browser |
+| RB.20 | The other browser, put on Direct, answers; a fake radio listens as a gateway does | A Direct text in a channel works both ways in the trimmed build: each reads the other's, marked Direct, and the radio hears nothing from the Release build |
 | RB.6–RB.7 | Name chip and Back; the Map tab | The sender's details; the map starts |
 | RB.19 | Share a channel, then Escape | The QR code is drawn; the dialog closes and the focus is back on the button |
 | RB.18 | The whole script | The browser reports no violation of the policy |
 | RB.8 | Reload | The same identity and messages |
-| RB.15 | The Release build adds a private channel and sends a text on it; the tool subscribes the admin to it (`pushsub`) and keeps it (`weblease`) | One push reaches the subscriber: the text is signed, so Ed25519 and HKDF work in the trimmed build |
+| RB.15 | The Release build adds a private channel, puts it on Broadcast (number 1) and sends a text; the tool approves the channel's notifications and subscribes the admin to it (`pushsub`) | One push reaches the subscriber: the text is signed, so Ed25519 and HKDF work in the trimmed build |
 | RB.11–RB.12 | A radio's DM; a DM to that radio | Read and acknowledged; read by the radio and "Delivered to recipient" (a Release build is trimmed, BouncyCastle too) |
 | RB.13 | A Direct message to another web app, which approves it | Read there, "Delivered to recipient" |
 | RB.9–RB.10 | What was loaded | Every script of ours comes from `r/<release>/js/`, the ones .NET imports too; nothing missing, no error |
@@ -561,18 +604,24 @@ Add it to the script whose state it needs, with the next ID in that group, and a
 `NN-name.mjs` (run-all.sh runs `browser/[0-9][0-9]-*.mjs` in name order) and a new section. Keep checks independent of timing
 where possible: `page.waitFor(expr)` instead of long sleeps.
 
-## 14-channel-order: reorder the channels (`browser/14-channel-order.mjs`)
+## 14-channel-numbers: a channel's number, 0 to 7 (`browser/14-channel-numbers.mjs`)
+
+Browser A on a relay alone, with channels "Zulu14" (number 0), "Hike14" (1, shares the position), and "Ridge14" and "Camp14"
+(no number, Direct).
 
 | ID | Check | Expect |
 |---|---|---|
-| CO.1–CO.2b | Cards | Outlined, rounded cards with a gap (slot box and lock, the Conversations look), a grip on the left and the chevron on the right where the Settings rows have theirs (CO.2c); Add and Save on the right of the title bar, Save off until the order changes |
-| CO.3–CO.6 | Drag by the grip | The card lifts while it moves; dropping it first shows it as primary but saves nothing; Save keeps the order; keys, precision and both position switches travel with each channel (CO.5; CO.5b: the filled pin stays on Hike13, the outline pin on Ridge, none on LongFast); no editor opens |
-| CO.7–CO.8 | Keyboard | Arrow Down on the grip moves the channel one place and the grip keeps focus; Save keeps it (CO.7b) |
-| CO.12 | Back with an unsaved order | "Discard changes?"; Keep editing stays |
-| CO.9 | Reload | The saved order is kept |
-| CO.13 | Another tab with an unsaved order | Asks too; Discard goes there and the saved order stays |
-| CO.10 | Settings → Channels | No "Add channel" row in the list |
-| CO.11 | Tap "Add" | The editor opens for a new channel, with Add (not Save) and no Remove in its title bar |
+| CN.1–CN.2 | Settings → Channels, "Add" | No "Add channel" row; the new channel's page has a name and a filled-in key, Add in the title bar, no number |
+| CN.3–CN.4 | Add | The thread opens with the share dialog; the channel has no number, is Direct, and its card shows the group icon |
+| CN.5 | The list | "With a number" by number, then "Without a number: Direct only" by name; the lowest number is primary, whatever its name |
+| CN.6–CN.6b | Cards | Outlined, rounded, with a gap; the chevron where the Settings rows have theirs |
+| CN.7–CN.9 | A channel without a number: choose Broadcast, Cancel | It says "None"; the dialog offers eight numbers with the first free one (2) chosen; Cancel changes nothing |
+| CN.10–CN.11 | Confirm | It has number 2 at once and sends on Broadcast; the card shows "No. 2" and Broadcast |
+| CN.12–CN.13 | Another channel chooses 1, which Hike14 has | Both keep it; the list is by number, then name |
+| CN.14–CN.14b | Back to Direct, then Broadcast again | At once, the number stays, and none is asked for |
+| CN.15 | Every channel | Keeps its key, precision and both position switches |
+| CN.16 | Cards' pins | Filled on Hike14, outline on Ridge14 (on Broadcast), none on Camp14 |
+| CN.17 | Reload | Numbers and ways of sending are kept |
 
 ## 15-sidebar: the sidebar's collapse button (`browser/15-sidebar.mjs`)
 
@@ -602,29 +651,34 @@ minutes: the app checks at most once per 30 s, and each event is tried after tha
 | UP.7b | A restored page, the running release served | No reload, no banner, `rm_boot_reload` cleared; one request (the page's), the app does not ask again |
 | UP.7c | A page fresh from the network (`transferSize` above 0) | No request at start, neither the page's nor the app's |
 
-## 17-announce: NodeInfo only once the user commits (`browser/17-announce.mjs`)
-B starts from an empty storage (the app's own first-run channel, no saved identity or flags); A is the admin listening.
-Every other script's tabs are given LongFast (Broadcast Position and requests on) before the app starts (`lib.mjs` `open`, `{ seed: false }` turns it off).
+## 17-announce: our name and key, when and which way (`browser/17-announce.mjs`)
+B starts from an empty storage (the app's own first-run channel, no saved identity or flags); A is the admin listening, on
+LongFast (Broadcast) and "Default" (Direct), both on the default key. A fake radio listens on the radio port throughout and reads
+what kind of packet each of B's is. Every other script's tabs are given LongFast (Broadcast, sharing the position) before the
+app starts (`lib.mjs` `open`, `{ seed: false }` turns it off).
 
 | ID | Check | Expect |
 |---|---|---|
-| AN.1–AN.2 | First run | One channel, "Default", not carrying our position |
-| AN.3 | Nothing sent yet | `mesh_participating` is not saved |
-| AN.4 | Header node pill | Carries the exclamation mark; its label says not announced |
-| AN.5 | A's Nodes list | B is not there (no NodeInfo went out) |
-| AN.6–AN.8 | Tap the pill | Settings → User with the explanation above the button bar (Announce node yellow, Save off) |
-| AN.8b | Same screen | The explanation, Announce and Save sit in one bar: explanation above, the two buttons on one row |
-| AN.9 | Type new names | Nothing sent, still not announced |
-| AN.10–AN.11 | Save | Flag saved, mark and explanation gone, Announce green |
-| AN.12 | A's Nodes list | Shows B (with its new name) |
-| AN.13 | Reload | Still announced, no warning |
-| AN.13b | Same reload (within 5 minutes of the Save) | `mesh_last_announce` was saved by the Save and is unchanged: the start did not announce again |
-| AN.14–AN.16 | A new browser, first message | Unannounced until the text is sent; then flagged, warning gone, and A lists it |
+| AN.1–AN.2 | First run | One channel, "Default", on Direct, without a number, not carrying our position |
+| AN.3–AN.4 | Nothing sent yet | `mesh_participating` is not saved; the header node pill carries the exclamation mark |
+| AN.5 | A and the radio | Have not heard of B |
+| AN.6–AN.8b | Tap the pill | Settings → User says radios do not know us until we broadcast or announce; Announce yellow; Save off, and it says it sends nothing |
+| AN.9 | Save new names | Nothing is sent: not announced, the radio hears nothing, A does not list B |
+| AN.10–AN.11 | B and A write in "Default" | Both read each other; the radio hears nothing; still not announced |
+| AN.12 | B gets LongFast on Broadcast | Nothing is sent by itself |
+| AN.13 | B's first text there | The radio hears NodeInfo, then the text, on LongFast only |
+| AN.14–AN.15 | After it | Flag saved, warning gone; A lists B |
+| AN.16 | The next text | Goes alone |
+| AN.17 | Change the name, Save, send | Save sends nothing; the new NodeInfo goes before the text |
+| AN.18 | Reload | Still announced, and nothing is sent |
+| AN.19–AN.21 | "Announce node", Broadcast in LongFast, Direct in Default | "LongFast: sent on Broadcast", "Default: sent Direct, to web apps"; the radio hears one NodeInfo asking for theirs; A gets the node info on `web/1/ch/nodeinfo/` |
+| AN.22 | Both on Direct, announce again | Both "sent Direct, to web apps"; A gets both; the radio hears nothing |
 
 ## 18-position-requests: asking for a position (`browser/18-position-requests.mjs`)
 
 Browser A asks browser B (another origin, so another identity) for its position; both browsers have one private channel
-("Req18", precise, 32 bits). B's position is a DevTools fix set when its tab opens (every B boot is a new page load, so its
+("Req18", precise, 32 bits), on Broadcast (requests are on the mesh). B announces its node first: nothing else would tell A
+about it. B's position is a DevTools fix set when its tab opens (every B boot is a new page load, so its
 3-minute reply allowance starts fresh). A's node database is given two nodes with no recorded channel / a removed channel
 before the app starts. A fake radio (`Program.cs` `posreq` / `inforeq` with `--await`) asks B on the channel and reads the
 reply the way a radio would, subscribed to the relay.
@@ -642,41 +696,48 @@ reply the way a radio would, subscribed to the relay.
 | RQ.5 | B's requests back on (a fresh page load) | A new request is answered: "No reply yet" clears and the new position replaces the old |
 | RQ.6 | A node with no recorded channel | "Not heard on a channel yet" at once, as an error |
 | RQ.7 | A node last heard on a channel A no longer has | "Last heard on Removed18, which you've removed" at once |
+| RQ.7b | A node last heard on a channel A sends Direct in | "Last heard on Req18, where you send Direct. Asking needs Broadcast there" at once |
+| RQ.7c | B sends Direct there (requests switched on); a radio asks | No reply |
 | RQ.8 | A radio's position request to B (requests on) | B replies on the same channel, addressed to the radio, with `request_id` equal to the request's packet id |
 | RQ.8b | That reply | B's fix at the channel's precision (32 bits) |
 | RQ.9 | A radio's NodeInfo request to B | B replies with its NodeInfo, addressed to the radio (not broadcast), on the channel it came in on, `request_id` set, B's long name |
 
 ## 19-map-channels: map channels, pins, node mini map (`browser/19-map-channels.mjs`)
 
-Browser A with LongFast and a private channel "Hike19" (which broadcasts), a DevTools fix, the map style stubbed (no internet).
-Fake radios: CH1 on LongFast and CH2 on Hike19 (both with positions), CH3 with a NodeInfo only.
+Browser A with LongFast and a private channel "Hike19", both on Broadcast (numbers 0 and 1), a DevTools fix, the map style stubbed (no
+internet); the admin approves LongFast's history first. Fake radios: CH1 on LongFast and CH2 on Hike19 (both with positions), CH3 with a
+NodeInfo only. For the last rows a second web app, B, has a message conversation with A (from B's contact link).
 
 | ID | Check | Expected |
 |---|---|---|
-| MX.0 | Map tab opened for the first time, after CH4 reported a position on LongFast **while the browser was closed** | CH4's pin is already there: the node came through the connect stream (the history sync is up to date, no map had been drawn before), the map fetches nothing |
+| MX.0 | Map tab opened for the first time, after CH4 reported a position on LongFast **while the browser was closed** (it had joined LongFast's approved history before) | CH4's pin is already there: the node came through the connect stream (the history sync is up to date, no map had been drawn before), the map fetches nothing |
 | MX.1 | The map | CH1 and CH2 are on it (every channel is shown by default); CH3 has no position and no pin |
 | MX.1b | Pins | Each other node is a `.map-node-pin` with its chip and an age line (clock + now / 5m / 3h / 2d) |
 | MX.1c | Connection tab (replaces MX.5d, the map's history error bar, which is gone) | The sync row is not "failed" and has no Retry while history loads fine |
 | MX.2–MX.3 | Our own pin | None while location is off; with location on it is the browser's fix at full precision (40.00507, -105.25013), "(you)", although Hike19 (staged to answer requests only) sends 13 bits |
 | MX.3a | Same, nothing broadcast yet this visit | Our age line (broadcast icon) is hidden; the popup says "Last broadcast: not yet" |
-| MX.3b | Make Hike19 the broadcast channel (Position picker): it broadcasts at once | Our line shows "now" with `bi-broadcast` (title "Last position broadcast", no clock); the popup says "Last broadcast: just now" |
+| MX.3b | Make Hike19 the channel that shares our position (Position picker): it goes out at once | Our line shows "now" with `bi-broadcast` (title "Last position broadcast", no clock); the popup says "Last broadcast: just now" |
 | MX.4 | Location switched off | Our pin is gone |
 | MX.5 | Layers → Channels | A checkbox per channel, all checked |
-| MX.5b–MX.5c | Channels section | The broadcast mark on Hike19 only, a status per channel, "Show all" disabled while all are checked |
+| MX.5b–MX.5c | Channels section | The position mark of the sharing channel on Hike19 only, a status per channel, "Show all" disabled while all are checked |
 | MX.5e | Channels section | One line per channel: the name, then the pin and cloud icons, no other words |
-| MX.5f | Channels section | The channel the admin keeps (LongFast, from 03) has the filled cloud (`bi-cloud-check-fill`, loading) in the accent green; the unstored Hike19 the slashed cloud (`bi-cloud-slash`) in grey |
+| MX.5f | Channels section | LongFast, whose history the admin approved, has the filled cloud (`bi-cloud-check-fill`, loading) in the accent green; Hike19 the slashed cloud (`bi-cloud-slash`) in grey |
 | MX.6 | Uncheck Hike19 | CH2 leaves the map, CH1 stays; the count follows |
 | MX.6b–MX.6c | Saved choice | `mesh_channels` has `ShowOnMap: false` on the unchecked channel only; "Show all" is available |
 | MX.7 | Reload | Hike19 is still unchecked and CH2 is still off the map |
 | MX.8 | Show all | Both checked, CH2 back, the button disabled again |
 | MX.9 | CH2's popup | Names the channel, the position's age and last heard |
-| MX.10 | Waypoint editor (new) | A channel dropdown with every channel, the broadcast channel (Hike19) preselected |
-| MX.11 | Waypoint editor (edit) | The dropdown is locked to the channel the waypoint was made on |
+| MX.10 | Waypoint editor (new) | Every channel listed to tick under "Send to", the one that shares our position (Hike19) ticked |
+| MX.11 | Waypoint editor (edit) | Only the place it was sent to (Hike19), ticked and fixed |
 | MX.12 | Node details of CH1 with LongFast unchecked on the main map | A mini map with CH1 on it, zoom in / out and a distance badge; no error note |
 | MX.12b | The same details at 1280 x 700 | The mini map is still 180 px high and the details scroll |
 | MX.13 | "Show on map" in CH1's details | The Map tab, centred on CH1 (zoom 14) with its popup open; LongFast is checked again |
 | MX.13b | Back | CH1's details again |
 | MX.14 | Node details of CH3 (no position) | No mini map, no "Show on map", "No position known" |
+| MX.15 | New waypoint: untick Hike19, tick LongFast and the message with B | Both can be ticked; "Locked" is on and cannot be changed (more than one place) |
+| MX.16 | Send it | A radio listening as a gateway hears it on LongFast (decrypted); B has it from the message; A's map and B's map show one pin each |
+| MX.17 | Edit it, change the name, Send | The editor shows both places, ticked and fixed; B's pin has the new name, and the radio hears it |
+| MX.18 | Delete, "Delete for all?" | The pin is gone from A's map and B's; the radio hears it sent again with `expire = 1` |
 
 ## 20-keyboard: the on-screen keyboard on a phone (`browser/20-keyboard.mjs`)
 
@@ -697,7 +758,7 @@ Safari (visual viewport, `--app-vh`) is only checked on a real phone.
 | KB.7 | Keyboard open | Composer bottom at the viewport bottom: the content shrank |
 | KB.8 | Keyboard closed (Android's Back), composer still focused | Bottom tabs back; the composer gives up the focus |
 | KB.9 | Shorter screen, a button focused | Bottom tabs stay |
-| KB.11 | Chat docked on the map, keyboard open | Chat keeps its place and height; the keyboard covers the map |
+| KB.11 | Chat docked on the map, LongFast's thread, keyboard open | Chat keeps its place and height; the keyboard covers the map |
 | KB.12 | Same, less room than the chat's height | Chat shrinks; composer right above the keyboard |
 | KB.13 | Keyboard closed | Tabs and split restored |
 | KB.14 | Split screen (shorter before typing), keyboard open then closed | Tabs hidden while it is open, back when closed |
@@ -712,9 +773,9 @@ can go silent, be refused or never finish opening, and the answers to history pa
 sync stays running. "Coming back" is the
 `visibilitychange` / `online` events the app listens for, or a DevTools freeze.
 
-Changed with history sync: the map no longer loads history of its own, so the old map loading bar and "Loading history"
-banner checks (RC.7, RC.7b, RC.7c) now check the one place sync shows (the Connection icon's sync arrows and the Connection tab's
-row) and that the Map tab shows nothing extra; RC.9 is new.
+The channel is LongFast on Broadcast; the admin approves its history first and the browser has joined it before anything is sent
+while it is away, so the server holds those packets. The one place the sync shows is the Connection icon's sync arrows and the
+Connection tab's row; the Map tab shows nothing extra.
 
 | ID | Check | Expected |
 |---|---|---|
@@ -739,7 +800,7 @@ row) and that the Map tab shows nothing extra; RC.9 is new.
 
 ## 32-send-confirm: sent means the relay has it (`browser/32-send-confirm.mjs`)
 
-Browsers A and B in LongFast. A's WebSocket to the relay is wrapped: "dead" = nothing goes in or out and nothing says so (the
+Browsers A and B broadcast in LongFast. A's WebSocket to the relay is wrapped: "dead" = nothing goes in or out and nothing says so (the
 signal died); "deaf" = what the app sends arrives, the answers do not. That the relay never passes a repeated packet to a radio
 again is tested in `RadioSafetyTests` (`RelayMessenger.Server.Relay.UnitTests`).
 
@@ -753,23 +814,23 @@ again is tested in `RadioSafetyTests` (`RelayMessenger.Server.Relay.UnitTests`).
 | SC.6 | The link dies and the relay cannot be reached, A sends | "Failed to deliver to mesh" after about 30 s |
 | SC.7 | The relay can be reached again | The message does not go out by itself |
 | SC.8 | Tap the status, Resend | The dialog says it failed; then delivered, B has it once |
-| SC.9 | The relay got a message but could never confirm it | Failed; then delivered (its copy in the history, or Resend), once on both sides |
+| SC.9 | The relay got a message but could never confirm it | Failed; then delivered (its copy in the history where that is stored, or Resend), once on both sides |
 
 ## 33-dm-ack: direct messages are acknowledged (`browser/33-dm-ack.mjs`)
 
 The fake radio sends direct messages that ask for an acknowledgment (`dm ... --await <seconds>`), as radios do, and lists every one
-it gets. `weblease` (REST, as the admin identity) makes History keep the DM so the later one can come from history. Not covered: a real radio stopping its retries (check by hand).
+it gets. The relay is a relay alone, so the app needs no approval to answer; LongFast is on Broadcast. The admin approves the DM's history (`webask`; A is one of the two) so the later one can come from history. Not covered: a real radio stopping its retries (check by hand).
 
 | ID | Check | Expected |
 |---|---|---|
 | DA.1 | A radio sends A a direct message | Exactly one acknowledgment: no error, the message's id, hop limit 2 |
 | DA.2 | A's thread | Shows the message |
-| DA.3 | The relay keeps the conversation; A is closed, the radio sends another, A opens | A shows it; no acknowledgment (it came from history) |
+| DA.3 | The admin approves the conversation's history; A is closed, the radio sends another, A opens | A shows it; no acknowledgment (it came from history) |
 | DA.4 | A radio the app heard on LongFast (a position) but never a NodeInfo from, so with no key, sends a DM; the thread is opened as a notification tap opens it (the service worker's `rm-open` message, `d:<node number>`) | The thread shows the one line "Waiting for their node info" (`waiting-for-node-info`), not the text. (The old client had nothing to show: the DM was dropped or held without a word) |
 | DA.5 | A second DM from it; a radio that listens on the channel counts NodeInfo requests addressed to the sender | Exactly one request, however many DMs |
 | DA.6 | The radio's NodeInfo arrives | The line goes and both texts show |
 
-Since Direct delivery (`docs/direct-delivery-plan.md`) a radio's first DM is a request until the user approves it: DA.1–DA.6 are unchanged because the radio's acknowledgment, the request thread's texts and the held line do not depend on it (the plan: a Broadcast text still gets the mesh acknowledgment).
+A radio's first DM is a request until the user approves it: the rows do not depend on it, because the acknowledgment, the request thread's texts and the held line do not.
 
 ## 23-send-pulse: the light in the Connection icon (`browser/23-send-pulse.mjs`)
 
@@ -804,7 +865,8 @@ starts. How it looks (smooth glow, no hard edges) is for the eye.
 ## 24-tablet-layout: small tablets in portrait get the sidebar (`browser/24-tablet-layout.mjs`)
 
 From 600 px wide, in portrait or landscape (small tablets, unfolded foldables, phones turned sideways such as a Samsung A36 at about 750 px), the app uses the sidebar layout, as from 768 px, with a
-slim rail (tighter, and scrolling if needed, on a short screen); phones below 600 px wide keep the top bar and bottom tabs.
+slim rail (tighter, and scrolling if needed, on a short screen); phones below 600 px wide keep the top bar and bottom tabs. On the
+narrowest sidebar screen the conversation list and a channel's settings page fit the width.
 
 | ID | Check | Expected |
 |---|---|---|
@@ -812,6 +874,8 @@ slim rail (tighter, and scrolling if needed, on a short screen); phones below 60
 | TL.2 | Same | The rail is 56 px wide; every button in it (tabs, location, profile) is at least 48x48 px |
 | TL.2b | Same | No sidebar button |
 | TL.3 | A saved `nav_sidebar` "expanded", reloaded | Still the 56 px rail |
+| TL.9 | 640x960, the conversation list | The count, "Join link", "Add" and the cards with their mode are inside the width |
+| TL.9b | 640x960, LongFast's settings page | The title bar, "How you send", what the admin approves and "Position and map" are inside the width |
 | TL.4 | Map, chat docked | The chat left of the map, about 45% of the width, both full height; the map at least 250 px |
 | TL.4b | Same | The map toolbar's buttons are 40 px round icons, all inside the toolbar (it follows the map's own width, a container query, not the screen's) |
 | TL.5 | 599x900 portrait | Top bar and bottom tabs, no sidebar |
@@ -824,13 +888,15 @@ slim rail (tighter, and scrolling if needed, on a short screen); phones below 60
 
 ## 34-name-change: a new name reaches the people you talk to (`browser/34-name-change.mjs`)
 
-Browsers A and B share a stored private channel, which is nobody's primary. B changes its names in Settings → User each time.
+Browsers A and B share the private channel "Priv34", where both send Direct; B also broadcasts in "Air34", which A does not have. B changes
+its names in Settings → User. A fake radio listens as a gateway does. The admin approves Priv34's history first.
 
 | Check | What | Expected |
 |---|---|---|
-| NC.1 | Both online with the same primary channel | A sees B's new name |
-| NC.2 | A is closed while B renames itself and writes; A opens again and reads the message from history | A sees the new name (the announce on the unstored primary is gone for A) |
-| NC.3 | B's primary is a channel A does not have | A sees the new name with B's next message |
+| NC.1 | Both online; B renames itself and writes in Priv34 | A sees B's new name with the message |
+| NC.2 | A is closed while B renames itself and writes; A opens again and loads the message from history | A sees the new name |
+| NC.3 | B saves another name and writes nothing | Nothing of B's goes on the mesh; A still shows the old name |
+| NC.4 | B taps "Announce node" | It says "Air34: sent on Broadcast" and "Priv34: sent Direct, to web apps"; the radio hears B on Air34 and nothing of Priv34; A shows the new name |
 
 ## 35-map-crowded: crowded nodes on the map (`browser/35-map-crowded.mjs`)
 
@@ -843,121 +909,134 @@ Fourteen radios about 100 m apart and three more on one spot 5 km away. Writes `
 | CL.4 | The three on one spot | One pin with a 3 on it |
 | CL.5-CL.6 | Tap it, then a node in the list | "Nodes at this location (3)" with their names; that node's details |
 
-## 36-position-when: when our position is broadcast (`browser/36-position-when.mjs`)
+## 36-position-when: when our position goes out (`browser/36-position-when.mjs`)
 
-A shares its location (interval 5 min, smart position 100 m / 5 s) on When36; B is on the same channels and receives it.
+A shares its location (interval 5 min, smart position 100 m / 5 s) on When36, on Broadcast; B is on the same channels and receives it.
+Other36 is on Broadcast too, Direct36 on Direct. A fake radio listens as a gateway does for PW.8 and PW.9.
 
 | Check | What | Expected |
 |---|---|---|
-| PW.1 | First open, never broadcast there | The position goes out |
+| PW.1 | First open, never sent there | The position goes out |
 | PW.2-PW.3 | Reload; return to the app, not moved | Nothing is sent |
 | PW.4 | Move 222 m | Sent (smart position) |
 | PW.5 | Save "Precise location" in the channel's editor | B has the precise position within seconds |
-| PW.6 | Broadcast on the other channel instead, Save | Sent there at once, at its precision |
+| PW.6 | Share on the other channel instead, Save | Sent there at once, at its precision |
 | PW.7 | A precision saved but not sent before closing; open again | Sent, although the interval is not over |
+| PW.8 | Share on Direct36, where A sends Direct, Save | B has it at once; no radio hears anything from A; the page says radios do not get it and offers no "Enable Position Requests" |
+| PW.9 | Move on 222 m | B has the new position; still nothing on the mesh |
 
 ## 37-services-down: Relay Services stop mid-session (`browser/37-services-down.mjs`)
 
-`scripts/start-services.sh --stop` / `--wait` stop and start Services alone; the relay stays up. Chat, the map and DMs must keep working, the app shows one "Relay Services offline" state wherever Services would act, no history or notification control acts, and the app recovers by itself. The old relay served history and access itself and had no such state, so none of this could pass on it. A is the admin; a fake radio sends traffic during the outage.
+`scripts/start-services.sh --stop` / `--wait` stop and start Services alone; the relay stays up. The stack's relay is a relay alone,
+so Broadcast needs no approval and Services down does not touch it. Chat, the map and messages must keep working, the app shows one
+"Relay Services offline" state wherever Services would act, no history or notification control acts, and the app recovers by itself.
+A is the admin and has LongFast's history approved; a fake radio sends traffic during the outage.
 
 | ID | Check | Expected |
 |---|---|---|
 | SD.0 | Setup | Services up: Admin, the sync row says "Up to date", no offline row |
-| SD.1 | LongFast's settings page | A history status and a notification row (not offline) |
+| SD.1 | LongFast's settings page, its history approved | "Approved", the load switch enabled, and a notification row (not offline) |
 | SD.2 | Services stop | The Connection tab shows "Relay Services offline" in place of the sync row (and the relay connection is still "Connected", SD.2b) |
 | SD.2a | The Relay Services state (inside its Connection details) | `data-state` offline, red, with Reconnect |
 | SD.2c | Relay Services' Connection details row, collapsed | Red diagram-3 icon on a red circle, summary "Offline" |
-| SD.3 | The channel page | History says "Relay Services offline", the load switch and the keeper are disabled; the notification row says the same (state `offline`) with no switch or button to act |
+| SD.3 | The channel page | History says "Relay Services offline", the load switch is disabled and nothing asks or takes back; the notification row says the same (state `offline`) with no switch or button to act |
 | SD.3b | The thread header's bell | The `offline` bell |
 | SD.4 | A radio's text | Still arrives live |
-| SD.5 | The app's own text | Still goes out (delivered to the mesh) |
+| SD.5 | The app's own text | Still goes out on Broadcast ("Delivered to mesh"), and a radio that listens gets it (SD.5b) |
 | SD.6 | A DM from a radio | Decrypted and shown |
 | SD.7 | A radio reports its position | The map shows it |
 | SD.8–SD.9 | Services start again; the app is left alone | The offline row goes by itself, the sync row returns and says "Up to date" |
-| SD.10, SD.10b | The channel page and the bell | The history status and the notification row are back and act; the bell is no longer `offline` |
+| SD.10, SD.10b | The channel page and the bell | "Kept on the server", the load switch acts again, the notification row is back; the bell is no longer `offline` |
 | SD.11 | A live text | Arrives; still Admin |
 | SD.12 | Tap the Relay Services card's Reconnect while connected | The card goes Connecting, then Connected; the history sync is up to date again; still Admin |
 
-## 38-notifications: use cases 1 and 2 (`browser/38-notifications.mjs`)
+## 38-notifications: an approval of their own, one alert a text (`browser/38-notifications.mjs`)
 
-Stubbed Web Push (`lib.mjs` `pushInit`): permission and a subscription whose endpoint is the fake push service (`/push/a<tag>` for A, `/push/b<tag>` for B); the tool's `pushlog --path` counts what Services pushed to each. A is the admin on localhost (permission already granted, as use case 1 requires), B a new anonymous identity on 127.0.0.1 (permission not asked yet). The old relay had no Services, popup, bell or push.
+Stubbed Web Push (`lib.mjs` `pushInit`): permission and a subscription whose endpoint is the fake push service (`/push/a<tag>` for A, `/push/b<tag>` for B); the tool's `pushlog --path` counts what Services pushed to each. A is the admin on localhost (permission already granted), B a new anonymous identity on 127.0.0.1 (permission not asked yet). The wording of a push is read by raising the push event in the page's service worker itself (DevTools), with `showNotification` recorded in place of being shown.
 
 | ID | Check | Expected |
 |---|---|---|
-| NT.0 | Setup | A Admin, B Anonymous, no pushes recorded for either endpoint |
-| NT.1 | A on the private channel's thread | The header bell is the crossed-out `off` one |
-| NT.2 | Its settings page | "Keep history and notify" (as a DM's), no trusted-only reason, no key notice and no "stop for everyone" (no key is uploaded) |
-| NT.3–NT.4 | A taps Enable | The row is `on`, A's switch on, history stored; still no notice |
-| NT.4b | Connection, Relay Services, Notifications | The row `radio-notify-note` ("Messages from radios": a radio's message does not notify); no list of notification leases |
-| NT.5–NT.6 | The thread | The bell is filled (`on`); A's device registered with the fake push service by itself (no popup, permission was granted) |
-| NT.7 | A's share dialog | The link says `&notify=1` |
-| NT.8 | B opens the link | The notification switch is preset on; nothing is granted: no popup, no browser request, B still Anonymous |
-| NT.9 | B taps Join | **One ask: "Allow"** (not Ask the admin), no key notice. |
+| NT.0 | Setup | A Admin, B Anonymous, no pushes recorded for either endpoint; A holds the private channel on Broadcast (number 1) |
+| NT.1 | A on the private channel's thread | The header bell is the `ask` one |
+| NT.2 | Its settings page | "Approve" (an admin's own request is approved at once), "Not asked for yet." |
+| NT.3–NT.4 | A approves | The row is `on`, A's switch on; the channel's history is still "Not stored on the server." |
+| NT.4b | Connection, Relay Services, Notifications | The row `radio-notify-note` ("Messages from radios": a radio's message does not notify) |
+| NT.5–NT.6 | The thread and the list | The header bell is on; the card has the bell mark and no history mark; A's device registered with the fake push service with no popup |
+| NT.7 | A's share dialog | The link ends `&number=1&notify=1` |
+| NT.8–NT.9 | B opens the link | It joins without a question and **only asks**: no browser request, no subscription, B still Anonymous; the ask offers "Allow" (the channel is approved) |
 | NT.10 | B taps Allow | The browser permission is requested and the device registered |
 | NT.11 | The admin's side | **No request from B.** |
-| NT.12 | B's channel page | Notifications `on`, own switch on, no key notice |
-| NT.13 | A radio's text on the channel | It shows live and **no push** for either endpoint (no signature: the server cannot tell who wrote it) |
-| NT.14 | A sends a text | B is pushed, A (the sender) is not |
-| NT.14b | B sends a text | A is pushed, B is not |
+| NT.12 | B's channel page | Notifications `on`, own switch on |
+| NT.13 | A radio's text on the channel | It shows live and **no push** for either endpoint |
+| NT.14 | A sends a text on Broadcast | B is pushed **once**, A (the sender) is not |
+| NT.14b | B sends a text Direct | A is pushed **once**, B is not |
 | NT.14c | B reacts 👍 to A's text | Nobody is pushed |
-| NT.15 | A opens a DM with B (after B's first text announced its NodeInfo) | History off; the one-step "Keep history and notify" |
-| NT.16 | A taps it | The row is `on` and the DM's history says "Held until delivered" |
-| NT.17 | A sends a DM | B is pushed, A is not; B's delivery acknowledgment back alerts nobody |
-| NT.17b | (after NT.19) A keeps a DM with a radio of its own (seen on the mesh only, so the DM is Broadcast), notifications on; the radio sends A a DM | Shown, **no push** to A (a radio's packet carries no app header) |
-| NT.18 | A's DM reaches B, who approves the request (a first DM from someone new) and opens the DM page and bell | History "Held until delivered", notifications `on` with the switch on, the bell on: B enabled nothing |
+| NT.14d–NT.14e | B's worker gets a push for the channel before and after the admin approves the channel's history | Titled with the channel's name: "New activity", then "New message" |
+| NT.15–NT.16 | A opens a DM with B and approves its notifications | "Approve", then `on`; neither before nor after is the DM's history stored |
+| NT.17 | A sends a DM | B is pushed once, A is not; nothing B's app sends back alerts A |
+| NT.18 | B opens A's request, approves it, and looks at the DM page and bell | Notifications `on` with the switch on, the bell on: B asked nothing |
+| NT.18b–NT.18c | B's worker gets the DM's push before and after the admin approves the DM's history | "Message": "New activity", then "New message" |
 | NT.19 | A shows a notification for its DM with B and one for another chat, goes to the Map tab and back to the DM | The DM's notification is closed (the thread is read on screen), the other stays: a read message is not left on the phone, where it could remind again |
+| NT.17b | (after NT.19) A has a DM with a radio of its own (seen on the mesh only, so the DM is Broadcast); its notifications are approved through Services; the radio sends A a DM | The DM's page says "A message sent from a radio does not notify."; shown, **no push** to A |
 
 ## 39-keyless: a channel with no encryption (`browser/39-keyless.mjs`)
 
-A holds a channel whose PSK is `AA==`. `browser/keyless-radio.mjs` is the radio (MQTT 3.1.1 and the little protobuf it needs, by hand: the tool's radio refuses a keyless channel). The old client dropped the `encrypted` form and sent only `decoded`, and the old relay had no History or Notifications rows or reason, so KL.1-KL.5 and KL.7 failed there.
+A (the admin) holds a channel whose PSK is `AA==`, on Broadcast. `browser/keyless-radio.mjs` is the radio (MQTT 3.1.1 and the little protobuf it needs, by hand: the tool's radio refuses a keyless channel). B, a new anonymous identity whose origin is emptied first, only knows the name. Both have a stubbed Web Push.
 
 | ID | Check | Expected |
 |---|---|---|
 | KL.0 | Setup | A Admin, holds the channel |
-| KL.1 | History section | `history-disabled` says "This channel has no encryption, so the server does not keep its history or send its notifications."; the load switch and the keeper are disabled; no status line |
-| KL.2 | Notification row | State `keyless`: the switch is off and disabled, the same reason, no Enable or Ask button |
-| KL.3 | Header | The `keyless` bell; the cloud is the slashed not-stored one |
-| KL.3b | `weblease` of the keyless channel's id (REST `POST /history/leases`) | Refused (409); the same call for a channel with a key is accepted |
 | KL.4 | Gateway with encryption on: a radio sends the `encrypted` form (plain Data bytes, channel hash = xor(name)) | Shown in the thread |
 | KL.5 | Gateway with encryption off: `decoded`, channel = slot index 1, `channel_id` = the name | Shown in the same thread |
 | KL.6 | The same `decoded` form named after an encrypted channel (LongFast) | Shown in no thread |
 | KL.7 | The app sends | A radio subscribed to `msh/US/2/e/#` hears one packet in the `encrypted` form holding the plain text Data, channel hash = xor(name), on `msh/US/2/e/<name>/<node>` |
+| KL.1 | A's settings page | The key row says anyone can read the channel; History warns "Anyone who knows the name can read this channel's history: it has no encryption.", is not stored and offers "Approve" |
+| KL.2 | A approves notifications there | The row is `on` |
+| KL.3 | A approves history | The header's cloud is the stored one, the bell is on |
+| KL.8 | B adds a channel with the name and "No key" | The form warns that anybody who knows the name can join and read it; the thread opens |
+| KL.9 | B's settings page | History "Kept on the server for its members." and notifications off for B, though B asked nothing |
+| KL.10 | B turns notifications on; A sends a text, then a radio does | B is pushed once for A's, never for the radio's |
+| KL.11 | B's thread | Nothing from before B joined |
+| KL.12 | B reloads (it has heard the channel on the air by now) and is closed; A sends on Broadcast and then Direct, a radio sends an `encrypted` and a `decoded` text; B opens again | B loads the Broadcast, the radio's and the Direct text; the `decoded` one is not stored; still nothing from before B joined |
 
-## 40-notification-trust: who may enable, skipped chats, the rename message (`browser/40-notification-trust.mjs`)
+## 40-notification-trust: who may enable, skipped chats, one approval per service (`browser/40-notification-trust.mjs`)
 
-Same stubbed Web Push as 38. A admin, B a new anonymous identity. B becomes Approved at the end (NR.13), so this script ends with the approval. The old relay had none of these rows, popups or messages.
+Same stubbed Web Push as 38. A admin, B a new anonymous identity, never more than that. Where an earlier script on the stack approved LongFast's notifications, the admin takes that back first.
 
 | ID | Check | Expected |
 |---|---|---|
 | NR.0 | Setup | A Admin, B Anonymous, permission not asked yet |
-| NR.1 | B joins an invite that says `notify=1` for a chat nobody enabled | The ask shows once, as "Ask the admin"; the browser has not been asked |
-| NR.2 | B taps Skip | The popup closes; the saved channel has `Notify: false`; `notify_asked` holds the chat; no browser request, no access request (NR.2b: the admin has none from B) |
+| NR.1 | B joins a link that says `notify=1` for a channel without the approval | It only asks, once, as "Ask the admin"; the browser has not been asked |
+| NR.2 | B taps Skip | The popup closes; the saved channel has `Notify: false`; `notify_asked` holds the chat; no browser request (NR.2b: the admin has no request from B) |
 | NR.3 | Reload, reopen the thread | No popup again |
-| NR.4–NR.5 | A enables the chat meanwhile | On B the row is `muted` ("Off for me", own switch off), still no popup: a skipped chat stays off |
+| NR.4–NR.5 | A approves the chat meanwhile | On B the row is `muted` ("Off for me", own switch off), still no popup: a skipped chat stays off |
 | NR.6 | B turns it on in the chat's settings | `on`, saved on, no popup |
-| NR.7–NR.9 | Another key keeps a channel of the same name and 1-byte hash (an admin lease through Services, as a member); A, holding the other key, taps Keep history, then Enable notifications (which keeps the history) | Both are refused with "A channel named X is already keeping history on this server. Rename your channel (everyone in it, radios included, needs the new name) to keep its history." |
-| NR.10 | B (not trusted) on LongFast (public default key, kept by the admin) | "Ask the admin" and the reason "This channel uses a public key that anyone knows, so only approved users can get its notifications." |
-| NR.11 | B taps Ask the admin | The browser permission is requested at once |
-| NR.11b | The row | **"Waiting for approval." (`pending`).** |
-| NR.12 | The admin's request | "wants notifications for LongFast" with B's node and key, and a Keep button (`request-keep`): B's request carries B's member certificate |
-| NR.13 | The admin approves | B is Approved and its row turns `on` without another tap |
-| NR.14 | A radio's text on LongFast; then the admin's own text | The radio's alerts nobody; the admin's (signed with the public channel key, the admin approved) reaches B's endpoint |
-| NR.15 | `webkeep`: the admin keeps a keyless channel; and a channel with no member certificate | Both refused: a keep needs a member's certificate (the admin's page offers Keep only on a request carrying one, or on the admin's own channels) |
+| NR.7–NR.8 | Another key has history approved for a channel of the same name and 1-byte hash; A, holding the other key, approves history | Refused: "A channel with this name and another key already has history on this server. For history here, make a new channel with another name and share its link."; still not stored |
+| NR.9 | A approves notifications for the same channel | `on`: each service has an approval of its own |
+| NR.10–NR.11b | B on LongFast (public default key), whose approval was taken back, asks | "Ask again"; the browser permission is requested at once; the row is `pending` with no button |
+| NR.12 | The admin's request | "Notifications for LongFast" with B's node, and the warning that the default key lets anyone join and alert |
+| NR.13 | The admin approves | B's row turns `on` without another tap; B is still Anonymous |
+| NR.14 | A turns its own switch on; a radio's text, then A's | The radio's alerts nobody; A's reaches B once |
+| NR.14b | B sends a text | A is pushed once: no sender has to be trusted |
+| NR.15 | `webask` as the admin for a channel it shows no certificate for, and for a channel with no key named with an empty key | The first is refused, the second approved |
 
-## 41-services-edges: revoke, a load cut off, no Services address (`browser/41-services-edges.mjs`)
+## 41-services-edges: taking back, a load cut off, no Services address (`browser/41-services-edges.mjs`)
+
+A is the admin, B a new identity; both channels are on Broadcast, Web Push is stubbed.
 
 | ID | Step | Expect |
 |---|---|---|
-| SE.1 | B (approved by A) turns a private channel's notifications on, so B alone keeps it; A holds the channel with its switch already on and does not reload; A writes, then B | B is pushed for A's text and A for B's, never the sender. (A registered before the chat was kept, so its subscription must still be there once it is) |
-| SE.2–SE.3 | A revokes B | B is Anonymous, its row offers "Ask the admin"; `history.json` no longer names the channel, and no file in `run/state/` holds its PSK |
-| SE.4–SE.6 | A radio and B (still holding the channel) write again | Nobody is pushed; the texts still arrive live; nothing of the channel is stored |
+| SE.1 | The channel's history and notifications are approved (B asks for notifications, the admin approves); A holds the channel with its switch already on and does not reload; A writes, then B | B is pushed for A's text and A for B's, never the sender |
+| SE.2 | A takes both approvals back on the channel's page | B's open page follows with no reload: both rows say not approved and offer "Ask again", no load switch |
+| SE.3 | The server's word and its files | Both `denied`; no file in `run/state/` holds the channel's PSK |
+| SE.4–SE.5 | A radio and B write again | Nobody is pushed; the texts still arrive live |
+| SE.6 | The admin's storage list (Connection → History) | It held the channel before and holds it no more: deleted at once, nothing new stored |
 | SE.7 | 2,000 stored texts load, 1.5 s a page; Services are killed after two pages | "Relay Services offline" |
 | SE.8 | Chat meanwhile | A radio's text arrives, the app's goes out |
 | SE.9 | **Radio safety:** a radio connected since before the load | One packet from the fake radio on that channel (the live text) and the app's own; none of the stored ones |
 | SE.10 | Services start again | Recovers by itself, "Up to date" |
-| SE.14 | A saved channel's name is being edited | The Notifications section says "Save the channel …" and has no switch or button; undoing the edit brings them back |
 | SE.15 | The app is started by a tapped notification (`#open=c:<channel>`) | That chat is open; the link is gone from the address |
-| SE.11–SE.13 | The app starts with an empty `RelayServices:Url` | Relay Services' Connection details says "Not set up" (`data-state` notsetup, grey row icon, no Reconnect); no Access, History or Notifications group, no sync, admin or offline row; no cloud or bell; no history or notification section; chat works |
+| SE.11–SE.13 | The app starts with an empty `RelayServices:Url` | Relay Services' Connection details says "Not set up" (`data-state` notsetup, grey row icon, no Reconnect); no Approvals, History or Notifications group, no sync, admin or offline row; no cloud or bell; no history, notification or approval section; chat works |
 
 ## 42-direct-delivery: a DM between two web apps is Direct (`browser/42-direct-delivery.mjs`)
 
@@ -965,20 +1044,19 @@ Bob (A, the relay admin, localhost), Alice (B, 127.0.0.1), a third web client Sa
 
 | ID | Step | Expect |
 |---|---|---|
-| DD.1 | Bob and Alice have each sent a channel text (so each is heard live from a proven web app); Bob opens a DM with Alice from her node card | The header pill shows two arrows and says Direct (`direct-settings-button`, `data-mode=direct`), the placeholder is only "Type a message or send location", the settings page's switch is on, mode `direct`, and its note says "Radios are left out" |
+| DD.1 | Bob and Alice have each sent a channel text (so each is heard live from a proven web app); Bob opens a DM with Alice from her node card | The header pill shows two arrows and says Direct (`direct-settings-button`, `data-mode=direct`), the placeholder is only "Type a message or send location", the settings page has Direct chosen and says "To Alice …'s web app". The admin then approves the DM's history |
 | DD.2 | Bob writes; Alice opens the card | A request (Deny and Approve, no composer) holding the text |
 | DD.3 | Alice approves | A DM, Direct on her side too, nobody switched anything |
 | DD.4–DD.4b | Both write | Every own message is a Direct one (`data-mode=direct` on its status line; the line itself says what happened to it, not how it went); Bob's DM card keeps Alice's name as its title |
 | DD.5 | **Window**: all of the above | The fake radio and the third web client received no packet on a `PKI` topic and nothing on `web/` |
 | DD.6 | **Control**: a radio sends Bob a DM | The same two counters each read 1, so DD.5 could have moved |
-| DD.7–DD.7b | Alice's app goes away (`goOffline` in `direct.mjs`: its relay and Services connections refused); Bob writes; a fresh browser with Bob's key (the other device) syncs (History keeps the DM: Bob is the admin and kept it) | The text Alice has not saved is held for her and comes to the fresh browser (what both had saved is gone from the server): it shows as a Direct one (`data-mode=direct`); the card is titled with Alice's name, not Bob's |
+| DD.7–DD.7b | Alice's app goes away (`goOffline` in `direct.mjs`: its relay and Services connections refused); Bob writes; a fresh browser with Bob's key (the other device) syncs (the DM's history is approved) | The text Alice has not saved is held for her and comes to the fresh browser (what both had saved is gone from the server): it shows as a Direct one (`data-mode=direct`); the card is titled with Alice's name, not Bob's |
 | DD.7c | Alice's app comes back (`goOnline`) | She gets the text from History |
-| DD.8 | A radio that holds Alice's key (`--keyfile`) sends Bob a DM while the DM is Direct | Not shown; still Direct |
-| DD.9 | Bob opens the settings page, turns Direct off | The page names the mode the next message gets (`data-mode`) and shows the radio note only while the switch is on |
-| DD.10 | The radio sends another DM | Shown (off is Broadcast) |
-| DD.11 | Bob writes with Direct off | It goes out as Broadcast, the way every DM did before Direct: the radio and the third web client each get the packet; Alice's app does not show it; Bob's bubble says "Not received" and is a Broadcast |
-| DD.12 | | The switch is still off |
-| DD.13 | Bob turns it on and taps Resend in the status dialog ("... dropped this message") | Alice shows the text once, Bob's bubble is the same one, now a Direct one |
+| DD.8 | A radio that holds Alice's key (`--keyfile`) sends Bob a DM while the DM is Direct on his side | Shown, marked Broadcast |
+| DD.9 | Bob opens the settings page and chooses Broadcast | Before it he was still Direct (a radio writing changes nothing); then `data-mode=broadcast`, "To Alice … over the mesh" |
+| DD.10 | Bob writes | The radio and the third web client each get the packet; Alice's app shows it, marked Broadcast; Bob's line says "Delivered to recipient" |
+| DD.11 | Alice answers | She was still Direct and answers so (marked Direct at Bob), and Bob is still on Broadcast: each side has its own mode |
+| DD.12 | Bob chooses Direct again and writes | Alice shows it once, marked Direct; the radio and the third web client get nothing |
 
 ## 43-direct-link-requests: a link starts a Direct DM, a stranger's text is a request (`browser/43-direct-link-requests.mjs`)
 
@@ -989,22 +1067,26 @@ Bob (A), Sam (C, own context, the observer), Alice (B, opened only after Bob and
 | DL.1 | Bob: Settings, User, "Share my contact" | A link `…/#dm=…&t=…` |
 | DL.2 | Alice opens it | The DM is open, the icon in its settings pill says Direct, and nothing is sent |
 | DL.3 | She writes | Bob gets it with no request (a composer and the text), Alice's bubble is Direct |
-| DL.4 | Bob answers | Alice shows it, Bob's bubble and switch are Direct: no one approved or heard anything first |
+| DL.4 | Bob answers | Alice shows it, Bob's bubble and settings are Direct: no one approved or heard anything first |
 | DL.5 | **Window**: link to answer | The fake radio and Sam received **nothing at all** (no packet of any topic) |
 | DL.6 | **Control**: a radio's channel text | Each reads 1 |
 | DL.7 | Sam (no link) writes to Bob | A request: Deny and Approve, no composer, the text shown |
 | DL.8 | Bob approves | A DM: Bob writes, Sam gets it |
 | DL.9 | A radio's first DM; Bob denies | It is a request too; Deny deletes it and its card |
 
-## 44-direct-off: Direct off belongs to the user (`browser/44-direct-off.mjs`)
+## 44-direct-off: how a message is sent belongs to the user (`browser/44-direct-off.mjs`)
+
+Bob (A) and Dana (a browser context of its own) who have heard each other on LongFast, and a fake radio listening as a gateway does (`watch`).
 
 | ID | Step | Expect |
 |---|---|---|
-| DO.1–DO.2 | Bob opens a DM with Dana (who has heard each other) and turns Direct off before writing anything | Switch off, mode `broadcast`, the icon in the settings pill says Broadcast (`data-mode=broadcast`) |
+| DO.1–DO.2 | Bob opens a DM with Dana and chooses Broadcast before writing anything | It started Direct; then the page says "To Dana Fox over the mesh" and the icon in the settings pill says Broadcast (`data-mode=broadcast`) |
 | DO.3 | Dana writes (Direct, she has heard Bob) | Her status line and the icon in her settings pill are Direct |
-| DO.4 | Bob opens it (approving the request if there is one) and Dana writes again | Both texts shown; his switch is off and the page says Broadcast |
-| DO.5 | Reload | Still off |
-| DO.6 | A node only ever seen as a radio sends a DM, Bob approves | The switch is off **and locked**, and the page says "Ridge Runner has not been seen on the web app" |
+| DO.4 | Bob opens it (approving the request if there is one) and Dana writes again | Both texts shown, marked Direct; he stays on Broadcast |
+| DO.4b | Bob writes | The fake radio hears one packet on `PKI`; Dana's app shows it marked Broadcast; she stays on Direct |
+| DO.5 | Reload | Bob is still on Broadcast |
+| DO.5b | Bob chooses Direct and writes | Dana shows it marked Direct; the fake radio hears nothing |
+| DO.6 | A node only ever seen as a radio sends a DM, Bob approves | Broadcast, Direct **locked**, and the page says "Only seen on a radio. Direct needs the web app." |
 
 ## 45-dm-confirm: a DM says whether the other device has it (`browser/45-dm-confirm.mjs`)
 
@@ -1015,14 +1097,14 @@ Bob (the relay admin) and Alice are two web apps whose DM is Direct, each in the
 | DC.1 | Bob writes to Alice, who has never heard of him | A request on her side (no text field); Bob's line stays "Relayed, not confirmed by recipient" (cloud with a check mark) |
 | DC.2 | Alice approves | "Delivered to recipient", the person icon with a check mark |
 | DC.3 | Sam writes to Bob; Bob denies | Not confirmed while the request waits and still not after Deny (a stranger never learns that the app got a text) |
-| DC.4 | Bob keeps the DM's history; a Direct text between the two open apps; Bob reloads | "Delivered to recipient" with the person icon, and the same after the reload (the status is saved with the message) |
+| DC.4 | The admin approves the DM's history; a Direct text between the two open apps; Bob reloads | "Delivered to recipient" with the person icon, and the same after the reload (the status is saved with the message) |
 | DC.5 | Alice's app is closed; Bob writes | "Relayed, not confirmed by recipient" |
-| DC.6 | Alice opens her app (history is kept) | She gets the text from history; Bob's line turns "Delivered to recipient" |
+| DC.6 | Alice opens her app (the history is approved) | She gets the text from history; Bob's line turns "Delivered to recipient" |
 | DC.7 | Alice's app is closed again, Bob writes and closes his app; Alice opens hers (her confirmation is stored); Bob opens his | The confirmation comes with Bob's history sync: "Delivered to recipient" |
-| DC.8 | The DM's header and text field | The settings pill shows the mode's icon (two arrows, `data-mode=direct`) and its label says Direct; the text field has no icon and the placeholder is "Type a message or send location" ("Type a message" before) |
-| DC.9 | A text is half written; a tap on the icon opens the DM's settings; Direct is switched off; back | The settings page (the switch) opened; the icon (radio waves) says "Sends as Broadcast" at once and the half-written text is still in the field |
-| DC.10 | Direct switched on again | The icon is Direct again, the text still there |
-| DC.11 | A channel's thread; a request's thread | No such icon in the channel; a request has no text field |
+| DC.8 | The DM's header and text field | The settings pill shows the mode's icon (two arrows, `data-mode=direct`) and its label says Direct; the text field has no icon and the placeholder is "Type a message or send location" |
+| DC.9 | A text is half written; a tap on the pill opens the DM's settings; Bob chooses Broadcast; back | The settings page opened; the icon (radio waves) says Broadcast at once and the half-written text is still in the field |
+| DC.10 | Direct chosen again | The icon is Direct again, the text still there |
+| DC.11 | A channel's thread (on Broadcast); a request's thread | The channel's pill shows the channel's own mode (radio waves), not a DM's; a request has no pill and no text field |
 | DC.12 | **Window**: DC.1 to DC.11, then **control**: a channel text | The fake radio received nothing at all in the window (no confirmation, no history ack, no NodeInfo); the control reads 1 |
 | DC.13 | A radio holding a key (`dmwait ... ack`); Bob writes to it | The DM asks for an acknowledgment (`want_ack true`); "Delivered to recipient"; the radio's own acknowledgment is answered once, at hop limit 0 |
 | DC.14 | The radio stays silent (`silent`) | The radio got the DM with `want_ack`; Bob's line stays "Relayed, not confirmed by recipient" |
@@ -1034,7 +1116,7 @@ How each row fails without this feature (from the code before it, not run on it)
 
 ## 47-reactions: reactions as Meshtastic sends them (`browser/47-reactions.mjs`)
 
-Ann and Ben are two web apps on LongFast, each in a browser context of its own (docs/reactions-plan.md). A fake radio reacts and replies as Meshtastic-Android does: the tool's `text --reply <id> [--emoji]` sends a text with `reply_id` (and `emoji = 1`), the id read from the bubble's `data-g`. Then a Direct DM between the two apps, with a fake radio listening as a gateway does (`watch`).
+Ann and Ben are two web apps on LongFast (on Broadcast), each in a browser context of its own (docs/reactions-plan.md). A fake radio reacts and replies as Meshtastic-Android does: the tool's `text --reply <id> [--emoji]` sends a text with `reply_id` (and `emoji = 1`), the id read from the bubble's `data-g`. Then a Direct DM between the two apps, with a fake radio listening as a gateway does (`watch`).
 
 | ID | Step | Expect |
 |---|---|---|
@@ -1048,14 +1130,14 @@ Ann and Ben are two web apps on LongFast, each in a browser context of its own (
 | RX.8 | Ben taps the smiley at the end of the chips, types "ok", then 😂 | The message is selected and its + is a pulsing slot holding the keyboard's focus (no dialog, no visible field); "ok" leaves the hidden input empty and the hint says "Only an emoji can be a reaction"; 😂 is sent, the slot and quick row close, Ann gets it |
 | RX.9 | Ann's conversation list | The LongFast card reads "… reacted 😂" (a reaction to her own message is the card's line) |
 | RX.10 | Ben reloads | The chips are back (saved with the messages) |
-| RX.11 | **Window**: Ben reacts 🙏 in their Direct DM | Ann gets it on `web/1/react/…` and shows the chip; no `web/1/text` was sent; the radio received no PKI packet |
+| RX.11 | **Window**: Ben reacts 🙏 in their Direct DM | Ann gets it on `web/1/dm/react/…` and shows the chip; no `web/1/dm/text` was sent; the radio received no PKI packet |
 | RX.12 | Ben selects the DM's message and taps +; taps empty space in the thread; selects it again and taps the message field | Each time the selection bar, the quick row and the waiting slot all go (tapping another message still adds it to the selection) |
 
 How each row fails without this feature (from the code before it, not run on it): that code has no quick row or chips, so RX.1 to RX.5 and RX.8 to RX.11 fail; it shows the radio's ❤️ and reply as plain bubbles (RX.6, RX.7); an older relay refuses the `react` publish (RX.11).
 
 ## 48-replies: swipe to reply (`browser/48-replies.mjs`)
 
-Ann and Ben are two web apps on LongFast (docs/reactions-plan.md, Screens). Ben's page has touch emulation on and drags with DevTools touch events, as a finger moves. Then a Direct DM between the two apps, with a fake radio listening as a gateway does (`watch`).
+Ann and Ben are two web apps on LongFast, on Broadcast (docs/reactions-plan.md, Screens). Ben's page has touch emulation on and drags with DevTools touch events, as a finger moves. Then a Direct DM between the two apps, with a fake radio listening as a gateway does (`watch`).
 
 | ID | Step | Expect |
 |---|---|---|
@@ -1064,7 +1146,7 @@ Ann and Ben are two web apps on LongFast (docs/reactions-plan.md, Screens). Ben'
 | RP.3 | Ben sends a reply | The bar goes; his reply quotes Ann's message at once, and Ann's app shows it quoted ("You") |
 | RP.4 | Ann right-clicks Ben's reply and taps Reply in the selection bar; ✕; again, then Escape in the field | "Replying to Ben …" and the selection ends; ✕ and Escape each cancel it |
 | RP.5 | The fake radio replies to Ben's reply, by its id | Ann's app quotes Ben's reply above it: the id is one a radio can answer |
-| RP.6 | **Window**: Ben replies to Ann's Direct DM (selection bar Reply) | Ann shows it quoted; it went on `web/1/text/…`, and the radio received no PKI packet |
+| RP.6 | **Window**: Ben replies to Ann's Direct DM (selection bar Reply) | Ann shows it quoted; it went on `web/1/dm/text/…`, and the radio received no PKI packet |
 
 How each row fails without this feature (from the code before it, not run on it): that code has no swipe to reply, no Reply button and no bar, so RP.2 to RP.6 fail (RP.1 holds: nothing starts).
 
@@ -1081,9 +1163,9 @@ Ann and Ben are two web apps whose DM is Direct (docs/location-share-plan.md). A
 | LS.4 | Type text, right-click Send; Escape; right-click and Cancel | Share mode opens with the text kept; both ways back leave the text in the field, unsent |
 | LS.5 | Location blocked in the browser, Send location | The button turns red with the blocked reason, "Send location" again; no share message (LS.5b: Cancel leads back; LS.5c: allowed but the device has no position: red with the unavailable or the timeout reason, pressable again) |
 | LS.6 | Location allowed with a fix, Send location | One share is sent, the composer turns back, Ann's thread says "You shared your location" (one line, no hint under it) |
-| LS.7 | **Window** around LS.6 | Ben received exactly one `web/1/text/…`, the radio nothing (a channel text sent after it is seen to arrive); Ben's thread shows "Ann … shared their location" |
-| LS.8 | Ben taps the message | Ann's node page: Source "Shared in your DM with Ann …", Show on map (screenshot `node-page`) |
-| LS.9 | Show on map, every channel unchecked in the Layers panel | Ann's marker is on the map; its popup says "Shared in your DM with Ann …" (screenshot `map`); LS.9b the node card in the list says the same |
+| LS.7 | **Window** around LS.6 | Ben received exactly one `web/1/dm/text/…`, the radio nothing (a channel text sent after it is seen to arrive); Ben's thread shows "Ann … shared their location" |
+| LS.8 | Ben taps the message | Ann's node page: Source "Shared in your messages with Ann …", Show on map (screenshot `node-page`) |
+| LS.9 | Show on map, every channel unchecked in the Layers panel | Ann's marker is on the map; its popup says "Shared in your messages with Ann …" (screenshot `map`); LS.9b the node card in the list says the same |
 | LS.10 | Ann shares to a fake radio, precise then approximate (Broadcast) | For each share the radio read a POSITION_APP then a TEXT_MESSAGE_APP, in that order, `want_ack` only on the text |
 | LS.11 | Same | Precise: the fix at 32 bits. Approximate: 13 bits (no channel of Ann's broadcasts, so Meshtastic's default) at a coarser point |
 | LS.12 | Same | The text is exactly `@!<Ann's node> shared their location` |
@@ -1105,8 +1187,8 @@ Ann and Ben are two web apps whose DM is Direct (docs/location-share-plan.md). A
 | LS.24 | A radio's channel text with `@!<Ann's own node>` | Ann's bubble shows "@Ann …" |
 | LS.26 | The composer measured closed, then in share mode | The field is where and as large as it was; Cancel and Send location are inside it, Cancel on the left; the send arrow is where it was; "Send location" is not cut off. LS.26b: the composer is a sheet across the full width (a 1px border from edge to edge, rounded top corners, square bottom ones) with the switch row above the field |
 | LS.27 | Ben taps Ann's share message | Ann's node page opens scrolled to Position: the heading sits just under the page's bar |
-| LS.28 | Ann taps her own share message (her location switch is off) | Her own node page at Position: the shared coordinates and Source "You shared this in a DM", not "No position known" |
-| LS.29 | Ann presses Show on map on her own node (location still off) | The map, with her own pin at the shared place; its popup says "(you)", the coordinates, "You shared this in a DM" and the position's age, not "Last broadcast" (screenshot `own-map`) |
+| LS.28 | Ann taps her own share message (her location switch is off) | Her own node page at Position: the shared coordinates and Source "You shared this in a message", not "No position known" |
+| LS.29 | Ann presses Show on map on her own node (location still off) | The map, with her own pin at the shared place; its popup says "(you)", the coordinates, "You shared this in a message" and the position's age, not "Last broadcast" (screenshot `own-map`) |
 | LS.25 | A radio's channel text with `https://example.org/@!<Ben's node>/profile` and a mention of Ben beside it | One link whose text and `href` are the whole address; one mention, "@Ben …" |
 
 How each row fails without this feature (from the code before it, not run on it): that code has no share mode, so LS.1 fails on the placeholder and the enabled Send (a DM says "Type a message", Send is disabled while empty) and LS.2 to LS.14 have nothing to open, press or read (no `conv-share-*` elements, no `conv-share` message, no position packet before the text); LS.15 fails because the text is shown as the raw `@!id shared their location` and the PKI position is recorded without a channel, so it is not on the map with no channel checked; LS.16 fails because `@!id` stays raw text with no button; LS.17 and LS.18 fail because that code shows `ToString("t")` for every message, whatever its day. LS.0 holds.
@@ -1117,7 +1199,7 @@ LS.19 to LS.25 are the findings of the review of location sharing (docs/location
 
 ## 50-view-restore: a page loaded again returns to the view the user left (`browser/50-view-restore.mjs`)
 
-A phone drops a background tab and loads it again when the browser comes back. The view (tab, open thread, node, settings screen) is kept in the tab's session storage (`rm_view`, `Services/SavedView`) and restored once what the device keeps is loaded (`BackNavigation.RestoreView`).
+A phone drops a background tab and loads it again when the browser comes back. The view (tab, open thread, node, settings screen) is kept in the tab's session storage (`rm_view`, `Services/SavedView`) and restored once what the device keeps is loaded (`BackNavigation.RestoreView`). A channel's settings page holds a draft (position and map) and is not kept; a message's settings page is.
 
 | # | Action | Expected |
 |---|---|---|
@@ -1126,12 +1208,19 @@ A phone drops a background tab and loads it again when the browser comes back. T
 | VR.3 | A node's details are open; the page is reloaded | The same node's details |
 | VR.4 | The new channel page is open (a draft), opened from the conversation list; the page is reloaded | The conversation list, without the page: a screen that holds a draft is not kept |
 | VR.5 | A new tab of the same site | The first screen; its session storage holds no view |
+| VR.6 | A channel's settings page, opened from its thread; the page is reloaded | The thread, without the page |
+| VR.7 | A message's settings page; the page is reloaded | The same page |
 
 Without view restore VR.1, VR.3 fail (every load starts on the conversation list) and VR.2 has nothing to go back from.
 
 ## 51-dm-cursors: a DM leaves the server once both apps have it (`browser/51-dm-cursors.mjs`)
 
-docs/dm-history-cursors-plan.md. Bob (the relay admin) keeps his DM with Alice; Alice wears the network gate of `direct.mjs` (`goOffline`, `goOnline`: her relay and Relay Services connections are refused and closed, so her app saves nothing and posts no cursor). The server is observed through the tool's `webusage`, which reads the admin's storage numbers for the DM's two buckets (the key-pair bucket and the node-pair bucket, where a radio's packets are filed). A sender never hears its own packet (no-local subscriptions), so the server never waits for a sender on its own packets: each leaves once the DM's other reader has saved it. a text a fake radio sends on LongFast (`nudge`) is heard by both apps and lets each app's next save post a cursor past every DM packet. The ids are `DK` (`DC` is 45's).
+docs/dm-history-cursors-plan.md. Bob (the relay admin) has his messages with Alice approved for history; Alice wears the network
+gate of `direct.mjs` (`goOffline`, `goOnline`: her relay and Relay Services connections are refused and closed, so her app saves
+nothing and posts no cursor). The server is observed through the tool's `webusage`, which reads the admin's storage numbers for the
+conversation's two buckets (the key-pair bucket and the node-pair bucket, where a radio's packets are filed). A sender never hears
+its own packet (no-local subscriptions), so the server never waits for a sender on its own packets: each leaves once the other
+reader has saved it. The ids are `DK` (`DC` is 45's).
 
 | ID | Step | Expect |
 |---|---|---|
@@ -1139,12 +1228,12 @@ docs/dm-history-cursors-plan.md. Bob (the relay admin) keeps his DM with Alice; 
 | DK.2 | Alice goes offline; Bob writes two texts; wait three times the clearing of DK.1 (at least 10 s) | Both texts are still on the server (the key-pair bucket holds 2 or more): they wait for Alice's cursor |
 | DK.3 | Alice comes back | She gets both texts from the server |
 | DK.4 | Alice has them | Both buckets read 0 within the timeout |
-| DK.5 | A fake radio (a node with a NodeInfo) and Bob: he keeps the DM, writes to it, the radio sends him a DM | The key-pair bucket (Bob's text) and the node-pair bucket (the radio's DM) each held packets, and both read 0: Bob's cursor alone cleared them |
+| DK.5 | A fake radio (a node with a NodeInfo) and Bob: he approves their history, writes to it, the radio sends him a DM | The key-pair bucket (Bob's text) and the node-pair bucket (the radio's DM) each held packets, and both read 0: Bob's cursor alone cleared them |
 | DK.6 | `webstream --dm` with Bob's key and with Alice's key | Both are let in as members (exit 0) and page 0 packets |
 | DK.7 | A fresh browser with Bob's key (a browser context of its own) syncs | None of the three texts, and no DM card for Alice |
-| DK.8 | Bob's DM settings page, History section; the keeper tapped, then Cancel | Status "Held until delivered"; keeper note "The server holds messages for offline users"; info line "The server holds a message only until every app in this conversation has saved it. Only the two of you can download it; it stays encrypted, but the server sees who sent it and when."; the stop prompt says "If the other person does not keep it either, messages still waiting on the server are deleted." |
-| DK.9 | Alice's DM settings page | "Held until delivered · by the other person"; keeper note "Ask the server to hold messages for offline users" |
-| DK.10 | LongFast's settings page (kept by Bob, or already by the admin from an earlier script) | Today's words: "Stored…", a channel's keeper note ("You keep this history on the server", or "Ask the server to store this history" when the admin keeps it), "Anyone can read this channel's history: it uses the public default key."; none of the DM's |
+| DK.8 | Bob's settings page of the messages, History row; "End" tapped, then Cancel | The confirm step before the approval said "The server holds a message only until every app in this conversation has saved it. Only the two of you can download it; it stays encrypted, but the server sees who sent it and when."; then "Kept on the server until both of you have it.", and "End" asks "The server deletes what it still holds of this conversation, for both of you. Messages on your devices stay. Either of you can ask again." |
+| DK.9 | Alice's settings page of them | The same "Kept on the server until both of you have it.", nothing to ask or take back, "End" offered |
+| DK.10 | LongFast's settings page (approved by Bob, or already from an earlier script) | A channel's words: "Kept on the server for its members.", "Anyone can read this channel's history: it uses the public default key.", no "End"; none of a message's |
 
 
 ## 52-hardening: what strangers can send and browsers can do (`browser/52-hardening.mjs`)
@@ -1158,5 +1247,89 @@ stranger. That a dialog holds the focus and Escape closes it is RB.19, on the Re
 | HD.2 | A stranger's DM waits as a request; a radio sends the stranger a text "from us" | The request still waits (before: the forged text counted as our answer and let the stranger in) |
 | HD.3 | A waypoint at latitude 95.5, then one at a real place | The map draws the real one, now and after a reload, with no map error (before: the saved waypoint broke the map for good) |
 | HD.4 | The browser deletes the message database while the app runs; a text is sent | It is saved again (before: nothing was, until a reload) |
-| HD.5 | A changed channel page, Back, Discard | The page is left at once (before: it took a second Back) |
+| HD.5 | A changed channel page ("Show markers on map"), Back, Discard | The page is left at once (before: it took a second Back) |
 | HD.6 | A channel removed from its page, then Back | No editor (before: the page of the channel that took its slot) |
+
+## 53-channel-modes: how a channel is sent in (`browser/53-channel-modes.mjs`)
+
+docs/conversation-modes-plan.md §4.2, on a relay alone. A and B are new users with no saved channels; a fake radio listens on `msh/`
+as a gateway does.
+
+| ID | Check | Expected |
+|---|---|---|
+| MO.1 | A new user's conversation list | The channel "Default", "Direct", no number |
+| MO.2 | A and B each write in it | Each reads the other's text; "Relayed" on the sender's side, "Direct" on the reader's |
+| MO.3 | The listening radio | Nothing of either on `msh/` |
+| MO.4 | A radio writes in the Direct channel | A shows it, marked "Broadcast" |
+| MO.5 | A's thread, before and after | No line before; then "Radios do not get what you write." with "Send on Broadcast" |
+| MO.6 | B chooses Broadcast and number 2 | B's card says "Broadcast" and has the number 2 |
+| MO.7 | B writes | The radio gets the text once |
+| MO.8 | A, still Direct | Gets it once, marked "Broadcast"; B reads "Delivered to mesh" |
+| MO.9 | What A receives on `web/` meanwhile | No text of the channel |
+| MO.10 | A writes, Direct | B, on Broadcast, reads it, marked "Direct" |
+| MO.11 | The listening radio, the whole time | Nothing of A on `msh/` |
+| MO.12 | Two names on one key | Two channel ids |
+| MO.13 | A writes in the one | B has it there and not in the other |
+| MO.14 | A tool member of each channel (`weblisten --channel`) | One message in the one, none in the other |
+
+## 54-registered-broadcast: Broadcast needs an admin (`browser/54-registered-broadcast.mjs`)
+
+docs/conversation-modes-plan.md §4.4, §4.5, §6, on a registered stack. A is the admin, B a member; a fake radio listens on `msh/`.
+The admin's app also has another channel, approved with number 5.
+
+| ID | Check | Expected |
+|---|---|---|
+| RB.0 | The stack | Its relay has Relay Services registered |
+| RB.1 | B chooses Broadcast and number 5 | The request waits, the channel has no number, the page says B sends Direct until it is approved |
+| RB.2 | B writes | The other member gets it Direct ("Relayed"), the radio nothing |
+| RB.3 | The admin's list | "Broadcast for <channel>, number 5" |
+| RB.4 | Denied | B reads "Not approved by the admin. You send Direct here." and "Ask again" |
+| RB.5 | B writes | Still Direct, the radio nothing |
+| RB.6 | B asks again (number 5), the admin approves | The channel has number 5 in B's app |
+| RB.7 | The admin's app | The same number, although its other channel has it too, and keeps it |
+| RB.8 | B writes | The radio gets it once, the member once, marked "Broadcast"; "Delivered to mesh" |
+| RB.9 | The approval is taken back | The number is gone in both apps |
+| RB.10 | B writes | Direct, the radio nothing |
+| RB.11 | The admin pre-approves a channel on the Connection page, with number 3 | It is in the approved list with "Number 3" |
+| RB.12 | B | Has number 3 at once, chooses Broadcast without asking, and the radio gets the text |
+| RB.13 | Relay Services stopped, B writes there | "Broadcast failed, sent Direct"; the member has it Direct, the radio nothing |
+| RB.14 | The status dialog | Sent as Broadcast, web apps sent, radios not sent, "The server could not check the approval.", Resend |
+| RB.15 | Relay Services back, Resend | The radio gets the text; "Delivered to mesh" |
+| RB.16 | Both threads | The text once |
+
+## 55-registered-radio: a radio writes to a web user (`browser/55-registered-radio.mjs`)
+
+docs/conversation-modes-plan.md §4.3, on a registered stack. A is the admin, B the web user. The checks run twice: `RR` with a radio
+whose node number comes from its key, `RR.old` with one that has a number of its own (firmware up to 2.7).
+
+| ID | Check | Expected |
+|---|---|---|
+| RR.0 | The stack | Its relay has Relay Services registered |
+| RR.1, RR.old.1 | The radio's message | Shown, as a request, with nothing to type in |
+| RR.2, RR.old.2 | B approves the request | The text field is closed: "Messages to <radio> go over the mesh. An admin has to approve that.", "Ask the admin", and that the radio shows its message as not delivered |
+| RR.3, RR.old.3 | The radio's two messages so far (`dm --await`) | No acknowledgment for either |
+| RR.4, RR.old.4 | B taps "Ask the admin" | Waiting; the field stays closed |
+| RR.5 | The admin's list | "Broadcast for …", no node number beside the keys |
+| RR.old.5 | The admin's list | It also names the radio's node number |
+| RR.6, RR.old.6 | The admin approves | B's field opens |
+| RR.7, RR.old.7 | The radio writes again | It is acknowledged |
+| RR.8, RR.old.8 | B answers (`dmwait`) | The radio reads the text; B reads that the radio has it |
+
+## 56-registered-history: served from joining on; announce and position (`browser/56-registered-history.mjs`)
+
+docs/conversation-modes-plan.md §4.4, §4.7, §7, on a registered stack. A is the admin, B joins a channel later. The channel is
+approved for Broadcast and history. A further channel is approved but A sends Direct in it, and one is on Broadcast but not approved
+and carries A's position.
+
+| ID | Check | Expected |
+|---|---|---|
+| RG.0 | The stack and the approvals | Registered; approved in advance with the tool |
+| RG.1 | Before B's app joins, a member who pages either side (`webstream`) | Nothing of what was written before |
+| RG.2 | B joins, goes offline; a Direct text, a radio's text and a Broadcast text are sent; B comes back | B gets the three from the history, each once |
+| RG.3 | Their marks | "Direct", "Broadcast", "Broadcast" |
+| RG.4 | B's thread | Nothing from before B joined |
+| RG.5 | A taps "Announce node" | "sent on Broadcast" for LongFast and the channel; "sent Direct, to web apps" for the other two |
+| RG.6 | The listening radio | A's node info on those two channels only |
+| RG.7 | The web members of the other two (`weblisten`) | They get it |
+| RG.8 | A shares their location | A position in the channel nobody approved reaches its web apps; the radio hears none |
+| RG.9 | That channel is approved | The position goes on the air by itself |

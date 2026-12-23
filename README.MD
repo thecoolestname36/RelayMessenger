@@ -1,6 +1,6 @@
 # RelayMessenger
 
-![RelayMessenger on a phone: conversations, a channel, a direct message thread and the node map](docs/images/showcase.png)
+![RelayMessenger on a phone: conversations, a channel, a message thread and the node map](docs/images/showcase.png)
 
 RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpose gateway between a Meshtastic mesh network and web clients.
 
@@ -9,115 +9,125 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
 ## Goal
 - A browser-based Meshtastic client that talks to real nodes through an embedded MQTT broker:
   - Channel chat (PSK, AES-CTR) and PKI direct messages.
-  - Direct messages between two web apps: a DM switches to Direct by itself once the other person is on the web app, travels on its own `web/` topics, sealed between the two keys, and reaches only those two apps, never a radio. A switch per DM turns it off (back to a Meshtastic message, radios included). "Share my contact" in Settings, User gives a link and QR code that starts a Direct DM with no approval; a first message from someone new is a request you approve or deny.
-  - A DM says whether it arrived, to a radio and to a web app alike: "Delivered to recipient" once the other device has it, "Relayed, not confirmed by recipient" until then. It never says that anyone read it. When the other device cannot take it (a radio that lacks your key or cannot read the message, a web app that is on Direct while the message went as Broadcast) it says "Not received" with the reason, and Resend sends it again. Channel messages have no such status.
-  - Node map from POSITION packets.
-  - Sharing the browser's location as a Meshtastic position.
-  - Sending your location once in a DM (empty Send, or hold Send): a position report plus a message naming you to a radio, one sealed message to a web app; it lands on the other person's map whatever channels are checked.
-- Optional services beside the chat: message history that someone chose to keep, and push notifications.
+  - **Nothing is broadcast unless you ask.** Each channel, and each message between two people on the web app, is **Direct** until you choose **Broadcast** for it. Direct goes from web app to web app, sealed, and no radio gets it. Broadcast is Meshtastic on the mesh: radios and everyone on the server can see the traffic. The choice is about what you send; you read everything, whichever way it came. A message with a radio is Broadcast, as a radio has no other way.
+  - "Share my contact" in Settings, User gives a link and QR code that starts a Direct message with no request; a first message from someone new is a request you approve or deny.
+  - A message to a person says whether it arrived, to a radio and to a web app alike: "Delivered to recipient" once the other device has it, "Relayed, not confirmed by recipient" until then. It never says that anyone read it. When a radio cannot take it (it lacks your key or cannot read the message) it says "Not received" with the reason, and Resend sends it again. Channel messages have no such status.
+  - Node map from POSITION packets, and pins that you send to one or more channels or messages.
+  - Sharing the browser's location as a Meshtastic position, on a channel either way.
+  - Sending your location once in a message (empty Send, or hold Send): a position report plus a message naming you to a radio, one sealed message to a web app; it lands on the other person's map whatever channels are checked.
+- Optional services beside the chat: an admin's approval of Broadcast, push notifications and stored history.
 
 ## Architecture
-- **Relay (`RelayMessenger.Server.Relay`)**: an embedded MQTT broker (`MQTTnet.Server`) and nothing else:
+- **Relay (`RelayMessenger.Server.Relay`)**: an embedded MQTT broker (`MQTTnet.Server`):
   - A raw TCP listener on port `1883` for Meshtastic nodes.
   - MQTT-over-WebSocket at `/msh` (served as `wss://`) for web clients.
-  - It enforces a topic ACL, stamps each packet with its time and source, and forwards the bytes untouched. It never decodes, decrypts, stores or publishes. `msh/` is the Meshtastic mesh; `web/` carries Direct messages between two web apps, for a web session with a proven key only: a radio can neither subscribe nor publish there.
-- **Relay Services (`RelayMessenger.Server.Services`)**: a separate, optional process with a REST API and a SignalR hub. It reads the relay with a read-only account. Without it, chat, map and direct messages still work. Its modules:
-  - **Access**: who the admins and approved users are, and requests for approval.
-  - **History**: the encrypted packets, and the sealed Direct messages, of conversations someone keeps.
-  - **Push**: Web Push notifications for those conversations, for a message a web app sent.
+  - It enforces a topic ACL, stamps each packet with its time and source, and forwards the bytes untouched. It never decrypts, stores or publishes. `msh/` is the Meshtastic mesh; `web/` carries what goes between web apps (messages and Direct channels), for a web session with a proven key only: a radio can neither subscribe nor publish there.
+  - With Relay Services registered (`Approval:Url`), it asks them before it passes on what a web app sends on `msh/`. Radios always pass.
+- **Relay Services (`RelayMessenger.Server.Services`)**: a separate, optional process with a REST API and a SignalR hub. It reads the relay with a read-only account. Without it, chat, map and messages still work. Its modules:
+  - **Access**: the admins, and what they approved: Broadcast, notifications and history, each for a channel or a conversation.
+  - **History**: with a store, the encrypted packets and sealed messages of the conversations approved for it.
+  - **Push**: Web Push notifications for the conversations approved for them, for a message a web app sent.
 - **Client (`RelayMessenger.Client`)**: Blazor WASM PWA that acts as a virtual Meshtastic node:
   - `MqttService` handles the transport.
-  - `MessageRouterService` handles routing, send and receive, with its `web/` half for Direct messages; `Services/Direct/` holds their state and rules.
-  - `RelayServicesClient` handles Relay Services: `HistorySync` loads missed messages, `NotificationService` notifications.
+  - `MessageRouterService` handles routing, send and receive, with its `web/` half for messages and Direct channels. `MeshGate` lets nothing onto `msh/` that the user did not choose.
+  - `RelayServicesClient` handles Relay Services: `ApprovalsClient` asks for approvals, `HistorySync` loads missed messages, `NotificationService` notifications.
   - `Services/Mesh/MeshCrypto` + `MeshPacketCodec` handle Meshtastic crypto and `ServiceEnvelope`s.
   - `MeshIdentityService` and `ChannelService` keep the identity and channels in localStorage.
   - `NodeService` holds node and user state.
   - The map (MapLibre GL with OpenFreeMap tiles) and Geolocation are reached via JS interop.
-- **Store (`RelayMessenger.Server.Store`)**: an optional small process on the LAN that holds the stored packets in memory, so that Relay Services can restart without losing them. It has no connection to the relay.
-- **Shared (`RelayMessenger.Shared`)**: what both sides agree on: the identity proof, send limits, the Relay Services contract and the Direct message format (`WebTopic`, `WebMessage`).
-- **UI**: a single page in the style of the Meshtastic Android app, with bottom tabs for Conversations, Nodes, Map, Settings and Connection. Connection has a live packet stream for debugging: decrypted packets in full, and undecryptable ones with their ciphertext truncated.
+- **Store (`RelayMessenger.Server.Store`)**: a small process on the LAN that holds all stored history in memory. Without it there is no history. It has no connection to the relay.
+- **Shared (`RelayMessenger.Shared`)**: what both sides agree on: the identity proof, send limits, the Relay Services contract and the `web/` format (`WebTopic`, `WebMessage`, `DirectChannel`).
+- **UI**: a single page in the style of the Meshtastic Android app, with bottom tabs for Conversations (channels and messages in one list, newest first), Nodes, Map, Settings and Connection. Connection has a live packet stream for debugging: decrypted packets in full, and undecryptable ones with their ciphertext truncated.
 
 See `docs/architecture.md` for the full flow and for how to configure physical nodes.
 
 ## Key Technical Notes
 - **Strict Protocol Compliance**: Everything under `msh/#` is standard Meshtastic binary Protobuf (`ServiceEnvelope` on `msh/{region}/2/e/{channel}/{!gateway}`). JSON is forbidden for mesh data. `web/` is not Meshtastic and no radio sees it; JSON appears only inside its sealed payload.
-- **Crypto (client-side, managed)**: Implemented with BouncyCastle via the Meshtastic NuGet, because WebCrypto lacks AES-CCM. The relay never sees keys or plaintext, and no server holds a key that opens a message: Relay Services sees only public keys (a channel's public signing key, derived from its PSK in the web app, and each person's) and signatures, and serves a conversation to its members only ([docs/no-server-keys-plan.md](docs/no-server-keys-plan.md)).
+- **Crypto (client-side, managed)**: Implemented with BouncyCastle via the Meshtastic NuGet, because WebCrypto lacks AES-CCM. The relay never sees keys or plaintext, and no server holds a key that opens a message: Relay Services sees only public keys (a channel's, derived in the web app from its name and PSK, and each person's) and signatures, and serves a conversation to its members only ([docs/no-server-keys-plan.md](docs/no-server-keys-plan.md)).
   - Channels: AES-CTR with the expanded PSK (`AQ==` = default LongFast key).
-  - DMs: X25519 + AES-CCM (PKI).
-  - Direct messages (`web/1/{kind}/{to}/{from}`, whole public keys): X25519 between the two identity keys, HKDF-SHA256, AES-256-CCM, in a payload of up to 16 KB with a text of up to 2,000 bytes (Meshtastic's 200 stays on `msh/`). The relay and Relay Services see which two keys write, when and how large (the relay must, to deliver), never what; other web clients and radios see nothing, because the relay hands a message only to the two keys. The format, the topic rules and the reasons are in [docs/direct-delivery-plan.md](docs/direct-delivery-plan.md).
+  - DMs (Broadcast): X25519 + AES-CCM (PKI).
+  - Direct (`web/1/{scope}/{kind}/{address}/{from}`): a message between two people (`dm`) is sealed between their two identity keys (X25519, HKDF-SHA256, AES-256-CCM), a channel's (`ch`) with a key made from its name and PSK. Sizes are Meshtastic's: a text is at most 200 bytes. The relay and Relay Services see who writes, to whom or in which channel, when and how large, never what. A channel with a public key or none can be read by anyone who knows its name. See [docs/conversation-modes-plan.md](docs/conversation-modes-plan.md) §5.
 - **Identity**: an X25519 key pair and names, generated on first run, stored in localStorage, announced via NODEINFO once you first send something, and regenerable or restorable (paste a saved private key) in Settings. The node number is never chosen: it is `crc32(public key)`, as Meshtastic firmware 2.8 numbers nodes, so a new key is a new node.
 - **Coordinates**: divide `LatitudeI` / `LongitudeI` by 10,000,000; drop missing or `(0,0)`.
 - **State**: the client `NodeService` applies position updates Last-Write-Wins by timestamp. The relay holds no state.
 
 ## Traffic quick reference
-What the web client, the radios and Relay Services send and receive, and how stored history is kept away from the radios. The
-figure has one section per feature: connecting, the mesh (`msh/`), Direct messages between two web apps (`web/`), and history and
-notifications (HTTPS). Each column is a place, each pill one kind of traffic, drawn between the places it travels and pointing
+The figure shows how the web client, the radios and Relay Services connect, and how stored history is kept away from the radios. Each column is a place, each pill one kind of traffic, drawn between the places it travels and pointing
 at where it goes, in the colour of who sends it: the web client navy, Relay Services dark green, the relay light green, radios
 orange. An orange dashed outline marks traffic from the web to the air: the one way a web client reaches a radio, with a new
 packet it sends, relayed live like any MQTT downlink. A black dashed outline marks traffic from the air to the web: a radio's
 packet reaching the web clients, whether the radio is online through the phone app or by itself. Red pills end in a cross: those paths do not exist.
 
-On `web/` there are four kinds of message, all sealed the same way: a `text`, a `mode` (a text was dropped because the app is on Direct),
-an `ack` (these texts arrived) and a `react` (an emoji on a message). A DM to a radio asks for an acknowledgment; the radio's answer comes back as any other live packet.
+The figure does not show Direct channels (`web/1/ch/{kind}/{channel}/{from}`, handed to every member's app), the relay's
+approval question to Relay Services, or the store.
 
-![Traffic between web clients, the relay, Relay Services and radios: the web client connects to the relay, proves its key, subscribes to msh/{region}/2/e/# and publishes packets it builds, which the broker relays live and a gateway radio transmits; radios uplink what they hear and the broker relays it live to the web clients; Relay Services subscribes with a read-only account and stores the packets of kept conversations; two web clients send each other Direct messages and their confirmations on web/ topics, which the broker hands only to the recipient and to the sender's other devices, and which no radio can subscribe to or publish on; the web client asks Relay Services for history over HTTPS and gets it in the response; a SignalR connection tells it when a chat's status changed and never carries packets; Relay Services sends notifications through the browser's push service; Relay Services can never publish, and nothing stored reaches a radio](docs/images/mqtt-flows.svg)
+![Traffic between web clients, the relay, Relay Services and radios](docs/images/mqtt-flows.svg)
 
 **Radio safety: old packets never reach a radio.** A gateway radio puts what it receives over MQTT on the air, so stored
 history must never be delivered to one. The split guarantees it, without trusting the web client:
 - **The relay has nothing old.** It stores no packets, sends nothing on connect or subscribe, clears the retain flag on every
   publish and keeps no sessions. Radios get only what is published live, as it happens. A web client cannot connect under a
   radio's client id, so it can never take over that radio's connection.
-- **Relay Services cannot publish.** It has no code that publishes to MQTT, and the relay refuses every publish from its
-  accounts. Stored packets leave it one way: in the HTTPS response to the browser that asked.
+- **Relay Services and the store cannot publish.** Neither has code that publishes to MQTT, and the relay refuses every publish
+  from a service account. Stored packets leave one way: in the HTTPS response to the browser that asked.
 - **Radios cannot ask.** History is behind an HTTPS API and a key proof; MQTT has no request for it.
-- **The web client never republishes.** It publishes only packets it builds itself. Stored packets are decoded and shown,
-  never sent back, and never answered on `msh/` (no acknowledgments, position or NodeInfo replies to history). The one thing it
-  may answer a stored Direct message with is a notice or a confirmation on `web/`, a topic no radio can subscribe to: the relay's ACL gives a
-  radio no access to it.
-- **A confirmation puts nothing old on the air.** When a radio answers a DM, the web client may send it two things: an acknowledgment, if
-  the radio asks for one, and its own NodeInfo, if the radio said that it lacks the key. Only a live answer gets either, never a stored
-  or an old one.
-- **Covered by tests.** `RadioSafety_*` (among them `RadioSafety_AWebTopic_NeverReachesARadio`: a radio's `web/` subscription and publish are refused and it gets none) and `ServiceAccount_CannotPublish` in `RelayMessenger.Server.Relay.UnitTests`,
-  `ServicesNeverPublish_NotInCode_AndNotWhileServingHistory` in `RelayMessenger.Server.Services.UnitTests`, and
-  `PagedPacket_NeverTriggersAckPositionOrNodeInfoReply` in the client's tests. They must keep passing.
+- **The web client never republishes.** Everything it publishes on `msh/` passes one gate, which takes only a packet of its own,
+  in a conversation the user sends in on Broadcast. Stored packets are decoded and shown, never sent back, and never answered on
+  `msh/` (no acknowledgments, position or NodeInfo replies to history). The one thing it may answer a stored message with is a
+  confirmation on `web/`, which no radio can subscribe to.
+- **A confirmation puts nothing old on the air.** When a radio answers a message, the web client may send it two things: an
+  acknowledgment, if the radio asks for one, and its own NodeInfo, if the radio said that it lacks the key. Only a live answer
+  gets either, never a stored or an old one.
+- **Covered by tests.** `RadioSafety_*` in the relay's, the store's and the client's tests, `ServiceAccount_CannotPublish`,
+  `ServicesNeverPublish_NotInCode_AndNotWhileServingHistory` and `PagedPacket_NeverTriggersAckPositionOrNodeInfoReply` (the list is
+  in `AGENTS.md`). They must keep passing.
+
+## Approvals
+Where Relay Services is registered at the relay, an admin approves three things, each on its own, for a channel or for a
+conversation between two people: **Broadcast** (sending on the mesh), **notifications** and **history**. An approval is the
+whole channel's, or holds in both directions; nobody is approved as a person. Any member asks in the conversation's settings; an
+admin's own request is approved at once, and an admin can approve a channel they are in before anybody asks. A no blocks until
+an admin changes it.
+
+- Until Broadcast is approved, a channel is read as usual and what you write there goes Direct. A radio's message to you can be
+  read but not answered.
+- While Relay Services does not answer, nothing a web app sends passes on the mesh. A channel text goes to the web apps and says
+  "Broadcast failed, sent Direct". Radios go on.
+- A relay without Relay Services asks nothing: everybody broadcasts as they choose.
 
 ## Message history
-Chat is stored in two separate places, and neither is automatic for everyone.
+Chat is stored in two places.
 
-- **In Relay Services, only what someone asked it to keep.** An admin can keep a channel for everyone. An approved user can keep
-  a conversation with the Keeper button in its settings (a *lease*); other users ask the admin for approval. A conversation that nothing keeps
-  is not stored, and stopping deletes its stored messages at once. Storage starts from the moment it is kept: nothing older
-  exists to restore. Packets are held in memory, so a restart of Relay Services empties the history (unless the optional
-  [store](#store-relaymessengerserverstore) holds them); what is kept, and for
-  whom, is saved. A channel without a key is never stored. A Direct message is kept, sealed, with the DM it belongs to, and only
-  a device with one of its two keys gets it (a radio's DM is filed by node number and is served to a DM that maps to those nodes). Its confirmations are kept with it (a sender who was away learns that it arrived when
-  its history syncs), and each counts as a packet in `History:MaxPackets`.
-- **On each device, the newest 5,000 messages per conversation** (10,000 in all), in that browser's own storage. It is not shared: another
-  user, or your own other browser, never sees it.
+- **On the server, only what an admin approved for history**, and only with a [store](#store-relaymessengerserverstore), which
+  holds it in memory: a restart of the store empties it, a restart of Relay Services does not. Storage starts when it is approved:
+  nothing older exists. Only members read it, a channel's from the time they joined. Taking the approval back deletes it at once,
+  and either of two people can end the history of their conversation. A message between two people leaves the server once both
+  sides have it. A radio's message is filed by node number; with a radio before firmware 2.8 nothing of the conversation is stored.
+- **On each device, the newest 5,000 messages per conversation** (10,000 in all), in that browser's own storage. It is not shared:
+  another user, or your own other browser, never sees it.
 
-When a member of a kept channel opens it (the app proves it has the channel's key by a signature, never by sending the key), the app asks Relay Services for the messages it is missing and shows
-them, so a user who comes back to a kept channel gets its history restored whoever kept it. The thread's cloud icon shows when
-that conversation is stored. "Load history" in the conversation's settings is a per-device switch (on unless turned off):
-turned off, that device loads nothing for it, and turned back on, it loads only what is stored from then on.
+The app asks for the messages it is missing by itself (it proves that it has a channel's key by a signature, never by sending the
+key). "Load history" in the conversation's settings is a per-device switch (on unless turned off).
 
 - **Radios never get history** (see Radio safety above), so old traffic cannot be put on the air.
-- **Privacy.** Messages stay encrypted where they are stored, but a conversation's members can download its stored history, so
-  the server sees who sent what and when. Threads show this warning (stronger for default-key channels such as LongFast, which anyone can read).
+- **Privacy.** Messages stay encrypted where they are stored, but a conversation's members can download its stored history, and
+  the server sees who sent what and when. A channel with a public key or none can be read by anyone who knows its name.
 
 ## Notifications
 A chat can notify while the app is closed, through the browser's own push service (Web Push). Chrome, Edge and Firefox on
 Android and desktop work; iPhones are not supported yet.
 
-- **A chat notifies only while its history is kept.** For a direct message that is all it takes: both people can be notified. A Direct message alerts only the recipient's key.
-  For a channel, an approved user also turns notifications on, and everyone in the channel can then use them.
+- **A chat notifies once an admin approved notifications for it.** History and a store are not needed.
 - **Each person decides for their own device.** The browser's permission is asked once, and each chat can be switched off.
-- **No key goes to the server.** The web app that sends a message says so on the packet (a header the relay hands to Relay Services only), and for a channel text signs it with a key made from the channel's key, so Relay Services can alert without reading the message. The channel stays end-to-end encrypted.
-- **A message sent from a radio does not notify**: you see it when you open the app (the app says so in Connection → Notifications).
-- **The notification holds no message text.** It says which channel, or that a direct message came.
-- Channels without a key get no notifications, and channels with a well-known key (such as LongFast) only for approved users.
+- **No key goes to the server.** A Direct text alerts by where it was published. For a text on the mesh the sending web app says
+  what it is on the packet (a header the relay hands to Relay Services only) and signs a channel text with a key made from the
+  channel's, so Relay Services can alert without reading it.
+- **A message sent from a radio does not notify**: you see it when you open the app.
+- **The notification holds no message text.** It says which channel, or that a direct message came, and "New message" when this
+  device loads that chat's history, "New activity" when not.
 
-The design of Relay Services is in [docs/relay-services-plan.md](docs/relay-services-plan.md).
+The design of Relay Services is in [docs/relay-services-plan.md](docs/relay-services-plan.md) and
+[docs/approvals-contract.md](docs/approvals-contract.md).
 
 ## Development Commands
 ```bash
@@ -126,10 +136,11 @@ dotnet test RelayMessenger.sln --nologo -v normal
 dotnet test RelayMessenger.Server.Relay.UnitTests/RelayMessenger.Server.Relay.UnitTests.csproj --filter "FullyQualifiedName~<TestName>" --nologo -v normal
 ```
 
-To run it locally, start each in its own terminal, then open http://localhost:5001:
+To run it locally, start each in its own terminal, then open http://localhost:5001 (the store is needed for history only, and the Development settings register nothing at the relay, so nothing needs an approval):
 ```bash
 dotnet run --project RelayMessenger.Server.Relay
-ASPNETCORE_ENVIRONMENT=Development dotnet run --project RelayMessenger.Server.Services
+dotnet run --project RelayMessenger.Server.Store
+ASPNETCORE_ENVIRONMENT=Development Store__Url=http://localhost:5200 dotnet run --project RelayMessenger.Server.Services
 dotnet run --project RelayMessenger.Client
 ```
 
@@ -156,9 +167,11 @@ renewal): restart it after changing anything else.
 | `RelayAuth:Device:Username` / `Password` | none | The radio login. Both must be set, or no radio can connect (the relay warns at start-up). This is a secret: keep it in `appsettings.Local.json` or an environment variable |
 | `RelayAuth:Web:AllowedOrigins` | `[]` | Browser origins allowed to open the `/msh` WebSocket (`https://relay-app.example.com`, or `*.example.com` for subdomains). **Empty allows every origin**: set it in production |
 | `RelayAuth:Services` | `[]` | Read-only accounts (`Username`, `Password`) for Relay Services: one each for History and Push. They can subscribe but never publish. Secrets; never reuse the radio login |
+| `Approval:Url` | empty | The address of Relay Services as the relay reaches it (`http://host:port`, nothing after it). Set, the relay asks them before it passes on what a web app sends on `msh/`, and refuses while they do not answer. Empty: nothing needs an approval |
+| `Approval:Key` | empty | The secret the relay shows with that question: Relay Services' `Access:RelayKey`. Needed with `Approval:Url` |
 | `RateLimit:Enabled` | `true` | Publish limits for web sessions (both below); a client over the limit is disconnected. Radios are not limited |
 | `RateLimit:Web:PermitsPerSecond` / `Burst` | `1` / `3` | Average publishes per second on `msh/`, and how many may go back to back |
-| `RateLimit:WebDirect:PermitsPerSecond` / `Burst` | `1` / `3` | The same for Direct messages on `web/`, counted apart, so a Direct text and a mesh packet never wait for each other |
+| `RateLimit:WebDirect:PermitsPerSecond` / `Burst` | `1` / `3` | The same for `web/` (messages and Direct channels), counted apart, so a Direct text and a mesh packet never wait for each other |
 | `Logging:LogLevel` | `Information` | Standard ASP.NET Core logging |
 
 Editors with JSON Schema support (Visual Studio, VS Code, Rider) complete and check these settings from
@@ -186,7 +199,7 @@ Direct HTTPS with Let's Encrypt certificate files, plain-HTTP LAN setups and rad
 
 ### Relay Services (`RelayMessenger.Server.Services`)
 
-Optional: leave it out, and leave the client's `RelayServices:Url` empty, for chat, map and direct messages only. The same
+Optional: leave it out, and leave the client's `RelayServices:Url` empty, for chat, map and messages only. To have an admin approve what web apps broadcast, register it at the relay (`Approval:Url`, above). The same
 sources apply as for the relay. A value it cannot use (a malformed address, an empty region, a missing relay account) stops it at
 start-up with a message.
 
@@ -196,12 +209,12 @@ start-up with a message.
 | `Services:RelayUrl` | `ws://localhost:5000/msh` | The relay: `ws(s)://host/msh` or `mqtt(s)://host:1883`. The default fits a relay on the same machine |
 | `Services:Region` | `US` | The root-topic region. It must match the client's `MqttSettings:Region` |
 | `Services:AllowedOrigins` | `[]` | Web app origins allowed. **Empty refuses every browser** |
-| `Services:StateDirectory` | `.` | Where `access.json`, `history.json` and `subscriptions.json` are saved. Back them up |
+| `Services:StateDirectory` | `.` | Where `approvals.json` (what the admins answered) and `subscriptions.json` are saved. Back them up |
 | `Access:AdminKeys` | `[]` | Admins: base64 X25519 **public** keys (see below) |
-| `Access:MaxAccessRequests` | `100` | Most access requests waiting for an admin at once |
-| `History:Enabled` | `true` | Turn history (and with it notifications) off: its routes answer 404 and the apps hide it |
-| `History:MaxPackets` | `50000` | Most packets kept in memory for all kept conversations; when full, one is dropped for each new one. It also bounds the bytes, at 1 KB for each packet of the limit (50 MB by default): a mesh packet is about 300 bytes, a Direct message up to 16 KB, so many large ones push others out sooner. With a store, its own setting counts |
-| `Store:Url` | empty | The optional [store](#store-relaymessengerserverstore), e.g. `http://192.168.1.13:5200`. Empty keeps packets in this process, and a restart empties them |
+| `Access:RelayKey` | empty | The secret of the relay's question: the relay's `Approval:Key`. Empty: the route `/internal/v1/broadcast/check` is not there. The route is for the relay alone, on the LAN: no tunnel or proxy may forward it. A relay on another machine needs an endpoint on the LAN (`Kestrel:Endpoints:Lan:Url`) |
+| `Access:MaxApprovalRequests` | `100` | Most approval requests waiting for an admin at once |
+| `History:Enabled` | `true` | Turn history off: its routes answer 404 and nothing is stored |
+| `Store:Url` | empty | The [store](#store-relaymessengerserverstore), e.g. `http://192.168.1.13:5200`. Empty: no history; everything else works |
 | `Store:Key` | empty | The store's shared secret, the same value as in its settings |
 | `History:PingIntervalSeconds` | `5` | How often History pings the relay (1 to 60), so that it knows on a quiet link that nothing was missed |
 | `History:Relay:Username` / `Password` | none | Its account from the relay's `RelayAuth:Services` |
@@ -222,7 +235,8 @@ Example `appsettings.Local.json`:
     "Region": "US",
     "AllowedOrigins": [ "https://messenger.example.com" ]
   },
-  "Access": { "AdminKeys": [ "<your public key>" ] },
+  "Access": { "AdminKeys": [ "<your public key>" ], "RelayKey": "a-fourth-long-random-value" },
+  "Store": { "Url": "http://192.168.1.13:5200", "Key": "a-fifth-long-random-value" },
   "History": { "Relay": { "Username": "history", "Password": "another-long-random-password" } },
   "Push": {
     "Enabled": true,
@@ -241,19 +255,17 @@ before releasing it. A tag that moved after it was released is refused; to go ba
 1. Open the app, Settings → Security, and copy the **public key** (never the private key: only the
    public one is needed, and a private key in the list never matches).
 2. Put it in `Access:AdminKeys` (or `Access__AdminKeys__0`) and restart Relay Services.
-3. Reconnect the app. Settings → User shows your node ID, and the **Admin** section appears at the bottom of the
-   **Connection** tab.
+3. Reconnect the app. On the **Connection** tab, Relay Services → **Approvals** then says "You are an admin" and lists what others ask for.
 
 To use the same admin identity in another browser, paste the saved private key under Settings → Security there. Each
-browser origin keeps its own identity. Admins choose which channels keep history for everyone and approve users who ask
-for it. A lost admin key is replaced by editing the list and restarting.
+browser origin keeps its own identity. A lost admin key is replaced by editing the list and restarting.
 
 ### Store (`RelayMessenger.Server.Store`)
 
-Optional: a small process that holds the stored packets in its memory, so that Relay Services can be restarted without losing
-them. Messages sent while Relay Services is down are still not stored, and a restart of the store empties it. Only Relay
-Services talks to it: give it a LAN address, no tunnel, and open its port to the Relay Services machine only. The same sources
-apply as for the relay. The design is in [docs/store-plan.md](docs/store-plan.md).
+Needed for history only: a small process that holds every stored packet in its memory. Relay Services keeps none, so they can be
+restarted without losing them. Messages sent while Relay Services is down are not stored, and a restart of the store empties it.
+Only Relay Services talks to it: give it a LAN address, no tunnel, and open its port to the Relay Services machine only. The same
+sources apply as for the relay. The design is in [docs/store-plan.md](docs/store-plan.md).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -280,7 +292,7 @@ the checkout must be exactly that tag, with nothing uncommitted (`--allow-untagg
 | Setting | Default | Meaning |
 |---|---|---|
 | `MqttSettings:BrokerUrl` | none | **Required.** The relay's WebSocket address, e.g. `wss://relay.example.com/msh` (`ws://` only for local development: an https page cannot use it) |
-| `RelayServices:Url` | empty | Relay Services' address, e.g. `https://services.example.com`. Empty hides history, access and notifications |
+| `RelayServices:Url` | empty | Relay Services' address, e.g. `https://services.example.com`. Empty hides approvals, history and notifications |
 | `MqttSettings:Region` | `US` | Meshtastic root-topic region; the app subscribes to `msh/{Region}/2/e/#` |
 | `MqttSettings:DeviceServer` | empty | `host:port` shown in Connection → "Set up a radio" for radios with their own network. Empty hides that option |
 | `MqttSettings:DeviceTls` | `false` | Tells radio owners to turn TLS on, when the relay's radio endpoint uses it. It does not change how the app connects |
@@ -288,8 +300,8 @@ the checkout must be exactly that tag, with nothing uncommitted (`--allow-untagg
 | `Map:DefaultLatitude` / `DefaultLongitude` | not set | Where the map first looks, until the user moves it. Set both or neither; not set, the map fits the nodes |
 | `Map:DefaultZoom` | `10` | Zoom (0 to 22) of that view |
 | `DefaultChannel:Name` / `Psk` | not set (`Default`, `AQ==`) | The one channel a browser starts with, in place of the built-in one (below) |
-| `DefaultChannel:BroadcastPosition` | `false` | Our position is broadcast on that channel (which then also answers position requests) |
-| `DefaultChannel:PositionRequests` | `false` | That channel answers position requests |
+| `DefaultChannel:BroadcastPosition` | `false` | Our position is shared on that channel, the way the user sends there |
+| `DefaultChannel:PositionRequests` | `false` | That channel answers position requests while the user sends on Broadcast there |
 | `DefaultChannel:PositionPrecision` | `13` | Position precision in bits for it (10 to 19, or 32 for precise) |
 | `LocationSharing:IntervalMinutes` | `5` | Default longest time between position broadcasts (1 to 1440) |
 | `LocationSharing:SmartEnabled` | `true` | Also broadcast after moving far enough |
@@ -314,10 +326,11 @@ Example `wwwroot/appsettings.Local.json`:
 ```
 
 **Default channel.** `DefaultChannel` is the one channel (name and key) a browser has the first time it runs, in place of
-LongFast, so your community opens on its own channel. Users add more in Settings (up to 8, as in the Meshtastic app).
-`Name` is at most 11 characters with no `/`, `#` or `+`; `Psk` is base64 of 16 or 32 bytes (`AQ==` is Meshtastic's default
+the built-in `Default`, so your community opens on its own channel. It starts without a number and Direct, like every channel.
+`Name` is at most 11 bytes with no `/`, `#` or `+`; `Psk` is base64 of 16 or 32 bytes (`AQ==` is Meshtastic's default
 key; empty means no encryption). Our position can go out on only one channel, so the flag lives here: with
-`"BroadcastPosition": true` this channel carries it (and answers position requests), at `PositionPrecision` (capped for the key, as for any saved value); `"PositionRequests": true` only answers requests.
+`"BroadcastPosition": true` this channel carries it, at `PositionPrecision` (capped for the key, as for any saved value);
+`"PositionRequests": true` answers position requests, once the user sends on Broadcast there.
 
 ```json
 {
@@ -337,7 +350,7 @@ client, or its connections are refused.
 ## More documentation
 - [Login flow](docs/login-flow.md): how the web app, radios and Relay Services sign in, with sequence diagrams.
 - [Architecture](docs/architecture.md): the parts and what each one does.
-- [Direct messages between web apps](docs/direct-delivery-plan.md): the design record of the `web/` topics, the sealed format, the switch, requests and contact links.
+- [Unicast, multicast, broadcast](docs/conversation-modes-plan.md) and [approvals](docs/approvals-contract.md): the design of Direct and Broadcast.
 - [Everything else](docs/README.md): the design records.
 
 ## AI Agent Context

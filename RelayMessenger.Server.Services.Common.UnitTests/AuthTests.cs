@@ -5,7 +5,7 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Common.UnitTests;
 
-/// <summary>Token issue, the authentication handler and the three policies, through the HTTP pipeline.</summary>
+/// <summary>Token issue, the authentication handler and the two policies, through the HTTP pipeline.</summary>
 public class AuthTests
 {
     [Fact]
@@ -48,23 +48,23 @@ public class AuthTests
     }
 
     [Fact]
-    public async Task SecondKeyForATrustedNode_IsRefused()
+    public async Task SecondKeyForAnAdminsNode_IsRefused()
     {
         await using var app = await TestApp.StartAsync();
-        var trusted = new TestIdentity();
-        app.Trust.Levels[trusted.Key] = TrustLevel.Approved;
-        // A second key with the trusted key's node: stand in for a crc32 collision by making the fake bind the node to another key.
+        var admin = new TestIdentity();
+        app.Trust.Levels[admin.Key] = TrustLevel.Admin;
+        // A second key with the admin's node: stand in for a crc32 collision by making the fake bind the node to another key.
         var other = new TestIdentity();
-        app.Trust.Bound[other.Node] = trusted.Key;
+        app.Trust.Bound[other.Node] = admin.Key;
 
         var challenge = (await app.Client.GetFromJsonAsync<ChallengeResponse>(ServicesRoutes.AuthChallenge, ServicesJson.Options))!;
         var refused = await app.Client.PostAsJsonAsync(ServicesRoutes.AuthToken,
             new TokenRequest(other.Key, challenge.Id, other.Answer(challenge.Challenge, challenge.Id)), ServicesJson.Options);
         Assert.Equal((403, ServicesErrors.NodeBound), await TestApp.ErrorOf(refused));
 
-        // The trusted key itself, whose node is bound to it, still gets a token.
-        app.Trust.Bound[trusted.Node] = trusted.Key;
-        Assert.NotEmpty((await app.LoginAsync(trusted)).Token);
+        // The admin, whose node is bound to that key, still gets a token.
+        app.Trust.Bound[admin.Node] = admin.Key;
+        Assert.NotEmpty((await app.LoginAsync(admin)).Token);
     }
 
     [Fact]
@@ -86,26 +86,21 @@ public class AuthTests
     }
 
     [Fact]
-    public async Task TrustFollowsApproval_ApprovedAndAdminPoliciesAreCheckedAtRequestTime()
+    public async Task TheAdminPolicy_IsCheckedAtRequestTime_NotOnlyAtLogin()
     {
         await using var app = await TestApp.StartAsync();
         var who = new TestIdentity();
         var token = (await app.LoginAsync(who)).Token;
         async Task<(int, string?)> Ask(string path) => await TestApp.ErrorOf(await app.Client.SendAsync(app.Request(HttpMethod.Get, path, token)));
 
-        Assert.Equal((403, ServicesErrors.Forbidden), await Ask("/test/approved"));
+        Assert.Equal((200, null), await Ask("/test/proven"));
         Assert.Equal((403, ServicesErrors.Forbidden), await Ask("/test/admin"));
 
-        app.Trust.Levels[who.Key] = TrustLevel.Approved; // approved behind the open token's back
-        Assert.Equal((200, null), await Ask("/test/approved"));
-        Assert.Equal((403, ServicesErrors.Forbidden), await Ask("/test/admin"));
-
-        app.Trust.Levels[who.Key] = TrustLevel.Admin;
-        Assert.Equal((200, null), await Ask("/test/approved"));
+        app.Trust.Levels[who.Key] = TrustLevel.Admin; // behind the open token's back
         Assert.Equal((200, null), await Ask("/test/admin"));
 
-        app.Trust.Levels[who.Key] = TrustLevel.None; // revoked
-        Assert.Equal((403, ServicesErrors.Forbidden), await Ask("/test/approved"));
+        app.Trust.Levels[who.Key] = TrustLevel.None;
+        Assert.Equal((403, ServicesErrors.Forbidden), await Ask("/test/admin"));
     }
 
     [Fact]

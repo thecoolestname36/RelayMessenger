@@ -5,8 +5,8 @@ using RelayMessenger.Server.Services.History.Services;
 namespace RelayMessenger.Server.Services.History.Hosted;
 
 /// <summary>
-/// With a store in another process: calls <see cref="IHistoryService.TidyAsync"/> until the store has deleted what
-/// nobody keeps (left from before this start, or from a purge it did not answer). Not registered when packets are in memory.
+/// Calls <see cref="IHistoryService.TidyAsync"/> until the store has deleted what is not approved (left from before this start, or from
+/// a deletion it did not answer).
 /// </summary>
 public sealed class HistoryTidy(IHistoryService history, TimeProvider time, ILogger<HistoryTidy> logger) : BackgroundService
 {

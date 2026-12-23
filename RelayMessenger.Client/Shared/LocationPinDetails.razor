@@ -1,0 +1,87 @@
+@* A pin's details (docs/conversation-modes-plan.md §4.8): every place it is in, and for each we sent it to what became of that, in the
+   words a text's status has, with Resend (or "Ask the admin") where it did not get through. *@
+@implements IDisposable
+@inject MessageRouterService Router
+@inject NodeService Nodes
+@inject AppNavigationState Nav
+@inject IRelayServicesClient Services
+
+<Modal LabelledBy="pin-details-title" TestId="pin-details" OnClose="OnClose">
+    <h3 id="pin-details-title">@Name</h3>
+    @foreach (var place in Router.Pins.Get(PinId)?.Places ?? [])
+    {
+        var conversation = place.Conversation;
+        var where = place.Peer is { } peer ? Nodes.DisplayName(peer) : place.Channel!;
+        <div class="pin-place" data-testid="pin-place" data-place="@where" @key="conversation">
+            <strong>@where</strong>
+            @if (place.State == PinSend.None)
+            {
+                <div>Received here</div>
+            }
+            else
+            {
+                var status = MapPinText.Status(place);
+                var message = MapPinText.AsMessage(place);
+                var offer = SendStatusText.Offer(status, Router.SendsOnBroadcast(conversation), Router.BroadcastApproval(conversation));
+                <div data-testid="pin-status" data-status="@status" data-mode="@SendStatusText.DataMode(place.Mode)"><i class="bi @SendStatusText.Icon(status)" aria-hidden="true"></i> @SendStatusText.Title(status, message)</div>
+                @if (SendStatusText.Details(status, message) is { Count: > 0 } details)
+                {
+                    <dl>@foreach (var d in details) { <div><dt>@d.Label</dt><dd>@d.Value</dd></div> }</dl>
+                }
+                @if (place.Refused != BroadcastRefusal.None) { <p>@SendStatusText.Reason(place.Refused, place.Peer is not null)</p> }
+                @if (SendStatusText.OfferLabel(offer, Services.IsAvailable && Services.Access == ServicesAccess.Admin) is { } word)
+                {
+                    <button type="button" class="btn btn-sm btn-primary" disabled="@_busy" data-testid="pin-offer" data-offer="@offer" @onclick="() => TakeAsync(offer, conversation)">@word</button>
+                }
+            }
+        </div>
+    }
+    @if (_error is not null) { <p class="text-danger" role="alert">@_error</p> }
+    <div class="app-modal-actions">
+        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnClose">Close</button>
+    </div>
+</Modal>
+
+@code {
+    [Parameter, EditorRequired] public uint PinId { get; set; }
+    [Parameter, EditorRequired] public EventCallback OnClose { get; set; }
+
+    private bool _busy;
+    private string? _error;
+
+    private string Name => Nodes.GetWaypoint(PinId)?.Name ?? Router.Pins.Get(PinId)?.Content?.Title ?? "Waypoint";
+
+    protected override void OnInitialized()
+    {
+        Router.Pins.OnChanged += Refresh;
+        Router.OnBroadcastChanged += Refresh;
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task TakeAsync(SendOffer offer, ConversationKey place)
+    {
+        // A channel's request carries a number, which the user selects in its settings.
+        if (offer == SendOffer.AskAdmin && place.Channel is { } channel)
+        {
+            await OnClose.InvokeAsync();
+            Nav.OpenChannelEditor(channel);
+            return;
+        }
+        _busy = true;
+        _error = null;
+        try
+        {
+            if (offer == SendOffer.AskAdmin) await Router.AskForBroadcastAsync(place);
+            else await Router.ResendPinAsync(PinId, place);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { _error = ErrorText.Of(ex); }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        Router.Pins.OnChanged -= Refresh;
+        Router.OnBroadcastChanged -= Refresh;
+    }
+}

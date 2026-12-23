@@ -6,7 +6,7 @@ namespace RelayMessenger.Server.Services.UnitTests;
 
 // The one copy of the scan: Common.UnitTests links this file (it can see only Common), this project scans every server assembly.
 /// <summary>
-/// What an assembly's metadata refers to that opens or makes a message: the web app's channel signer, the Direct message seal,
+/// What an assembly's metadata refers to that opens or makes a message: the web app's channel signer and its keys of a Direct channel, the seal of a message and of a channel's text,
 /// Meshtastic's PKI, an AES-CTR, AES-CCM or AES-GCM engine (BouncyCastle's engines and modes, .NET's <c>Aes*</c>). Read from metadata,
 /// as <c>TheAssembly_NeverRefersToAPublish</c> (Common.UnitTests) does: a call cannot hide.
 /// </summary>
@@ -14,7 +14,7 @@ internal static class MessageCipherScan
 {
     private static readonly HashSet<string> Names =
     [
-        "ChannelSigner", "ChannelSigningKey", "PKIEncryption", "SicBlockCipher", "KCtrBlockCipher", "CcmBlockCipher", "GcmBlockCipher",
+        "ChannelSigner", "ChannelSigningKey", "DirectChannelKeys", "DirectChannelKey", "PKIEncryption", "SicBlockCipher", "KCtrBlockCipher", "CcmBlockCipher", "GcmBlockCipher",
         "AesEngine", "AesLightEngine", "AesFastEngine", "Aes", "AesCcm", "AesGcm", "ChaCha20Poly1305",
     ];
 
@@ -54,7 +54,7 @@ internal static class MessageCipherScan
             if (member.Parent.Kind != HandleKind.TypeReference) continue;
             var parent = metadata.GetString(metadata.GetTypeReference((TypeReferenceHandle)member.Parent).Name);
             var called = metadata.GetString(member.Name);
-            if (parent == "WebMessage" && called is "Open" or "Seal") found.Add($"{parent}.{called}");
+            if (parent == "WebMessage" && called is "Open" or "Seal" or "OpenForChannel" or "SealForChannel") found.Add($"{parent}.{called}");
         }
         return [.. found.Distinct().Order(StringComparer.Ordinal)];
     }

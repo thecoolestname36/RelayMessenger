@@ -7,7 +7,7 @@ namespace RelayMessenger.Server.Services.Common.Options;
 
 /// <summary>
 /// The <c>Store</c> configuration section: the optional store process (docs/store-plan.md) that keeps in memory what must
-/// outlive a restart of this host. A module that can use it keeps its data here instead when <see cref="Url"/> is empty.
+/// outlive a restart of this host: all stored history. This host keeps none itself, so there is no history without a store.
 /// </summary>
 public sealed class StoreOptions
 {

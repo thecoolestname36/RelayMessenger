@@ -1,6 +1,6 @@
 using System.Text.Json;
 using RelayMessenger.Client.Interops;
-using RelayMessenger.Client.Services.History;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Notifications;
 using RelayMessenger.Client.Services.RelayServices;
 using RelayMessenger.Shared.Services;
@@ -8,10 +8,11 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Client.Services;
 
 /// <summary>
-/// Push notifications per chat and for this device (docs/relay-services-plan.md §3): <see cref="IChatNotifications"/> over
-/// <see cref="PushClient"/>. A chat notifies only while History keeps it (a DM or a channel: the history lease is the whole
-/// approval, for every member; the server holds no key, so nothing else is stored for a channel). Client only: nothing is
-/// published and nothing reaches the relay or a radio. Nothing waits for HTTP except the explicit calls; views follow <see cref="OnChanged"/>.
+/// Push notifications per chat and for this device (docs/conversation-modes-plan.md §8): <see cref="IChatNotifications"/> over
+/// <see cref="PushClient"/>. A chat notifies once an admin has approved notifications for it; then each member turns them on or off
+/// for their own device. History has no part in it. It also keeps the list the service worker reads (<see cref="IChatDirectory"/>).
+/// Client only: nothing is published and nothing reaches the relay or a radio. Nothing waits for HTTP except the explicit calls;
+/// views follow <see cref="OnChanged"/>.
 /// </summary>
 public sealed class NotificationService : IChatNotifications, IDisposable
 {
@@ -21,9 +22,6 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     /// <summary>localStorage: JSON array of the other people's public keys (64 lower-case hex) whose DMs are muted (my own switch off).</summary>
     public const string MutedKey = "notify_muted_dms";
 
-    /// <summary>localStorage: JSON array of chats where the user tapped "Ask the admin" for notifications.</summary>
-    public const string AskedAdminKey = "notify_asked_admin";
-
     private readonly IRelayServicesClient _services;
     private readonly PushClient _client;
     private readonly INotificationInterop _interop;
@@ -31,8 +29,9 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     private readonly MeshIdentityService _identity;
     private readonly ConversationIds _ids;
     private readonly AppNavigationState _nav;
-    private readonly HistorySync _sync;
-    private readonly RelayHistoryService _history;
+    private readonly ApprovalsClient _approvals;
+    private readonly HistoryChoiceService _choices;
+    private readonly IChatDirectory _directory;
     private readonly IStorageInterop _storage;
     private readonly ILogger<NotificationService> _logger;
 
@@ -45,13 +44,13 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     private bool _registering, _registerAgain;
     private int _retries;      // registrations in a row the server could not take
     private bool _retryWaits;
-    private bool _wasTrusted;
+    private string? _listed;    // the chats as the service worker last got them
     private Task? _start;
     private volatile bool _running; // StartCoreAsync got far enough: checks and registration may run
 
     public NotificationService(IRelayServicesClient services, PushClient client, INotificationInterop interop, ChannelService channels,
-        MeshIdentityService identity, ConversationIds ids, AppNavigationState nav, HistorySync sync, RelayHistoryService history, IStorageInterop storage,
-        ILogger<NotificationService> logger)
+        MeshIdentityService identity, ConversationIds ids, AppNavigationState nav, ApprovalsClient approvals, HistoryChoiceService choices,
+        IChatDirectory directory, IStorageInterop storage, ILogger<NotificationService> logger)
     {
         _services = services;
         _client = client;
@@ -60,8 +59,9 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         _identity = identity;
         _ids = ids;
         _nav = nav;
-        _sync = sync;
-        _history = history;
+        _approvals = approvals;
+        _choices = choices;
+        _directory = directory;
         _storage = storage;
         _logger = logger;
     }
@@ -98,14 +98,14 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         await LoadStateAsync().ConfigureAwait(false);
         Apply(await _interop.ReadAsync().ConfigureAwait(false));
         await _interop.ListenAsync(OpenAsync).ConfigureAwait(false);
+        await _channels.EnsureLoadedAsync().ConfigureAwait(false);
+        await _choices.EnsureLoadedAsync().ConfigureAwait(false);
         _channels.OnChannelsChanged += Sync;
         _identity.OnIdentityChanged += OnIdentity;
-        _sync.StatusesChanged += Sync;
-        _services.OnChanged += OnServices;
-        _services.AccessChanged += OnAccessChanged;
+        _approvals.Changed += Sync;
+        _choices.OnChanged += Sync;
+        _services.OnChanged += Raise;
         _services.Reconnected += OnReconnected;
-        _history.AskedLeasesAdded += OnAskedKept;
-        _wasTrusted = Trusted;
         _running = true;
         _ = _services.StartAsync();
         Background(ReadVapidKeyAsync); // whether there is anything to offer
@@ -144,36 +144,25 @@ public sealed class NotificationService : IChatNotifications, IDisposable
 
     // ---- State of one chat ----
 
-    private bool Trusted => _services.Access is ServicesAccess.Admin or ServicesAccess.Approved;
-
     public ChatNotificationState GetState(string conversation)
     {
-        var hidden = new ChatNotificationState(ChatNotificationAvailability.Hidden, false, false, null);
-        if (!IsAvailable || !KeyedConversationId.TryParse(conversation, out var id)) return hidden;
-        _sync.Statuses.TryGetValue(conversation, out var status);
-        var kept = status is { Stored: true } or { Kept: true };
-        var request = status?.Request;
-        var mine = false;
-        if (id.IsDirect)
+        var hidden = new ChatNotificationState(ChatNotificationAvailability.Hidden, false, ApprovalState.Unknown);
+        if (!IsAvailable || !_approvals.IsOffered || !KeyedConversationId.TryParse(conversation, out var id)) return hidden;
+        if (_ids.KeyOf(id) is not { } key) return hidden;
+        bool mine;
+        if (key.Channel is { } name) mine = _channels.Find(name)?.Notify == true;
+        else
         {
             if (PeerKey(id) is not { } peer) return hidden;
             lock (_gate) { mine = !_muted.Contains(peer); }
         }
-        else
-        {
-            if (ConfigOf(id) is not { } config) return hidden;
-            mine = config.Notify;
-        }
-        // A channel on a public key notifies approved users only: Push applies the same table (PublicChannelKeys) at send time.
-        var trustedOnly = !id.IsDirect && PublicChannelKeys.Contains(id.KeyId);
+        var approval = _approvals.Get(ApprovalKinds.Notifications, key);
         var availability =
             !_services.IsReachable ? ChatNotificationAvailability.Offline
-            : id.IsKeyless ? ChatNotificationAvailability.Unencrypted
             : Permission == "denied" ? ChatNotificationAvailability.Blocked
-            : kept && (Trusted || !trustedOnly) ? ChatNotificationAvailability.Enabled
-            : Trusted ? ChatNotificationAvailability.CanEnable
-            : ChatNotificationAvailability.NeedsTrust;
-        return new ChatNotificationState(availability, mine, trustedOnly, request);
+            : approval == ApprovalState.Approved ? ChatNotificationAvailability.Enabled
+            : ChatNotificationAvailability.NeedsApproval;
+        return new ChatNotificationState(availability, mine, approval);
     }
 
     public async Task<bool> UpdateStateAsync(string conversation)
@@ -181,12 +170,10 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         if (!_services.IsAvailable) return false;
         await _channels.EnsureLoadedAsync().ConfigureAwait(false);
         await _identity.GetAsync().ConfigureAwait(false);
-        return await _sync.RefreshStatusesAsync(conversation).ConfigureAwait(false);
+        await _approvals.RefreshAsync().ConfigureAwait(false);
+        return KeyedConversationId.TryParse(conversation, out var id) && _ids.KeyOf(id) is { } key
+            && _approvals.Get(ApprovalKinds.Notifications, key) != ApprovalState.Unknown;
     }
-
-    // The saved channel this id names (name, hash and key all match).
-    private ChannelConfig? ConfigOf(KeyedConversationId id)
-        => _channels.Configs.FirstOrDefault(c => c.Name == id.ChannelName && _ids.Channel(c) == id);
 
     // The other person's public key in a DM of ours (64 lower-case hex); null when the DM is not ours.
     private string? PeerKey(KeyedConversationId id)
@@ -205,59 +192,40 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         Sync();
     }
 
-    public async Task<ServicesResult> EnableAsync(string conversation)
-    {
-        if (!_services.IsAvailable || !KeyedConversationId.TryParse(conversation, out var id)) return new ServicesResult(0);
-        if (id.IsKeyless) return new ServicesResult(409, ServicesErrors.Keyless);
-        _sync.Statuses.TryGetValue(conversation, out var status);
-        var kept = status is { Stored: true } or { Kept: true };
-        // History first, only when nobody keeps it: that is the whole approval, for a DM and a channel alike.
-        if (!kept && Failure(await _history.AddLeaseAsync(conversation).ConfigureAwait(false)) is { } failed) return failed;
-        if (!id.IsDirect)
-        {
-            if (ConfigOf(id) is not { } config) return new ServicesResult(400, ServicesErrors.BadRequest);
-            await _channels.SetNotifyAsync(config.Name, true).ConfigureAwait(false);
-        }
-        Sync();
-        return new ServicesResult(200);
-    }
-
     public async Task SetMineAsync(string conversation, bool on)
     {
-        if (!KeyedConversationId.TryParse(conversation, out var id)) return;
-        if (id.IsDirect)
+        if (!KeyedConversationId.TryParse(conversation, out var id) || _ids.KeyOf(id) is not { } key) return;
+        if (key.Channel is { } name)
         {
-            await LoadStateAsync().ConfigureAwait(false);
-            if (PeerKey(id) is not { } peer) return;
-            lock (_gate) { if (!(on ? _muted.Remove(peer) : _muted.Add(peer))) return; }
-            await SaveAsync(MutedKey, JsonSerializer.Serialize(_muted.Order())).ConfigureAwait(false);
-            lock (_gate) { _sent = null; }
+            await _channels.SetNotifyAsync(name, on).ConfigureAwait(false);
             Raise();
-            Sync();
             return;
         }
-        if (ConfigOf(id) is { } config) await _channels.SetNotifyAsync(config.Name, on).ConfigureAwait(false);
+        await LoadStateAsync().ConfigureAwait(false);
+        if (PeerKey(id) is not { } peer) return;
+        lock (_gate) { if (!(on ? _muted.Remove(peer) : _muted.Add(peer))) return; }
+        await SaveAsync(MutedKey, JsonSerializer.Serialize(_muted.Order())).ConfigureAwait(false);
+        lock (_gate) { _sent = null; }
         Raise();
+        Sync();
     }
 
-    public async Task<ServicesResult> AskAdminAsync(string conversation)
+    public async Task<string?> AskAdminAsync(string conversation)
     {
-        if (!_services.IsAvailable || !KeyedConversationId.TryParse(conversation, out var id)) return new ServicesResult(0);
+        if (!_services.IsAvailable || !KeyedConversationId.TryParse(conversation, out var id) || _ids.KeyOf(id) is not { } key)
+            return ApprovalText.NotSaved;
         // The tap also asks for the browser permission, so an approval registers with no further tap.
         var permission = RequestPermissionAsync();
-        var label = _identity.Current?.LongName;
-        var r = await _services.SendAsync(HttpMethod.Post, ServicesRoutes.AccessRequests,
-            new AccessRequestBody(id.IsDirect ? ServicesModules.History : ServicesModules.Push, conversation,
-                string.IsNullOrWhiteSpace(label) ? null : Utf8Text.Cut(label, ServicesLimits.MaxLabelLength),
-                _ids.ProofOf(id)?.Proof)).ConfigureAwait(false);
-        await permission.ConfigureAwait(false);
-        if (r.Ok)
+        string? error = null;
+        try
         {
-            await RememberAskedAdminAsync(conversation).ConfigureAwait(false);
-            await _sync.RefreshStatusesAsync(conversation).ConfigureAwait(false); // the request (pending) is part of the status
+            await _approvals.AskAsync(ApprovalKinds.Notifications, key).ConfigureAwait(false);
+            await SetMineAsync(conversation, true).ConfigureAwait(false);
         }
+        catch (InvalidOperationException ex) { error = ex.Message; }
+        await permission.ConfigureAwait(false);
         Raise();
-        return r;
+        return error;
     }
 
     public async Task RequestPermissionAsync()
@@ -268,67 +236,46 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         Sync();
     }
 
-    // ---- After an approval ----
-
-    private void OnServices()
-    {
-        var trusted = Trusted;
-        var first = trusted && !_wasTrusted;
-        _wasTrusted = trusted;
-        if (first) Background(AddAskedAsync);
-        Raise();
-    }
-
-    private void OnAccessChanged()
-    {
-        if (Trusted) Background(AddAskedAsync);
-        Sync();
-    }
+    // ---- Changes ----
 
     private void OnReconnected()
     {
         lock (_gate) { _sent = null; }
-        if (Trusted) Background(AddAskedAsync); // what an approval could not add because the connection went
         Background(ReadVapidKeyAsync); // the server may have been set up anew
         Sync();
     }
 
-    private void OnAskedKept(IReadOnlyList<string> _) => Sync();
-
-    // Every chat where the user asked for notifications: kept in History when nobody keeps it, and this device's switch on.
-    private async Task AddAskedAsync()
-    {
-        var asked = await ReadListAsync(AskedAdminKey).ConfigureAwait(false);
-        if (asked.Count == 0) return;
-        var left = new List<string>();
-        foreach (var conversation in asked)
-        {
-            var r = await EnableAsync(conversation).ConfigureAwait(false);
-            if (r.Unreachable || r.Code is { } code && RelayHistoryService.IsTransient(code)) left.Add(conversation); // asked again at the next change or reconnect
-        }
-        await SaveAsync(AskedAdminKey, JsonSerializer.Serialize(left)).ConfigureAwait(false);
-    }
-
-    private async Task RememberAskedAdminAsync(string conversation)
-    {
-        var list = await ReadListAsync(AskedAdminKey).ConfigureAwait(false);
-        if (list.Contains(conversation)) return;
-        list.Add(conversation);
-        await SaveAsync(AskedAdminKey, JsonSerializer.Serialize(list.TakeLast(ServicesLimits.MaxConversations))).ConfigureAwait(false);
-    }
-
-    private static ServicesResult? Failure(RelayResult result)
-        => result.Ok ? null : new ServicesResult(result.Error is RelayHistoryService.Unreachable ? 0 : 409, result.Error);
-
     // ---- Registration ----
 
-    // What a chat's state is made of changed (its status, the channels, who we are): the views read it again, and this browser
-    // is registered for the chats switched on.
+    // What a chat's state is made of changed (its approval, the channels, who we are): the views read it again, the service
+    // worker gets the chats anew, and this browser is registered for the chats switched on.
     private void Sync()
     {
         if (!_services.IsAvailable || !_running) return;
         Raise();
+        Background(ListChatsAsync);
         Background(RegisterAsync);
+    }
+
+    // What the service worker needs to word a push: a channel's name, and whether this device loads the chat's history (it is
+    // approved, so stored, and the load switch is on). A message not listed counts as not loaded.
+    private async Task ListChatsAsync()
+    {
+        await _identity.GetAsync().ConfigureAwait(false);
+        bool Loads(ConversationKey key) => _approvals.Get(ApprovalKinds.History, key) == ApprovalState.Approved && _choices.Loads(key);
+        var chats = _channels.Configs
+            .Select(c => _ids.DirectSide(c)?.ChannelId is { } id ? new ChatEntry("ch:" + id, c.Name, Loads(ConversationKey.ForChannel(c.Name))) : null)
+            .OfType<ChatEntry>()
+            .Concat(_approvals.StoredMessages().Where(Loads).Select(k => new ChatEntry($"dm:{k.DirectNode}", null, true)))
+            .OrderBy(c => c.Key, StringComparer.Ordinal)
+            .ToArray();
+        var listed = JsonSerializer.Serialize(chats);
+        lock (_gate)
+        {
+            if (listed == _listed) return;
+            _listed = listed;
+        }
+        await _directory.SaveAsync(chats).ConfigureAwait(false);
     }
 
     private void OnIdentity() { lock (_gate) { _sent = null; } Sync(); }
@@ -374,11 +321,11 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         if (_deviceOff) { SetProblem(null); await RemoveAsync().ConfigureAwait(false); return; }
         if (Permission != "granted" || !IsSupported) return;
 
-        var wanted = _channels.Configs.Where(c => c.Notify && _client.CanProve(c)).OrderBy(c => c.Name, StringComparer.Ordinal).ToList();
+        var wanted = _channels.Configs.Where(c => c.Notify).OrderBy(c => c.Name, StringComparer.Ordinal).ToList();
         string[] muted;
         lock (_gate) { muted = _muted.Order(StringComparer.Ordinal).ToArray(); }
         var me = await _identity.GetAsync().ConfigureAwait(false);
-        var sent = string.Join('\n', wanted.Select(c => _ids.Channel(c)?.ToString()).Prepend(string.Join(',', muted)).Prepend(Convert.ToBase64String(me.PublicKey)));
+        var sent = string.Join('\n', wanted.Select(c => _ids.DirectSide(c)?.ToString()).Prepend(string.Join(',', muted)).Prepend(Convert.ToBase64String(me.PublicKey)));
         lock (_gate) { if (sent == _sent) return; }
 
         if (await ReadVapidKeyAsync().ConfigureAwait(false) is not { } key) { Registered(null, _services.IsReachable && IsOffered); return; }
@@ -448,9 +395,6 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         var muted = (await ReadAsync(MutedKey).ConfigureAwait(false)) is { Length: > 0 } json ? TryRead<string[]>(json) : null;
         lock (_gate) { _muted = new HashSet<string>(muted ?? [], StringComparer.Ordinal); }
     }
-
-    private async Task<List<string>> ReadListAsync(string key)
-        => (await ReadAsync(key).ConfigureAwait(false)) is { Length: > 0 } json ? TryRead<List<string>>(json) ?? [] : [];
 
     private async Task<string?> ReadAsync(string key)
     {
@@ -526,10 +470,9 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         _running = false;
         _channels.OnChannelsChanged -= Sync;
         _identity.OnIdentityChanged -= OnIdentity;
-        _sync.StatusesChanged -= Sync;
-        _services.OnChanged -= OnServices;
-        _services.AccessChanged -= OnAccessChanged;
+        _approvals.Changed -= Sync;
+        _choices.OnChanged -= Sync;
+        _services.OnChanged -= Raise;
         _services.Reconnected -= OnReconnected;
-        _history.AskedLeasesAdded -= OnAskedKept;
     }
 }

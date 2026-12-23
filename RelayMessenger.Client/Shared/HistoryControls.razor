@@ -1,81 +1,127 @@
-@* The history controls of one conversation (a channel's editor, a direct message's settings page), the rows of a
-   settings card: the status line, the load switch (this device only), the keeper button (asks the relay to store it) and,
-   below, the confirm step, any error and the privacy warning. Both controls act at once; neither is part of a Save.
-   The status comes from HistorySync: the relay pushes it for every conversation in the sync set, and a lease, keep or
-   access answer carries it.
-   Wording and rules are in Services/HistoryNotice, so they are unit-tested. *@
+@* The History row of one conversation's settings (a channel's editor, a message's settings page): the status line, the approval (ask the
+   admin, a request waiting, an admin's answer) and, below, the load switch (this device only), for a message "End history", the confirm step
+   and any error. All act at once; none is part of a Save. A channel anybody can read says so.
+   How far it is approved comes from ApprovalsClient, what is stored from HistorySync.
+   Wording is in Services/HistoryNotice and Approvals/ApprovalText, so it is unit-tested. *@
+@using RelayMessenger.Client.Services.Approvals
 @implements IDisposable
 @inject RelayHistoryService History
 @inject RelayMessenger.Client.Services.History.HistorySync Sync
+@inject ApprovalsClient Approvals
+@inject ChannelService Channels
 @inject IMqttService Mqtt
 @inject IRelayServicesClient Services
 
-@if (Services.IsAvailable)
+@if (Services.IsAvailable && Approvals.IsOffered)
 {
-    // While disabled nothing is read: the relay cannot identify the conversation yet, so its status would be a guess.
-    var status = Off ? null : Sync.GetStatus(Key);
-    var loads = !Off && History.LoadsHistory(Key);
+    var view = Approvals.View(ApprovalKinds.History, Key);
+    var state = view.State;
+    var approved = state == ApprovalState.Approved;
+    var status = Sync.GetStatus(Key) ?? (approved ? new(string.Empty, true) : null);
+    var loads = History.LoadsHistory(Key);
     var load = HistoryNotice.LoadSwitch(status, loads);
-    var keeper = HistoryNotice.Keeper(status, History.Access, Mqtt.IsConnected);
-    var confirming = _confirm is { } && !Off;
     var offline = !Services.IsReachable;
-<div class="hc" data-testid="history-controls">
-    @if (offline)
-    {
-        <p class="hc-disabled" data-testid="history-offline">@NotificationText.Offline</p>
-    }
-    else if (Off)
-    {
-        <p class="hc-disabled" data-testid="history-disabled">@(Keyless ? NotificationText.KeylessReason : DisabledText ?? HistoryNotice.SaveFirstText)</p>
-    }
-    else
-    {
-        <p class="hc-status @(HistoryNotice.CloudStored(status) ? "stored" : "")" role="status" data-testid="history-status">
-            <i class="bi @HistoryNotice.CloudIcon(status, loads)" aria-hidden="true"></i><span>@HistoryNotice.StatusText(status, Direct)</span>
-        </p>
-    }
-    <label class="pref-row hc-row">
-        <span class="pref-text">
-            <span class="pref-title">Load history</span>
-            <span class="pref-summary">On this device only</span>
-        </span>
-        <span class="form-check form-switch pref-switch @(load.Look == HistoryNotice.LoadLook.Off ? "pref-switch-muted" : "")">
-            <input class="form-check-input" type="checkbox" role="switch" checked="@load.On" aria-label="@load.Text" title="@load.Text" data-testid="history-load"
-                   disabled="@(Off || offline || !load.Enabled || _busy)" @onchange="e => OnLoadChangedAsync(e.Value is true)" />
-        </span>
-    </label>
-    <div class="pref-row hc-row">
-        <span class="pref-text">
-            <span class="pref-title">Keeper</span>
-            <span class="pref-summary" data-testid="history-keeper-note">@HistoryNotice.KeeperNote(keeper, Direct)</span>
-        </span>
-        <button type="button" class="hc-keeper hc-keeper-@keeper.Look.ToString().ToLowerInvariant()" aria-label="@keeper.Label" title="@keeper.Label" data-testid="history-keeper"
-                disabled="@(Off || offline || !keeper.Enabled || _busy)" @onclick="() => OnKeeperTapAsync(keeper)">
-            <i class="bi @keeper.Icon" aria-hidden="true"></i>
-        </button>
+    var notOffered = Sync.LastError == RelayHistoryService.NotOffered;
+    var admin = Services.Access == ServicesAccess.Admin;
+    var request = admin ? Answer.Request : null;
+    var decision = admin ? Answer.Decision : null;
+    var open = DefaultKey || Keyless;
+    <div data-testid="history-controls">
+        <ServiceRow Icon="@HistoryNotice.CloudIcon(status, loads)" Color="@(HistoryNotice.CloudStored(status) ? "notify-color-green" : "")" Title="History">
+            <Summary>
+                @if (offline)
+                {
+                    <span class="pref-summary" data-testid="history-offline">@NotificationText.Offline</span>
+                }
+                else
+                {
+                    <span class="pref-summary" role="status" data-testid="history-status">@(notOffered ? HistorySyncText.Reason(RelayHistoryService.NotOffered) : HistoryNotice.StatusText(state, Direct))</span>
+                    @if (request is not null)
+                    {
+                        <span class="pref-summary">@(string.IsNullOrWhiteSpace(request.Label) ? request.Node : request.Label) asked at @ApprovalText.When(request.AtMs).</span>
+                    }
+                }
+                @* Read before anybody asks (the confirm step says it too), and always where anybody can read the channel. *@
+                @if (open && _confirm != Step.Ask)
+                {
+                    <span class="pref-summary svc-warn" data-testid="history-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @Warning</span>
+                }
+            </Summary>
+            <End>
+                @if (!offline && !notOffered && state != ApprovalState.Unknown && request is null)
+                {
+                    <span data-testid="history-approval" data-state="@state.ToString().ToLowerInvariant()">
+                        @if (decision is not null)
+                        {
+                            <AdminAnswerButtons What="@ApprovalKinds.History" Answer="new AdminAnswer(null, decision)" Conversation="@(Name ?? Key.Channel ?? "")" IsMessage="Direct" Answered="Answered" />
+                        }
+                        else if (approved)
+                        {
+                            <ApprovalPill />
+                        }
+                        else if (state == ApprovalState.Pending)
+                        {
+                            <ApprovalPill Waiting />
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" data-testid="history-ask" @onclick="() => _confirm = Step.Ask">@ApprovalText.Button(admin, state == ApprovalState.Denied)</button>
+                        }
+                    </span>
+                }
+            </End>
+            <ChildContent>
+                @if (request is not null)
+                {
+                    <span class="svc-sub svc-actions"><AdminAnswerButtons What="@ApprovalKinds.History" Answer="new AdminAnswer(request)" Conversation="@(Name ?? Key.Channel ?? "")" IsMessage="Direct" Answered="Answered" /></span>
+                }
+                @if (!offline && state == ApprovalState.Pending && view.ByMe && request is null)
+                {
+                    <span class="svc-sub"><button type="button" class="btn btn-link notify-allow" disabled="@_busy" data-testid="history-cancel"
+                            @onclick="() => RunAsync(() => Approvals.WithdrawAsync(ApprovalKinds.History, Key))">Cancel request</button></span>
+                }
+                @if (HistoryNotice.IsStored(status))
+                {
+                    <label class="svc-sub svc-switch">
+                        <span class="pref-title">Load history on this device</span>
+                        <span class="form-check form-switch pref-switch @(load.Look == HistoryNotice.LoadLook.Off ? "pref-switch-muted" : "")">
+                            <input class="form-check-input" type="checkbox" role="switch" checked="@load.On" aria-label="@load.Text" title="@load.Text" data-testid="history-load"
+                                   disabled="@(offline || !load.Enabled || _busy)" @onchange="e => OnLoadChangedAsync(e.Value is true)" />
+                        </span>
+                    </label>
+                }
+                @if (!offline && approved && Direct)
+                {
+                    <span class="svc-sub svc-switch">
+                        <span class="pref-title">Stop keeping it, for both of you</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_busy" data-testid="history-end" @onclick="() => _confirm = Step.End">End</button>
+                    </span>
+                }
+                @if (_confirm is { } step)
+                {
+                    var title = step == Step.End ? "End history?" : "Keep history on the server?";
+                    <div class="svc-sub hc-confirm" role="alertdialog" aria-label="@title" data-testid="@(step == Step.End ? "history-end-confirm" : "history-ask-confirm")">
+                        <p>@(step == Step.End ? HistoryNotice.EndPrompt : Warning)</p>
+                        <div class="hc-actions">
+                            @if (step == Step.End)
+                            {
+                                <button type="button" class="btn btn-sm btn-danger" disabled="@_busy" data-testid="history-end-yes" @onclick="EndAsync">End history</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-sm btn-success" disabled="@_busy" data-testid="history-ask-yes" @onclick="AskAsync">@ApprovalText.Button(admin, refused: false)</button>
+                            }
+                            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_busy" data-testid="@(step == Step.End ? "history-end-no" : "history-ask-no")" @onclick="() => _confirm = null">Cancel</button>
+                        </div>
+                    </div>
+                }
+                @if (_error is not null)
+                {
+                    <span class="svc-sub pref-summary pref-summary-red" role="alert" data-testid="history-error">@_error</span>
+                }
+            </ChildContent>
+        </ServiceRow>
     </div>
-    @if (confirming && _confirm is { } action)
-    {
-        <div class="hc-confirm" role="alertdialog" aria-label="@ConfirmTitle(action)" data-testid="history-keeper-confirm">
-            <p>@(action == HistoryNotice.KeeperAction.Release ? HistoryNotice.ReleasePromptFor(Direct) : HistoryNotice.KeepPrompt(action, DefaultKey, Direct))</p>
-            <div class="hc-actions">
-                <button type="button" class="btn btn-sm btn-success" disabled="@_busy" data-testid="history-keeper-yes" @onclick="() => RunAsync(action)">@ConfirmYes(action)</button>
-                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_busy" data-testid="history-keeper-no" @onclick="() => _confirm = null">Cancel</button>
-            </div>
-        </div>
-    }
-    @if (_error is not null)
-    {
-        <p class="hc-error" role="alert" data-testid="history-error">@_error</p>
-    }
-    @* Always (not while the keep confirm says it itself), so it is read before keeping. *@
-    @if (!Off && !(confirming && _confirm != HistoryNotice.KeeperAction.Release))
-    {
-        <p class="hc-warning @(DefaultKey ? "public" : "")" data-testid="history-warning">
-            <i class="bi @(DefaultKey ? "bi-exclamation-triangle-fill" : "bi-info-circle")" aria-hidden="true"></i><span>@HistoryNotice.KeepWarning(DefaultKey, Direct)</span>
-        </p>
-    }
-</div>
 }
 
 @code {
@@ -85,23 +131,21 @@
     /// <summary>The channel uses the public default key: the privacy warning says anyone can read its history.</summary>
     [Parameter] public bool DefaultKey { get; set; }
 
-    /// <summary>The channel has no encryption: nothing is kept (docs/relay-services-plan.md §0), and the section says why.</summary>
-    [Parameter] public bool Keyless { get; set; }
+    /// <summary>The conversation in words, for the admin's question; a channel's name when not given.</summary>
+    [Parameter] public string? Name { get; set; }
 
-    /// <summary>The channel's name, for the rename message when another key already keeps that name.</summary>
-    [Parameter] public string Name { get; set; } = "";
+    /// <summary>What the admin's list says; empty for everybody else.</summary>
+    [Parameter] public AdminAnswer Answer { get; set; } = new();
+
+    [Parameter] public EventCallback Answered { get; set; }
+
+    private enum Step { Ask, End }
 
     private bool Direct => Key.DirectNode.HasValue;
+    private bool Keyless => Channels.Find(Key.Channel) is { } c && ChannelKey.KindOf(c.Psk) == ChannelKeyKind.None;
+    private string Warning => HistoryNotice.StoreWarning(DefaultKey, Direct, Keyless);
 
-    private bool Off => Disabled || Keyless;
-
-    /// <summary>The relay cannot identify the conversation yet (a new channel, or a name or key not saved): nothing can be changed.</summary>
-    [Parameter] public bool Disabled { get; set; }
-
-    /// <summary>What a disabled section says; <see cref="HistoryNotice.SaveFirstText"/> when null.</summary>
-    [Parameter] public string? DisabledText { get; set; }
-
-    private HistoryNotice.KeeperAction? _confirm;
+    private Step? _confirm;
     private bool _busy;
     private string? _error;
 
@@ -109,22 +153,14 @@
     {
         History.OnChanged += Refresh;
         Sync.StatusesChanged += Refresh;
+        Sync.OnChanged += Refresh;
+        Approvals.Changed += Refresh;
         Services.OnChanged += Refresh;
         Mqtt.OnConnectionStatusChanged += OnConnection;
     }
 
     private void Refresh() => _ = InvokeAsync(StateHasChanged);
     private void OnConnection(bool _) => Refresh();
-
-    private static string ConfirmTitle(HistoryNotice.KeeperAction action)
-        => action == HistoryNotice.KeeperAction.Release ? "Stop keeping history on the server?" : "Keep history on the server?";
-
-    private static string ConfirmYes(HistoryNotice.KeeperAction action) => action switch
-    {
-        HistoryNotice.KeeperAction.Request => "Ask the admin",
-        HistoryNotice.KeeperAction.Release => "Stop keeping",
-        _ => "Keep history",
-    };
 
     // The load switch is this device's choice: no relay call, no confirm.
     private async Task OnLoadChangedAsync(bool load)
@@ -135,31 +171,22 @@
         finally { _busy = false; }
     }
 
-    private async Task OnKeeperTapAsync(HistoryNotice.KeeperState keeper)
+    // Asking for history also turns loading on, once the server has answered; a failed call changes nothing.
+    private Task AskAsync() => RunAsync(async () =>
     {
-        _error = null;
-        if (keeper.Tap == HistoryNotice.KeeperAction.None) return;
-        if (keeper.Confirm) _confirm = keeper.Tap;
-        else await RunAsync(keeper.Tap);
-    }
+        await Approvals.AskAsync(ApprovalKinds.History, Key);
+        await History.SetLoadHistoryAsync(Key, true);
+    });
 
-    // Keeping also turns loading on, once the relay has answered; releasing leaves loading alone; a failed call changes nothing.
-    private async Task RunAsync(HistoryNotice.KeeperAction action)
+    private Task EndAsync() => RunAsync(() => Approvals.EndHistoryAsync(Key));
+
+    private async Task RunAsync(Func<Task> action)
     {
         _busy = true;
         _confirm = null;
         _error = null;
-        try
-        {
-            var result = action switch
-            {
-                HistoryNotice.KeeperAction.Lease => await History.AddLeaseAsync(Key),
-                HistoryNotice.KeeperAction.Request => await History.RequestAccessAsync(Key),
-                _ => await History.RemoveLeaseAsync(Key),
-            };
-            if (!result.Ok) { _error = result.Error == RelayMessenger.Shared.Services.ServicesErrors.NameTaken ? NotificationText.NameTaken(Name) : HistoryNotice.ErrorMessage(result.Error); return; }
-            if (action != HistoryNotice.KeeperAction.Release) await History.SetLoadHistoryAsync(Key, true);
-        }
+        try { await action(); }
+        catch (InvalidOperationException ex) { _error = ex.Message; }
         finally { _busy = false; }
     }
 
@@ -167,6 +194,8 @@
     {
         History.OnChanged -= Refresh;
         Sync.StatusesChanged -= Refresh;
+        Sync.OnChanged -= Refresh;
+        Approvals.Changed -= Refresh;
         Services.OnChanged -= Refresh;
         Mqtt.OnConnectionStatusChanged -= OnConnection;
     }

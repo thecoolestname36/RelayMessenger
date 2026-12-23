@@ -24,9 +24,6 @@ internal sealed class ConversationStatuses(IRelayServicesClient services, Func<I
     /// <summary>The number of a question that is about to be asked; its answer brings it back.</summary>
     public long Ask() { lock (_lock) return ++_questions; }
 
-    /// <summary>One conversation's status, the answer to a change made here (a keep, a lease): it counts from now on.</summary>
-    public void Apply(HistoryStatus status) => Take([status], Ask(), all: false);
-
     /// <summary>A sync was answered: these are all there are, but for what was learned since it was asked.</summary>
     public void Replace(IEnumerable<HistoryStatus> statuses, long asked) => Take(statuses, asked, all: true);
 
@@ -63,5 +60,5 @@ internal sealed class ConversationStatuses(IRelayServicesClient services, Func<I
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Fetching statuses failed"); return false; }
     }
 
-    private static ConversationStatus From(HistoryStatus s) => new(s.Conversation, s.Stored, s.Kept, s.Mine, s.Request);
+    private static ConversationStatus From(HistoryStatus s) => new(s.Conversation, s.Stored);
 }

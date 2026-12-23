@@ -10,7 +10,8 @@ namespace RelayMessenger.Shared.Services;
 /// <item><see cref="Channel"/> and <see cref="Signature"/>: on channel texts only (not on <c>PKI</c>).</item>
 /// <item><see cref="To"/>: on every PKI packet a web app sends (only on <c>PKI</c>).</item>
 /// </list>
-/// None on a channel's other packets, on anything of a keyless channel, or on <c>web/</c>.
+/// None on a channel's other packets, on a text that is sent again on Broadcast after it went Direct (it has alerted already), or on
+/// <c>web/</c>, where a text needs none: only a member can publish there. A channel without a key has them as any other.
 /// </summary>
 public static class AppHeaders
 {
@@ -20,10 +21,10 @@ public static class AppHeaders
     /// <summary>What the packet is: <see cref="KindText"/>.</summary>
     public const string Kind = "app-kind";
 
-    /// <summary>A channel text's channel key id (<see cref="ChannelKeyId"/>, 64 hex).</summary>
+    /// <summary>A channel text's channel id (<see cref="DirectChannel"/>, 64 hex): Push knows a channel by this one id, on both ways.</summary>
     public const string Channel = "app-chan";
 
-    /// <summary>A channel text's text signature (<see cref="ChannelSignature"/>), standard base64.</summary>
+    /// <summary>A channel text's text signature, made with the key behind <see cref="Channel"/> (<see cref="ChannelSignature.VerifyText"/>), standard base64.</summary>
     public const string Signature = "app-sig";
 
     /// <summary>A PKI packet's recipient identity <b>public</b> key, 64 lower-case hex.</summary>

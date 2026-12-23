@@ -18,6 +18,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Makes the member certificates of a Direct channel, as the web app does. No server assembly refers to it. -->
+    <Compile Include="..\RelayMessenger.Client\Services\Mesh\DirectChannelKeys.cs" Link="Linked\DirectChannelKeys.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\RelayMessenger.Server.Relay\RelayMessenger.Server.Relay.csproj" />
     <ProjectReference Include="..\RelayMessenger.Shared\RelayMessenger.Shared.csproj" />
   </ItemGroup>

@@ -11,27 +11,13 @@
     {
         <PrefSection>
             <ChildContent>
-                <div class="pref-bar" data-testid="user-actions">
-                    @if (Identity.NotAnnounced)
-                    {
-                        <div class="pref-notice" role="status" data-testid="user-not-announced">
-                            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
-                            <span>Your node has not been announced: others can't see your name or message you. It goes out with your first message or position, or when you save.</span>
-                        </div>
-                    }
-                    <div class="pref-bar-row">
-                        <span class="pref-summary pref-bar-text">Save stores your names and announces.</span>
-                        <span class="pref-bar-buttons">
-                            <button type="button" class="btn btn-sm @(Identity.NotAnnounced ? "btn-warning" : "btn-success")" data-testid="user-announce" disabled="@_busy" @onclick="AnnounceAsync"><i class="bi bi-broadcast"></i> Announce node</button>
-                            <button type="button" class="btn btn-sm btn-success" data-testid="user-names-save" disabled="@(_busy || !NamesChanged)" @onclick="SaveNamesAsync">Save</button>
-                        </span>
+                @if (Identity.NotAnnounced)
+                {
+                    <div class="pref-notice" role="status" data-testid="user-not-announced">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        <span>Radios don't know you yet: they can't see your name or message you. Your name and key go out with the first thing you send on Broadcast in a channel, or when you announce your node while a channel of yours is on Broadcast.</span>
                     </div>
-                </div>
-            </ChildContent>
-        </PrefSection>
-
-        <PrefSection Title="Names">
-            <ChildContent>
+                }
                 <label class="pref-field">
                     <span class="pref-title">Long name</span>
                     <input class="form-control" maxlength="@MeshIdentityService.MaxLongNameBytes" @bind="_longName" @bind:event="oninput" aria-describedby="user-long-count" />
@@ -39,14 +25,33 @@
                 </label>
                 <label class="pref-field">
                     <span class="pref-title">Short name</span>
-                    <input class="form-control pref-input-short" maxlength="@MeshIdentityService.MaxShortNameBytes" @bind="_shortName" @bind:event="oninput" aria-describedby="user-short-count" />
+                    <input class="form-control" maxlength="@MeshIdentityService.MaxShortNameBytes" @bind="_shortName" @bind:event="oninput" aria-describedby="user-short-count" />
                     <span class="pref-field-foot"><NameCount Id="user-short-count" Text="@_shortName" MaxBytes="MeshIdentityService.MaxShortNameBytes" /></span>
                 </label>
+                <div class="pref-row" data-testid="user-actions">
+                    <span class="pref-summary pref-text">Save keeps your names. It sends nothing to the mesh.</span>
+                    <button type="button" class="btn btn-sm btn-success rounded-pill text-nowrap" data-testid="user-names-save" disabled="@(_busy || !NamesChanged)" @onclick="SaveNamesAsync"><i class="bi bi-check-lg" aria-hidden="true"></i> Save</button>
+                </div>
             </ChildContent>
         </PrefSection>
-
-        <PrefSection Title="Node">
+        <PrefSection>
             <ChildContent>
+                <div class="pref-row">
+                    <span class="pref-text">
+                        <span class="pref-title">Announce node</span>
+                        <span class="pref-summary">Announcing tells every channel your name and key, the way you send there.</span>
+                    </span>
+                    <button type="button" class="btn btn-sm rounded-pill @(Identity.NotAnnounced ? "btn-warning" : "btn-outline-success")" data-testid="user-announce" disabled="@(_busy || Router.LastAnnounce.Any(l => l.State == AnnounceState.Waiting))" @onclick="AnnounceAsync">Announce</button>
+                </div>
+                @if (Router.LastAnnounce is { Count: > 0 } announced)
+                {
+                    <ul class="pref-summary pref-announced" role="status" data-testid="user-announced">
+                        @foreach (var line in announced)
+                        {
+                            <li data-state="@line.State">@AnnounceText.Line(line)</li>
+                        }
+                    </ul>
+                }
                 <div class="pref-row">
                     <span class="pref-text">
                         <span class="pref-title">Node ID</span>
@@ -86,6 +91,7 @@
     {
         Identity.OnIdentityChanged += OnIdentity;
         Identity.OnParticipatingChanged += OnIdentity;
+        Router.OnAnnounceChanged += OnIdentity;
         _ = Identity.IsParticipatingAsync();
         Apply(await Identity.GetAsync(_cts.Token));
     }
@@ -101,19 +107,24 @@
 
     private bool NamesChanged => _me is not null && (_longName.Trim() != _me.LongName || _shortName.Trim() != _me.ShortName);
 
-    /// <summary>Saving the names is the user committing to the mesh: it announces the node at once, whatever was sent before.</summary>
+    /// <summary>Saves only: the new names go out with the next thing the user sends on Broadcast in a channel, or when they announce their node.</summary>
     private Task SaveNamesAsync() => RunAsync(async () =>
     {
-        await Identity.UpdateNamesAsync(_longName, _shortName, _cts.Token);
-        await Router.SendNodeInfoAsync(false, _cts.Token);
-    }, "Saved and announced.");
+        Apply(await Identity.UpdateNamesAsync(_longName, _shortName, _cts.Token));
+        return "Saved.";
+    });
 
-    private Task AnnounceAsync() => RunAsync(() => Router.SendNodeInfoAsync(true, _cts.Token), "Node announced.");
+    /// <summary>Where it goes, and what becomes of it, shows channel by channel (<see cref="MessageRouterService.LastAnnounce"/>).</summary>
+    private Task AnnounceAsync() => RunAsync(async () =>
+    {
+        await Router.AnnounceNodeAsync(_cts.Token);
+        return Router.LastAnnounce.Count > 0 ? null : throw new InvalidOperationException(AnnounceText.Nowhere);
+    });
 
-    private async Task RunAsync(Func<Task> action, string ok)
+    private async Task RunAsync(Func<Task<string?>> action)
     {
         _busy = true; _error = false; _status = null;
-        try { await action(); _status = ok; }
+        try { _status = await action(); }
         catch (Exception ex) when (ex is not OperationCanceledException) { _error = true; _status = ErrorText.Of(ex); }
         finally { _busy = false; }
     }
@@ -122,6 +133,7 @@
     {
         Identity.OnIdentityChanged -= OnIdentity;
         Identity.OnParticipatingChanged -= OnIdentity;
+        Router.OnAnnounceChanged -= OnIdentity;
         _cts.Cancel();
         _cts.Dispose();
     }

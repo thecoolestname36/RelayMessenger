@@ -97,6 +97,8 @@ public sealed class NodeService
     // on (_infoChannels, ordered by that NODEINFO's own time like the name), else the one we last heard it on (_heardChannels).
     private readonly ConcurrentDictionary<uint, ChannelStamp> _infoChannels = new();
     private readonly ConcurrentDictionary<uint, ChannelStamp> _heardChannels = new();
+    // Every channel a packet of the node ever came in on: there it can learn who we are.
+    private readonly ConcurrentDictionary<uint, string[]> _heardOn = new();
 
     // Keys and removal floors. Guarded by _db: a key decision reads and writes several things together.
     private sealed record KeyState(byte[]? Key, long KeyAtMs, byte[]? Offered, long OfferedAtMs);
@@ -106,6 +108,9 @@ public sealed class NodeService
     // When the person was first seen on the web app (relay time, ms), the earliest known. It belongs to the key on record, so
     // it is only ever set with one, and goes when that key changes or the node is dropped.
     private readonly Dictionary<uint, long> _webSince = new();
+    // The names on record came sealed on web/, with a message of this relay time (ms): a newer one replaces them, and any NODEINFO
+    // does. No entry: they came with a NODEINFO, or with a contact link, which any sealed name replaces.
+    private readonly Dictionary<uint, long> _sealedNamesAt = new();
     // Old numbers of a node now seen under its firmware 2.8 number (crc32 of its key): old number -> that key. In memory
     // only, as in the Android app: a key in a NODEINFO is an unauthenticated hint, so it never deletes anything for good.
     // Replayed history rebuilds it each session.
@@ -216,6 +221,17 @@ public sealed class NodeService
             _logger.LogInformation("{Old} is an old number of {Node} (firmware 2.8 renumbering); ignoring it.", $"!{node:x8}", $"!{canonical:x8}");
         }
         return false;
+    }
+
+    /// <summary>
+    /// The node somebody with this public key is, as far as the app knows: the number of the key itself when that node has it on record (firmware
+    /// 2.8 and every web app), else the number it was learned with (a radio before 2.8, whose number does not follow from its key), else
+    /// the key's own number.
+    /// </summary>
+    public uint NodeOf(byte[] key)
+    {
+        var own = MeshNodeNumber.FromPublicKey(key);
+        lock (_db) return HoldsKey(own, key) ? own : _keys.Where(e => e.Value.Key is { } k && k.AsSpan().SequenceEqual(key)).Select(e => e.Key).DefaultIfEmpty(own).Min();
     }
 
     /// <summary>True when a node other than <paramref name="node"/> holds <paramref name="key"/>. Call under <c>_db</c>.</summary>
@@ -424,6 +440,24 @@ public sealed class NodeService
         => _infoChannels.TryGetValue(nodeNum, out var info) ? info.Channel
             : _heardChannels.TryGetValue(nodeNum, out var heard) ? heard.Channel : null;
 
+    /// <summary>The channels the node was heard on, by name: what we send to everybody there reaches it. It may name one that has since been removed.</summary>
+    public IReadOnlyList<string> GetHeardOn(uint nodeNum) => _heardOn.GetValueOrDefault(nodeNum) ?? [];
+
+    /// <summary>The channel is gone, or is another one under the same name: nobody was heard on it.</summary>
+    public void ForgetHeardOn(string channel)
+    {
+        foreach (var (node, on) in _heardOn)
+            if (on.Contains(channel) && _heardOn.TryUpdate(node, on.Where(c => c != channel).ToArray(), on)) MarkDirty();
+    }
+
+    private bool NoteHeardOn(uint node, string channel)
+    {
+        var added = false;
+        _heardOn.AddOrUpdate(node, _ => { added = true; return [channel]; },
+            (_, on) => { added = !on.Contains(channel); return added ? [.. on, channel] : on; });
+        return added;
+    }
+
     /// <summary>
     /// Notes that a packet from <paramref name="node"/> arrived on <paramref name="channel"/> (the fallback until its NODEINFO
     /// says better). The newest packet wins, so replayed history cannot move it back. Raises no event (it comes with every packet).
@@ -431,13 +465,13 @@ public sealed class NodeService
     public void NoteHeardOn(uint node, string channel, DateTime atUtc, DateTime? relayTimeUtc = null)
     {
         if (string.IsNullOrEmpty(channel) || Suppressed(node, relayTimeUtc)) return;
-        if (Newest(_heardChannels, node, new ChannelStamp(channel, atUtc))) MarkDirty();
+        if (NoteHeardOn(node, channel) | Newest(_heardChannels, node, new ChannelStamp(channel, atUtc))) MarkDirty();
     }
 
     /// <summary>Records the channel a node's NODEINFO arrived on; the newest NODEINFO (by its own time) wins, like the name.</summary>
     private void NoteInfoChannel(uint node, string channel, DateTime atUtc)
     {
-        if (Newest(_infoChannels, node, new ChannelStamp(channel, atUtc))) MarkDirty();
+        if (NoteHeardOn(node, channel) | Newest(_infoChannels, node, new ChannelStamp(channel, atUtc))) MarkDirty();
     }
 
     /// <summary>Stores <paramref name="stamp"/> unless the node has a newer one. True when the recorded channel name changed.</summary>
@@ -452,26 +486,6 @@ public sealed class NodeService
                 return stamp;
             });
         return changed;
-    }
-
-    /// <summary>
-    /// A channel was renamed: what is recorded under the old name (recorded channels, per-channel positions, waypoints)
-    /// moves to the new one. Where both names already hold a position for a node, the newer report stays.
-    /// </summary>
-    public void RenameChannel(string from, string to)
-    {
-        if (string.IsNullOrEmpty(from) || string.IsNullOrEmpty(to) || from == to) return;
-        foreach (var (node, stamp) in _infoChannels) if (stamp.Channel == from) _infoChannels.TryUpdate(node, stamp with { Channel = to }, stamp);
-        foreach (var (node, stamp) in _heardChannels) if (stamp.Channel == from) _heardChannels.TryUpdate(node, stamp with { Channel = to }, stamp);
-        foreach (var key in _channelNodes.Keys.Where(k => k.Channel == from).ToList())
-        {
-            if (!_channelNodes.TryRemove(key, out var model)) continue;
-            _channelNodes.AddOrUpdate((key.Node, to), model, (_, existing) => model.Timestamp > existing.Timestamp ? model : existing);
-        }
-        foreach (var (node, held) in _overallFrom) if (held == from) _overallFrom.TryUpdate(node, to, from);
-        foreach (var w in _waypoints.Values.Where(w => w.Channel == from).ToList()) _waypoints.TryUpdate(w.Id, w with { Channel = to }, w);
-        MarkDirty();
-        OnNodesUpdated?.Invoke();
     }
 
     private NodeStateModel WithKnownName(NodeStateModel n)
@@ -589,6 +603,7 @@ public sealed class NodeService
                         applied = incoming.LastSeenUtc >= current.LastSeenUtc;
                         return applied ? incoming : current with { PublicKey = recorded };
                     });
+                if (applied) _sealedNamesAt.Remove(user.NodeNum);
             }
         }
         if (accepted) Heard(user.NodeNum, user.LastSeenUtc);
@@ -688,7 +703,7 @@ public sealed class NodeService
     /// <summary>
     /// Takes the key and names of a contact (an approved Direct message or a contact link) where none are on record: a key
     /// with no key on record becomes the key, names with no names on record become the names (any NODEINFO replaces them,
-    /// as the record is marked older than any). Names are cut to the app's limits. A key that differs from the one on record
+    /// as the record is marked older than any, and so does any sealed name). Names are cut to the app's limits. A key that differs from the one on record
     /// is offered (today's mismatch) and the result is false. True when the key is now the one on record.
     /// </summary>
     public bool RecordContact(uint node, byte[] key, string? longName, string? shortName, long relayMs)
@@ -732,6 +747,42 @@ public sealed class NodeService
         }
         if (changed) { MarkDirty(); OnNodesUpdated?.Invoke(); }
         return recorded;
+    }
+
+    /// <summary>
+    /// The names somebody sent sealed on <c>web/</c>, in a message or a Direct channel, at relay time <paramref name="relayMs"/>, under
+    /// <paramref name="key"/>. Nothing announces them on the mesh, so newer ones replace older ones, whatever order they arrive in; a
+    /// NODEINFO wins over both. Ignored: names under another key than the one on record, and empty ones.
+    /// </summary>
+    public void NoteSealedNames(uint node, ReadOnlySpan<byte> key, string? longName, string? shortName, long relayMs)
+    {
+        var (cutLong, cutShort) = (Utf8Text.CutLine(longName, MeshIdentityService.MaxLongNameBytes), Utf8Text.CutLine(shortName, MeshIdentityService.MaxShortNameBytes));
+        if (cutLong.Length == 0 && cutShort.Length == 0) return;
+        lock (_db)
+        {
+            if (!_users.TryGetValue(node, out var user) || user.PublicKey is null || !key.SequenceEqual(user.PublicKey)) return;
+            var announced = user.LastSeenUtc != default && (user.LongName.Length > 0 || user.ShortName.Length > 0);
+            if (announced || (_sealedNamesAt.TryGetValue(node, out var at) && at > relayMs)) return;
+            _sealedNamesAt[node] = relayMs;
+            if (user.LongName == cutLong && user.ShortName == cutShort) return;
+            _users[node] = user with { LongName = cutLong, ShortName = cutShort };
+        }
+        MarkDirty();
+        OnNodesUpdated?.Invoke();
+    }
+
+    /// <summary>
+    /// Somebody wrote in a Direct channel under <paramref name="key"/>, which the relay had proven: the key is recorded where none is,
+    /// their names are taken (<see cref="NoteSealedNames"/>) and they are seen on the web app. False when another key is on record: it
+    /// is offered as a mismatch, and what they wrote is to be dropped. Something from before the user removed the node changes nothing.
+    /// </summary>
+    public bool RecordMember(uint node, byte[] key, string longName, string shortName, long relayMs)
+    {
+        if (Suppressed(node, FromMs(relayMs))) return true;
+        if (!RecordContact(node, key, null, null, relayMs)) return false;
+        NoteSealedNames(node, key, longName, shortName, relayMs);
+        NoteSeenOnWeb(node, key, relayMs);
+        return true;
     }
 
     /// <summary>
@@ -907,6 +958,7 @@ public sealed class NodeService
     {
         _keys.Remove(n);
         _webSince.Remove(n);
+        _sealedNamesAt.Remove(n);
         _retiredKeys.Remove(n);
         _users.TryRemove(n, out _);
         _nodes.TryRemove(n, out _);
@@ -920,6 +972,7 @@ public sealed class NodeService
         _heard.TryRemove(n, out _);
         _infoChannels.TryRemove(n, out _);
         _heardChannels.TryRemove(n, out _);
+        _heardOn.TryRemove(n, out _);
         foreach (var w in _waypoints.Values.Where(w => w.From == n).ToList()) _waypoints.TryRemove(w.Id, out _);
     }
 
@@ -941,6 +994,7 @@ public sealed class NodeService
         public string? HwModel { get; set; }
         public string? Role { get; set; }
         public long? UserAtMs { get; set; }   // the NODEINFO's own time (name LWW)
+        public long? SealedNamesAtMs { get; set; }   // the names came sealed on web/, at this relay time
         public long? HeardMs { get; set; }
         public byte[]? Key { get; set; }
         public long? KeyAtMs { get; set; }
@@ -953,6 +1007,7 @@ public sealed class NodeService
         public long? InfoChannelAtMs { get; set; }
         public string? HeardChannel { get; set; }    // the channel we last heard it on (until its NODEINFO says better)
         public long? HeardChannelAtMs { get; set; }
+        public string[]? HeardOn { get; set; }       // every channel it was heard on
         public List<DbPosition>? Positions { get; set; }
     }
 
@@ -1051,11 +1106,13 @@ public sealed class NodeService
         {
             var user = new MeshUser(n.Num, n.LongName ?? "", n.ShortName ?? "", _keys.GetValueOrDefault(n.Num)?.Key, n.HwModel ?? "", FromMs(u), n.Role ?? "");
             _users.AddOrUpdate(n.Num, user, (_, cur) => user.LastSeenUtc > cur.LastSeenUtc ? user with { PublicKey = cur.PublicKey ?? user.PublicKey } : cur);
+            if (n.SealedNamesAtMs is { } sealedAt && ReferenceEquals(_users[n.Num], user)) _sealedNamesAt[n.Num] = sealedAt;
         }
         if (n.InfoChannel is { Length: > 0 } ic)
             Newest(_infoChannels, n.Num, new ChannelStamp(ic, FromMs(n.InfoChannelAtMs ?? 0)));
         if (n.HeardChannel is { Length: > 0 } hc)
             Newest(_heardChannels, n.Num, new ChannelStamp(hc, FromMs(n.HeardChannelAtMs ?? 0)));
+        foreach (var on in n.HeardOn ?? []) NoteHeardOn(n.Num, on);
         foreach (var p in n.Positions ?? [])
         {
             if (!GeoPoint.IsValid(p.Lat, p.Lon)) continue;
@@ -1222,6 +1279,7 @@ public sealed class NodeService
         if (_users.TryGetValue(id, out var u))
         {
             n.LongName = u.LongName; n.ShortName = u.ShortName; n.HwModel = u.HwModel; n.Role = u.Role; n.UserAtMs = ToMs(u.LastSeenUtc);
+            if (_sealedNamesAt.TryGetValue(id, out var sealedAt)) n.SealedNamesAtMs = sealedAt;
         }
         if (_heard.TryGetValue(id, out var h)) n.HeardMs = ToMs(h);
         if (_keys.TryGetValue(id, out var k))
@@ -1234,6 +1292,7 @@ public sealed class NodeService
         if (_retiredKeys.TryGetValue(id, out var rk)) n.RetiredKey = rk;
         if (_infoChannels.TryGetValue(id, out var ic)) { n.InfoChannel = ic.Channel; n.InfoChannelAtMs = ToMs(ic.AtUtc); }
         if (_heardChannels.TryGetValue(id, out var hc)) { n.HeardChannel = hc.Channel; n.HeardChannelAtMs = ToMs(hc.AtUtc); }
+        if (_heardOn.TryGetValue(id, out var on) && on.Length > 0) n.HeardOn = on;
         var positions = new List<DbPosition>();
         if (_nodes.TryGetValue(id, out var any)) positions.Add(ToDb(any, null));
         if (_dmNodes.TryGetValue(id, out var dm)) positions.Add(ToDb(dm, null) with { Dm = true });

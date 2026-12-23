@@ -170,8 +170,8 @@ const control = await w.since();
 w.close();
 ok('LS.6 with location allowed and a fix, Send location sends one share and turns the composer back; Ann\'s thread says "You shared your location"',
   sent.mode === 'false' && aShare.length === 1 && aShare[0] === 'You shared your location', J([sent.mode, aShare]));
-ok('LS.7 Direct: exactly one web/1/text reached Ben, nothing at all reached the radio (a channel text sent after it is seen to arrive), and Ben\'s thread shows the share message',
-  bGot && seen.web[1].filter(t => t.startsWith('web/1/text/')).length === 1 && seen.radio.length === 0 && control.radio.length === 1 && bShare.length === 1 && bShare[0] === `${A.who.long} shared their location`,
+ok('LS.7 Direct: exactly one web/1/dm/text reached Ben, nothing at all reached the radio (a channel text sent after it is seen to arrive), and Ben\'s thread shows the share message',
+  bGot && seen.web[1].filter(t => t.startsWith('web/1/dm/text/')).length === 1 && seen.radio.length === 0 && control.radio.length === 1 && bShare.length === 1 && bShare[0] === `${A.who.long} shared their location`,
   J([bShare, seen, control.radio.length]));
 await shot(A, 'share-message-ann');
 await shot(B, 'share-message-ben');
@@ -191,8 +191,8 @@ await click(A, 'conv-share', 1500);
 const aAt = await atPosition(A);
 const own = await A.ev(`(() => ({ title: document.querySelector('.node-detail-bar-title')?.textContent.trim() ?? null, text: document.body.innerText, miniMap: !!document.querySelector('.node-detail .maplibregl-map, .node-detail [class*=minimap]') }))()`);
 await shot(A, 'own-node-page');
-ok('LS.28 a tap on our own share opens our own node at its Position section, which shows the shared coordinates and "You shared this in a DM" in place of "No position known"',
-  own.title === A.who.long && /Coordinates\s*\n?\s*40\.01234, -105\.27000/.test(own.text) && /Source\s*\n?\s*You shared this in a DM/.test(own.text) && !own.text.includes('No position known')
+ok('LS.28 a tap on our own share opens our own node at its Position section, which shows the shared coordinates and "You shared this in a message" in place of "No position known"',
+  own.title === A.who.long && /Coordinates\s*\n?\s*40\.01234, -105\.27000/.test(own.text) && /Source\s*\n?\s*You shared this in a message/.test(own.text) && !own.text.includes('No position known')
   && aAt.headingTop !== null && aAt.headingTop >= aAt.barBottom - 1 && aAt.headingTop <= aAt.barBottom + 40, J([own.title, aAt, own.text.slice(own.text.indexOf('Position'), own.text.indexOf('Position') + 260)]));
 // Show on map is there for our own node too: with location off our pin is the place we shared.
 const ownButton = await A.ev(`!!document.querySelector('[data-testid=node-show-on-map]')`);
@@ -202,12 +202,12 @@ const ownPin = await A.waitFor(`!!document.querySelector('.map-node-chip-me')`, 
 await sleep(1200);
 const ownPopup = await A.ev(`document.querySelector('.maplibregl-popup-content')?.innerText ?? ''`);
 await shot(A, 'own-map');
-ok('LS.29 our own node has Show on map as any node has: it goes to the map, where our pin stands at the shared place and its popup says "You shared this in a DM" with the position\'s age',
-  ownButton && ownPin && ownPopup.includes('(you)') && ownPopup.includes('40.01234, -105.27000') && ownPopup.includes('You shared this in a DM') && /Position: /.test(ownPopup) && !ownPopup.includes('Last broadcast'), J([ownButton, ownPin, ownPopup]));
+ok('LS.29 our own node has Show on map as any node has: it goes to the map, where our pin stands at the shared place and its popup says "You shared this in a message" with the position\'s age',
+  ownButton && ownPin && ownPopup.includes('(you)') && ownPopup.includes('40.01234, -105.27000') && ownPopup.includes('You shared this in a message') && /Position: /.test(ownPopup) && !ownPopup.includes('Last broadcast'), J([ownButton, ownPin, ownPopup]));
 await A.tab('Conversations');
 await sleep(800);
-ok('LS.8 a tap on the share message opens the sender\'s node page: its Source row reads "Shared in your DM with Ann …" and Show on map is there',
-  page.title === A.who.long && /Source\s*\n?\s*Shared in your DM with /.test(page.text) && page.text.includes(`Shared in your DM with ${A.who.long}`) && page.showOnMap, J([page.title, page.showOnMap, page.text.slice(page.text.indexOf('Coordinates'), page.text.indexOf('Coordinates') + 200)]));
+ok('LS.8 a tap on the share message opens the sender\'s node page: its Source row reads "Shared in your messages with Ann …" and Show on map is there',
+  page.title === A.who.long && /Source\s*\n?\s*Shared in your messages with /.test(page.text) && page.text.includes(`Shared in your messages with ${A.who.long}`) && page.showOnMap, J([page.title, page.showOnMap, page.text.slice(page.text.indexOf('Coordinates'), page.text.indexOf('Coordinates') + 200)]));
 await click(B, 'node-show-on-map', 1500);
 await B.waitFor(`window.relayMessenger?.meshMap?.inspect?.()?.styleReady === true`, 60000);
 const boxes = await uncheckChannels(B);
@@ -216,11 +216,11 @@ await B.ev(`[...document.querySelectorAll('.map-node-chip')].find(e => e.textCon
 await sleep(800);
 const popup = await B.ev(`document.querySelector('.maplibregl-popup-content')?.innerText ?? ''`);
 await shot(B, 'map');
-ok('LS.9 Show on map goes to the map, and with no channel checked Ann\'s marker is still there; its popup says "Shared in your DM with Ann …"',
-  boxes.length > 0 && boxes.every(c => !c) && hasPin && popup.includes(`Shared in your DM with ${A.who.long}`), J([boxes, await chips(B), popup]));
+ok('LS.9 Show on map goes to the map, and with no channel checked Ann\'s marker is still there; its popup says "Shared in your messages with Ann …"',
+  boxes.length > 0 && boxes.every(c => !c) && hasPin && popup.includes(`Shared in your messages with ${A.who.long}`), J([boxes, await chips(B), popup]));
 await B.tab('Nodes');
 const card = await B.ev(`(() => { const c = [...document.querySelectorAll('.node-card')].find(c => c.innerText.includes(${J(A.who.node)})); return c?.querySelector('[data-testid=node-position-channel]')?.innerText.trim() ?? null; })()`);
-ok('LS.9b the node card in the list says "Shared in your DM with Ann …"', card?.includes(`Shared in your DM with ${A.who.long}`), J(card));
+ok('LS.9b the node card in the list says "Shared in your messages with Ann …"', card?.includes(`Shared in your messages with ${A.who.long}`), J(card));
 
 // ---- a Broadcast share to a radio ----
 const R = `ls-radio-${TAG}`, rName = `Ridge ${TAG.slice(0, 4)}`, rKey = radioKey(R);

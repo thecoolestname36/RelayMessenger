@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using MQTTnet;
 using MQTTnet.Formatter;
@@ -47,6 +48,19 @@ public sealed class RelayHostTests : IDisposable
         return X509CertificateLoader.LoadCertificate(cert.Export(X509ContentType.Cert));
     }
 
+    private sealed class RelayFactory(Dictionary<string, string?> settings) : WebApplicationFactory<Program>
+    {
+        protected override void ConfigureWebHost(IWebHostBuilder builder) { foreach (var (k, v) in settings) builder.UseSetting(k, v); }
+
+        public override async ValueTask DisposeAsync()
+        {
+            // Two stop the host at once here, this factory and the relay's own app.Run(), and now and then MQTTnet's StopAsync trips over
+            // the second. A relay that runs alone is stopped once.
+            try { await base.DisposeAsync(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
     private WebApplicationFactory<Program> Host(Dictionary<string, string?> settings)
     {
         settings["RelayAuth:Device:Username"] = "relay";
@@ -57,7 +71,7 @@ public sealed class RelayHostTests : IDisposable
         // Whatever the project's appsettings say, only the endpoints given here exist.
         settings["Kestrel:Endpoints:Web:Url"] = settings.GetValueOrDefault("Kestrel:Endpoints:Web:Url") ?? "http://127.0.0.1:" + FreePort();
         settings["Kestrel:Endpoints:Radio:Url"] = settings.GetValueOrDefault("Kestrel:Endpoints:Radio:Url") ?? "http://127.0.0.1:" + FreePort();
-        var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => { foreach (var (k, v) in settings) b.UseSetting(k, v); });
+        var factory = new RelayFactory(settings);
         factory.UseKestrel(); // real Kestrel on the configured endpoints instead of the in-memory TestServer
         return factory;
     }
@@ -161,6 +175,78 @@ public sealed class RelayHostTests : IDisposable
         for (var i = 0; i < 100; i++) { lock (received) if (received.Count > 0) break; await Task.Delay(50); }
         await Task.Delay(200);
         lock (received) Assert.Equal([("msh/US/2/e/LongFast/!gate", (string?)RelayProperties.SourceRadio)], received.ToArray());
+    }
+
+    /// <summary>A web app on the real WebSocket. Dispose the client before the host, which waits 30 s for a connection that stays open.</summary>
+    private static async Task<(IMqttClient Client, MqttClientConnectResult Ack)> WebAppAsync(int port, TestIdentity me)
+    {
+        var client = new MqttClientFactory().CreateMqttClient();
+        var builder = new MqttClientOptionsBuilder().WithWebSocketServer(o => o.WithUri($"ws://127.0.0.1:{port}/msh")).WithProtocolVersion(MqttProtocolVersion.V500);
+        RelayAuthHandler.Apply(builder, me.PrivateKey, me.PublicKey, "web-" + Guid.NewGuid().ToString("N"));
+        return (client, await client.ConnectAsync(builder.Build()));
+    }
+
+    [Theory]
+    [InlineData("the fake's", FakeRelayServices.Key, null)]                        // registered and up
+    [InlineData("the fake's", "another-key", RelayProtocol.BroadcastUnchecked)]
+    [InlineData("http://127.0.0.1:1", FakeRelayServices.Key, RelayProtocol.BroadcastUnchecked)] // never started
+    [InlineData("no address", FakeRelayServices.Key, RelayProtocol.BroadcastUnchecked)]
+    [InlineData("no address", "", RelayProtocol.BroadcastUnchecked)]
+    public async Task WithApprovalUrlSet_TheRuleHoldsFromTheStart_WhateverAnswers(string url, string key, string? refusal)
+    {
+        await using var services = await FakeRelayServices.StartAsync();
+        services.Approve(FakeRelayServices.AboutChannel("LongFast", 8));
+        var (web, radio) = (FreePort(), FreePort());
+        await using var factory = Host(new()
+        {
+            ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}", ["Kestrel:Endpoints:Radio:Url"] = $"http://127.0.0.1:{radio}",
+            ["Approval:Url"] = url == "the fake's" ? services.Url : url, ["Approval:Key"] = key,
+        });
+        factory.StartServer();
+        var me = TestIdentity.Create();
+        var (app, ack) = await WebAppAsync(web, me);
+        using var leaves = app;
+
+        Assert.Equal("1", TestRelay.Property(ack, RelayProtocol.BroadcastApprovalProperty));
+        var sent = await app.PublishBinaryAsync(TestRelay.TopicOf(), TestEnvelope.Build(me.Node, 1), MqttQualityOfServiceLevel.AtLeastOnce);
+        Assert.Equal(refusal is null, sent.IsSuccess);
+        Assert.Equal(refusal, sent.UserProperties?.SingleOrDefault(p => p.Name == RelayProtocol.BroadcastRefusalProperty)?.ReadValueAsString());
+        using var node = new MqttClientFactory().CreateMqttClient(); // a radio's always passes
+        await node.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", radio).WithProtocolVersion(MqttProtocolVersion.V500).WithCredentials("relay", "messenger").Build());
+        Assert.True((await node.PublishBinaryAsync(TestRelay.TopicOf(), TestEnvelope.Build(9, 2), MqttQualityOfServiceLevel.AtLeastOnce)).IsSuccess);
+        Assert.Equal(refusal is null ? 1 : 0, services.Questions.Length);
+    }
+
+    [Theory, InlineData(null, null), InlineData("", "")]
+    public async Task WithoutApprovalUrl_OrWithAnEmptyOne_ItIsARelayAlone(string? url, string? key)
+    {
+        var web = FreePort();
+        await using var factory = Host(new() { ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}", ["Approval:Url"] = url, ["Approval:Key"] = key });
+        factory.StartServer();
+        var me = TestIdentity.Create();
+        var (app, ack) = await WebAppAsync(web, me);
+        using var leaves = app;
+
+        Assert.Null(TestRelay.Property(ack, RelayProtocol.BroadcastApprovalProperty));
+        Assert.True((await app.PublishBinaryAsync(TestRelay.TopicOf(), TestEnvelope.Build(me.Node, 1), MqttQualityOfServiceLevel.AtLeastOnce)).IsSuccess);
+    }
+
+    [Fact]
+    public async Task ASubscribeToFiftyChannels_WithTheirCertificates_FitsThePacketLimit()
+    {
+        var web = FreePort();
+        await using var factory = Host(new() { ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}" });
+        factory.StartServer();
+        var me = TestIdentity.Create();
+        var (app, _) = await WebAppAsync(web, me);
+        using var leaves = app;
+        var channels = Enumerable.Range(0, RelayProtocol.MaxWebChannels).Select(i => WebDirect.Channel("Channel " + i)).ToArray();
+
+        var result = await new Probe { Client = app, Identity = me }.JoinAsync(channels);
+
+        Assert.All(result.Items, item => Assert.Equal(MqttClientSubscribeResultCode.GrantedQoS1, item.ResultCode));
+        Assert.Empty(result.UserProperties);
+        Assert.True((await app.PublishBinaryAsync(WebDirect.Topic(WebTopic.Text, channels[^1], me).Topic, WebDirect.Payload(), MqttQualityOfServiceLevel.AtLeastOnce)).IsSuccess);
     }
 
     [Theory, InlineData("radio"), InlineData("web")]

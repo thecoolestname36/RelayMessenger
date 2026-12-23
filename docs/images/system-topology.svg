@@ -191,7 +191,7 @@
     <rect class="comp" x="720" y="482" width="330" height="56" rx="6"/>
     <use href="#comp-ico" xlink:href="#comp-ico" x="1022" y="490" width="16" height="20"/>
     <text class="comp-name" x="734" y="505">Topic ACL</text>
-    <text class="comp-desc" x="734" y="526">msh/# mesh traffic only</text>
+    <text class="comp-desc" x="734" y="526">msh/ mesh · web/ web apps</text>
 
     <rect class="comp" x="720" y="560" width="330" height="56" rx="6"/>
     <use href="#comp-ico" xlink:href="#comp-ico" x="1022" y="568" width="16" height="20"/>
@@ -254,18 +254,18 @@
     <text class="stereo" x="720" y="768">«server» optional</text>
     <text class="frame-name" x="720" y="793" style="font-size:18px">RelayMessenger.Server.Services</text>
     <rect class="comp" x="720" y="806" width="330" height="36" rx="6"/>
-    <text class="comp-name" x="734" y="829">Access</text><text class="comp-desc" x="808" y="829">admins, approved users, requests</text>
+    <text class="comp-name" x="734" y="829">Access</text><text class="comp-desc" x="808" y="829">admins and their approvals</text>
     <rect class="comp" x="720" y="849" width="330" height="36" rx="6"/>
-    <text class="comp-name" x="734" y="872">History</text><text class="comp-desc" x="808" y="872">kept chats only, still encrypted</text>
+    <text class="comp-name" x="734" y="872">History</text><text class="comp-desc" x="808" y="872">approved chats only, encrypted</text>
     <rect class="comp" x="720" y="892" width="330" height="36" rx="6"/>
-    <text class="comp-name" x="734" y="915">Push</text><text class="comp-desc" x="808" y="915">notifications for kept chats</text>
+    <text class="comp-name" x="734" y="915">Push</text><text class="comp-desc" x="808" y="915">alerts for approved chats</text>
     <rect x="1063" y="833" width="14" height="14" fill="#fff" stroke="#2b2b2b" stroke-width="2"/>
   </g>
 
   <!-- Relay Services to the store -->
   <line class="wire" x1="885" y1="952" x2="885" y2="1006" marker-start="url(#head)" marker-end="url(#head)"/>
   <text class="conn" x="905" y="970" style="text-anchor:start">HTTP, LAN only</text>
-  <text class="conn2" x="905" y="987" style="text-anchor:start">history survives a Services restart</text>
+  <text class="conn2" x="905" y="987" style="text-anchor:start">holds all stored history</text>
 
   <!-- ============ Store ============ -->
   <g>
@@ -283,7 +283,7 @@
   <rect x="1124" y="816" width="38" height="44" fill="#fff"/>
   <use href="#lock" xlink:href="#lock" x="1126" y="818" width="34" height="40"/>
   <text class="conn" x="1270" y="822">HTTPS</text>
-  <text class="conn2" x="1270" y="871">history · access · settings · live updates</text>
+  <text class="conn2" x="1270" y="871">history · approvals · live updates</text>
   <text class="conn2" x="1270" y="889">+ Web Push through the browser's push service</text>
 
   <!-- ============ Notes (UML note shapes) ============ -->
@@ -292,9 +292,9 @@
     <path d="M500 690 V710 H520" fill="#c9ecd5" stroke="#2b2b2b" stroke-width="1.6"/>
     <text class="note-title" x="48" y="718">Encrypted on the way and in storage</text>
     <text class="note-body" x="48" y="744">The relay forwards standard Meshtastic protobufs and</text>
-    <text class="note-body" x="48" y="764">never decrypts them. Relay Services stores ciphertext;</text>
-    <text class="note-body" x="48" y="784">it holds a channel's key only once an approved user</text>
-    <text class="note-body" x="48" y="804">turns on that channel's notifications.</text>
+    <text class="note-body" x="48" y="764">never decrypts them. Stored history is ciphertext,</text>
+    <text class="note-body" x="48" y="784">and no server holds a key that opens</text>
+    <text class="note-body" x="48" y="804">a message.</text>
 
     <path d="M545 690 H1015 L1035 710 V820 H545 Z" fill="#f3fcf6" stroke="#2b2b2b" stroke-width="1.6"/>
     <path d="M1015 690 V710 H1035" fill="#c9ecd5" stroke="#2b2b2b" stroke-width="1.6"/>
@@ -307,7 +307,7 @@
     <path d="M1060 690 H1550 L1570 710 V820 H1060 Z" fill="#f3fcf6" stroke="#2b2b2b" stroke-width="1.6"/>
     <path d="M1550 690 V710 H1570" fill="#c9ecd5" stroke="#2b2b2b" stroke-width="1.6"/>
     <text class="note-title" x="1078" y="718">Old messages never go back on the air</text>
-    <text class="note-body" x="1078" y="744">History is opt-in. It leaves Relay Services only in the</text>
+    <text class="note-body" x="1078" y="744">History is opt-in. It leaves the server only in the</text>
     <text class="note-body" x="1078" y="764">HTTPS response to the browser that asked. Relay</text>
     <text class="note-body" x="1078" y="784">Services cannot publish to MQTT and the relay stores</text>
     <text class="note-body" x="1078" y="804">nothing, so nothing old goes out over LoRa.</text>

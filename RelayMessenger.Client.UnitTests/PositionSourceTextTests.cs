@@ -15,7 +15,7 @@ public class PositionSourceTextTests
         => Assert.Equal(expected, PositionSourceText.NameOf(0xff, l, s));
 
     [Fact]
-    public void TheSentence_IsExact() => Assert.Equal("Shared in your DM with Bob", PositionSourceText.SharedInDm("Bob"));
+    public void TheSentence_IsExact() => Assert.Equal("Shared in your messages with Bob", PositionSourceText.SharedInDm("Bob"));
 
     [Fact]
     public void TargetFor_CoversOwnChannelAndDm()
@@ -30,8 +30,8 @@ public class PositionSourceTextTests
     [Fact]
     public void MapMarker_CarriesTheSource()
     {
-        var m = MapMarker.From(new NodeStateModel { Id = 8, Latitude = 1, Longitude = 1 }, source: "Shared in your DM with Bob");
-        Assert.Equal("Shared in your DM with Bob", m.Source);
+        var m = MapMarker.From(new NodeStateModel { Id = 8, Latitude = 1, Longitude = 1 }, source: "Shared in your messages with Bob");
+        Assert.Equal("Shared in your messages with Bob", m.Source);
         Assert.Null(m.Channel);
     }
 }

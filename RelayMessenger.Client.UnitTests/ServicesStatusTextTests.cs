@@ -5,7 +5,7 @@ using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
-/// <summary>The wording of Connection → Relay Services: the status card and the Access, History and Notifications headers.</summary>
+/// <summary>The wording of Connection → Relay Services: the status card and the Approvals, History and Notifications headers.</summary>
 public class ServicesStatusTextTests
 {
     [Theory]
@@ -20,21 +20,13 @@ public class ServicesStatusTextTests
     }
 
     [Fact]
-    public void AccessSummary_CountsRequests_ForAnAdminOnly_AndSaysWhenItIsFromTheLastConnection()
+    public void ApprovalsSummary_CountsWhatWaits_AndSaysWhenItIsFromTheLastConnection()
     {
-        Assert.Equal("Admin · 2 requests waiting", ServicesStatusText.AccessSummary(ServicesState.Connected, ServicesAccess.Admin, 2));
-        Assert.Equal("Admin · 1 request waiting", ServicesStatusText.AccessSummary(ServicesState.Connected, ServicesAccess.Admin, 1));
-        Assert.Equal("Admin", ServicesStatusText.AccessSummary(ServicesState.Connected, ServicesAccess.Admin, 0));
-        Assert.Equal("Approved", ServicesStatusText.AccessSummary(ServicesState.Connected, ServicesAccess.Approved, 3));
-        Assert.Equal("Approved (when last connected)", ServicesStatusText.AccessSummary(ServicesState.Offline, ServicesAccess.Approved, 0));
+        Assert.Equal("Admin · 2 requests waiting", ServicesStatusText.ApprovalsSummary(ServicesState.Connected, ServicesAccess.Admin, 2));
+        Assert.Equal("1 request waiting", ServicesStatusText.ApprovalsSummary(ServicesState.Connected, ServicesAccess.Anonymous, 1));
+        Assert.Equal("Nothing waiting", ServicesStatusText.ApprovalsSummary(ServicesState.Connected, ServicesAccess.Anonymous, 0));
+        Assert.Equal("Nothing waiting (when last connected)", ServicesStatusText.ApprovalsSummary(ServicesState.Offline, ServicesAccess.Anonymous, 0));
     }
-
-    [Theory]
-    [InlineData(ServicesAccess.Admin, "Admin")]
-    [InlineData(ServicesAccess.Approved, "Approved")]
-    [InlineData(ServicesAccess.Anonymous, "Anonymous")]
-    public void AccessDetail_StartsWithTheLevel(string access, string level)
-        => Assert.StartsWith(level + ":", ServicesStatusText.AccessDetail(access));
 
     [Fact]
     public void HistorySummary_IsServicesStateWhileNotAnswering_ElseTheSyncs()

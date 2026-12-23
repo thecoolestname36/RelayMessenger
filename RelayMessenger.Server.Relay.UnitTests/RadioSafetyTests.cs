@@ -315,15 +315,42 @@ public class RadioSafetyTests
         var topic = WebDirect.Topic(WebTopic.Text, bob, alice);
 
         await sender.SendAsync(topic);
-        await sender.SendAsync(WebDirect.Topic(WebTopic.Mode, bob, alice));
+        await sender.SendAsync(WebDirect.Topic(WebTopic.Ack, bob, alice));
         await recipient.WaitForWebAsync(2);
         await relay.SentinelAsync(sender, radio);
         Assert.Empty(radio.WebMessages());
 
         Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, (await radio.SendAsync(WebDirect.Topic(WebTopic.Text, alice, bob))).ReasonCode);
-        foreach (var filter in new[] { WebTopic.ToMeFilter(bob.PublicKey), WebTopic.FromMeFilter(bob.PublicKey), "web/#", "web/1/+/+/+", WebTopic.ServiceTextFilter })
+        foreach (var filter in new[] { WebTopic.ToMeFilter(bob.PublicKey), WebTopic.FromMeFilter(bob.PublicKey), "web/#", "web/1/+/+/+/+", WebTopic.ServiceFilter(WebTopic.Message, WebTopic.Text) })
             Assert.True(await (await relay.RadioAsync()).SubscribeClosesAsync(filter));
         await relay.SentinelAsync(sender, recipient);
         Assert.Equal(2, recipient.WebMessages().Length); // the refused radio publish reached nobody
+    }
+
+    [Fact]
+    public async Task RadioSafety_ADirectChannel_NeverReachesARadio()
+    {
+        // A channel's Direct side is on web/, for its members' web apps. A radio subscribed to everything it may have gets none of it,
+        // and the radio login takes no channel: not with a member's own certificate either, nor may it publish there.
+        await using var relay = await TestRelay.StartAsync();
+        var (alice, bob) = (TestIdentity.Create(), TestIdentity.Create());
+        var channel = WebDirect.Channel("Hikers");
+        var radio = await relay.RadioAsync(version: MqttProtocolVersion.V500);
+        await radio.SubscribeAsync("msh/#", MqttQualityOfServiceLevel.AtLeastOnce);
+        var member = await relay.SessionAsync(bob);
+        await member.JoinAsync(channel);
+        var sender = await relay.WebAsync(alice);
+        await sender.JoinAsync(channel);
+
+        foreach (var kind in WebTopic.KindsOf(WebTopic.Channel)) await sender.SendAsync(WebDirect.Topic(kind, channel, alice));
+        await member.WaitForWebAsync(WebTopic.KindsOf(WebTopic.Channel).Count);
+        await relay.SentinelAsync(sender, radio);
+        Assert.Empty(radio.WebMessages());
+
+        Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, (await radio.SendAsync(WebDirect.Topic(WebTopic.Text, channel, alice))).ReasonCode);
+        foreach (var filter in new[] { WebTopic.ChannelFilter(channel.ChannelId), "web/1/ch/#", WebTopic.ServiceFilter(WebTopic.Channel, WebTopic.Text) })
+            Assert.True(await (await relay.RadioAsync(version: MqttProtocolVersion.V500)).SubscribeClosesAsync(filter, WebDirect.Proof(channel, alice)));
+        await relay.SentinelAsync(sender, member);
+        Assert.Equal(WebTopic.KindsOf(WebTopic.Channel).Count, member.WebMessages().Length); // the refused radio publish reached nobody
     }
 }

@@ -1,0 +1,6 @@
+@* The state of an approval at the end of its row: a yes, or a request that waits. Icon and word, not colour alone. *@
+<span class="svc-pill @(Waiting ? "wait" : "ok")"><i class="bi @(Waiting ? "bi-clock" : "bi-check-lg")" aria-hidden="true"></i> @(Waiting ? "Waiting" : "Approved")</span>
+
+@code {
+    [Parameter] public bool Waiting { get; set; }
+}

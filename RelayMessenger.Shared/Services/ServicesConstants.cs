@@ -4,24 +4,37 @@ namespace RelayMessenger.Shared.Services;
 public static class ServicesAccess
 {
     public const string Admin = "admin";
-    public const string Approved = "approved";
     public const string Anonymous = "anonymous";
 }
 
-/// <summary>Values of <see cref="AccessRequestState.State"/> and <see cref="HistoryStatus.Request"/>.</summary>
-public static class AccessRequestStates
+/// <summary>Values of <c>What</c> in the approvals (docs/approvals-contract.md §4): three things, each approved on its own.</summary>
+public static class ApprovalKinds
 {
-    public const string Pending = "pending";
-    public const string Denied = "denied";
+    /// <summary>What web apps send in the conversation passes on <c>msh/</c>.</summary>
+    public const string Broadcast = "broadcast";
+
+    /// <summary>Each member may turn notifications on for their own device.</summary>
+    public const string Notifications = "notifications";
+
+    /// <summary>The conversation's packets are stored. Only where there is a store.</summary>
+    public const string History = "history";
+
+    public static IReadOnlyList<string> All { get; } = [Broadcast, Notifications, History];
+
+    public static bool IsKnown(string? what) => what is Broadcast or Notifications or History;
 }
 
-/// <summary>Values of <see cref="AccessRequestBody.Module"/>: which module a request is for (shown to the admin, not acted on).</summary>
-public static class ServicesModules
+/// <summary>Values of <see cref="ApprovalStatus.State"/>: what is approved for the conversation, whoever asks.</summary>
+public static class ApprovalStates
 {
-    public const string History = "history";
-    public const string Push = "push";
+    public const string None = "none";
 
-    public static bool IsKnown(string? module) => module is History or Push;
+    /// <summary>A member has asked, and no admin has answered yet.</summary>
+    public const string Pending = "pending";
+    public const string Approved = "approved";
+
+    /// <summary>An admin said no, or took an approval back. It holds until an admin changes it; anybody in the conversation may ask again.</summary>
+    public const string Denied = "denied";
 }
 
 /// <summary>
@@ -42,17 +55,23 @@ public static class ServicesErrors
     /// <summary>401: the challenge id is unknown or expired (or Services restarted); take a new challenge.</summary>
     public const string ChallengeExpired = "challenge-expired";
 
-    /// <summary>403: the identity is not trusted enough (policy <c>Approved</c> or <c>Admin</c>), or not a member of a conversation it named.</summary>
+    /// <summary>403: the identity is no admin where one is needed (policy <c>Admin</c>), or not a member of a conversation it named.</summary>
     public const string Forbidden = "forbidden";
 
-    /// <summary>403 at token issue / 409 at approval: the key's node belongs to another trusted key.</summary>
+    /// <summary>403 at token issue: the key's node belongs to an admin's key.</summary>
     public const string NodeBound = "node-bound";
 
-    /// <summary>409: another key already keeps this channel's <c>(name, hash)</c>; the user is asked to rename the channel.</summary>
+    /// <summary>409: history is approved for a channel with another key and the same <c>(name, hash)</c>, and the two could not be told apart.</summary>
     public const string NameTaken = "name-taken";
 
-    /// <summary>409: a channel with no encryption has no history and no notifications (docs/relay-services-plan.md §0).</summary>
-    public const string Keyless = "keyless";
+    /// <summary>409: this Direct side has another Broadcast side already; <see cref="SideExtension"/> names it.</summary>
+    public const string SideTaken = "side-taken";
+
+    /// <summary>409: the open request, or the earlier no, is not the one the admin was shown; load the list again.</summary>
+    public const string Changed = "changed";
+
+    /// <summary>With <see cref="SideTaken"/>, extension member on <c>ProblemDetails</c>: the conversation id of the Broadcast side there is.</summary>
+    public const string SideExtension = "side";
 
     /// <summary>400: a member certificate that does not verify for the caller and the channel (docs/no-server-keys-plan.md §2.2).</summary>
     public const string WrongKey = "wrong-key";
@@ -60,10 +79,10 @@ public static class ServicesErrors
     /// <summary>413: the body is over <see cref="ServicesLimits.MaxBodyBytes"/>.</summary>
     public const string TooLarge = "too-large";
 
-    /// <summary>429: an input cap was reached (history leases, access requests, endpoints, hub connections).</summary>
+    /// <summary>429: an input cap was reached (requests, endpoints, hub connections).</summary>
     public const string Busy = "busy";
 
-    /// <summary>503: the module is not ready (History before its first CONNACK) or disabled; retry.</summary>
+    /// <summary>503: the module is not ready (History before its first CONNACK, or without its store); retry.</summary>
     public const string NotReady = "not-ready";
 }
 
@@ -85,11 +104,15 @@ public static class ServicesLimits
     /// <summary>Longest label (a user's name shown to the admin) kept.</summary>
     public const int MaxLabelLength = 40;
 
-    /// <summary>Most history leases per identity.</summary>
-    public const int MaxLeasesPerIdentity = 500;
+    /// <summary>Most open approval requests, and of them of one person.</summary>
+    public const int MaxApprovalRequests = 100;
+    public const int MaxApprovalRequestsPerKey = 10;
 
-    /// <summary>Most pending access requests (default of <c>Access:MaxAccessRequests</c>).</summary>
-    public const int MaxAccessRequests = 100;
+    /// <summary>The sides of one channel: Direct and Broadcast.</summary>
+    public const int MaxSides = 2;
+
+    /// <summary>The highest channel number: Meshtastic's eight places, 0 to 7.</summary>
+    public const int MaxChannelNumber = 7;
 
     /// <summary>Most push endpoints (browsers) per identity key.</summary>
     public const int MaxEndpointsPerKey = 10;
@@ -104,7 +127,7 @@ public static class ServicesLimits
 /// <summary>Values of <see cref="PushAlert.Kind"/>.</summary>
 public static class PushKinds
 {
-    /// <summary>A channel text: <see cref="PushAlert.Channel"/> is the channel name.</summary>
+    /// <summary>A channel text: <see cref="PushAlert.Channel"/> is the channel id.</summary>
     public const string Text = "text";
 
     /// <summary>A direct message: <see cref="PushAlert.From"/> is the sender, <c>!xxxxxxxx</c>.</summary>

@@ -1,8 +1,8 @@
-// DC: a DM says whether the other device has it (docs/dm-confirmation-plan.md). Bob (the relay admin) and Alice are two web apps whose DM is Direct;
+// DC: a DM says whether the other device has it (docs/dm-confirmation-plan.md, docs/conversation-modes-plan.md §4.3). Bob (the relay admin) and Alice are two web apps whose DM is Direct;
 // Sam is a third (a browser context of its own) who writes to Bob without an introduction. A fake radio listening as a gateway does is counted over
 // the whole web-app half, and a channel text sent after it is seen to arrive (a count that cannot move proves nothing). Then a fake radio that holds a
 // key and answers as firmware does (`dmwait`: acknowledges, stays silent, or says it has no key).
-import { open, sleep, ok, done, closeAll, radio, radioKey, radioListen, openConversation, messageNode, approveRequest, denyRequest, deliveryState, toggleDirect, backToThread, keepHistory, say, thread, waitSynced, A_URL, B_URL } from './lib.mjs';
+import { open, sleep, ok, done, closeAll, radio, radioKey, radioListen, openConversation, messageNode, approveRequest, denyRequest, deliveryState, chooseDelivery, backToThread, askHistory, say, thread, waitSynced, A_URL, B_URL } from './lib.mjs';
 import { person, watch, openDm, TAG } from './direct.mjs';
 
 const DELIVERED = 'Delivered to recipient', RELAYED = 'Relayed, not confirmed by recipient', NOT_RECEIVED = 'Not received';
@@ -73,7 +73,7 @@ ok('DC.3 Sam\'s text to Bob is a request: not confirmed while it waits, and afte
 
 // ---- two web apps, live ----
 await openDm(A, B); await openDm(B, A);
-await keepHistory(A, 'Keep history'); // Bob is the admin: History keeps the conversation, with its confirmations
+const stored = await askHistory(A); // Bob is the admin: History stores the conversation from here on, with its confirmations
 const live = `dc live ${TAG}`;
 await say(A, live);
 const liveOk = await waitStatus(A, live, DELIVERED, 15000), liveStatus = await statusOf(A, live);
@@ -94,7 +94,7 @@ tabB = await person(B_URL, b.long, b.short, { context: false });
 await waitSynced(tabB, 60000);
 await openDm(tabB, A);
 const got = await tabB.waitFor(`document.body.innerText.includes(${JSON.stringify(away)})`, 20000);
-ok('DC.6 Alice opens her app, history is kept: she gets the text and Bob\'s line turns "Delivered to recipient"', got && await waitStatus(A, away, DELIVERED, 20000), JSON.stringify(await statusOf(A, away)));
+ok('DC.6 Alice opens her app, the history is approved: she gets the text and Bob\'s line turns "Delivered to recipient"', stored === 'approved' && got && await waitStatus(A, away, DELIVERED, 20000), JSON.stringify(await statusOf(A, away)));
 
 // ---- the sender closed when the confirmation came ----
 await tabB.close(); await sleep(2000);
@@ -118,25 +118,27 @@ await openDm(tabA, B);
 const mode0 = await thread(tabA);
 await type(tabA, `dc half written ${TAG}`);
 await tabA.ev(`document.querySelector('[data-testid=direct-settings-button]').click(); true`);
-const settings = await tabA.waitFor(`!!document.querySelector('[data-testid=direct-switch]')`, 10000);
-await toggleDirect(tabA);
+const settings = await tabA.waitFor(`!!document.querySelector('[data-testid=direct-mode]')`, 10000);
+await chooseDelivery(tabA, 'broadcast');
 await backToThread(tabA);
 const mode1 = await thread(tabA);
 const kept = await draft(tabA);
 await tabA.ev(`document.querySelector('[data-testid=direct-settings-button]').click(); true`);
-await tabA.waitFor(`!!document.querySelector('[data-testid=direct-switch]')`, 10000);
-await toggleDirect(tabA);
+await tabA.waitFor(`!!document.querySelector('[data-testid=direct-mode]')`, 10000);
+await chooseDelivery(tabA, 'direct');
 await backToThread(tabA);
 const mode2 = await thread(tabA);
 ok('DC.8 the settings pill shows the DM\'s mode (two arrows for Direct) and its label names it; the text field has no icon and says "Type a message or send location"',
   mode0.modeIcon?.mode === 'direct' && mode0.modeIcon.icon.includes('bi-arrow-left-right') && /· Direct/.test(mode0.pill ?? '') && !mode0.fieldIcon && mode0.placeholder === 'Type a message or send location', JSON.stringify([mode0.modeIcon, mode0.pill, mode0.fieldIcon, mode0.placeholder]));
-ok('DC.9 a tap on the pill opens the DM\'s settings, where the switch is; with Direct off the pill shows radio waves and says Broadcast, and the half-written text is still in the field',
+ok('DC.9 a tap on the pill opens the DM\'s settings, where the choice is; on Broadcast the pill shows radio waves and says Broadcast, and the half-written text is still in the field',
   settings && mode1.modeIcon?.mode === 'broadcast' && mode1.modeIcon.icon.includes('bi-broadcast') && /· Broadcast/.test(mode1.pill ?? '') && kept === `dc half written ${TAG}`, JSON.stringify([settings, mode1.modeIcon, mode1.pill, kept]));
-ok('DC.10 with Direct on again the icon is Direct, and the text is still there', mode2.modeIcon?.mode === 'direct' && await draft(tabA) === `dc half written ${TAG}`, JSON.stringify([mode2.modeIcon, await draft(tabA)]));
+ok('DC.10 on Direct again the icon is Direct, and the text is still there', mode2.modeIcon?.mode === 'direct' && await draft(tabA) === `dc half written ${TAG}`, JSON.stringify([mode2.modeIcon, await draft(tabA)]));
 await type(tabA, '');
 await openConversation(tabA, 'LongFast');
 const channel = await thread(tabA);
-ok('DC.11 a channel has no such icon, and neither has a thread that holds a request (no text field at all)', channel.modeIcon === null && channel.placeholder !== null && rq.modeIcon === null && rq.placeholder === null, JSON.stringify([channel.modeIcon, rq.modeIcon, rq.placeholder]));
+const channelPill = await tabA.ev(`(() => { const b = document.querySelector('.conv-thread [data-testid=channel-settings-button]'); return b ? { mode: b.dataset.mode, icon: b.querySelector('.mode-icon')?.className ?? '' } : null; })()`);
+ok('DC.11 a channel\'s pill shows how the channel sends, not a DM\'s mode, and a thread that holds a request has no pill and no text field at all',
+  channel.modeIcon === null && channel.placeholder !== null && channelPill?.mode === 'broadcast' && channelPill.icon.includes('bi-broadcast') && rq.modeIcon === null && rq.placeholder === null, JSON.stringify([channel.modeIcon, channelPill, rq.modeIcon, rq.placeholder]));
 
 // ---- nothing of a Direct confirmation reaches a radio ----
 const quiet = await w.since();
@@ -173,7 +175,7 @@ await sleep(9000);
 const silent = await statusOf(tabA, quietText);
 out = await radioLog.done;
 ok('DC.14 a radio that says nothing: the radio got the DM with want_ack, and Bob\'s line stays "Relayed, not confirmed by recipient"',
-  out.some(l => /^dm from .* want_ack true /.test(l)) && silent?.words === RELAYED && icon(silent, CLOUD_CHECK) && out.at(-1) === '1 dms, 0 acks, 0 nodeinfos', JSON.stringify([silent, out]));
+  out.some(l => /^dm from .* want_ack true /.test(l)) && silent?.words === RELAYED && icon(silent, 'bi-broadcast') && out.at(-1) === '1 dms, 0 acks, 0 nodeinfos', JSON.stringify([silent, out]));
 
 const lost = `dc radio nokey ${TAG}`;
 radioLog = radioListen('canon', R, a.pub, 'nokey,ack', '--await', '30');

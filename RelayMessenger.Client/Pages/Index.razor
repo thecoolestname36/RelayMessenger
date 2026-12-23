@@ -377,8 +377,8 @@
         Back.LinkArrived += OnLinkArrived;
         Back.ThreadExists = ThreadExists;
         await Back.StartAsync();
-        // Push notifications (does nothing in a build without a push service): first, because an invite page's switch reads
-        // the permission as it opens.
+        // Push notifications (does nothing in a build without a push service): first, because joining with a link may ask
+        // about them, and that needs the browser's permission as it is.
         await Notifications.StartAsync();
         if (links.Channel is not null) await OfferInviteAsync(links.Channel);
         if (links.Contact is not null) await OpenContactAsync(links.Contact);

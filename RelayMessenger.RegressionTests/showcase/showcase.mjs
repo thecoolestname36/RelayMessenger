@@ -1,20 +1,22 @@
-// Stages a made-up mesh (channels, people, positions, DMs; Alice is a second web app, so her DM with Bob is Direct) on the local regression stack and screenshots the app for
-// the README showcase image. All names, keys and places are fictional; the position is a public park in Boulder, CO.
+// Stages a made-up mesh (channels, people, positions, messages; Alice is a second web app, so her conversation with Bob is Direct) on the local regression stack and
+// screenshots the app for the README showcase image. One channel, Trailhead, is on Broadcast, so the radios take part in it; the others are on Direct and show what
+// the radios write. Bob is the admin and approves history and notifications for Trailhead and for his conversation with Alice. All names, keys and places are fictional; the position is a public park in Boulder, CO.
 // Run with showcase/make-showcase.sh (the stack's default software WebGL lets MapLibre draw; the OpenFreeMap tiles come from the internet here).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { open, closeAll, sleep, radio, identity, shareLocation, openHistory, closeHistory, keepHistory, pillCloud, pushInit, contactLink, openContactLink, A_URL, B_URL, RUN } from '../browser/lib.mjs';
+import { open, closeAll, sleep, radio, identity, shareLocation, openHistory, closeHistory, pillCloud, pushInit, contactLink, openContactLink, askApproval, channelSpec, dmConversation,
+  broadcastChannel, directChannel, A_URL, B_URL, RUN } from '../browser/lib.mjs';
 
 const OUT = path.join(RUN, 'showcase');
 fs.mkdirSync(OUT, { recursive: true });
 const key = name => crypto.createHash('sha256').update('relaymessenger-showcase-' + name).digest('base64'); // 32-byte PSK
 const channels = [
-  { Name: 'LongFast', Psk: 'AQ==' },
-  // Trailhead broadcasts our position, so sharing runs and our own pin is on the map.
-  { Name: 'Trailhead', Psk: key('trailhead'), BroadcastPosition: true, PositionRequests: true },
-  { Name: 'SAR Team', Psk: key('sar') },
-  { Name: 'Family', Psk: key('family') },
+  directChannel('LongFast', 'AQ=='),
+  // Trailhead shares our position, so sharing runs and our own pin is on the map.
+  broadcastChannel('Trailhead', key('trailhead'), 1, { BroadcastPosition: true, PositionRequests: true }),
+  directChannel('SAR Team', key('sar')),
+  directChannel('Family', key('family')),
 ];
 const ch = name => `${name}:${channels.find(c => c.Name === name).Psk}`;
 const people = {
@@ -33,7 +35,7 @@ const openThread = async (p, title) => {
 };
 const fake = (cmd, who, ...rest) => radio(cmd, 'canon', 'showcase-' + who, ...rest);
 const text = (who, channel, t) => fake('text', who, t, '--channel', ch(channel));
-// Taps Approve on a request (a first DM, also from a radio) and goes back to the list: the demo's DMs are all approved.
+// Taps Approve on a request (a first message, also from a radio) and goes back to the list: the demo's conversations are all approved.
 const approve = async (p, title) => {
   await openThread(p, title);
   if (!await p.ev(`(() => { const b = document.querySelector('[data-testid=request-approve]'); b?.click(); return !!b; })()`)) { console.error(`${title}: no request to approve (${await p.ev(`document.querySelector('.conv-thread')?.innerText.slice(0, 300)`)}).`); process.exit(1); }
@@ -44,7 +46,7 @@ const approve = async (p, title) => {
 await closeAll();
 // Headless Chromium has no real Web Push: the stub lets a chat's notifications be turned on, so the header's bell is in the pictures.
 const init = pushInit('showcase', { permission: 'granted' });
-// Bob has the stack's admin key: only an approved user or admin can keep a chat and turn on its notifications.
+// Bob has the stack's admin key: history and notifications need the admin's approval, and the admin's own request is approved at once.
 const adminKey = fs.readFileSync(path.join(RUN, 'admin.key'), 'utf8').trim();
 let p = await open(A_URL, { init });
 // The demo identity and channels; no first-run location banner in the pictures.
@@ -78,6 +80,16 @@ await al.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
 await sleep(5000);
 await al.ev(`[...document.querySelectorAll('[data-testid=location-bar-dismiss]')].forEach(b => b.click()); true`);
 if (!await shareLocation(al)) { console.error('Sharing Alice\'s location did not start.'); process.exit(1); }
+const alicePub = (await identity(al)).pub; // read now: it leaves the thread she has open
+await al.tab('Conversations');
+// History and notifications for a conversation, asked for by the admin.
+const approve2 = what => {
+  for (const service of ['history', 'notifications']) {
+    const r = askApproval(service, what);
+    if (r.code !== 0 || !r.out.startsWith('approved')) { console.error(`${service} for ${what.split(':')[0]} was not approved: ${r.out}`); process.exit(1); }
+  }
+};
+approve2(channelSpec('Trailhead', channels[1].Psk));
 // A hidden tab is throttled and loads no history, so whoever acts is in front and Bob's tab is in front again after.
 const front = q => q.send('Page.bringToFront');
 const alSay = async (t, title) => {
@@ -119,15 +131,16 @@ await alSay('Meeting at the Chautauqua lot at 7:30. Bring layers!', 'Trailhead')
 text('ridge', 'Trailhead', 'Trail is dry past the first bridge.');
 await sleep(1500);
 await openThread(p, 'Trailhead');
-// Notifications on (which keeps the channel's history too): the header shows the green cloud and bell.
+// Notifications on for this device, on the thread's settings page: the header then shows the green cloud and bell.
 const notifies = async title => {
+  await openHistory(p);
+  const there = await p.waitFor(`document.querySelector('[data-testid=notify-switch]')?.disabled === false`, 20000);
+  if (there) await p.ev(`(() => { const s = document.querySelector('[data-testid=notify-switch]'); if (!s.checked) s.click(); return true; })()`);
+  await p.waitFor(`document.querySelector('[data-testid=notify-icon]')?.getAttribute('data-state') === 'on'`, 20000);
+  await closeHistory(p);
   const bell = await p.waitFor(`!!document.querySelector('.conv-thread [data-testid=conv-bell].bell-on')`, 15000);
   if (!bell || !(await pillCloud(p))?.stored) { console.error(`${title}: the header does not show stored history and notifications on.`); process.exit(1); }
 };
-await openHistory(p);
-await p.ev(`document.querySelector('[data-testid=notify-action]')?.click()`);
-await p.waitFor(`document.querySelector('[data-testid=notify-icon]')?.getAttribute('data-state') === 'on'`, 20000);
-await closeHistory(p);
 await notifies('Trailhead');
 await say('On my way, 10 minutes out.');
 await alSay('Saving you a spot by the ranger cottage.');
@@ -146,15 +159,15 @@ const shot = async (name, light) => {
 await shot('2-channel', 'received');
 
 await p.tab('Conversations');
-// Alice opens Bob's contact link (Share my contact) and writes: the DM is Direct from her first message, and Bob needs no approval for it.
+// Alice opens Bob's contact link (Share my contact) and writes: the conversation is Direct from her first message, and Bob has no request to approve.
 const link = await contactLink(p);
 await front(al);
 if (!link || !await openContactLink(al, link)) { console.error('Alice could not open Bob\'s contact link.'); process.exit(1); }
 await alSay('Morning! Still in for the Royal Arch hike?');
 await sleep(1500);
+approve2(dmConversation(self.pub, alicePub));
 await p.tab('Conversations');
 await openThread(p, 'Alice');
-await keepHistory(p, 'Keep history'); // a direct message notifies once its history is kept
 await notifies('Alice');
 await say('Definitely. Leaving in 20.');
 await alSay('Did you grab the spare battery pack?');
@@ -162,8 +175,8 @@ await sleep(3000);
 await say('Yes, two of them. See you at the lot.');
 await alSay('Perfect, thanks!');
 await sleep(1500);
-// Keeping the history opened a hole: the picture shows the thread once it is closed.
-if (!await p.waitFor(`!document.querySelector('[data-testid=conv-loading-earlier]')`, 30000)) { console.error('The DM still loads earlier messages.'); process.exit(1); }
+// Approving the history opened a hole: the picture shows the thread once it is closed.
+if (!await p.waitFor(`!document.querySelector('[data-testid=conv-loading-earlier]')`, 30000)) { console.error('The conversation with Alice still loads earlier messages.'); process.exit(1); }
 await shot('3-dm');
 
 await p.tab('Conversations');

@@ -6,8 +6,8 @@ namespace RelayMessenger.Server.Services.Push.UnitTests;
 /// <summary>The subscription repository contract: every implementation passes these.</summary>
 public abstract class SubscriptionRepositoryContract : IDisposable
 {
-    protected static readonly string Hiking = "ch:7:" + new string('a', 64) + ":Hiking";
-    protected static readonly string Other = "ch:1:" + new string('b', 64) + ":Other";
+    protected static readonly string Hiking = "dc:" + new string('a', 64);
+    protected static readonly string Other = "dc:" + new string('b', 64);
 
     protected string Dir { get; } = Directory.CreateTempSubdirectory("push-repo-").FullName;
 
@@ -76,7 +76,7 @@ public abstract class SubscriptionRepositoryContract : IDisposable
         await repo.ReplaceAsync(Sub(b, [Hiking, Other]), 10);
         Assert.Equal(2, (await repo.GetForChannelAsync(Hiking)).Count);
         Assert.Single(await repo.GetForChannelAsync(Other));
-        Assert.Empty(await repo.GetForChannelAsync("ch:7:" + new string('f', 64) + ":Hiking"));
+        Assert.Empty(await repo.GetForChannelAsync("dc:" + new string('f', 64)));
         Assert.Equal(a.Endpoint, Assert.Single(await repo.GetByKeyAsync(a.Key)).Endpoint);
         Assert.Equal(b.Endpoint, Assert.Single(await repo.GetByKeyAsync(b.Key)).Endpoint);
 

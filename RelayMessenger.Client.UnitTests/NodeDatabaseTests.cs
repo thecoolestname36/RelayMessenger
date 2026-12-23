@@ -260,14 +260,12 @@ public class NodeDatabaseTests
         svc.UpdateLocalNodeList(Pos(10, 45.5, -93.25, At(6)), "LongFast", At(6));
         await svc.SaveNowAsync();
         svc.UpdateLocalNodeList(Pos(10, 46.5, -94.25, At(7)), "LongFast", At(7)); // only a channel position and the newest one
-        svc.RenameChannel("LongFast", "Renamed");
         svc.RemoveNode(11);
         await svc.SaveNowAsync();
 
         var b = New(storage);
         await b.LoadAsync();
-        Assert.Equal(46.5, b.GetNodesOnChannels(["Renamed"]).Select(p => p.Node).Single().Latitude);
-        Assert.Empty(b.GetNodesOnChannels(["LongFast"]).Select(p => p.Node));
+        Assert.Equal(46.5, b.GetNodesOnChannels(["LongFast"]).Select(p => p.Node).Single().Latitude);
         Assert.Null(b.GetUser(11));
         Assert.Equal("Alice", b.GetUser(10)!.LongName);
     }
@@ -678,7 +676,7 @@ public class NodeDatabaseTests
             Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
                 .Callback<string, byte[], IReadOnlyDictionary<string, string>, CancellationToken>((t, p, _, _) => Sent.Add((t, p))).Returns(Task.CompletedTask);
             Identity = new MeshIdentityService(Storage.Object, NullLogger<MeshIdentityService>.Instance);
-            Channels = TestChannels.WithLongFast(Storage.Object);
+            Channels = TestChannels.WithLongFast(Storage.Object).OnBroadcast();
             Router = new MessageRouterService(Mqtt.Object, Nodes, Identity, Channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(Mqtt.Object, interval: TimeSpan.Zero))
             { InboundSlice = TimeSpan.MaxValue };
         }

@@ -163,7 +163,8 @@ internal sealed class CapturingLogger : ILogger
 /// A real MQTT broker on a free loopback port with the relay's guards attached exactly as <c>Program.cs</c> does, a radio
 /// login (<see cref="DeviceUser"/>) and one service account (<see cref="ServiceUser"/>). The broker has one TCP listener:
 /// with <c>asDevicePort</c> it is the radio port (every connection must log in); otherwise it stands in for the
-/// <c>/msh</c> WebSocket endpoint (our auth method, or a login forwarded by the phone app).
+/// <c>/msh</c> WebSocket endpoint (our auth method, or a login forwarded by the phone app). It is a relay alone unless it is given
+/// an <c>approval</c>, as a relay that has Relay Services registered.
 /// </summary>
 internal sealed class TestRelay : IAsyncDisposable
 {
@@ -195,7 +196,8 @@ internal sealed class TestRelay : IAsyncDisposable
         return port;
     }
 
-    public static async Task<TestRelay> StartAsync(bool asDevicePort = false, RelayAuthOptions? auth = null, RateLimitOptions? limits = null, int maxPendingMessagesPerClient = 2_000)
+    public static async Task<TestRelay> StartAsync(bool asDevicePort = false, RelayAuthOptions? auth = null, RateLimitOptions? limits = null, int maxPendingMessagesPerClient = 2_000,
+        IBroadcastApproval? approval = null)
     {
         var relay = new TestRelay { Port = FreePort(), AsDevicePort = asDevicePort };
         relay.Clock = new RelayClock(relay.Time);
@@ -204,7 +206,7 @@ internal sealed class TestRelay : IAsyncDisposable
             .WithDefaultCommunicationTimeout(RelayGuards.ClientTimeout).WithMaxPendingMessagesPerClient(maxPendingMessagesPerClient).Build());
         // The publish limit is off unless a test asks.
         RelayGuards.Attach(relay.Server, new PublishRateLimiter(Options.Create(limits ?? new RateLimitOptions { Enabled = false })),
-            auth ?? DefaultAuth(), relay.Clock, asDevicePort ? relay.Port : -1, relay.Log);
+            auth ?? DefaultAuth(), relay.Clock, asDevicePort ? relay.Port : -1, relay.Log, approval);
         await relay.Server.StartAsync();
         return relay;
     }
@@ -281,15 +283,17 @@ internal sealed class TestRelay : IAsyncDisposable
 
     /// <summary>
     /// Proves that nothing else is on its way to <paramref name="probes"/>: a live packet on another channel goes to all of
-    /// them, and a session's messages arrive in order, so anything the relay sent earlier would show up before it.
+    /// them, and a session's messages arrive in order, so anything the relay sent earlier would show up before it. Each call waits for
+    /// its own packet: one a probe has from an earlier call proves nothing about what came since.
     /// </summary>
     public async Task SentinelAsync(Probe sender, params Probe[] probes)
     {
-        await sender.Client.PublishBinaryAsync(TopicOf("Sentinel"), TestEnvelope.Build(0xEEEE, Interlocked.Increment(ref _sentinel), "Sentinel", 1), MqttQualityOfServiceLevel.AtLeastOnce);
+        var sentinel = TestEnvelope.Build(0xEEEE, Interlocked.Increment(ref _sentinel), "Sentinel", 1);
+        await sender.Client.PublishBinaryAsync(TopicOf("Sentinel"), sentinel, MqttQualityOfServiceLevel.AtLeastOnce);
         foreach (var p in probes)
         {
-            for (var i = 0; i < 250 && !p.Mesh().Any(m => m.Topic == TopicOf("Sentinel")); i++) await Task.Delay(20);
-            Assert.Contains(p.Mesh(), m => m.Topic == TopicOf("Sentinel"));
+            for (var i = 0; i < 250 && !p.Mesh().Any(m => m.Payload.SequenceEqual(sentinel)); i++) await Task.Delay(20);
+            Assert.Contains(p.Mesh(), m => m.Payload.SequenceEqual(sentinel));
         }
     }
 

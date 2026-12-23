@@ -120,9 +120,9 @@ public sealed class BackNavigation : IAsyncDisposable
             _ = Safe(_history.GoAsync(back - current));
             return;
         }
-        if (_nav.ReplacesStep || _steps[^1].EditingInvite is not null && step.EditingInvite is null)
+        if (_nav.ReplacesStep)
         {
-            _steps[^1] = step; // an invite was answered or a channel added: that page is no step to go back to
+            _steps[^1] = step; // a channel was added: the page it was made on is no step to go back to
             return;
         }
         _steps.Add(step);

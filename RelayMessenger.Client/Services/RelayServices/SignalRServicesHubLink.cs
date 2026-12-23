@@ -14,7 +14,7 @@ public sealed class SignalRServicesHubLink : IServicesHubLink
             .WithUrl(origin.TrimEnd('/') + ServicesRoutes.Hub, o => o.AccessTokenProvider = token)
             .WithAutomaticReconnect(new SpreadReconnects()))
             .Build();
-        _hub.On(ServicesHub.AccessChanged, () => AccessChanged?.Invoke());
+        _hub.On<ApprovalNews>(ServicesHub.ApprovalChanged, n => ApprovalChanged?.Invoke(n));
         _hub.On<int>(ServicesHub.AdminChanged, n => AdminChanged?.Invoke(n));
         _hub.On<string>(ServicesHub.StatusChanged, c => StatusChanged?.Invoke(c));
         _hub.Reconnected += _ => { Reconnected?.Invoke(); return Task.CompletedTask; };
@@ -42,7 +42,7 @@ public sealed class SignalRServicesHubLink : IServicesHubLink
         => builder.AddJsonProtocol(o => o.PayloadSerializerOptions.TypeInfoResolverChain.Insert(0, ServicesJsonContext.Default));
 
     public bool IsConnected => _hub.State == HubConnectionState.Connected;
-    public event Action? AccessChanged;
+    public event Action<ApprovalNews>? ApprovalChanged;
     public event Action<int>? AdminChanged;
     public event Action<string>? StatusChanged;
     public event Action? Reconnected;

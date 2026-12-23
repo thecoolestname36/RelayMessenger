@@ -1,7 +1,7 @@
 // RL: after a reload everything is still there and the history sync catches up: DMs from an old number decrypt even when
 // its thread is opened first, channel history is shown, renumbered numbers stay hidden. And a page closed in the middle
 // of a large stream resumes where it was and loses no NodeInfo (docs/history-sync-plan.md §4, §6 "Persistence").
-// Needs 03-radio.mjs first (the kept LongFast and the DM with the old number).
+// Needs 03-radio.mjs first (LongFast's approved history and the DM with the old number).
 import { open, ok, done, closeAll, sleep, nodeCards, openConversation, waitSynced, syncState, radios, A_URL } from './lib.mjs';
 
 await closeAll();
@@ -11,6 +11,8 @@ let t = await openConversation(A, '5eed0015');
 ok('RL.1 DM thread with the old number opened first: both DMs decrypt', /dm before renumber/.test(t) && /dm after renumber/.test(t), (t.match(/dm (before|after) renumber/g) || []).join(',') || (t.match(/Waiting for[^\n]*/) || [''])[0]);
 t = await openConversation(A, 'LongFast');
 ok('RL.2 LongFast shows the radio text', /hello from radio one/.test(t));
+await A.tab('Conversations');
+ok('RL.2b LongFast\'s card is marked as having its history stored', await A.ev(`[...document.querySelectorAll('.conv-card[data-kind=channel]')].some(c => c.querySelector('.conv-title')?.textContent.trim() === 'LongFast' && !!c.querySelector('[data-testid=conv-mark-history]'))`));
 const cards = await nodeCards(A);
 ok('RL.3 renumbered old numbers stay hidden after their NodeInfos are handled again', !/!5eed001[125]/.test(cards), cards.split('\n').filter(l => /5eed/.test(l)).join(' // '));
 ok('RL.4 the number with another key is still there', cards.includes('!5eed0014'));

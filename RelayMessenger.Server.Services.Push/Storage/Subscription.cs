@@ -4,7 +4,7 @@ namespace RelayMessenger.Server.Services.Push.Storage;
 
 /// <summary>
 /// One registered browser endpoint of a proven identity key (base64). <paramref name="Channels"/> are the conversation ids
-/// (<c>ch:{hash}:{keyId}:{name}</c>) whose member certificate the caller showed; <paramref name="MutedDirects"/> are peer
+/// (<c>dc:{channel id}</c>) whose member certificate the caller showed; <paramref name="MutedDirects"/> are peer
 /// public keys (64 lower-case hex). <paramref name="Added"/>: when the browser registered last. Only public keys and ids are stored.
 /// </summary>
 public sealed record Subscription(string Key, string Endpoint, string P256dh, string Auth, string[] Channels,

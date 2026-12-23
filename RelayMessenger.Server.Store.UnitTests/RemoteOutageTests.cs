@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using RelayMessenger.Server.Services.History.Storage;
 using RelayMessenger.Server.Services.History.Storage.Remote;
+using RelayMessenger.Shared;
 
 namespace RelayMessenger.Server.Store.UnitTests;
 
@@ -67,4 +68,14 @@ public sealed class RemoteOutageTests
     [InlineData("""{"total":1,"buckets":[{"bucket":"nonsense"}]}""")]
     public async Task ANonsenseAnswer_IsUnavailable(string body)
         => await Assert.ThrowsAsync<StoreUnavailableException>(() => Repository(new Handler(_ => Task.FromResult(Ok(body)))).GetUsageAsync());
+
+    /// <summary>A member whose time is not known is never served as if it had always been there.</summary>
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"joinedMs":[]}""")]
+    [InlineData("""{"joinedMs":[5]}""")]
+    [InlineData("""{"joinedMs":[5,6,7]}""")]
+    public async Task AnAnswerThatLeavesOutWhenAMemberJoined_IsUnavailable(string body)
+        => await Assert.ThrowsAsync<StoreUnavailableException>(() => Repository(new Handler(_ => Task.FromResult(Ok(body))))
+            .JoinAsync("A", [ConversationId.Channel("LongFast", 8), ConversationId.Channel("Hiking", 61)], 5));
 }

@@ -1,211 +1,219 @@
-// IN: channel invite links. A shares a channel from its thread header; B opens the link, joins and reads A's message on
-// it. The link carries the key in the URL fragment and the app takes it out of the address bar at once.
+// IN: channel links. A shares channels from their thread headers: a link and a QR code for a web app (the key, and the number if
+// the channel has one) and a link for a radio. B opens them: joining asks nothing, also where the number is taken, and B reads what
+// A sends Direct and on Broadcast. Only a name that is there with another key asks. A link that asks for a position says so and
+// shares none; one with notify=1 has the app ask. The key stays in the URL fragment and leaves the address bar at once.
 import crypto from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import { open, ok, done, closeAll, sleep, openConversation, A_URL, B_URL, RUN } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, openCard, say, setSending, broadcastChannel, directChannel, pushInit, A_URL, B_URL, RUN } from './lib.mjs';
 
-const NAME = 'Invite09';
-const KEY = crypto.randomBytes(32).toString('base64');
-const POS = 'InvPos09'; // a channel whose link carries a position setting (the second half of the script)
-const POSKEY = crypto.randomBytes(32).toString('base64');
-// Nothing saved yet means the default channel list.
-const channels = async p => { const c = await p.ev(`JSON.parse(localStorage.getItem('mesh_channels') || '[]')`); return c.length ? c : [{ Name: 'LongFast', Psk: 'AQ==' }]; };
-const threadTitle = p => p.ev(`document.querySelector('.conv-thread .conv-header-title .conv-title')?.textContent?.trim() ?? ''`);
-const dialog = (p, id) => p.ev(`document.querySelector('[data-testid=${id}]')?.innerText ?? ''`);
+const NAME = 'Invite09', BARE = 'Bare09', POS = 'InvPos09', NOTE = 'Note09';
+const key = (bytes = 32) => crypto.randomBytes(bytes).toString('base64');
+const KEY = key(), BAREKEY = key(16), POSKEY = key(), NOTEKEY = key(), OWNKEY = key();
+const bytes = (tag, b) => Buffer.concat([Buffer.from([tag, b.length]), b]);
+/** A ChannelSet in base64url: one ChannelSettings (psk, name) for each [name, pskBase64]. */
+const payload = (...list) => Buffer.concat(list.map(([name, psk]) => bytes(0x0a, Buffer.concat([bytes(0x12, Buffer.from(psk, 'base64')), bytes(0x1a, Buffer.from(name))])))).toString('base64url');
+const LF = broadcastChannel('LongFast', 'AQ==', 0); // no position on it: joining and saving then decide what the pin shows
+const aChannels = [LF, broadcastChannel(NAME, KEY, 1), directChannel(BARE, BAREKEY), directChannel(POS, POSKEY, { PositionPrecision: 16, BroadcastPosition: true }), directChannel(NOTE, NOTEKEY, { Notify: true })];
+const bChannels = [LF, broadcastChannel('Own09', OWNKEY, 1)]; // number 1 is taken here by another channel
+const bOrigin = new URL(B_URL).origin;
+const toB = url => url.replace(new URL(A_URL).origin, bOrigin);
+const push = pushInit('in09');
+
+const channels = p => p.ev(`JSON.parse(localStorage.getItem('mesh_channels') || '[]')`);
+const find = async (p, name) => (await channels(p)).find(c => c.Name === name);
+const TITLE = `document.querySelector('.conv-thread .conv-header-title .conv-title')?.textContent.trim()`;
+const threadTitle = p => p.ev(`${TITLE} ?? ''`);
+const opened = (p, name) => p.waitFor(`${TITLE} === ${JSON.stringify(name)}`, 30000);
+const text = (p, id) => p.ev(`document.querySelector('[data-testid=${id}]')?.innerText ?? ''`);
+const asks = p => p.ev(`!!document.querySelector('[data-testid=invite-dialog], [data-testid=invite-error]')`);
+const press = async (p, id) => { await p.ev(`document.querySelector('[data-testid=${id}]')?.click(); true`); await sleep(800); };
+const shot = async (p, name) => writeFileSync(`${RUN}/${name}.png`, Buffer.from((await p.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+/** The share dialog of a channel, from its thread's header. */
+const share = async (p, name) => {
+  await openCard(p, name);
+  await p.ev(`document.querySelector('.conv-thread .conv-share').click(); true`);
+  await p.waitFor(`!!document.querySelector('[data-testid=share-dialog] .share-link-url')`, 5000);
+  const d = await p.ev(`(() => { const q = s => document.querySelector('[data-testid=' + s + ']');
+    return { url: q('share-link')?.querySelector('.share-link-url')?.textContent.trim() ?? '', tag: q('share-link')?.tagName, position: q('share-position')?.innerText ?? '',
+      radio: q('share-radio-link')?.textContent.trim() ?? '', radioCopy: !!document.querySelector('[data-testid=share-dialog] .share-radio .copy-btn'), qr: !!document.querySelector('[data-testid=share-qr] svg'),
+      qrLabel: q('share-qr')?.innerHTML.includes('QR code to join') ?? false, danger: !!q('share-danger'), text: q('share-dialog')?.innerText ?? '', editable: !!document.querySelector('[data-testid=share-dialog] input, [data-testid=share-dialog] textarea') }; })()`);
+  await p.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(500);
+  return d;
+};
+/** "Join link" above the list, with a pasted link. */
+const paste = async (p, link) => {
+  await p.ev(`document.querySelector('.conv-thread .conv-back')?.click(); true`);
+  await p.tab('Conversations');
+  await p.ev(`document.querySelector('[data-testid=conv-join-link]')?.click(); true`); await sleep(500);
+  await p.ev(`(()=>{const a=document.querySelector('[data-testid=import-dialog] textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(a, ${JSON.stringify(link)}); a.dispatchEvent(new Event('input',{bubbles:true})); return true;})()`);
+  await sleep(300);
+  await p.clickExact('[data-testid=import-dialog] button', 'Continue'); await sleep(1500);
+};
 
 await closeAll();
 let A = await open(A_URL);
-// A has the channel (with its own key) next to whatever it had.
-const savedA = await channels(A);
-await A.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify([...savedA.filter(c => c.Name !== NAME), { Name: NAME, Psk: KEY }]))}); true`);
+await A.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(aChannels))}); true`);
 await A.close(); A = await open(A_URL);
-await A.tab('Conversations');
-await A.ev(`[...document.querySelectorAll('.conv-card')].find(c=>c.querySelector('.conv-title')?.textContent.trim()===${JSON.stringify(NAME)})?.click()`);
-await sleep(1500);
-ok('IN.1 a channel thread has a Share button next to the gear', await A.ev(`!!document.querySelector('.conv-thread .conv-share')`));
-await A.ev(`document.querySelector('.conv-thread .conv-share').click()`); await sleep(800);
-const link = await A.ev(`document.querySelector('[data-testid=share-link] .share-link-url')?.textContent.trim() ?? ''`);
-ok('IN.2 the share dialog shows a link with the channel in the fragment, not the query, and a danger note for the key',
-  link.startsWith(new URL(A_URL).origin + '/#channel=') && !link.includes('?') && /contain the channel's key/.test(await dialog(A, 'share-dialog'))
-    && await A.ev(`!!document.querySelector('[data-testid=share-danger]')`), link);
-ok('IN.3 the link is not editable and tapping it copies it', await A.ev(`!document.querySelector('[data-testid=share-dialog] input, [data-testid=share-dialog] textarea')`)
-  && await A.ev(`document.querySelector('[data-testid=share-link]')?.tagName === 'BUTTON'`));
-ok('IN.2b a channel with no position setting says its link shares no position', /This link does not share a position/.test(await A.ev(`document.querySelector('[data-testid=share-position]')?.innerText ?? ''`)), await A.ev(`document.querySelector('[data-testid=share-position]')?.innerText ?? ''`));
-await A.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(500);
+
+const named = await share(A, NAME), bare = await share(A, BARE);
+ok('IN.1 the share dialog shows a link with the channel in the fragment, not the query, and a danger note for the key',
+  named.url.startsWith(new URL(A_URL).origin + '/#channel=') && !named.url.includes('?') && /contain the channel's key/.test(named.text) && named.danger, named.url);
+ok('IN.2 the link is not editable and tapping it copies it', !named.editable && named.tag === 'BUTTON');
+ok('IN.2b the link and its QR code carry the channel\'s number; a channel without one has none in its link', named.qr && named.qrLabel && named.url.endsWith('&number=1') && bare.qr && !/number=/.test(bare.url), `${named.url} | ${bare.url}`);
+const radioSet = Buffer.from(named.radio.split('#')[1] ?? '', 'base64url');
+ok('IN.2c beside it a Meshtastic link for a radio, to copy: the channel with its name and key, added to what the radio has',
+  named.radio.startsWith('https://meshtastic.org/e/?add=true#') && named.radioCopy && radioSet.includes(Buffer.from(NAME)) && radioSet.includes(Buffer.from(KEY, 'base64')), named.radio);
+ok('IN.2d a channel with no position shared says its link shares none', /This link does not share a position/.test(bare.position), bare.position);
 
 // B (its own origin, so its own identity and channels) opens the link.
-const bLink = link.replace(new URL(A_URL).origin, new URL(B_URL).origin);
-let B = await open(B_URL);
-const savedB = await channels(B);
-// B shares no position on its channels: a link without a position setting (IN.10's Meshtastic link) then changes nothing, so a
-// channel it already has just opens. (A link that does change it asks: IN.13.)
-const quiet = c => ({ ...c, BroadcastPosition: false, PositionRequests: false });
-await B.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(savedB.filter(c => c.Name !== NAME).map(quiet)))}); true`);
+let B = await open(B_URL, { init: push });
+await B.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(bChannels))}); ['location_sharing', 'location_skipped', 'notify_asked'].forEach(k => localStorage.removeItem(k)); true`);
 await B.close();
-B = await open(bLink);
-await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
-const page = p => p.ev(`(() => { const q = t => document.querySelector('[data-testid=' + t + ']'), top = e => e?.getBoundingClientRect().top ?? null; return { title: document.querySelector('.pref-page-title')?.textContent.trim(), name: q('channel-name')?.value, key: q('channel-key')?.value, join: q('invite-join')?.textContent.trim(), cancel: q('page-cancel')?.textContent.trim(), cancelColour: q('page-cancel') && getComputedStyle(q('page-cancel')).color, arrow: !!document.querySelector('.pref-page-head .pref-back'), warning: q('invite-position-text')?.textContent.trim() ?? '', existing: q('invite-existing')?.innerText ?? '', order: [top(q('page-cancel')), top(q('invite-position')), top(q('channel-name'))], dialog: !!q('invite-dialog'), text: document.querySelector('.pref-body')?.innerText ?? '' }; })()`);
-const join = async p => { await p.ev(`document.querySelector('[data-testid=invite-join]').click(); true`); await sleep(2000); };
-const offer = await page(B);
-ok('IN.4 opening the link opens the channel page with the link\'s name and key filled in, Cancel (orange) instead of the arrow, and Join; no popup',
-  offer.title === 'Join channel' && offer.name === NAME && offer.key === KEY && /AES-256 key/.test(offer.text) && offer.join === 'Join' && offer.cancel === 'Cancel' && offer.cancelColour === 'rgb(255, 169, 64)' && !offer.arrow && !offer.dialog && offer.warning === '', JSON.stringify({ ...offer, key: '', text: '' }));
-// Cancel joins nothing and goes back; opening the link again offers it again.
-await B.ev(`document.querySelector('[data-testid=page-cancel]').click(); true`); await sleep(800);
-ok('IN.4b Cancel leaves without asking and without joining', await B.ev(`!document.querySelector('[data-testid=invite-join], [data-testid=discard-changes]') && document.querySelectorAll('.conv-card').length > 0`) && !(await channels(B)).some(c => c.Name === NAME));
-await B.close(); B = await open(bLink); await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
+B = await open(toB(named.url), { init: push });
+const joinedOpen = await opened(B, NAME);
+ok('IN.4 opening the link joins and opens the thread, asking nothing', joinedOpen && !(await asks(B)), await threadTitle(B));
+let joined = await channels(B);
+const got = joined.at(-1), own = joined.find(c => c.Name === 'Own09');
+ok('IN.6 the channel has the link\'s name, key and number and starts Direct, after the others; the channel that had that number keeps it',
+  got?.Name === NAME && got.Psk === KEY && got.Number === 1 && got.Mode === 1 && own?.Number === 1 && joined[0].Name === 'LongFast', JSON.stringify(joined));
 const address = await B.ev(`location.href`);
-ok('IN.5 the invite is taken out of the address bar', !address.includes('channel=') && !address.includes('#'), address);
-await join(B);
-const joined = await channels(B);
-ok('IN.6 Join adds the channel after the others (the primary is unchanged) and opens its thread',
-  joined.at(-1)?.Name === NAME && joined.at(-1)?.Psk === KEY && joined[0]?.Name === (savedB[0]?.Name ?? 'LongFast') && await threadTitle(B) === NAME,
-  JSON.stringify(joined.map(c => c.Name)) + ' / ' + await threadTitle(B));
-
+ok('IN.5 the invite is taken out of the address bar', !address.includes('channel=') && !address.includes('number=') && !address.includes('#'), address);
 await B.ev(`history.back(); true`); await sleep(800);
-ok('IN.6b Back from the thread shows the conversation list: not the answered invite, and not out of the app', await B.ev(`!document.querySelector('[data-testid=invite-join]') && !document.querySelector('.conv-thread .conv-composer') && document.querySelectorAll('.conv-card').length > 0`));
-await openConversation(B, NAME);
+ok('IN.6b Back from the thread shows the conversation list, not out of the app', await B.ev(`!document.querySelector('.conv-thread .conv-composer') && document.querySelectorAll('.conv-card').length > 0`));
+await openCard(B, NAME);
 
-// The key works: A's message on the channel reaches B.
-const text = `invite check ${Date.now()}`;
-await A.ev(`(()=>{const a=document.querySelector('.conv-composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(a, ${JSON.stringify(text)}); a.dispatchEvent(new Event('input',{bubbles:true})); return true;})()`);
-await sleep(300);
-await A.ev(`document.querySelector('.conv-send')?.click()`);
-ok('IN.7 B reads A\'s message on the joined channel', await B.waitFor(`document.querySelector('.conv-messages')?.textContent.includes(${JSON.stringify(text)})`, 20000));
+// B reads both ways A can send.
+const modeOf = t => B.ev(`[...document.querySelectorAll('.conv-bubble')].find(x => x.innerText.includes(${JSON.stringify(t)}))?.querySelector('[data-testid=msg-mode]')?.dataset.mode ?? null`);
+const arrives = t => B.waitFor(`document.querySelector('.conv-messages')?.textContent.includes(${JSON.stringify(t)})`, 30000);
+const t1 = `on the air ${Date.now()}`, t2 = `for web apps ${Date.now()}`;
+await openCard(A, NAME);
+await say(A, t1);
+ok('IN.7 B reads what A sends on Broadcast, marked so', await arrives(t1) && (await modeOf(t1)) === 'broadcast', String(await modeOf(t1)));
+await setSending(A, NAME, 'direct');
+await say(A, t2);
+ok('IN.7b and what A sends Direct', await arrives(t2) && (await modeOf(t2)) === 'direct', String(await modeOf(t2)));
 
-// Opening the same link again: already joined, so no question, the thread just opens.
+// The same link again: already there by name and key, so the thread just opens.
+let before = JSON.stringify(await channels(B));
 await B.close();
-B = await open(bLink);
-await sleep(1500);
-ok('IN.8 the same link again opens the thread without asking', !(await B.ev(`!!document.querySelector('[data-testid=invite-join], [data-testid=invite-dialog]')`)) && await threadTitle(B) === NAME, await threadTitle(B));
+B = await open(toB(named.url), { init: push });
+ok('IN.8 the same link again opens the thread and changes nothing', await opened(B, NAME) && !(await asks(B)) && JSON.stringify(await channels(B)) === before, await threadTitle(B));
+
+// The same name with another key: names are unique on a device, so this one asks.
+const otherKey = key();
+const otherLink = `${bOrigin}/#channel=${payload([NAME, otherKey])}&number=3`;
+await paste(B, otherLink);
+const dialog = await text(B, 'invite-dialog');
+ok('IN.17 a name that is here with another key asks whether to replace it, and says what that removes',
+  new RegExp(`Replace "${NAME}"\\?`).test(dialog) && dialog.includes(`${NAME} is on this device with another key.`) && /removes that channel, with its messages on this device/.test(dialog), dialog.replace(/\n/g, ' | '));
+await press(B, 'invite-cancel');
+await openCard(B, NAME);
+ok('IN.17b Cancel changes nothing: the channels as they were, the messages there', !(await asks(B)) && JSON.stringify(await channels(B)) === before && await arrives(t1), JSON.stringify(await channels(B)));
+await paste(B, otherLink);
+await press(B, 'invite-replace');
+await opened(B, NAME);
+const replaced = (await channels(B)).filter(c => c.Name === NAME);
+const messages = await B.ev(`document.querySelector('.conv-messages')?.textContent ?? ''`);
+ok('IN.17c Replace takes the link\'s channel in its place, without the old one\'s messages',
+  replaced.length === 1 && replaced[0].Psk === otherKey && replaced[0].Number === 3 && !messages.includes(t1) && !messages.includes(t2), JSON.stringify(replaced));
 
 // A damaged link says so.
 await B.close();
-B = await open(new URL(B_URL).origin + '/#channel=%25%25');
+B = await open(bOrigin + '/#channel=%25%25', { init: push });
 ok('IN.9 a damaged link shows "Can\'t read this invite"', await B.waitFor(`!!document.querySelector('[data-testid=invite-error]')`, 15000));
 await B.clickExact('[data-testid=invite-error] button', 'Close'); await sleep(500);
 
-// "Join link" (top of the list) reads a Meshtastic link (the default LongFast one: already joined, so it just opens).
-await B.tab('Conversations');
-await B.ev(`document.querySelector('[data-testid=conv-join-link]')?.click()`); await sleep(500);
-await B.ev(`(()=>{const a=document.querySelector('[data-testid=import-dialog] textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(a, 'https://meshtastic.org/e/#CgMSAQESBggBQANIAQ'); a.dispatchEvent(new Event('input',{bubbles:true})); return true;})()`);
-await sleep(300);
-await B.clickExact('[data-testid=import-dialog] button', 'Continue'); await sleep(1500);
-ok('IN.10 a pasted Meshtastic link is read (LongFast, already joined: its thread opens)', await threadTitle(B) === 'LongFast', await threadTitle(B));
+// "Join link": a channel without a number, a radio's links, and links with several channels.
+await paste(B, toB(bare.url));
+let c = await find(B, BARE);
+ok('IN.18 a link without a number gives a channel without one, asking nothing', c?.Psk === BAREKEY && c.Number === null && await threadTitle(B) === BARE && !(await asks(B)), JSON.stringify(c));
+await paste(B, `https://meshtastic.org/e/?add=true#${payload(['Add09', key(16)])}`);
+c = await find(B, 'Add09');
+ok('IN.10 a Meshtastic link that adds to a radio is read, and gives no number', !!c && c.Number === null && await threadTitle(B) === 'Add09', JSON.stringify(c));
+await paste(B, 'https://meshtastic.org/e/#CgMSAQESBggBQANIAQ');
+ok('IN.10b a pasted Meshtastic link for a channel already here (LongFast) just opens it', await threadTitle(B) === 'LongFast' && !(await asks(B)) && (await channels(B)).filter(x => x.Name === 'LongFast').length === 1, await threadTitle(B));
+await paste(B, `https://meshtastic.org/e/#${payload(['Two09a', key(16)], ['Two09b', key(16)])}`);
+const twoA = await find(B, 'Two09a'), twoB = await find(B, 'Two09b');
+ok('IN.14 a radio\'s whole set of two channels is joined without a question, numbered in its order from 0', twoA?.Number === 0 && twoB?.Number === 1 && !(await asks(B)), JSON.stringify([twoA, twoB]));
+before = JSON.stringify(await channels(B));
+await paste(B, `https://meshtastic.org/e/#${payload(['Three09', key(16)], ['Own09', key(16)])}`);
+const set = await text(B, 'invite-dialog');
+ok('IN.14b a set with a name that is here with another key asks in a dialog that lists both', /Join 2 channels\?/.test(set) && /Three09/.test(set) && /Own09 is on this device with another key\./.test(set), set.replace(/\n/g, ' | '));
+await press(B, 'invite-cancel');
+ok('IN.14c Cancel joins neither', JSON.stringify(await channels(B)) === before);
 
-// A link that carries a position setting: A has a channel that answers position requests (16 bits).
-const shareLink = async (p, name) => {
-  await p.tab('Conversations');
-  await p.ev(`document.querySelector('.conv-thread .conv-back')?.click()`); await sleep(400);
-  await p.ev(`[...document.querySelectorAll('.conv-card')].find(c=>c.querySelector('.conv-title')?.textContent.trim()===${JSON.stringify(name)})?.click()`);
-  await sleep(1500);
-  await p.ev(`document.querySelector('.conv-thread .conv-share').click()`); await sleep(800);
-  const text = await p.ev(`document.querySelector('[data-testid=share-position]')?.innerText ?? ''`);
-  const url = await p.ev(`document.querySelector('[data-testid=share-link] .share-link-url')?.textContent.trim() ?? ''`);
-  await p.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(500);
-  return { text, url };
-};
-const setA = async cfg => {
-  await A.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify([...savedA.filter(c => c.Name !== NAME), cfg]))}); true`);
-  await A.close(); A = await open(A_URL);
-};
-await setA({ Name: POS, Psk: POSKEY, PositionPrecision: 16, BroadcastPosition: false, PositionRequests: true });
-let shared = await shareLink(A, POS);
-ok('IN.11 the share dialog says what the link carries: position sharing and its radius', /^Includes position sharing: ±\d+(\.\d+)? (m|km)$/.test(shared.text), shared.text);
-let posLink = shared.url.replace(new URL(A_URL).origin, new URL(B_URL).origin);
-await B.close();
-B = await open(posLink);
-await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
-let pg = await page(B);
-writeFileSync(`${RUN}/invite-page.png`, Buffer.from((await B.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
-ok('IN.12 the page warns that the channel will share your position, right below the Cancel and Join row and above the fields', pg.join === 'Join' && /^This channel will share your position \(±\d+(\.\d+)? (m|km)\)$/.test(pg.warning) && pg.order[0] < pg.order[1] && pg.order[1] < pg.order[2], JSON.stringify([pg.warning, pg.order]));
-await B.ev(`document.querySelector('[data-testid=position-precise]').click(); true`); await sleep(400);
-ok('IN.12a the warning follows what is set on the page: precise', (await page(B)).warning === 'This channel will share your position (precise)', (await page(B)).warning);
-await B.ev(`document.querySelector('[data-testid=position-requests]').click(); true`); await sleep(400);
-ok('IN.12c and is gone with sharing switched off', (await page(B)).warning === '', (await page(B)).warning);
-await B.ev(`document.querySelector('.app-tab').click(); true`); await sleep(500);
-ok('IN.12d leaving the page after changing something asks first', await B.ev(`/You have not joined this channel yet/.test(document.querySelector('[data-testid=discard-changes]')?.innerText ?? '')`));
-await B.ev(`document.querySelector('[data-testid=discard-confirm]').click(); true`); await sleep(500);
-await B.close(); B = await open(posLink); await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
-await join(B);
-// The channel shares the position, but B's location is off: it is joined, and asked about over its thread.
-const ask = () => B.ev(`(() => { const d = document.querySelector('[data-testid=location-ask]'), p = document.querySelector('.app-bar .app-loc'); return { text: d?.innerText.replace(/\\n+/g, ' | ') ?? '', colour: (p.className.match(/\\b(ok|wait|off|idle)\\b/) || [])[1], icon: (p.querySelector('i').className.match(/(pos-[a-z-]+|bi-geo-alt(-fill)?)/) || [])[1], green: !!document.querySelector('.loc-bar.info'), bar: document.querySelector('[data-testid=location-bar-open]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '', thread: document.querySelector('.conv-thread .conv-title')?.textContent.trim() ?? '', settings: !!document.querySelector('[data-testid=location-switch]') }; })()`);
-const press = async id => { await B.ev(`document.querySelector('[data-testid=${id}]').click(); true`); await sleep(800); };
-let q = await ask();
-ok('IN.15 joining a channel that shares a position with location off: it is joined, and a question over its thread offers Skip and Enable; nothing turned red meanwhile (grey pin, green bar)', q.colour === 'idle' && q.icon === 'pos-off' && q.green && q.thread === POS && /"InvPos09" is set to answer requests for your approximate position/.test(q.text) && /Skip/.test(q.text) && /Enable/.test(q.text), JSON.stringify(q));
-writeFileSync(`${RUN}/location-ask.png`, Buffer.from((await B.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
-await press('location-ask-skip'); q = await ask();
-ok('IN.15b Skip: the channel, with the pin and bar as they were', q.text === '' && q.thread === POS && q.colour === 'idle' && q.icon === 'pos-off' && q.green && /You can share your location/.test(q.bar), JSON.stringify(q));
-let joinedPos = (await channels(B)).find(c => c.Name === POS);
-ok('IN.12b joining without changes turns position requests on at the link\'s precision and never broadcasting', joinedPos?.PositionRequests === true && joinedPos?.BroadcastPosition !== true && joinedPos?.PositionPrecision === 16, JSON.stringify(joinedPos));
+// A link tapped while the app is already open changes only the fragment: no page loads, and the app still takes it.
+await B.ev(`window.__same = true`);
+await B.send('Page.navigate', { url: `${bOrigin}/#channel=${payload(['Open09', key(16)])}&push=abcdefghijklmnop` });
+const reached = await opened(B, 'Open09');
+ok('IN.16 a link that reaches the open app is joined without a reload, and it and its key leave the address',
+  reached && await B.ev(`!!window.__same && !location.href.includes('#') && !location.href.includes('push')`), await B.ev(`location.href`));
 
-// Enable makes one attempt and shows the channel either way. The channel is taken off and joined again for each.
+// notify=1: the sharer has notifications on, so the app asks after joining.
+const note = await share(A, NOTE);
+await paste(B, toB(note.url));
+const popped = await B.waitFor(`!!document.querySelector('[data-testid=notification-ask]')`, 15000);
+const popup = await text(B, 'notification-ask');
+ok('IN.19 a link with notify=1 joins, then asks about notifications: "Ask the admin" or "Skip"',
+  note.url.endsWith('&notify=1') && popped && popup.includes(`Notify about ${NOTE}?`) && /Ask the admin/.test(popup) && /Skip/.test(popup) && (await find(B, NOTE))?.Psk === NOTEKEY, `${note.url} | ${popup.replace(/\n/g, ' | ')}`);
+await press(B, 'notification-ask-skip');
+ok('IN.19b Skip closes it and leaves notifications off', await B.ev(`!document.querySelector('[data-testid=notification-ask]')`) && (await find(B, NOTE))?.Notify === false);
+
+// A link that asks for a position: joining shares none, and the app says so.
+const pos = await share(A, POS);
+ok('IN.11 the share dialog says what the link carries: position sharing and its radius', /^Includes position sharing: ±\d+(\.\d+)? (m|km)$/.test(pos.position), pos.position);
+await paste(B, toB(pos.url));
+let said = await text(B, 'invite-position-text');
+await shot(B, 'invite-position');
+ok('IN.12 the channel is joined, and the app says that the link asks for your position and that it stays off', new RegExp(`^The link asks for your position in ${POS} \\(±\\d+(\\.\\d+)? (m|km)\\)\\. It stays off until you turn it on\\.$`).test(said) && await threadTitle(B) === POS, said);
+await press(B, 'invite-position-close');
+c = await find(B, POS);
+ok('IN.12b Close: nothing is shared or answered there, only the link\'s precision is kept', c?.BroadcastPosition === false && c.PositionRequests === false && c.PositionPrecision === 16 && await B.ev(`!document.querySelector('[data-testid=invite-position]')`), JSON.stringify(c));
+
+// "Position settings" leads to the switch; saving it with location off asks to turn location on.
+const state = () => B.ev(`(() => { const d = document.querySelector('[data-testid=location-ask]'), p = document.querySelector('.app-bar .app-loc'); return { text: d?.innerText.replace(/\\n+/g, ' | ') ?? '', colour: (p.className.match(/\\b(ok|wait|off|idle)\\b/) || [])[1], icon: (p.querySelector('i').className.match(/(pos-[a-z-]+|bi-geo-alt(-fill)?)/) || [])[1], green: !!document.querySelector('.loc-bar.info'), bar: document.querySelector('[data-testid=location-bar-open]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '', thread: document.querySelector('.conv-thread .conv-title')?.textContent.trim() ?? '' }; })()`);
+const shareOn = async () => {
+  await B.waitFor(`!!document.querySelector('[data-testid=position-enabled]')`, 10000);
+  await B.ev(`(() => { const s = document.querySelector('[data-testid=position-enabled]'); if (!s.checked) s.click(); return true; })()`); await sleep(500);
+  await press(B, 'channel-save'); await sleep(700);
+};
+const shareIn = async name => { await openCard(B, name); await press(B, 'channel-settings-button'); await shareOn(); };
+/** B as before the position was turned on, with the browser answering `setting` when asked for the location. */
 const again = async setting => {
-  await B.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(savedB.filter(c => c.Name !== POS).map(quiet)))}); localStorage.removeItem('location_sharing'); localStorage.removeItem('location_skipped'); true`);
-  await B.close(); B = await open(B_URL);
-  await B.send('Browser.setPermission', { origin: new URL(B_URL).origin, permission: { name: 'geolocation' }, setting });
+  await B.ev(`localStorage.setItem('mesh_channels', JSON.stringify(JSON.parse(localStorage.getItem('mesh_channels')).map(c => ({ ...c, BroadcastPosition: false, PositionRequests: false })))); ['location_sharing', 'location_skipped'].forEach(k => localStorage.removeItem(k)); true`);
+  await B.send('Browser.setPermission', { origin: bOrigin, permission: { name: 'geolocation' }, setting });
   await B.send('Emulation.setGeolocationOverride', { latitude: 40.005, longitude: -105.25, accuracy: 10 });
-  await B.send('Page.navigate', { url: 'about:blank' }); await sleep(500); await B.send('Page.navigate', { url: posLink });
-  await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 60000); await sleep(1500);
-  await join(B);
+  await B.send('Page.reload'); await B.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(3000);
+  await shareIn(POS);
 };
+await B.ev(`localStorage.setItem('mesh_channels', JSON.stringify(JSON.parse(localStorage.getItem('mesh_channels')).filter(c => c.Name !== '${POS}'))); ['location_sharing', 'location_skipped'].forEach(k => localStorage.removeItem(k)); true`);
+await B.send('Page.reload'); await B.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(3000);
+await paste(B, toB(pos.url));
+await press(B, 'invite-position-settings');
+await shareOn();
+let q = await state();
+ok('IN.15 "Position settings", the switch and Save with location off: a question over the thread offers Skip and Enable; nothing turned red meanwhile (grey pin, green bar)',
+  q.colour === 'idle' && q.icon === 'pos-off' && q.green && q.thread === POS && /"InvPos09" is set to share your approximate position/.test(q.text) && /Skip/.test(q.text) && /Enable/.test(q.text), JSON.stringify(q));
+await shot(B, 'location-ask');
+await press(B, 'location-ask-skip'); q = await state();
+ok('IN.15b Skip: the channel, with the pin and bar as they were', q.text === '' && q.thread === POS && q.colour === 'idle' && q.icon === 'pos-off' && q.green && /You can share your location/.test(q.bar), JSON.stringify(q));
+
+// Enable makes one attempt and shows the channel either way.
 await again('denied');
-await press('location-ask-enable'); await B.waitFor(`!document.querySelector('[data-testid=location-ask]')`, 20000); q = await ask();
+await press(B, 'location-ask-enable'); await B.waitFor(`!document.querySelector('[data-testid=location-ask]')`, 20000); q = await state();
 ok('IN.15c Enable, refused: the channel shows, the pin is red and the bar says why; no second question', q.text === '' && q.thread === POS && q.colour === 'off' && /blocks location/.test(q.bar), JSON.stringify(q));
 await again('granted');
-await press('location-ask-enable'); await B.waitFor(`document.querySelector('.app-bar .app-loc').classList.contains('ok')`, 20000); await sleep(500); q = await ask();
+await press(B, 'location-ask-enable'); await B.waitFor(`document.querySelector('.app-bar .app-loc').classList.contains('ok')`, 20000); await sleep(500); q = await state();
 ok('IN.15d Enable, allowed: the channel shows, the pin is green, no bar', q.text === '' && q.thread === POS && q.colour === 'ok' && q.bar === '', JSON.stringify(q));
-// Adding one by hand asks too; with location working nothing is asked.
-const addChannel = async name => { await B.tab('Conversations'); await B.ev(`document.querySelector('.conv-thread .conv-back')?.click(); true`); await sleep(400); await B.ev(`document.querySelector('[data-testid=conv-add-channel]').click(); true`); await sleep(700);
-  await B.ev(`(() => { const i = document.querySelector('[data-testid=channel-name]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(name)}); i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('[data-testid=position-requests]').click(); return true; })()`); await sleep(400);
-  await B.ev(`document.querySelector('[data-testid=channel-save]').click(); true`); await sleep(1500); };
-await addChannel('Add09a'); q = await ask();
-ok('IN.15e adding a channel that shares a position while location works asks nothing', q.text === '' && (await channels(B)).some(c => c.Name === 'Add09a'), JSON.stringify(q));
+await shareIn('LongFast'); q = await state();
+ok('IN.15e saving a channel that now shares it while location works asks nothing', q.text === '' && (await find(B, 'LongFast'))?.BroadcastPosition === true, JSON.stringify(q));
 await B.ev(`document.querySelector('.app-bar .app-loc').click(); true`); await sleep(700); await B.ev(`document.querySelector('[data-testid=location-switch]').click(); true`); await sleep(800);
-await addChannel('Add09b'); q = await ask();
-ok('IN.15f with location switched off, adding one asks, over its thread', q.thread === 'Add09b' && /"Add09b" is set to answer requests/.test(q.text), JSON.stringify(q));
-await press('location-ask-skip');
+await shareIn(POS); q = await state();
+ok('IN.15f with location switched off, saving a channel that now shares it asks, over its thread', q.thread === POS && /"InvPos09" is set to share/.test(q.text), JSON.stringify(q));
+await press(B, 'location-ask-skip');
 await B.send('Browser.resetPermissions'); await B.send('Emulation.clearGeolocationOverride');
 
-// The same key but a different position setting is an update: it asks, with the warning (it used to open the thread silently).
-await setA({ Name: POS, Psk: POSKEY, PositionPrecision: 16, BroadcastPosition: false, PositionRequests: false });
-shared = await shareLink(A, POS);
-ok('IN.13a with both switches off the link says it shares no position', /This link does not share a position/.test(shared.text), shared.text);
-posLink = shared.url.replace(new URL(A_URL).origin, new URL(B_URL).origin);
-await B.close();
-B = await open(posLink);
-await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
-pg = await page(B);
-ok('IN.13 a link for a channel B already has (same key) but another position setting opens the page as an update, with the sharing warning',
-  pg.join === 'Update' && pg.title === POS && /already have "InvPos09" with this key/.test(pg.existing) && pg.warning === 'Position sharing will turn off on this channel', JSON.stringify([pg.title, pg.join, pg.existing, pg.warning]));
-await B.ev(`(() => { const i = document.querySelector('[data-testid=channel-name]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'Both09'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`); await sleep(400);
-pg = await page(B);
-ok('IN.13c another name makes it a channel of its own', pg.join === 'Join' && pg.existing === '', JSON.stringify([pg.join, pg.existing]));
-await B.ev(`(() => { const i = document.querySelector('[data-testid=channel-name]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(POS)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`); await sleep(400);
-await join(B);
-joinedPos = (await channels(B)).find(c => c.Name === POS);
-ok('IN.13b Update applies the link: position requests are off now', joinedPos?.PositionRequests === false && joinedPos?.BroadcastPosition !== true, JSON.stringify(joinedPos));
-
-// A link with several channels (a Meshtastic ChannelSet) cannot fill one page: it still asks in a dialog.
-const bytes = (tag, b) => Buffer.concat([Buffer.from([tag, b.length]), b]);
-const set = Buffer.concat(['Two09a', 'Two09b'].map(n => bytes(0x0a, Buffer.concat([bytes(0x12, crypto.randomBytes(16)), bytes(0x1a, Buffer.from(n))]))));
-await B.close(); B = await open(`${new URL(B_URL).origin}/#channel=${set.toString('base64url')}`);
-await B.waitFor(`!!document.querySelector('[data-testid=invite-dialog]')`, 15000);
-ok('IN.14 a link with two channels asks in a dialog that lists both', /Join 2 channels\?/.test(await dialog(B, 'invite-dialog')) && /Two09a/.test(await dialog(B, 'invite-dialog')) && /Two09b/.test(await dialog(B, 'invite-dialog')), (await dialog(B, 'invite-dialog')).replace(/\n/g, ' | '));
-await B.clickExact('[data-testid=invite-dialog] button', 'Cancel'); await sleep(400);
-
-// A link tapped while the app is already open changes only the fragment: no page loads, and the app still offers it.
-await B.ev(`window.__same = true`);
-const openLink = `${new URL(B_URL).origin}/#channel=${bytes(0x0a, Buffer.concat([bytes(0x12, crypto.randomBytes(16)), bytes(0x1a, Buffer.from('Open09'))])).toString('base64url')}&push=abcdefghijklmnop`;
-await B.send('Page.navigate', { url: openLink });
-await B.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 15000);
-pg = await page(B);
-ok('IN.16 a link that reaches the open app is offered without a reload, and it and its key leave the address',
-  pg.title === 'Join channel' && await B.ev(`!!window.__same && !location.href.includes('#') && !location.href.includes('push')`), JSON.stringify([pg.title, await B.ev(`location.href`)]));
-await B.ev(`document.querySelector('.pref-cancel')?.click()`); await sleep(800);
-ok('IN.16b Cancel returns to the app', await B.ev(`!document.querySelector('[data-testid=invite-join]') && !!document.querySelector('.app-tab') && !!window.__same`));
-
-// Leave both browsers as they were.
-await B.ev(`['location_sharing', 'location_skipped'].forEach(k => localStorage.removeItem(k)); true`);
-await B.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(savedB.filter(c => ![NAME, POS, 'Add09a', 'Add09b'].includes(c.Name))))}); true`);
-await A.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify(savedA.filter(c => c.Name !== NAME && c.Name !== POS)))}); true`);
+// The next scripts' tabs are given their channels again.
+await B.ev(`['mesh_channels', 'location_sharing', 'location_skipped', 'notify_asked', '__perm', '__sub'].forEach(k => localStorage.removeItem(k)); true`);
+await A.ev(`localStorage.removeItem('mesh_channels'); true`);
 done();

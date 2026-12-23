@@ -6,9 +6,5 @@ namespace RelayMessenger.Client.Services.History;
 /// </summary>
 public sealed record HoleSpec(string Id, long After, long? Before, string[] Conversations);
 
-/// <summary>
-/// What Relay Services hold for one conversation. <paramref name="Stored"/>: kept or leased (history is being stored).
-/// <paramref name="Kept"/>: an admin keeps it. <paramref name="Mine"/>: this identity holds a lease on it.
-/// <paramref name="Request"/>: this identity's access request, one of <see cref="RelayMessenger.Shared.Services.AccessRequestStates"/> (null when none).
-/// </summary>
-public sealed record ConversationStatus(string Conversation, bool Stored, bool Kept, bool Mine = false, string? Request = null);
+/// <summary>What Relay Services hold for one conversation. <paramref name="Stored"/>: its history is approved, so it is being stored.</summary>
+public sealed record ConversationStatus(string Conversation, bool Stored);

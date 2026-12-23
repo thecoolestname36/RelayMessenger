@@ -54,7 +54,7 @@ public sealed record MeshIdentity
 /// </summary>
 public sealed record MeshPublish(string Topic, byte[] Payload, MeshPacket Packet, IReadOnlyDictionary<string, string> Headers)
 {
-    /// <summary>No headers: everything of a channel but its texts, and everything of a keyless channel.</summary>
+    /// <summary>No headers: everything of a channel but its texts.</summary>
     public static readonly IReadOnlyDictionary<string, string> NoHeaders = new Dictionary<string, string>();
 
     /// <summary>A publish with no headers (a packet is built with its headers, <see cref="MeshPacketCodec"/>).</summary>
@@ -96,13 +96,13 @@ public static class MeshPacketCodec
     public static string RegionSubscription(string region) => $"msh/{region}/2/e/#";
 
     /// <summary>
-    /// Builds a channel-encrypted (or plaintext, for keyless channels) packet. <paramref name="signText"/>: the channel's signing key,
-    /// given for a text only (never a reaction, a position, a NodeInfo or an acknowledgment, and null for a keyless channel): the
-    /// publish then carries <c>app-kind</c>, <c>app-chan</c> and <c>app-sig</c> (the signature binds our key, this packet id and the
-    /// channel's name), which is how a server knows to alert without reading anything.
+    /// Builds a channel-encrypted (or plaintext, for keyless channels) packet. <paramref name="signText"/>: the channel's keys
+    /// (<see cref="DirectChannelKeys"/>, which a channel without a PSK has too), given for a text only (never a reaction, a position, a
+    /// NodeInfo or an acknowledgment): the publish then carries <c>app-kind</c>, <c>app-chan</c> and <c>app-sig</c> (the signature
+    /// binds our key, this packet id and the channel's name), which is how a server knows to alert without reading anything.
     /// </summary>
     public static MeshPublish BuildChannelPacket(string region, MeshIdentity me, MeshChannel channel, Data data, uint to = BroadcastAddress, uint? packetId = null, uint hopLimit = DefaultHopLimit,
-        ChannelSigningKey? signText = null)
+        DirectChannelKey? signText = null)
     {
         ArgumentNullException.ThrowIfNull(me);
         ArgumentNullException.ThrowIfNull(channel);
@@ -124,11 +124,11 @@ public static class MeshPacketCodec
     }
 
     /// <summary><c>app-kind</c>, <c>app-chan</c> and <c>app-sig</c> of a channel text (§2.4).</summary>
-    private static Dictionary<string, string> ChannelTextHeaders(ChannelSigningKey key, MeshIdentity me, uint packetId, string channelName) => new()
+    private static Dictionary<string, string> ChannelTextHeaders(DirectChannelKey key, MeshIdentity me, uint packetId, string channelName) => new()
     {
         [AppHeaders.Kind] = AppHeaders.KindText,
-        [AppHeaders.Channel] = key.KeyId,
-        [AppHeaders.Signature] = Convert.ToBase64String(ChannelSigner.SignText(key, me.PublicKey, packetId, channelName)),
+        [AppHeaders.Channel] = key.ChannelId,
+        [AppHeaders.Signature] = Convert.ToBase64String(DirectChannelKeys.SignText(key, me.PublicKey, packetId, channelName)),
     };
 
     /// <summary>

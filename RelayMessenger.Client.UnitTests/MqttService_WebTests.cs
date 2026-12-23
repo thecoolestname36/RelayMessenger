@@ -29,11 +29,8 @@ public class MqttService_WebTests : IAsyncDisposable
 
     public MqttService_WebTests()
     {
-        _service = new MqttService(Create, "ws://x/msh", "US", NullLogger<MqttService>.Instance, _identity)
-        {
-            MinReconnectDelay = TimeSpan.FromMilliseconds(10),
-            MaxReconnectDelay = TimeSpan.FromMilliseconds(10),
-        };
+        _service = MqttServiceTestKit.Service(Create, _identity);
+        _service.MinReconnectDelay = _service.MaxReconnectDelay = TimeSpan.FromMilliseconds(10);
     }
 
     public ValueTask DisposeAsync() => _service.DisposeAsync();
@@ -84,7 +81,7 @@ public class MqttService_WebTests : IAsyncDisposable
     private async Task<string> OwnTopic(string kind = WebTopic.Text)
     {
         var key = (await _identity.GetAsync()).PublicKey;
-        return WebTopic.Build(kind, Other, key).Topic;
+        return WebTopic.ForMessage(kind, Other, key).Topic;
     }
 
     private static MqttUserProperty Prop(string name, string value) => new(name, (ReadOnlyMemory<byte>)Encoding.UTF8.GetBytes(value));
@@ -266,7 +263,7 @@ public class MqttService_WebTests : IAsyncDisposable
 
         await Assert.ThrowsAsync<ArgumentException>(() => _service.PublishWebAsync("msh/US/2/e/LongFast/!1", [1]));
         await Assert.ThrowsAsync<ArgumentException>(() => _service.PublishAsync(webTopic, [1], MeshPublish.NoHeaders));
-        await Assert.ThrowsAsync<ArgumentException>(() => _service.PublishWebAsync("web/1/text/not-a-key/not-a-key", [1]));
+        await Assert.ThrowsAsync<ArgumentException>(() => _service.PublishWebAsync("web/1/dm/text/not-a-key/not-a-key", [1]));
 
         Assert.Equal(0, PublishedCount());
     }
@@ -276,7 +273,7 @@ public class MqttService_WebTests : IAsyncDisposable
     {
         await _service.ConnectAsync();
         var mine = (await _identity.GetAsync()).PublicKey;
-        var someoneElsesSend = WebTopic.Build(WebTopic.Text, mine, Other).Topic;
+        var someoneElsesSend = WebTopic.ForMessage(WebTopic.Text, mine, Other).Topic;
 
         await Assert.ThrowsAsync<ArgumentException>(() => _service.PublishWebAsync(someoneElsesSend, [1]));
         Assert.Equal(0, PublishedCount());
@@ -299,7 +296,7 @@ public class MqttService_WebTests : IAsyncDisposable
     public async Task PublishWeb_TheRelaysAnswerDecides_AsForMsh(MqttClientPublishReasonCode answer, Type? thrown)
     {
         var topic = await OwnTopic();
-        await using var service = new MqttService(() =>
+        await using var service = MqttServiceTestKit.Service(() =>
         {
             var up = false;
             var c = new Mock<IMqttClient>();
@@ -311,7 +308,7 @@ public class MqttService_WebTests : IAsyncDisposable
             c.Setup(x => x.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new MqttClientPublishResult(1, answer, null, []));
             return c.Object;
-        }, "ws://x/msh", "US", NullLogger<MqttService>.Instance, _identity);
+        }, _identity);
         await service.ConnectAsync();
         var raised = 0;
         service.OnActivity += _ => raised++;
@@ -436,9 +433,9 @@ public class MqttService_WebTests : IAsyncDisposable
         Assert.Equal(TimeSpan.Zero, _service.MinPublishInterval);
 
         // Spend the mesh budget (burst 3 keeps 2 tokens), so a third mesh publish has to wait for its turn.
-        await _service.PublishAsync("msh/US/2/e/LongFast/!1", [1], MeshPublish.NoHeaders);
-        await _service.PublishAsync("msh/US/2/e/LongFast/!1", [2], MeshPublish.NoHeaders);
-        var thirdMesh = _service.PublishAsync("msh/US/2/e/LongFast/!1", [3], MeshPublish.NoHeaders);
+        await _service.PublishTextAsync();
+        await _service.PublishTextAsync();
+        var thirdMesh = _service.PublishTextAsync();
         var topic = await OwnTopic();
 
         await _service.PublishWebAsync(topic, [1]).WaitAsync(TimeSpan.FromMilliseconds(500));

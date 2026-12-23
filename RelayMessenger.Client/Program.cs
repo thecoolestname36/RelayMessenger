@@ -36,9 +36,19 @@ builder.Services.AddScoped<IMqttService>(sp =>
         mqtt.BrokerUrl,
         mqtt.Region,
         sp.GetRequiredService<ILogger<MqttService>>(),
-        sp.GetRequiredService<MeshIdentityService>());
+        sp.GetRequiredService<MeshIdentityService>(),
+        sp.GetRequiredService<ChannelService>(),
+        sp.GetRequiredService<ChannelKeyring>(),
+        sp.GetRequiredService<MeshGate>());
 });
-// Relay Services (docs/relay-services-plan.md §3): access, history and push over REST and the hub; inert without RelayServices:Url.
+// The lock in front of msh/. The approvals are asked for late: what is behind them is made after the MQTT service.
+builder.Services.AddScoped(sp =>
+{
+    var channels = sp.GetRequiredService<ChannelService>();
+    return new MeshGate(sp.GetRequiredService<MeshIdentityService>(), channels, new BroadcastRule(channels,
+        sp.GetRequiredService<RelayMessenger.Client.Services.Direct.DeliveryModeService>(), () => sp.GetRequiredService<RelayMessenger.Client.Services.Approvals.IApprovalStates>()));
+});
+// Relay Services (docs/relay-services-plan.md §3): approvals, history and push over REST and the hub; inert without RelayServices:Url.
 builder.Services.AddScoped<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient, RelayMessenger.Client.Services.RelayServices.RelayServicesClient>();
 builder.Services.AddScoped<RelayMessenger.Client.Services.Notifications.INotificationAskService>(sp =>
 {
@@ -57,10 +67,21 @@ builder.Services.AddScoped<BackNavigation>();
 builder.Services.AddScoped<NodeService>();
 builder.Services.AddScoped<MeshIdentityService>();
 builder.Services.AddScoped<ChannelService>();
-// A channel's signing key and member certificate, derived once and kept in memory (docs/no-server-keys-plan.md §2.3).
+// A channel's keys and member certificates, of both its sides, derived once and kept in memory.
 builder.Services.AddScoped<ChannelKeyring>();
-// How Relay Services name a conversation (a channel by its signing key, a DM by the two public keys) and what proves we are in it.
-builder.Services.AddScoped<ConversationIds>();
+// How Relay Services name a conversation (a channel by its two sides, a DM by the two public keys) and what proves we are in it.
+// A channel's Broadcast side is named once a Broadcast message was seen in it, too. The messages are asked for only then, not at
+// construction: the router that keeps them asks for approvals itself.
+builder.Services.AddScoped<ConversationIds>(sp => new ConversationIds(
+    sp.GetRequiredService<ChannelService>(),
+    sp.GetRequiredService<MeshIdentityService>(),
+    sp.GetRequiredService<NodeService>(),
+    sp.GetRequiredService<ChannelKeyring>(),
+    name => sp.GetRequiredService<ConversationService>().GetMessages(ConversationKey.ForChannel(name))
+        .Any(m => m.Mode == RelayMessenger.Client.Services.Direct.DeliveryMode.Broadcast)));
+// What an admin has approved (docs/approvals-contract.md §4).
+builder.Services.AddScoped<RelayMessenger.Client.Services.Approvals.ApprovalsClient>();
+builder.Services.AddScoped<RelayMessenger.Client.Services.Approvals.IApprovalStates>(sp => sp.GetRequiredService<RelayMessenger.Client.Services.Approvals.ApprovalsClient>());
 builder.Services.AddScoped<ChannelInvites>();
 // Paces every publish to the relay's rate limit (RelayProtocol); the router sends through it.
 builder.Services.AddScoped<OutboundQueue>(sp => new OutboundQueue(sp.GetRequiredService<IMqttService>(), sp.GetRequiredService<ILogger<OutboundQueue>>()));
@@ -78,20 +99,12 @@ builder.Services.AddScoped<MessageRouterService>();
 builder.Services.AddScoped<ConversationService>();
 // Which conversations this device loads history for, and from when (docs/history-switch-plan.md).
 builder.Services.AddScoped<HistoryChoiceService>();
-// Direct delivery between web apps (docs/direct-delivery-plan.md): the per-DM switch and request marks, and contact links.
+// Messages to a person: how the user sends in each, the requests that wait, and contact links.
 builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.DeliveryModeService>();
 builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.ContactLinks>();
 builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.ContactInvites>();
-// The relay's per-user side of history: access, keeper leases and access requests, admin, the per-device load switch.
-builder.Services.AddScoped<RelayHistoryService>(sp => new RelayHistoryService(
-    sp.GetRequiredService<RelayMessenger.Client.Services.RelayServices.IRelayServicesClient>(),
-    sp.GetRequiredService<IMqttService>(),
-    sp.GetRequiredService<ChannelService>(),
-    sp.GetRequiredService<MeshIdentityService>(),
-    sp.GetRequiredService<ConversationIds>(),
-    sp.GetRequiredService<IStorageInterop>(),
-    sp.GetRequiredService<ILogger<RelayHistoryService>>(),
-    sp.GetRequiredService<HistoryChoiceService>()));
+// The per-device load switch of history.
+builder.Services.AddScoped<RelayHistoryService>();
 // History sync (docs/history-sync-plan.md): holes streamed newest first. Created early (Pages/Index.razor) so it sees every connect.
 builder.Services.AddScoped<IPageVisibility, PageVisibilityInterop>();
 builder.Services.AddScoped<HistorySync>(sp =>
@@ -108,12 +121,12 @@ builder.Services.AddScoped<HistorySync>(sp =>
         sp.GetRequiredService<MeshIdentityService>(),
         sp.GetRequiredService<ConversationIds>(),
         sp.GetRequiredService<IStorageInterop>(),
+        sp.GetRequiredService<RelayMessenger.Client.Services.Approvals.ApprovalsClient>(),
         router.SetStreaming,
         archive.AddPageHideFlush,
         sp.GetRequiredService<IPageVisibility>(),
         sp.GetRequiredService<ILogger<HistorySync>>(),
         router.SaveHeldAsync,
-        sp.GetRequiredService<RelayHistoryService>(),
         archive.FlushAsync);
     router.LiveHandled += sync.OnLiveHandled;
     archive.DataLost += sync.OnSavedMessagesLost; // the next page load gets them from the relay again
@@ -133,6 +146,7 @@ builder.Services.AddScoped<UpdateCheckService>();
 // Push notifications (docs/relay-services-plan.md §3): inert without RelayServices:Url.
 builder.Services.AddScoped<PushClient>();
 builder.Services.AddScoped<INotificationInterop, NotificationInterop>();
+builder.Services.AddScoped<RelayMessenger.Client.Services.Notifications.IChatDirectory, RelayMessenger.Client.Services.Notifications.ChatDirectory>();
 builder.Services.AddScoped<NotificationService>();
 
 await builder.Build().RunAsync();

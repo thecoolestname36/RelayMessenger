@@ -153,8 +153,18 @@ public sealed class LocationSharingService : IAsyncDisposable
         _storage = storage;
         _logger = logger;
         _time = timeProvider ?? TimeProvider.System;
-        _router.Channels.OnChannelsChanged += OnChannelsChanged;
+        _router.OnBroadcastChanged += OnBroadcastChanged;
         _router.OnPositionConfirmed += OnConfirmed;
+        _router.OnPositionNotSent += OnNotSent;
+    }
+
+    /// <summary>What became of a position the user asked for, when it did not get where it was meant to; null otherwise.</summary>
+    public string? Notice { get; private set; }
+
+    private void OnNotSent(string what)
+    {
+        Notice = what;
+        Raise();
     }
 
     private Task EnsureSentReadAsync() => _sentRead ??= ReadSentAsync();
@@ -224,8 +234,8 @@ public sealed class LocationSharingService : IAsyncDisposable
         Wake();
     }
 
-    // A new broadcast channel or precision goes out at once (the rules decide); what the pin shows changes too.
-    private void OnChannelsChanged()
+    // A new broadcast channel, precision or way of sending, or an approval for it, goes out at once (the rules decide); what the pin shows changes too.
+    private void OnBroadcastChanged()
     {
         if (IsSharing) Wake();
         Raise();
@@ -290,21 +300,21 @@ public sealed class LocationSharingService : IAsyncDisposable
         }
     }
 
-    /// <summary>The channel just joined or added that shares our position while location does not work: <c>Shared/LocationAsk</c> offers to switch it on. Null when there is nothing to ask.</summary>
+    /// <summary>The channel that just started to share our position while location does not work: <c>Shared/LocationAsk</c> offers to switch it on. Null when there is nothing to ask.</summary>
     public ChannelConfig? AskFor { get; private set; }
 
-    // The user has never tried to share their location, and added a channel that would: the pin and the bar stay as they were (grey,
+    // The user has never tried to share their location, and let a channel share it: the pin and the bar stay as they were (grey,
     // green) until they do try. Saved once the question was asked, so "Skip" holds.
     private bool _quiet, _quietSaved;
     private const string QuietKey = "location_skipped";
 
-    /// <summary>Call before a channel is joined or added, then <see cref="AskIfNeeded"/> when it is saved (null when that failed).</summary>
-    public void BeforeAdding()
+    /// <summary>Call before a channel's position settings are saved, then <see cref="AskIfNeeded"/> after it (null when that failed or it shares nothing new).</summary>
+    public void BeforeSharing()
     {
         if (!IsSharing && !OptedOut && Signal == LocationSignal.Off) _quiet = true;
     }
 
-    /// <summary>After joining or adding <paramref name="channel"/>: asks whether to switch location on, when the channel wants it and it is off or failing.</summary>
+    /// <summary><paramref name="channel"/> shares our position from now on: asks whether to switch location on, when it is off or failing.</summary>
     public void AskIfNeeded(ChannelConfig? channel)
     {
         if (channel is not { SharesPosition: true } || Availability != LocationAvailability.Available || Signal is LocationSignal.Working or LocationSignal.Looking)
@@ -384,8 +394,10 @@ public sealed class LocationSharingService : IAsyncDisposable
     /// <summary>Gets the current position and publishes it once (also resets the smart-position baseline).</summary>
     public async Task SendOnceAsync(CancellationToken ct = default)
     {
-        // Not a failure of sharing (so no error state): the user asked for a broadcast and none is chosen.
-        if (_router.Channels.BroadcastChannel is null)
+        // Not a failure of sharing (so no error state): there is nowhere to send it.
+        Notice = null;
+        if (_router.Channels.BroadcastChannel is { } closed && BroadcastChannel is null) throw new InvalidOperationException(PositionChannelText.CannotWrite(closed.Name));
+        if (BroadcastChannel is null)
             throw new InvalidOperationException(_router.Channels.AnySharesPosition ? PositionChannelText.NoBroadcastChannel : PositionChannelText.NoChannel);
         try
         {
@@ -641,12 +653,15 @@ public sealed class LocationSharingService : IAsyncDisposable
         lock (_gate) { _wake.TrySetResult(); }
     }
 
+    /// <summary>The channel our position goes out to by itself: the one picked for it, the way the user sends there, while it can be written to.</summary>
+    private ChannelConfig? BroadcastChannel => _router.Channels.BroadcastChannel is { } c && _router.CanSharePosition(c) ? c : null;
+
     /// <summary>Evaluates the policy now and sends if due. Returns the reason it sent (None when it did not).</summary>
     internal async Task<PositionSendReason> EvaluateAndSendAsync(CancellationToken ct)
     {
         var now = _time.GetUtcNow();
         if (_lastFailureAt is { } failed && now - failed < RetryDelay) return PositionSendReason.None;
-        if (_router.Channels.BroadcastChannel is null) return PositionSendReason.None; // nothing to broadcast; the router answers requests from OwnLocation
+        if (BroadcastChannel is null) return PositionSendReason.None; // nothing to broadcast; the router answers requests from OwnLocation
 
         await EnsureSentReadAsync().ConfigureAwait(false);
         var reason = await DueAsync(now).ConfigureAwait(false);
@@ -674,14 +689,14 @@ public sealed class LocationSharingService : IAsyncDisposable
     /// <summary>Why a broadcast is due now.</summary>
     private async Task<PositionSendReason> DueAsync(DateTimeOffset now)
     {
-        if (_router.Channels.BroadcastChannel is not { } c) return PositionSendReason.None;
+        if (BroadcastChannel is not { } c) return PositionSendReason.None;
         var key = await _router.PositionKeyAsync(c).ConfigureAwait(false);
         lock (_gate) { return PositionBroadcastPolicy.Evaluate(LatestFix, key, PositionPrecision.WireBits(c), _sent.Values, now, Settings); }
     }
 
     private async Task<DateTimeOffset> NextCheckAsync(DateTimeOffset now)
     {
-        if (_router.Channels.BroadcastChannel is not { } c) return now + Settings.Interval;
+        if (BroadcastChannel is not { } c) return now + Settings.Interval;
         var key = await _router.PositionKeyAsync(c).ConfigureAwait(false);
         lock (_gate) { return PositionBroadcastPolicy.NextCheck(LatestFix, key, PositionPrecision.WireBits(c), _sent.Values, now, Settings); }
     }
@@ -724,7 +739,7 @@ public sealed class LocationSharingService : IAsyncDisposable
                 var now = _time.GetUtcNow();
                 var next = await NextCheckAsync(now).ConfigureAwait(false);
                 if (_lastFailureAt is { } failed && failed + RetryDelay > next) next = failed + RetryDelay;
-                if (_router.Channels.BroadcastChannel is null) next = now + Settings.Interval; // nothing to time; a fix or a channel change wakes the loop
+                if (BroadcastChannel is null) next = now + Settings.Interval; // nothing to time; a fix or a channel change wakes the loop
                 var wait = next - now;
                 if (wait < TimeSpan.FromSeconds(1)) wait = TimeSpan.FromSeconds(1);
 
@@ -746,9 +761,9 @@ public sealed class LocationSharingService : IAsyncDisposable
         {
             var alt = fix.Altitude is { } a && !double.IsNaN(a) ? (int?)Math.Round(a) : null;
             await EnsureSentReadAsync().ConfigureAwait(false);
-            var channel = _router.Channels.BroadcastChannel; // noted before the send: a change meanwhile is then seen as one
+            var channel = BroadcastChannel; // noted before the send: a change meanwhile is then seen as one
             var key = channel is null ? null : await _router.PositionKeyAsync(channel).ConfigureAwait(false);
-            if (!await _router.SendPositionAsync(fix.Latitude, fix.Longitude, alt, ct).ConfigureAwait(false))
+            if (!await _router.SendPositionAsync(fix.Latitude, fix.Longitude, alt, ct, byHand: reason == PositionSendReason.None).ConfigureAwait(false))
                 return; // the broadcast was switched off meanwhile
             var at = _time.GetUtcNow();
             lock (_gate)
@@ -833,8 +848,9 @@ public sealed class LocationSharingService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        _router.Channels.OnChannelsChanged -= OnChannelsChanged;
+        _router.OnBroadcastChanged -= OnBroadcastChanged;
         _router.OnPositionConfirmed -= OnConfirmed;
+        _router.OnPositionNotSent -= OnNotSent;
         _own.Clear();
         await StopLoopAsync().ConfigureAwait(false);
         await _geo.StopWatchAsync().ConfigureAwait(false);

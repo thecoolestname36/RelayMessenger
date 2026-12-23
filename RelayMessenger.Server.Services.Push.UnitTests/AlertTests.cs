@@ -4,7 +4,7 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Push.UnitTests;
 
-/// <summary>Which packets alert whom: the ingest handler on the real services, History and trust through Moq.</summary>
+/// <summary>Which packets alert whom: the ingest handler on the real services, approvals and trust through Moq.</summary>
 public sealed class AlertTests : IAsyncLifetime
 {
     private static readonly TestChannel Hiking = TestChannel.Hiking;
@@ -16,12 +16,9 @@ public sealed class AlertTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _host = await PushHost.StartAsync();
-        _host.Keep(Hiking.Id);
+        _host.Approve(Hiking);
         foreach (var browser in new[] { _anna, _bert, _sender })
-        {
-            _host.Trust(browser);
             Assert.True((await _host.SubscribeAsync(browser, Hiking)).IsSuccessStatusCode);
-        }
     }
 
     public async Task DisposeAsync() => await _host.DisposeAsync();
@@ -29,7 +26,7 @@ public sealed class AlertTests : IAsyncLifetime
     private async Task<string[]> Alerted(RelayPacket packet)
     {
         var jobs = await _host.FeedAsync(packet);
-        Assert.All(jobs, job => Assert.Equal((PushKinds.Text, "Hiking"), (job.Alert.Kind, job.Alert.Channel)));
+        Assert.All(jobs, job => Assert.Equal(new PushAlert(1, PushKinds.Text, Channel: Hiking.ChannelId), job.Alert));
         return [.. jobs.Select(j => j.To.Endpoint).Order()];
     }
 
@@ -89,7 +86,7 @@ public sealed class AlertTests : IAsyncLifetime
         Assert.Empty(await Alerted(Mesh.Text(Hiking, _sender, id: 2, headers: forPacket)));
         // Another channel: signed with the key of a channel of the same name but another key.
         var forChannel = Mesh.TextHeaders(TestChannel.Other with { Name = "Hiking" }, _sender, 3);
-        forChannel[AppHeaders.Channel] = Hiking.Signing!.KeyId;
+        forChannel[AppHeaders.Channel] = Hiking.ChannelId;
         Assert.Empty(await Alerted(Mesh.Text(Hiking, _sender, id: 3, headers: forChannel)));
         Assert.Equal(Others, await Alerted(Mesh.Text(Hiking, _sender, id: 4)));
     }
@@ -110,32 +107,73 @@ public sealed class AlertTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AnUnkeptChannel_NeverAlerts()
+    public async Task AChannelNotApprovedForNotifications_NeverAlerts()
     {
-        _host.Unkeep(Hiking.IdText);
+        _host.Withdraw(Hiking.Id);
+        // An approval for another service says nothing about this one.
+        _host.Approve(Hiking, ApprovalKinds.History);
+        _host.Approve(Hiking, ApprovalKinds.Broadcast);
         Assert.Empty(await Alerted(Mesh.Text(Hiking, _sender)));
-        _host.Keep(Hiking.Id);
+        Assert.Empty(await Alerted(Mesh.ChannelWeb(WebTopic.Text, Hiking, _sender, id: 2)));
+        _host.Approve(Hiking);
         Assert.Equal(Others, await Alerted(Mesh.Text(Hiking, _sender)));
-        // The same name under another key is another conversation, and nobody kept it.
-        Assert.Empty(await _host.FeedAsync(Mesh.Text(TestChannel.Other with { Name = "Hiking" }, _sender, id: 2)));
+        Assert.Equal(Others, await Alerted(Mesh.ChannelWeb(WebTopic.Text, Hiking, _sender, id: 2)));
+        // The same name under another key is another channel, and nobody approved it.
+        Assert.Empty(await _host.FeedAsync(Mesh.Text(TestChannel.Other with { Name = "Hiking" }, _sender, id: 3)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APublicOrKeylessChannel_AlertsEverySubscriber_ForAnyWebSendersText(bool keyless)
+    {
+        var channel = keyless ? TestChannel.Open : TestChannel.MediumFast; // anyone can make these keys
+        _host.Approve(channel);
+        foreach (var who in new[] { _anna, _bert }) Assert.True((await _host.SubscribeAsync(who, channel)).IsSuccessStatusCode);
+
+        var stranger = new TestBrowser("https://fcm.googleapis.com/fcm/send/stranger");
+        foreach (var packet in new[] { Mesh.Text(channel, stranger, id: 40), Mesh.ChannelWeb(WebTopic.Text, channel, stranger, id: 41) })
+            Assert.Equal(Others, (await _host.FeedAsync(packet)).Select(j => j.To.Endpoint).Order());
     }
 
     [Fact]
-    public async Task APublicKeyChannel_NeedsAnApprovedSender()
+    public async Task ADirectChannelText_AlertsEverySubscriberButTheSender()
+        => Assert.Equal(Others, await Alerted(Mesh.ChannelWeb(WebTopic.Text, Hiking, _sender)));
+
+    [Fact]
+    public async Task AnyOtherKindInAChannel_NeverAlerts()
     {
-        var medium = TestChannel.MediumFast; // the default key, known to everyone
-        var stranger = new TestBrowser("https://fcm.googleapis.com/fcm/send/stranger");
-        _host.Keep(medium.Id);
-        foreach (var who in new[] { _anna, stranger }) Assert.True((await _host.SubscribeAsync(who, medium)).IsSuccessStatusCode);
+        uint id = 10;
+        foreach (var kind in WebTopic.KindsOf(WebTopic.Channel).Where(k => k != WebTopic.Text))
+            Assert.Empty(await Alerted(Mesh.ChannelWeb(kind, Hiking, _sender, id++)));
+        Assert.Equal(Others, await Alerted(Mesh.ChannelWeb(WebTopic.Text, Hiking, _sender)));
+    }
 
-        // A sender nobody approved never alerts.
-        Assert.Empty(await _host.FeedAsync(Mesh.Text(medium, stranger, id: 40)));
-        // An approved sender alerts the approved subscribers only; the stranger's registration is stored, not approved.
-        var jobs = await _host.FeedAsync(Mesh.Text(medium, _sender, id: 41));
-        Assert.Equal([_anna.Endpoint], jobs.Select(j => j.To.Endpoint));
+    [Theory]
+    [InlineData(RelayProperties.SourceWeb, true)]
+    [InlineData(RelayProperties.SourceRadio, true)]
+    [InlineData(null, true)]
+    [InlineData(RelayProperties.SourceWebProven, false)]
+    public async Task ADirectChannelText_NotFromAProvenSessionUnderItsOwnKey_NeverAlerts(string? source, bool ownKey)
+    {
+        Assert.Empty(await Alerted(Mesh.ChannelWeb(WebTopic.Text, Hiking, _sender, source: source, key: ownKey ? "from" : _anna.Key)));
+        Assert.Empty(await Alerted(Mesh.ChannelWeb(WebTopic.Text, Hiking, _sender, source: source, key: null)));
+        Assert.Equal(Others, await Alerted(Mesh.ChannelWeb(WebTopic.Text, Hiking, _sender, id: 2)));
+    }
 
-        _host.Trust(stranger);
-        Assert.Equal(2, (await _host.FeedAsync(Mesh.Text(medium, _sender, id: 42))).Count);
+    [Fact]
+    public async Task ADirectChannelTextWithoutAnId_NeverAlerts()
+        => Assert.Empty(await Alerted(Mesh.ChannelWeb(WebTopic.Text, Hiking, _sender, id: 0)));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneText_AlertsOnce_WhicheverWayItComes(bool broadcastFirst)
+    {
+        var mesh = Mesh.Text(Hiking, _sender, id: 7);
+        var web = Mesh.ChannelWeb(WebTopic.Text, Hiking, _sender, id: 7);
+        Assert.Equal(Others, await Alerted(broadcastFirst ? mesh : web));
+        Assert.Empty(await Alerted(broadcastFirst ? web : mesh));
     }
 
     [Fact]
@@ -179,13 +217,6 @@ public sealed class AlertTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task WhileHistoryIsOff_NothingAlerts()
-    {
-        _host.HistoryEnabled = false;
-        Assert.Empty(await Alerted(Mesh.Text(Hiking, _sender)));
-    }
-
-    [Fact]
     public void SeenPackets_ForgetsTheOldestFirst()
     {
         var seen = new SeenPackets(new TestClock());
@@ -210,14 +241,14 @@ public sealed class AlertTests : IAsyncLifetime
     public async Task Dm_AlertsOnlyTheRecipient()
     {
         await using var host = await DmHostAsync(_anna, _bert);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
-        host.Keep(KeyedConversationId.Direct(_anna.PublicKey, _bert.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_anna.PublicKey, _bert.PublicKey));
 
         var job = Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, _anna)));
         Assert.Equal(_anna.Endpoint, job.To.Endpoint);
         Assert.Equal(new PushAlert(1, PushKinds.Direct, From: From(_sender)), job.Alert);
         Assert.Equal(_bert.Endpoint, Assert.Single(await host.FeedAsync(Mesh.Dm(_anna, _bert, id: 2))).To.Endpoint);
-        Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _bert, id: 3))); // not kept
+        Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _bert, id: 3))); // not approved
     }
 
     [Fact]
@@ -227,8 +258,8 @@ public sealed class AlertTests : IAsyncLifetime
         var two = TestBrowser.SameNodeTwo("https://fcm.googleapis.com/fcm/send/two");
         Assert.Equal(one.Node, two.Node);
         await using var host = await DmHostAsync(one, two);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, one.PublicKey));
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, two.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, one.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, two.PublicKey));
 
         Assert.Equal(one.Endpoint, Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, one))).To.Endpoint);
         Assert.Equal(two.Endpoint, Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, two, id: 2))).To.Endpoint);
@@ -238,7 +269,7 @@ public sealed class AlertTests : IAsyncLifetime
     public async Task APkiPacketWithoutKindText_NeverAlerts()
     {
         await using var host = await DmHostAsync(_anna);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
         Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _anna, kindText: false)));       // a reaction or an acknowledgment carries app-to only
         Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _anna, id: 2, addressed: false))); // no app-to
         Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, _anna, id: 3)));
@@ -248,8 +279,8 @@ public sealed class AlertTests : IAsyncLifetime
     public async Task APkiText_WhoseAppToIsNotThePacketsNode_NeverAlerts()
     {
         await using var host = await DmHostAsync(_anna, _bert);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _bert.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _bert.PublicKey));
         Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _anna, packetTo: _bert.Node)));
         Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, _anna, id: 2)));
     }
@@ -258,7 +289,7 @@ public sealed class AlertTests : IAsyncLifetime
     public async Task ARadiosPkiPacket_NeverAlerts()
     {
         await using var host = await DmHostAsync(_anna);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
         Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _anna, source: RelayProperties.SourceRadio)));
         Assert.Empty(await host.FeedAsync(Mesh.Packet(Mesh.Topic("PKI"), Mesh.Envelope("PKI", 0, _sender.Node, _anna.Node, 2), RelayProperties.SourceRadio)));
         Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, _anna, id: 3)));
@@ -269,8 +300,8 @@ public sealed class AlertTests : IAsyncLifetime
     {
         await using var host = await DmHostAsync(_bert);
         Assert.True((await host.SubscribeAsync(_anna, [], allDirects: true, muted: [_sender.Hex])).IsSuccessStatusCode);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
-        host.Keep(KeyedConversationId.Direct(_bert.PublicKey, _anna.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_bert.PublicKey, _anna.PublicKey));
         Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _anna)));
         Assert.Single(await host.FeedAsync(Mesh.Dm(_bert, _anna, id: 2)));
     }
@@ -280,7 +311,7 @@ public sealed class AlertTests : IAsyncLifetime
     {
         await using var host = await DmHostAsync(_anna);
         Assert.True((await host.SubscribeAsync(_bert, Hiking)).IsSuccessStatusCode);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _bert.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _bert.PublicKey));
         Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _bert)));
     }
 
@@ -288,7 +319,7 @@ public sealed class AlertTests : IAsyncLifetime
     public async Task ADmRepeatedByAnotherGateway_AlertsOnce()
     {
         await using var host = await DmHostAsync(_anna);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
         Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, _anna, id: 5)));
         Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _anna, id: 5)));
         Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, _anna, id: 6)));
@@ -307,17 +338,31 @@ public sealed class AlertTests : IAsyncLifetime
     public async Task ASubscriberWhoseNodeIsBoundToAnotherKey_GetsNoDmAlert()
     {
         await using var host = await DmHostAsync(_anna);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
         host.Bound[_anna.Node] = new TestBrowser().Key;
         Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _anna)));
     }
 
     [Fact]
-    public async Task ADmWhileHistoryIsOff_DoesNotAlert()
+    public async Task ADm_ApprovedForAnotherServiceOnly_DoesNotAlert()
     {
         await using var host = await DmHostAsync(_anna);
-        host.Keep(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
-        host.HistoryEnabled = false;
+        var dm = KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey);
+        host.Approve(dm, ApprovalKinds.Broadcast);
+        host.Approve(dm, ApprovalKinds.History);
         Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _anna)));
+        host.Approve(dm);
+        Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, _anna)));
+    }
+
+    [Fact]
+    public async Task OneDm_AlertsOnce_WhicheverWayItComes()
+    {
+        await using var host = await DmHostAsync(_anna);
+        host.Approve(KeyedConversationId.Direct(_sender.PublicKey, _anna.PublicKey));
+        Assert.Single(await host.FeedAsync(Mesh.Web(WebTopic.Text, to: _anna, from: _sender, id: 7)));
+        Assert.Empty(await host.FeedAsync(Mesh.Dm(_sender, _anna, id: 7)));
+        Assert.Single(await host.FeedAsync(Mesh.Dm(_sender, _anna, id: 8)));
+        Assert.Empty(await host.FeedAsync(Mesh.Web(WebTopic.Text, to: _anna, from: _sender, id: 8)));
     }
 }

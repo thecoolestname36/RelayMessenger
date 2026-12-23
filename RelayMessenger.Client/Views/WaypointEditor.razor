@@ -1,5 +1,7 @@
 @* New / edit waypoint dialog (Meshtastic-style; no geofence). The parent decides what Send and Delete do. *@
+@implements IDisposable
 @inject ChannelService Channels
+@inject MessageRouterService Router
 
 <Modal LabelledBy="wpe-title" Bare OnClose="CancelAsync">
     <div class="wpe">
@@ -30,8 +32,9 @@
         @if (DescriptionTooLong) { <div class="wpe-hint wpe-warn">Message is too long; it will be shortened.</div> }
 
         <label class="wpe-row form-switch">
-            <i class="bi bi-lock-fill"></i><span>Locked <small>Only you can change or delete it</small></span>
-            <input type="checkbox" role="switch" class="form-check-input wpe-switch" @bind="_locked" />
+            <i class="bi bi-lock-fill"></i><span>Locked <small>@(LockForced ? "It goes to more than one place, so only you can change or delete it." : "Only you can change or delete it")</small></span>
+            <input type="checkbox" role="switch" class="form-check-input wpe-switch" data-testid="waypoint-locked" checked="@(_locked || LockForced)" disabled="@LockForced"
+                   @onchange="e => _locked = e.Value is true" />
         </label>
         <label class="wpe-row form-switch">
             <i class="bi bi-calendar3"></i><span>Expires</span>
@@ -42,24 +45,28 @@
             <input type="datetime-local" class="form-control wpe-when" aria-label="Expires at" @bind="_expiresLocal" @bind:format="yyyy-MM-ddTHH:mm" max="@MaxExpiryLocal" />
         }
 
-        @* A new waypoint picks its channel (the broadcast channel, else the first). An existing one went out on one channel and
-           edits and deletes go there too, so the dropdown shows it and is locked. *@
-        <div class="wpe-field wpe-channel">
-            <label for="wpe-channel" class="wpe-channel-label"><i class="bi bi-diagram-3"></i> Channel</label>
-            <select id="wpe-channel" class="form-select wpe-select" data-testid="waypoint-channel" disabled="@(!IsNew || Busy)" aria-label="Channel"
-                    @onchange="e => _channel = e.Value?.ToString()">
-                @if (!IsNew)
+        @* A new waypoint is ticked for its places; each is sent by its own rule. A change and a delete go to all the places it
+           went to, so an existing one shows them and they are locked. *@
+        <div class="wpe-to" data-testid="waypoint-to">
+            <div class="wpe-to-title" id="wpe-to-title">Send to</div>
+            <ul class="wpe-places" aria-labelledby="wpe-to-title">
+                @foreach (var c in Shown)
                 {
-                    <option value="@(Draft.Channel ?? "")" selected>@(Draft.Channel ?? "Unknown")</option>
+                    var blocked = IsNew ? c.Why : null;
+                    <li>
+                        <label class="wpe-place @(blocked is null ? "" : "blocked")">
+                            <input type="checkbox" class="form-check-input" data-testid="waypoint-place" data-place="@PlaceId(c.Conversation)"
+                                   checked="@(!IsNew || (blocked is null && _ticked.Contains(c.Conversation)))" disabled="@(!IsNew || Busy || blocked is not null)"
+                                   @onchange="e => Tick(c.Conversation, e.Value is true)" />
+                            <span class="wpe-place-name">@c.Name @if (blocked is not null) { <small data-testid="waypoint-place-why">@blocked</small> }</span>
+                            @if (blocked is null)
+                            {
+                                <span class="wpe-place-mode" data-mode="@SendStatusText.DataMode(c.Mode)"><ModeIcon Mode="c.Mode" /> @c.Mode</span>
+                            }
+                        </label>
+                    </li>
                 }
-                else
-                {
-                    @foreach (var c in Channels.Configs)
-                    {
-                        <option value="@c.Name" selected="@(c.Name == ShownChannel)">@c.Name</option>
-                    }
-                }
-            </select>
+            </ul>
         </div>
 
         <div class="wpe-where"><i class="bi bi-geo-alt"></i> @Draft.Latitude.ToString("F5"), @Draft.Longitude.ToString("F5")</div>
@@ -94,6 +101,8 @@
     [Parameter, EditorRequired] public WaypointDraft Draft { get; set; } = default!;
     [Parameter] public bool IsNew { get; set; }
     [Parameter] public bool CanDelete { get; set; }
+    /// <summary>The waypoint is our own: in more than one place it is locked to us.</summary>
+    [Parameter] public bool Own { get; set; } = true;
     [Parameter] public bool Busy { get; set; }
     [Parameter] public string? Error { get; set; }
     [Parameter] public EventCallback<WaypointDraft> OnSend { get; set; }
@@ -110,14 +119,39 @@
     private bool _pickingIcon;
     private bool _confirmDelete; // Delete asks once more: it removes the waypoint from every map on the mesh
 
-    private string? _channel; // a new waypoint's pick; null until the user picks (then the default shows)
-    private string? ShownChannel => WaypointChannels.Shown(IsNew, _channel,  Draft.Channel,
-        WaypointChannels.DefaultFor(Channels.Configs.Select(c => c.Name).ToList(), Channels.BroadcastIndex));
-    private bool CanSend => !string.IsNullOrWhiteSpace(_name) && (!IsNew || ShownChannel is not null);
+    private readonly HashSet<ConversationKey> _ticked = new();
+    private IReadOnlyList<PinChoice> _choices = [];
+    private IEnumerable<PinChoice> Shown => IsNew ? _choices : _choices.Where(c => Draft.To?.Contains(c.Conversation) == true);
+    private List<ConversationKey> Ticked => _choices.Where(c => c.Why is null && _ticked.Contains(c.Conversation)).Select(c => c.Conversation).ToList();
+    private bool LockForced => Own && (IsNew ? Ticked.Count : Draft.To?.Count ?? 0) > 1;
+    private bool CanSend => !string.IsNullOrWhiteSpace(_name) && (!IsNew || Ticked.Count > 0);
     // Limits are in bytes (firmware); maxlength only counts characters, so accented or non-Latin text can still be over.
     private bool NameTooLong => System.Text.Encoding.UTF8.GetByteCount(_name.Trim()) > MessageRouterService.MaxWaypointNameBytes;
     private bool DescriptionTooLong => System.Text.Encoding.UTF8.GetByteCount(_description.Trim()) > MessageRouterService.MaxWaypointDescriptionBytes;
     private static readonly string MaxExpiryLocal = MessageRouterService.MaxWaypointExpiryUtc.ToLocalTime().AddDays(-1).ToString("yyyy-MM-ddT00:00");
+
+    protected override async Task OnInitializedAsync()
+    {
+        Router.OnBroadcastChanged += OnBroadcastChanged;
+        Channels.OnChannelsChanged += OnBroadcastChanged;
+        await Router.LoadPinsAsync();
+        _choices = Router.PinChoices();
+    }
+
+    private void OnBroadcastChanged() => _ = InvokeAsync(() => { _choices = Router.PinChoices(); StateHasChanged(); });
+
+    private void Tick(ConversationKey place, bool on)
+    {
+        if (on) _ticked.Add(place); else _ticked.Remove(place);
+    }
+
+    private static string PlaceId(ConversationKey place) => place.DirectNode is { } peer ? RelayMessenger.Client.Services.Mesh.MeshPacketCodec.FormatNodeId(peer) : place.Channel!;
+
+    public void Dispose()
+    {
+        Router.OnBroadcastChanged -= OnBroadcastChanged;
+        Channels.OnChannelsChanged -= OnBroadcastChanged;
+    }
 
     protected override void OnParametersSet()
     {
@@ -131,7 +165,9 @@
         _expiresLocal = (Draft.ExpiresUtc is { } e ? DateTime.SpecifyKind(e, DateTimeKind.Utc).ToLocalTime() : DefaultExpiry());
         _pickingIcon = false;
         _confirmDelete = false;
-        _channel = null;
+        _ticked.Clear();
+        if (Draft.To is { } to) _ticked.UnionWith(to);
+        else if (WaypointChannels.DefaultFor(Channels.ByNumber) is { } channel) _ticked.Add(ConversationKey.ForChannel(channel));
     }
 
     // Eight hours out, as in the Meshtastic apps.
@@ -155,9 +191,9 @@
             Name = _name.Trim(),
             Description = _description.Trim(),
             Icon = _icon,
-            Locked = _locked,
+            Locked = _locked || LockForced,
             ExpiresUtc = expires,
-            Channel = ShownChannel,
+            To = IsNew ? Ticked : Draft.To,
         });
     }
 

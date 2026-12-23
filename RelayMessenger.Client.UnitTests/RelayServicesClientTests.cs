@@ -20,7 +20,7 @@ public class RelayServicesClientTests
     {
         public bool IsConnected { get; set; }
         public readonly List<ConversationProof[]> Watches = [];
-        public event Action? AccessChanged;
+        public event Action<ApprovalNews>? ApprovalChanged;
         public event Action<int>? AdminChanged;
         public event Action<string>? StatusChanged;
         public event Action? Reconnected;
@@ -29,7 +29,7 @@ public class RelayServicesClientTests
         public Task StartAsync(CancellationToken ct) { IsConnected = true; return Task.CompletedTask; }
         public Task WatchAsync(ConversationProof[] c, CancellationToken ct) { Watches.Add(c); return Task.CompletedTask; }
         public ValueTask DisposeAsync() { Disposed = true; IsConnected = false; return ValueTask.CompletedTask; }
-        public void RaiseAccess() => AccessChanged?.Invoke();
+        public void RaiseApproval(ApprovalNews news) => ApprovalChanged?.Invoke(news);
         public void RaiseAdmin(int n) => AdminChanged?.Invoke(n);
         public void RaiseStatus(string c) => StatusChanged?.Invoke(c);
         public void RaiseReconnected() => Reconnected?.Invoke();
@@ -42,7 +42,7 @@ public class RelayServicesClientTests
         public int Token = 0;
         public bool Down;
         public Func<string, HttpResponseMessage?>? Override;
-        public string Access = "approved";
+        public string Access = "admin";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -110,7 +110,7 @@ public class RelayServicesClientTests
         var r = await client.SendAsync<AccessMeResponse>(HttpMethod.Get, ServicesRoutes.AccessMe);
 
         Assert.True(r.Ok);
-        Assert.Equal("approved", r.Value!.Access);
+        Assert.Equal("admin", r.Value!.Access);
         var tokenRequest = _server.Requests.Single(x => x.Path == ServicesRoutes.AuthToken);
         var body = ServicesJson.Deserialize<TokenRequest>(Encoding.UTF8.GetBytes(tokenRequest.Body))!;
         var me = await _identity.GetAsync();
@@ -175,10 +175,10 @@ public class RelayServicesClientTests
     public async Task AProblem_ItsCodeIsRead()
     {
         var client = Client();
-        _server.Override = path => path == ServicesRoutes.HistoryLeases
+        _server.Override = path => path == ServicesRoutes.ApprovalRequests
             ? new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent("{\"title\":\"x\",\"status\":409,\"code\":\"name-taken\"}", Encoding.UTF8, "application/problem+json") }
             : null;
-        var r = await client.SendAsync<HistoryStatus>(HttpMethod.Post, ServicesRoutes.HistoryLeases, new LeaseBody("dm:00000001:00000002"));
+        var r = await client.SendAsync<ApprovalStatus>(HttpMethod.Post, ServicesRoutes.ApprovalRequests, new ApprovalRequestBody(ApprovalKinds.History, [new ConversationProof("dm:x")]));
         Assert.Equal(409, r.Status);
         Assert.Equal(ServicesErrors.NameTaken, r.Code);
     }
@@ -214,12 +214,12 @@ public class RelayServicesClientTests
     {
         var client = Client();
         client.SilenceTimeout = TimeSpan.FromMilliseconds(400);
-        var body = ServicesJson.Serialize(new AccessMeResponse("approved"));
+        var body = ServicesJson.Serialize(new AccessMeResponse("admin"));
         var gap = TimeSpan.FromMilliseconds(100);
         _server.Override = path => path == ServicesRoutes.AccessMe ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new SlowBody(body, 8, gap)) } : null;
 
         var slow = await client.SendAsync<AccessMeResponse>(HttpMethod.Get, ServicesRoutes.AccessMe);
-        Assert.Equal("approved", slow.Value?.Access);
+        Assert.Equal("admin", slow.Value?.Access);
 
         gap = Timeout.InfiniteTimeSpan;
         var stopped = await client.SendAsync<AccessMeResponse>(HttpMethod.Get, ServicesRoutes.AccessMe);
@@ -339,7 +339,7 @@ public class RelayServicesClientTests
         await client.ReconnectAsync();
 
         await Until(() => client.State == ServicesState.Connected && _hub.IsConnected);
-        Assert.Equal("approved", client.Access);
+        Assert.Equal("admin", client.Access);
         Assert.Equal(1, reconnected); // the one recovery path, as when Services come back by themselves
     }
 
@@ -379,15 +379,6 @@ public class RelayServicesClientTests
     }
 
     [Fact]
-    public async Task HistorySync_KeepsItsEpoch()
-    {
-        var client = Client();
-        Assert.Null(client.EpochMs);
-        await client.SendAsync<HistorySyncResponse>(HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest([]));
-        Assert.Equal(12345, client.EpochMs);
-    }
-
-    [Fact]
     public async Task Start_ReadsAccess_AndStartsTheHub_RetryingWhileUnreachable()
     {
         var client = Client();
@@ -400,7 +391,7 @@ public class RelayServicesClientTests
         _server.Down = false;
         await start;
         await Until(() => _hub.IsConnected);
-        Assert.Equal("approved", client.Access);
+        Assert.Equal("admin", client.Access);
     }
 
     [Fact]
@@ -449,19 +440,18 @@ public class RelayServicesClientTests
     }
 
     [Fact]
-    public async Task HubAccessChanged_RefreshesAccess_BeforeItIsRaised()
+    public async Task HubApprovalNews_IsForwarded()
     {
         var client = Client();
         await client.StartAsync();
         await Until(() => _hub.IsConnected);
-        _server.Access = "admin";
-        string? seen = null;
-        client.AccessChanged += () => seen = client.Access;
+        ApprovalNews? seen = null;
+        client.ApprovalChanged += n => seen = n;
 
-        _hub.RaiseAccess();
+        _hub.RaiseApproval(new ApprovalNews(ApprovalKinds.History, "dc:x", ApprovalStates.Approved));
 
         await Until(() => seen is not null);
-        Assert.Equal("admin", seen);
+        Assert.Equal(ApprovalStates.Approved, seen!.State);
     }
 
     [Fact]
@@ -525,7 +515,7 @@ public class RelayServicesClientTests
     {
         var client = Client();
         await client.StartAsync();
-        Assert.Equal("approved", client.Access);
+        Assert.Equal("admin", client.Access);
         var old = _hub;
         var seen = new List<string>();
         client.OnChanged += () => { lock (seen) seen.Add(client.Access); };
@@ -537,11 +527,12 @@ public class RelayServicesClientTests
         lock (seen) Assert.Equal(ServicesAccess.Anonymous, seen[0]); // told before the new key's access is known
         Assert.True(old.Disposed);
         var nudged = 0;
-        client.AccessChanged += () => nudged++;
-        old.RaiseAccess();
+        client.ApprovalChanged += _ => nudged++;
+        var news = new ApprovalNews(ApprovalKinds.History, "dc:x", ApprovalStates.None);
+        old.RaiseApproval(news);
         await Task.Delay(50);
         Assert.Equal(0, nudged);
-        _hub.RaiseAccess();
+        _hub.RaiseApproval(news);
         await Until(() => nudged == 1);
     }
 
@@ -555,7 +546,7 @@ public class RelayServicesClientTests
         await Until(() => _server.Count(ServicesRoutes.AuthChallenge) == 1);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        var r = await client.SendAsync<HistoryStatus>(HttpMethod.Delete, ServicesRoutes.HistoryLeases, ct: cts.Token);
+        var r = await client.SendAsync<ApprovalsOverview>(HttpMethod.Get, ServicesRoutes.ApprovalsAdmin, ct: cts.Token);
         Assert.True(r.Unreachable);
         hold.Set();
         Assert.True((await first).Ok);

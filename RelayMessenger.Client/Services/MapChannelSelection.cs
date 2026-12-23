@@ -3,7 +3,7 @@ namespace RelayMessenger.Client.Services;
 /// <summary>
 /// Which channels the main map shows: a thin view over each channel's <see cref="ChannelConfig.ShowOnMap"/> flag, which lives
 /// with the channel (saved in <c>mesh_channels</c>, edited in the channel editor or by the map's Channels checkboxes). All
-/// channels are shown until the user turns some off; a new or joined channel starts shown, a renamed one keeps its setting,
+/// channels are shown until the user turns some off; a new or joined channel starts shown,
 /// and changing the broadcast channel never touches it. Our own pin and imported layers do not depend on it.
 /// </summary>
 public sealed class MapChannelSelection : IDisposable
@@ -15,17 +15,16 @@ public sealed class MapChannelSelection : IDisposable
     {
         _channels = channels;
         _shown = Checked.ToList();
-        _channels.OnChannelRenamed += OnChannelRenamed;
         _channels.OnChannelsChanged += OnChannelsChanged;
     }
 
     /// <summary>
     /// Raised when which channels are shown changes (a checkbox, "Show all", a send that checks a channel, a channel added or
-    /// removed), not when they are only reordered or renamed: the map refits on this.
+    /// removed), not when they are only in another order: the map refits on this.
     /// </summary>
     public event Action? OnChanged;
 
-    /// <summary>The shown channels' names, in slot order.</summary>
+    /// <summary>The shown channels' names.</summary>
     public IReadOnlyList<string> Checked => _channels.Configs.Where(c => c.ShowOnMap).Select(c => c.Name).ToList();
 
     public bool IsChecked(string name) => _channels.Find(name)?.ShowOnMap == true;
@@ -49,13 +48,6 @@ public sealed class MapChannelSelection : IDisposable
     /// <summary>The "Show all" button.</summary>
     public Task ShowAllAsync() => _channels.ShowAllOnMapAsync();
 
-    // Raised before OnChannelsChanged: the same channel under its new name is not a different one.
-    private void OnChannelRenamed(string from, string to)
-    {
-        var i = _shown.IndexOf(from);
-        if (i >= 0) _shown[i] = to;
-    }
-
     private void OnChannelsChanged()
     {
         var now = Checked.ToList();
@@ -66,7 +58,6 @@ public sealed class MapChannelSelection : IDisposable
 
     public void Dispose()
     {
-        _channels.OnChannelRenamed -= OnChannelRenamed;
         _channels.OnChannelsChanged -= OnChannelsChanged;
     }
 }

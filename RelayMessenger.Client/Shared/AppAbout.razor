@@ -1,6 +1,5 @@
 @implements IDisposable
 @inject IJSRuntime JS
-@inject RelayHistoryService History
 
 @* The foot of the Settings page: the release version (long-press, or hold the mouse, for "Reinstall the app?", a field
    troubleshooting reset), the GitHub link and the credits. *@
@@ -26,13 +25,12 @@
             <li>channels and their keys</li>
             <li>settings, imported map layers and messages</li>
         </ul>
-        <p><strong>Copy your private key first</strong> (Settings → Security). A new key is a new identity for the server: it will not know you as approved, and your leases can't be managed from the new identity.</p>
-        @if (_withdrawWarning is not null) { <p class="about-error" role="alert">@_withdrawWarning</p> }
+        <p><strong>Copy your private key first</strong> (Settings → Security). A new key is a new identity for the server.</p>
         <p>Browser permissions, such as location, are not changed. This can't be undone.</p>
         <div class="app-modal-actions">
             <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_reinstalling" @onclick="CloseReinstall">Cancel</button>
             <button type="button" class="btn btn-sm btn-danger" disabled="@_reinstalling" @onclick="ReinstallAsync">
-                @(_reinstalling ? "Reinstalling…" : _withdrawWarning is not null ? "Erase anyway" : "Erase and reinstall")
+                @(_reinstalling ? "Reinstalling…" : "Erase and reinstall")
             </button>
         </div>
     </Modal>
@@ -70,33 +68,13 @@
 
     private void CloseReinstall()
     {
-        if (!_reinstalling) CloseReinstallDialog();
-    }
-
-    private string? _withdrawWarning;
-
-    private void CloseReinstallDialog()
-    {
-        _withdrawWarning = null;
-        _confirmReinstall = false;
+        if (!_reinstalling) _confirmReinstall = false;
     }
 
     private async Task ReinstallAsync()
     {
         _reinstalling = true;
         StateHasChanged();
-        // Withdraw the leases first: the new identity can't remove the old one's. A failure is shown once and the user
-        // decides (the second click on "Erase anyway" erases without waiting again).
-        if (_withdrawWarning is null)
-        {
-            var withdrawn = await History.WithdrawForReinstallAsync();
-            if (!withdrawn.Ok)
-            {
-                _withdrawWarning = $"Couldn't withdraw your leases ({HistoryNotice.Describe(withdrawn.Error)}). They stay on the server until an admin clears them.";
-                _reinstalling = false;
-                return;
-            }
-        }
         try
         {
             // The JS wipes storage (and blocks further saves), then reloads; the reload also closes the MQTT socket.
@@ -107,7 +85,7 @@
             // The reload tears the page down mid-call; anything else means the wipe never ran.
             _reinstalling = false;
             _error = "Reinstall failed: " + ErrorText.Of(ex);
-            CloseReinstallDialog();
+            _confirmReinstall = false;
         }
     }
 

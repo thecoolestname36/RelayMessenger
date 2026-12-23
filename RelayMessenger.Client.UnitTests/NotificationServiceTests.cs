@@ -3,7 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
-using RelayMessenger.Client.Services.History;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Client.Services.Notifications;
 using RelayMessenger.Shared.Services;
@@ -11,20 +11,21 @@ using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
-/// <summary>Chat notifications over Relay Services: states, enabling, my own switch, registration, opening a tap.</summary>
+/// <summary>Chat notifications over Relay Services: states, asking, my own switch, registration, the service worker's list, opening a tap.</summary>
 public class NotificationServiceTests
 {
     private readonly FakeRelayServices _services = new();
     private readonly FakeInterop _browser = new();
+    private readonly FakeDirectory _directory = new();
     private readonly Storage _storage = new();
     private readonly MeshIdentityService _identity;
     private readonly ChannelService _channels;
     private readonly NodeService _nodes = new(NullLogger<NodeService>.Instance);
     private readonly ConversationIds _ids;
     private readonly AppNavigationState _nav = new();
-    private readonly RelayHistoryService _history;
-    private readonly HistorySync _sync;
-    private readonly Dictionary<string, HistoryStatus> _statuses = new();
+    private readonly ApprovalsClient _approvals;
+    private readonly HistoryChoiceService _choices;
+    private readonly Dictionary<(string What, string Id), string> _states = new();
     private readonly string _privatePsk = PushClientTests.PrivatePsk;
 
     public NotificationServiceTests()
@@ -33,39 +34,39 @@ public class NotificationServiceTests
         _channels = new ChannelService(_storage, NullLogger<ChannelService>.Instance);
         _identity.GetAsync().GetAwaiter().GetResult();
         _services.IsReachable = true;
-        var mqtt = new Mock<IMqttService>();
-        mqtt.SetupGet(m => m.BrokerUrl).Returns("wss://relay.test/msh");
-        var nodes = _nodes;
-        _ids = new ConversationIds(_channels, _identity, nodes, new ChannelKeyring());
-        var router = new MessageRouterService(mqtt.Object, nodes, _identity, _channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(mqtt.Object, interval: TimeSpan.Zero));
-        var conversations = new ConversationService(router, _channels, nodes);
-        var choices = new HistoryChoiceService(_channels, _storage, mqtt.Object, _identity);
-        _history = new RelayHistoryService(_services, mqtt.Object, _channels, _identity, _ids, _storage, NullLogger<RelayHistoryService>.Instance, choices);
-        _sync = new HistorySync(mqtt.Object, _services, (topic, payload, at, sender) => router.HandleReplayedAsync(topic, payload, at, sender), _channels, conversations, choices, _identity, _ids, _storage, history: _history);
+        _ids = new ConversationIds(_channels, _identity, _nodes, new ChannelKeyring());
+        _choices = new HistoryChoiceService(_channels, _storage, new Mock<IMqttService>().Object, _identity);
 
         _services.Handle = (method, route, body) => route switch
         {
-            ServicesRoutes.HistoryStatus => (200, new HistoryStatusResponse(((HistoryStatusRequest)body!).Conversations.Select(c => _statuses.GetValueOrDefault(c.Id) ?? new HistoryStatus(c.Id, false, false)).ToArray()), null),
-            ServicesRoutes.HistoryLeases when method == HttpMethod.Post => AddLease(((LeaseBody)body!).Conversation),
+            ServicesRoutes.ApprovalStatus => (200, Statuses((ApprovalStatusRequest)body!), null),
+            ServicesRoutes.ApprovalRequests => Ask((ApprovalRequestBody)body!),
             ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
             ServicesRoutes.PushVapid => (200, new VapidResponse("vapid-key"), null),
-            ServicesRoutes.AccessRequests => (200, new AccessMeResponse("anonymous", new AccessRequestState("pending", "push", "x")), null),
             _ => (200, null, null),
         };
+        _approvals = new ApprovalsClient(_services, _identity, _channels, _ids, _storage);
     }
 
-    private (int, object?, string?) AddLease(string conversation)
+    private ApprovalStatusResponse Statuses(ApprovalStatusRequest asked)
     {
-        var status = new HistoryStatus(conversation, true, false, true);
-        _statuses[conversation] = status;
-        return (200, status, null);
+        lock (_states) return new(asked.Conversations.Select(c => new ApprovalStatus(c.Id, _states.GetValueOrDefault((asked.What, c.Id), ApprovalStates.None))).ToArray());
+    }
+
+    // An admin's own request is approved at once; anybody else's waits.
+    private (int, object?, string?) Ask(ApprovalRequestBody body)
+    {
+        var id = body.Conversations[0].Id;
+        var state = _services.Access == ServicesAccess.Admin ? ApprovalStates.Approved : ApprovalStates.Pending;
+        lock (_states) _states[(body.What, id)] = state;
+        return (200, new ApprovalStatus(id, state, ByMe: state == ApprovalStates.Pending), null);
     }
 
     private NotificationService Service(bool url = true)
     {
         _services.IsAvailable = url;
-        return new NotificationService(_services, new PushClient(_services, _ids), _browser, _channels, _identity, _ids, _nav, _sync, _history, _storage,
-            NullLogger<NotificationService>.Instance);
+        return new NotificationService(_services, new PushClient(_services, _ids), _browser, _channels, _identity, _ids, _nav, _approvals, _choices,
+            _directory, _storage, NullLogger<NotificationService>.Instance);
     }
 
     private async Task<NotificationService> Started(params ChannelConfig[] channels)
@@ -73,11 +74,17 @@ public class NotificationServiceTests
         if (channels.Length > 0) await _channels.SaveAsync(channels);
         var service = Service();
         await service.StartAsync();
-        await service.IdleAsync();
+        await Idle(service);
         return service;
     }
 
-    private static string Conv(ChannelConfig c) => TestIds.Channel(c.Name, c.Psk);
+    private async Task Idle(NotificationService service)
+    {
+        await _approvals.IdleAsync();
+        await service.IdleAsync();
+    }
+
+    private static string Conv(ChannelConfig c) => TestIds.DirectSide(c.Name, c.Psk);
     private ChannelConfig PrivateChannel(bool notify = false) => new("Private", _privatePsk, Notify: notify);
 
     /// <summary>The DM with identity <paramref name="peer"/> (a seed): its public key is learned first, as a NodeInfo would, so it has an id.</summary>
@@ -89,11 +96,12 @@ public class NotificationServiceTests
 
     private static string KeyHex(byte seed) => Convert.ToHexStringLower(TestIds.Identity(seed).PublicKey);
 
-    private async Task Keep(string conversation, bool mine = true)
+    // An admin answers: the server says so and the hub tells.
+    private async Task Answer(NotificationService service, string what, string conversation, string state)
     {
-        _statuses[conversation] = new HistoryStatus(conversation, true, false, mine);
-        _services.RaiseStatusChanged(conversation);
-        for (var i = 0; i < 200 && !(_sync.Statuses.TryGetValue(conversation, out var s) && s.Stored); i++) await Task.Delay(10);
+        lock (_states) _states[(what, conversation)] = state;
+        _services.RaiseApprovalChanged(new ApprovalNews(what, conversation, state));
+        await Idle(service);
     }
 
     [Fact]
@@ -107,15 +115,14 @@ public class NotificationServiceTests
     }
 
     [Fact]
-    public async Task AChatThatIsKeptNow_IsToldToTheViews()
+    public async Task AnApproval_IsToldToTheViews()
     {
-        // The row of an open settings page follows OnChanged alone: a status the hub announced must reach it.
         var channel = PrivateChannel(notify: true);
         var service = await Started(channel);
         var seen = new List<ChatNotificationAvailability>();
         service.OnChanged += () => { lock (seen) seen.Add(service.GetState(Conv(channel)).Availability); };
 
-        await Keep(Conv(channel), mine: false);
+        await Answer(service, ApprovalKinds.Notifications, Conv(channel), ApprovalStates.Approved);
 
         lock (seen) Assert.Equal(ChatNotificationAvailability.Enabled, seen[^1]);
     }
@@ -138,15 +145,6 @@ public class NotificationServiceTests
     }
 
     [Fact]
-    public async Task AChannelWithNoEncryption_IsUnencrypted()
-    {
-        var open = new ChannelConfig("Open", "AA==");
-        var service = await Started(open);
-        var state = service.GetState(Conv(open));
-        Assert.Equal(ChatNotificationAvailability.Unencrypted, state.Availability);
-    }
-
-    [Fact]
     public async Task Blocked_WhenThePermissionIsDenied()
     {
         _browser.Env = new NotificationEnv(true, "denied", "android");
@@ -154,30 +152,124 @@ public class NotificationServiceTests
         Assert.Equal(ChatNotificationAvailability.Blocked, service.GetState(Dm(2)).Availability);
     }
 
-    [Fact]
-    public async Task AnUntrustedUser_NeedsTrust_ATrustedOneCanEnable()
+    [Theory]
+    [InlineData("AQ==")] // a public key
+    [InlineData("")]     // none
+    [InlineData("AAECAwQFBgcICQoLDA0ODw==")]
+    public async Task EveryChannel_IsApprovedAndSwitchedAsAnyOther(string psk)
     {
-        var service = await Started();
-        Assert.Equal(ChatNotificationAvailability.NeedsTrust, service.GetState(Dm(2)).Availability);
-        _services.Access = ServicesAccess.Approved;
-        Assert.Equal(ChatNotificationAvailability.CanEnable, service.GetState(Dm(2)).Availability);
+        var channel = new ChannelConfig("Any", psk);
+        var service = await Started(channel);
+        Assert.Equal(ChatNotificationAvailability.NeedsApproval, service.GetState(Conv(channel)).Availability);
+
+        await Answer(service, ApprovalKinds.Notifications, Conv(channel), ApprovalStates.Approved);
+        Assert.Equal(new ChatNotificationState(ChatNotificationAvailability.Enabled, false, ApprovalState.Approved), service.GetState(Conv(channel)));
+        await service.SetMineAsync(Conv(channel), true);
+        Assert.True(service.GetState(Conv(channel)).Mine);
     }
 
     [Fact]
-    public async Task AChannelKeptLater_NeedsNoNewRegistration()
+    public async Task ADm_IsMutedPerPeer()
+    {
+        var service = await Started();
+        var dm = Dm(2);
+        await Answer(service, ApprovalKinds.Notifications, dm, ApprovalStates.Approved);
+        service.GetState(dm);
+        await Idle(service);
+        var state = service.GetState(dm);
+        Assert.Equal(ChatNotificationAvailability.Enabled, state.Availability);
+        Assert.True(state.Mine);
+
+        await service.SetMineAsync(dm, false);
+        Assert.False(service.GetState(dm).Mine);
+        Assert.True(service.GetState(Dm(3)).Mine);
+        Assert.Equal([KeyHex(2)], JsonSerializer.Deserialize<string[]>(_storage.Items[NotificationService.MutedKey])!); // the other person's public key, no node number
+        await service.SetMineAsync(dm, true);
+        Assert.True(service.GetState(dm).Mine);
+    }
+
+    [Fact]
+    public async Task AskAdmin_FilesTheRequest_RequestsThePermission_AndSwitchesMineOn()
+    {
+        var channel = PrivateChannel();
+        var service = await Started(channel);
+
+        Assert.Null(await service.AskAdminAsync(Conv(channel)));
+        await Idle(service);
+
+        var body = (ApprovalRequestBody)_services.To(ServicesRoutes.ApprovalRequests).Single().Body!;
+        Assert.Equal(ApprovalKinds.Notifications, body.What);
+        Assert.Equal([Conv(channel)], body.Conversations.Select(c => c.Id));
+        Assert.NotNull(body.Conversations[0].Proof);
+        Assert.Contains("request", _browser.Log);
+        Assert.True(_channels.Find("Private")!.Notify); // so an approval registers with no further tap
+        Assert.Equal(ApprovalState.Pending, service.GetState(Conv(channel)).Approval);
+    }
+
+    [Fact]
+    public async Task ARefusedAsk_SaysWhy_AndSwitchesNothingOn()
+    {
+        var channel = PrivateChannel();
+        var service = await Started(channel);
+        var inner = _services.Handle;
+        _services.Handle = (m, r, b) => r == ServicesRoutes.ApprovalRequests ? (429, null, ServicesErrors.Busy) : inner(m, r, b);
+
+        Assert.Contains("Too many requests", await service.AskAdminAsync(Conv(channel)));
+        Assert.False(_channels.Find("Private")!.Notify);
+    }
+
+    [Fact]
+    public async Task TurningNotificationsOn_KeepsNoHistory()
     {
         _browser.Env = new NotificationEnv(true, "granted", "android");
-        var channel = PrivateChannel(notify: true);
+        _services.Access = ServicesAccess.Admin;
+        var channel = PrivateChannel();
         var service = await Started(channel);
-        var before = _services.To(ServicesRoutes.PushSubscribe).Count;
-        Assert.True(before > 0);
 
-        // Someone keeps it: Services store the registration for every channel and filter at send time, so nothing is told again.
-        await Keep(Conv(channel), mine: false);
-        await service.IdleAsync();
-        await service.UpdateStateAsync(Conv(channel));
-        await service.IdleAsync();
-        Assert.Equal(before, _services.To(ServicesRoutes.PushSubscribe).Count);
+        await service.AskAdminAsync(Conv(channel));
+        await service.SetMineAsync(Conv(channel), true);
+        var dm = Dm(2);
+        await service.AskAdminAsync(dm);
+        await Idle(service);
+
+        Assert.All(_services.To(ServicesRoutes.ApprovalRequests), c => Assert.Equal(ApprovalKinds.Notifications, ((ApprovalRequestBody)c.Body!).What));
+        Assert.DoesNotContain(_services.Calls, c => c.Route.Contains("/history/"));
+        Assert.Equal(ChatNotificationAvailability.Enabled, service.GetState(Conv(channel)).Availability); // and it works without history
+    }
+
+    [Fact]
+    public async Task TheNotificationsWords_FollowTheDevice()
+    {
+        // The service worker says "New message" for a chat listed as loading its history here, "New activity" for any other.
+        var channel = PrivateChannel();
+        var service = await Started(channel);
+        var key = "ch:" + Conv(channel)[3..];
+        Assert.Equal(new ChatEntry(key, "Private", false), _directory.Chats.Single());
+
+        await Answer(service, ApprovalKinds.History, Conv(channel), ApprovalStates.Approved);
+        Assert.Equal(new ChatEntry(key, "Private", true), _directory.Chats.Single());
+
+        await _choices.SetLoadAsync(ConversationKey.ForChannel("Private"), false);
+        await Idle(service);
+        Assert.Equal(new ChatEntry(key, "Private", false), _directory.Chats.Single());
+
+        var dm = Dm(2);
+        await Answer(service, ApprovalKinds.History, dm, ApprovalStates.Approved);
+        var node = TestIds.Identity(2).NodeNum;
+        Assert.Contains(new ChatEntry($"dm:{node}", null, true), _directory.Chats);
+        await _choices.SetLoadAsync(ConversationKey.ForDirect(node), false);
+        await Idle(service);
+        Assert.DoesNotContain(_directory.Chats, c => c.Key.StartsWith("dm:")); // not listed: the device does not load it
+
+        var worker = File.ReadAllText(Path.Combine(ClientDirectory(), "wwwroot", "service-worker.js"));
+        Assert.Contains("body: chat && chat.loads ? 'New message' : 'New activity'", worker);
+    }
+
+    private static string ClientDirectory()
+    {
+        var d = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!Directory.Exists(Path.Combine(d!.FullName, "RelayMessenger.Client"))) d = d.Parent;
+        return Path.Combine(d.FullName, "RelayMessenger.Client");
     }
 
     /// <summary>A server whose Push module is off has no such routes: nothing about notifications is offered, and nothing is asked again and again.</summary>
@@ -197,7 +289,7 @@ public class NotificationServiceTests
 
         _services.Handle = inner; // set up since: known at the next reconnect
         _services.RaiseReconnected();
-        await service.IdleAsync();
+        await Idle(service);
         Assert.True(service.IsAvailable);
         Assert.NotEmpty(_services.To(ServicesRoutes.PushSubscribe));
     }
@@ -226,232 +318,6 @@ public class NotificationServiceTests
         Assert.Equal(3, _services.To(ServicesRoutes.PushSubscribe).Count);
     }
 
-    /// <summary>"Ask the admin" was approved while the server was too busy to keep the chat: it is not forgotten.</summary>
-    [Fact]
-    public async Task AnAskedChat_ThatMetABusyServer_IsAddedLater()
-    {
-        var service = await Started();
-        var dm = Dm(2);
-        await service.AskAdminAsync(dm);
-        var inner = _services.Handle;
-        _services.Handle = (m, r, b) => r == ServicesRoutes.HistoryLeases ? (429, null, ServicesErrors.Busy) : inner(m, r, b);
-        _services.Access = ServicesAccess.Approved;
-        _services.RaiseAccessChanged();
-        await service.IdleAsync();
-        Assert.Contains(dm, _storage.Items[NotificationService.AskedAdminKey]);
-
-        _services.Handle = inner;
-        _services.RaiseReconnected();
-        await service.IdleAsync();
-        Assert.Equal("[]", _storage.Items[NotificationService.AskedAdminKey]);
-        Assert.True(_statuses[dm].Stored);
-    }
-
-    [Fact]
-    public async Task UpdateState_KnowsAnEnabledChannel_BeforeTheSyncSetHasIt()
-    {
-        var channel = PrivateChannel();
-        var service = await Started(channel);
-        _statuses[Conv(channel)] = new HistoryStatus(Conv(channel), true, false);
-        Assert.Equal(ChatNotificationAvailability.NeedsTrust, service.GetState(Conv(channel)).Availability);
-
-        Assert.True(await service.UpdateStateAsync(Conv(channel)));
-        Assert.Equal(ChatNotificationAvailability.Enabled, service.GetState(Conv(channel)).Availability);
-    }
-
-    [Fact]
-    public async Task AskingTheAdmin_ShowsTheRequestAsPendingAtOnce()
-    {
-        var channel = PrivateChannel();
-        var service = await Started(channel);
-        _statuses[Conv(channel)] = new HistoryStatus(Conv(channel), false, false, false, AccessRequestStates.Pending);
-        await service.AskAdminAsync(Conv(channel));
-        Assert.Equal(AccessRequestStates.Pending, service.GetState(Conv(channel)).Request);
-    }
-
-    [Fact]
-    public async Task ADm_IsEnabled_WhenItsHistoryIsKept_AndMineIsMutedPerPeer()
-    {
-        var service = await Started();
-        await Keep(Dm(2));
-        var state = service.GetState(Dm(2));
-        Assert.Equal(ChatNotificationAvailability.Enabled, state.Availability);
-        Assert.True(state.Mine);
-
-        await service.SetMineAsync(Dm(2), false);
-        Assert.False(service.GetState(Dm(2)).Mine);
-        Assert.True(service.GetState(Dm(3)).Mine);
-        Assert.Equal([KeyHex(2)], JsonSerializer.Deserialize<string[]>(_storage.Items[NotificationService.MutedKey])!); // the other person's public key, no node number
-        await service.SetMineAsync(Dm(2), true);
-        Assert.True(service.GetState(Dm(2)).Mine);
-    }
-
-    [Fact]
-    public async Task AChannelsRow_FollowsADmsStates()
-    {
-        var channel = PrivateChannel();
-        var service = await Started(channel);
-        string[] ids = [Conv(channel), Dm(2)];
-
-        // Asking, trusted and not yet kept, then kept: the same three states, whichever kind of chat it is.
-        Assert.All(ids, id => Assert.Equal(ChatNotificationAvailability.NeedsTrust, service.GetState(id).Availability));
-        _services.Access = ServicesAccess.Approved;
-        Assert.All(ids, id => Assert.Equal(ChatNotificationAvailability.CanEnable, service.GetState(id).Availability));
-        foreach (var id in ids) await Keep(id);
-        Assert.All(ids, id =>
-        {
-            var state = service.GetState(id);
-            Assert.Equal(ChatNotificationAvailability.Enabled, state.Availability); // History kept: no second lease holds a key
-        });
-    }
-
-    [Fact]
-    public async Task ATrustedOnlyChannel_ShowsItsReason()
-    {
-        var channel = new ChannelConfig("Public", "AQ==");
-        var service = await Started(channel);
-        var state = service.GetState(Conv(channel));
-        Assert.True(state.TrustedOnly);
-        Assert.Equal(ChatNotificationAvailability.NeedsTrust, state.Availability);
-    }
-
-    [Fact]
-    public async Task AKeptPublicKeyChannel_IsOnForApprovedUsersOnly()
-    {
-        // Someone keeps the channel, so it notifies; but its key is a public one, so only an approved user may have it (Push's rule too).
-        var channel = new ChannelConfig("Public", "AQ==");
-        var service = await Started(channel);
-        await Keep(Conv(channel));
-        var state = service.GetState(Conv(channel));
-        Assert.Equal(ChatNotificationAvailability.NeedsTrust, state.Availability);
-
-        _services.Access = ServicesAccess.Approved;
-        Assert.Equal(ChatNotificationAvailability.Enabled, service.GetState(Conv(channel)).Availability);
-    }
-
-    [Fact]
-    public async Task Enable_ADm_AddsTheHistoryLease_Only()
-    {
-        var service = await Started();
-        _services.Access = ServicesAccess.Approved;
-        var r = await service.EnableAsync(Dm(2));
-
-        Assert.True(r.Ok);
-        var lease = (LeaseBody)_services.To(ServicesRoutes.HistoryLeases).Single().Body!;
-        Assert.Equal(Dm(2), lease.Conversation);
-        Assert.Null(lease.Proof); // a DM needs no certificate
-    }
-
-    [Fact]
-    public async Task Enable_AChannel_KeepsItsHistory_WithTheCertificate_AndSwitchesItOn()
-    {
-        var channel = PrivateChannel();
-        var service = await Started(channel);
-        _services.Access = ServicesAccess.Approved;
-
-        var r = await service.EnableAsync(Conv(channel));
-
-        Assert.True(r.Ok);
-        var lease = (LeaseBody)_services.To(ServicesRoutes.HistoryLeases).Single().Body!; // the one request: no key goes up
-        Assert.Equal(Conv(channel), lease.Conversation);
-        Assert.True(ChannelSignature.VerifyMember(ChannelSigner.Derive(MeshCrypto.ExpandPsk(_privatePsk))!.PublicKey, _identity.Current!.PublicKey, "Private", Convert.FromBase64String(lease.Proof!)));
-        Assert.True(_channels.Find("Private")!.Notify);
-    }
-
-    [Fact]
-    public async Task Enable_AChannel_AlreadyKept_AddsNoSecondHistoryLease_ButSwitchesItOn()
-    {
-        var channel = PrivateChannel();
-        var service = await Started(channel);
-        _services.Access = ServicesAccess.Approved;
-        await Keep(Conv(channel), mine: false); // someone else keeps it
-        await service.EnableAsync(Conv(channel));
-        Assert.Empty(_services.To(ServicesRoutes.HistoryLeases));
-        Assert.True(_channels.Find("Private")!.Notify);
-    }
-
-    [Fact]
-    public async Task Enable_AChannelWithNoKey_IsRefused_AndNothingIsSent()
-    {
-        var open = new ChannelConfig("Open", "AA==");
-        var service = await Started(open);
-        var r = await service.EnableAsync(Conv(open));
-        Assert.Equal(ServicesErrors.Keyless, r.Code);
-        Assert.Empty(_services.To(ServicesRoutes.HistoryLeases));
-    }
-
-    [Fact]
-    public async Task Enable_NameTaken_IsReturnedAsTheCode()
-    {
-        var channel = PrivateChannel();
-        var service = await Started(channel);
-        var inner = _services.Handle;
-        _services.Handle = (m, r, b) => r == ServicesRoutes.HistoryLeases ? (409, null, ServicesErrors.NameTaken) : inner(m, r, b);
-        var r = await service.EnableAsync(Conv(channel));
-        Assert.Equal(ServicesErrors.NameTaken, r.Code);
-        Assert.False(_channels.Find("Private")!.Notify);
-    }
-
-    [Fact]
-    public async Task MyChannelSwitch_IsTheChannelsNotifyFlag()
-    {
-        var channel = PrivateChannel(notify: true);
-        var service = await Started(channel);
-        Assert.True(service.GetState(Conv(channel)).Mine);
-        await service.SetMineAsync(Conv(channel), false);
-        Assert.False(_channels.Find("Private")!.Notify);
-    }
-
-    [Fact]
-    public async Task AskAdmin_FilesTheRequest_RequestsThePermission_AndRemembersTheChat()
-    {
-        var channel = PrivateChannel();
-        var service = await Started(channel);
-
-        var r = await service.AskAdminAsync(Conv(channel));
-
-        Assert.True(r.Ok);
-        var body = (AccessRequestBody)_services.To(ServicesRoutes.AccessRequests).Single().Body!;
-        Assert.Equal((ServicesModules.Push, Conv(channel)), (body.Module, body.Subject));
-        Assert.NotNull(body.Proof); // the request names a channel: it carries this identity's certificate, so an admin can keep it
-        Assert.Contains("request", _browser.Log);
-        Assert.Contains(Conv(channel), _storage.Items[NotificationService.AskedAdminKey]);
-    }
-
-    [Fact]
-    public async Task AfterApproval_TheAskedChatIsEnabled_WithNoFurtherTap()
-    {
-        var channel = PrivateChannel();
-        var service = await Started(channel);
-        await service.AskAdminAsync(Conv(channel));
-
-        _services.Access = ServicesAccess.Approved;
-        _services.RaiseAccessChanged();
-
-        for (var i = 0; i < 300 && !(_channels.Find("Private")?.Notify ?? false); i++) await Task.Delay(10);
-        Assert.True(_channels.Find("Private")!.Notify);
-        Assert.Single(_services.To(ServicesRoutes.HistoryLeases));
-    }
-
-    [Fact]
-    public async Task AnApproval_ThatComesAsTheConnectionGoes_EnablesTheAskedChatOnceItIsBack()
-    {
-        var channel = PrivateChannel();
-        var service = await Started(channel);
-        await service.AskAdminAsync(Conv(channel));
-        var answer = _services.Handle;
-        _services.Handle = (_, _, _) => (0, null, null);
-        _services.Access = ServicesAccess.Approved;
-        _services.RaiseAccessChanged();
-        await service.IdleAsync();
-        Assert.False(_channels.Find("Private")!.Notify);
-
-        _services.Handle = answer;
-        _services.RaiseReconnected();
-        for (var i = 0; i < 300 && !(_channels.Find("Private")?.Notify ?? false); i++) await Task.Delay(10);
-        Assert.True(_channels.Find("Private")!.Notify);
-    }
-
     [Fact]
     public async Task WithPermission_TheBrowserIsRegistered_ForAllDirects_AndTheSwitchedOnChannels()
     {
@@ -464,7 +330,7 @@ public class NotificationServiceTests
 
         var last = (PushRegistration)_services.To(ServicesRoutes.PushSubscribe).Last().Body!;
         Assert.True(last.AllDirects);
-        Assert.Equal([Conv(on)], last.Channels.Select(c => c.Id));
+        Assert.Equal([Conv(on)], last.Channels.Select(c => c.Id)); // the Direct side: no name is told
         Assert.Equal([KeyHex(5)], last.MutedDirects!);
     }
 
@@ -608,5 +474,11 @@ public class NotificationServiceTests
         public Task ListenAsync(Func<string, Task> onOpened) { Tap = onOpened; return Task.CompletedTask; }
 
         public Task CloseShownAsync(string conversation) { Log.Add("close " + conversation); return Task.CompletedTask; }
+    }
+
+    private sealed class FakeDirectory : IChatDirectory
+    {
+        public IReadOnlyList<ChatEntry> Chats { get; private set; } = [];
+        public Task SaveAsync(IReadOnlyList<ChatEntry> chats) { Chats = chats; return Task.CompletedTask; }
     }
 }

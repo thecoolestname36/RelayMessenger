@@ -28,7 +28,7 @@ public class MessageRouterMeshReceiptTests
     private static MeshIdentity KnownRadio(DirectPeer a)
     {
         var radio = NewIdentity();
-        a.Nodes.UpdateUser(new MeshUser(radio.NodeNum, "Radio", "RAD", radio.PublicKey, "X", DateTime.UtcNow));
+        a.Nodes.UpdateUser(new MeshUser(radio.NodeNum, "Radio", "RAD", radio.PublicKey, "X", DateTime.UtcNow), channel: "LongFast");
         return radio;
     }
 
@@ -317,7 +317,7 @@ public class MessageRouterMeshReceiptTests
     }
 
     [Fact]
-    public async Task AMissingKey_NeverSendsAnythingForHistory_AnOldPacket_ASealedAnswer_ADeliveredText_OrAnUnknownId()
+    public async Task AMissingKey_NeverSendsAnythingForHistory_AnOldPacket_ADeliveredText_OrAnUnknownId()
     {
         var (a, radio) = await StartAsync();
         var dm = await SendAsync(a, radio, "one");
@@ -327,7 +327,6 @@ public class MessageRouterMeshReceiptTests
 
         await History(a, AnswerFrom(radio, a.Me, dm.PacketId, Routing.Types.Error.PkiUnknownPubkey));
         Raise(a, AnswerFrom(radio, a.Me, dm.PacketId, Routing.Types.Error.PkiUnknownPubkey, relayTime: DateTime.UtcNow.AddMinutes(-6)));
-        Raise(a, AnswerFrom(radio, a.Me, dm.PacketId, Routing.Types.Error.PkiUnknownPubkey, pki: true)); // no channel of ours to send on
         Raise(a, AnswerFrom(radio, a.Me, delivered.PacketId, Routing.Types.Error.PkiUnknownPubkey));
         Raise(a, AnswerFrom(radio, a.Me, dm.PacketId + 7, Routing.Types.Error.PkiUnknownPubkey));
         await DirectPeer.QuietAsync();

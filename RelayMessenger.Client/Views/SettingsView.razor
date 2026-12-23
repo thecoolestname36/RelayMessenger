@@ -4,6 +4,7 @@
 @inject ChannelService Channels
 @inject LocationSharingService Location
 @inject AppNavigationState Nav
+@inject MessageRouterService Router
 
 <div class="pref-view">
 @switch (Nav.SettingsPage)
@@ -12,7 +13,7 @@
         <ChannelList />
         break;
     case SettingsPage.Channel:
-        <ChannelEditor @key="(Nav.EditingChannel, Nav.EditingInvite)" />
+        <ChannelEditor @key="Nav.EditingChannel" />
         break;
     case SettingsPage.Direct:
         <DirectSettings @key="Nav.EditingDirect" />
@@ -60,8 +61,8 @@
         get
         {
             var list = Channels.Configs;
-            if (list.Count == 0) return "None";
-            return list.Count == 1 ? $"{list[0].Name} (primary)" : $"{list[0].Name} (primary) + {list.Count - 1} more";
+            var onAir = list.Count(c => Router.SendsOnBroadcast(ConversationKey.ForChannel(c.Name)));
+            return $"{(list.Count == 1 ? "1 channel" : $"{list.Count} channels")}{(onAir > 0 ? $", {onAir} on Broadcast" : "")}";
         }
     }
 

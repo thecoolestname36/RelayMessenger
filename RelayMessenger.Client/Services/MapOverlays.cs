@@ -24,8 +24,10 @@ public sealed record NeighborLine(uint FromId, uint ToId, string FromName, strin
 
 /// <param name="Editable">We may change or delete it (unlocked, or locked to us).</param>
 /// <param name="By">Who made (or last changed) it.</param>
+/// <param name="Places">Where it was sent to and received from, the names; null when that is not known.</param>
+/// <param name="Details">We sent it somewhere: its details say what became of that.</param>
 public sealed record WaypointMarker(uint Id, string Name, string Description, string Icon, double Latitude, double Longitude, long? ExpiresMs,
-    bool Editable = false, bool Locked = false, string By = "", string? Channel = null);
+    bool Editable = false, bool Locked = false, string By = "", string? Places = null, bool Details = false);
 
 public sealed record HeatPoint(double Latitude, double Longitude, double Weight);
 
@@ -36,7 +38,7 @@ public sealed record MapOverlayPayload(
     IReadOnlyList<WaypointMarker> Waypoints,
     IReadOnlyList<HeatPoint> Heat);
 
-/// <summary>Builds the overlay payload from node data (pass already-filtered nodes; waypoints are filtered by <c>channels</c>). Pure, so it is unit-tested without a browser.</summary>
+/// <summary>Builds the overlay payload from node data (pass already-filtered nodes; waypoints are filtered by <c>channels</c>, see <see cref="Shows"/>). Pure, so it is unit-tested without a browser.</summary>
 public static class MapOverlayBuilder
 {
     /// <summary>Links, circles and heat points for nodes/links not heard within this window are dropped.</summary>
@@ -61,7 +63,8 @@ public static class MapOverlayBuilder
         Func<uint, string> nameOf,
         DateTime nowUtc,
         uint? myNodeNum = null,
-        IReadOnlyCollection<string>? channels = null)
+        IReadOnlyCollection<string>? channels = null,
+        Func<uint, PinEntry?>? pinOf = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var positioned = nodes.Where(n => !(n.Latitude == 0 && n.Longitude == 0)).ToDictionary(n => n.Id);
@@ -98,11 +101,14 @@ public static class MapOverlayBuilder
         if (settings.Waypoints)
         {
             markers = waypoints.Where(w => w.ExpiresUtc is null || w.ExpiresUtc > nowUtc)
-                .Where(w => OnChannels(w.Channel, channels))
-                .Select(w => new WaypointMarker(w.Id, w.Name, w.Description, IconText(w.Icon), w.Latitude, w.Longitude,
-                    w.ExpiresUtc is { } e ? new DateTimeOffset(DateTime.SpecifyKind(e, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : null,
-                    Editable: myNodeNum is { } me && w.IsModifiableBy(me), Locked: w.LockedTo != 0,
-                    By: myNodeNum is { } self && w.From == self ? "you" : nameOf(w.From), Channel: w.Channel))
+                .Select(w => (Waypoint: w, Pin: pinOf?.Invoke(w.Id)))
+                .Where(x => Shows(x.Waypoint, x.Pin, channels))
+                .Select(x => new WaypointMarker(x.Waypoint.Id, x.Waypoint.Name, x.Waypoint.Description, IconText(x.Waypoint.Icon), x.Waypoint.Latitude, x.Waypoint.Longitude,
+                    x.Waypoint.ExpiresUtc is { } e ? new DateTimeOffset(DateTime.SpecifyKind(e, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : null,
+                    Editable: myNodeNum is { } me && x.Waypoint.IsModifiableBy(me), Locked: x.Waypoint.LockedTo != 0,
+                    By: myNodeNum is { } self && x.Waypoint.From == self ? "you" : nameOf(x.Waypoint.From),
+                    Places: x.Pin is null ? x.Waypoint.Channel : string.Join(", ", x.Pin.Places.Select(p => p.Peer is { } peer ? nameOf(peer) : p.Channel)),
+                    Details: x.Pin?.Places.Any(p => p.State != PinSend.None) == true))
                 .ToList();
         }
 
@@ -132,6 +138,10 @@ public static class MapOverlayBuilder
     /// </summary>
     public static bool OnChannels(string? channel, IReadOnlyCollection<string>? checkedChannels)
         => checkedChannels is null || (channel is not null && checkedChannels.Contains(channel));
+
+    /// <summary>A pin shows while one of its channels is checked; one that stands in a message shows always, as a position shared there does.</summary>
+    public static bool Shows(MeshWaypoint waypoint, PinEntry? pin, IReadOnlyCollection<string>? checkedChannels)
+        => pin is { Places.Count: > 0 } ? pin.Places.Any(p => p.Peer is not null || OnChannels(p.Channel, checkedChannels)) : OnChannels(waypoint.Channel, checkedChannels);
 
     /// <summary>Waypoint icons are a Unicode code point (0 = default pin).</summary>
     public static string IconText(int codePoint)

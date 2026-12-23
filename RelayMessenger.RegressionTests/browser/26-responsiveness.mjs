@@ -1,7 +1,8 @@
 // UR: the app stays usable while a large history stream runs (docs/history-sync-plan.md §6 and §11 step "UI
-// responsiveness under a large stream"). A is the relay admin; it keeps several channels and DM threads, then its tab goes
+// responsiveness under a large stream"). A is the relay admin; it has the history of several channels on Broadcast and of its messages
+// with three radios approved, then its tab goes
 // away (about:blank) while about 5,000 packets (texts, positions, NodeInfos, telemetry and DMs) are published on them,
-// so a large hole builds up on the relay. The tab then comes back with the CPU slowed 4x (about a phone), connects, and
+// so a large hole builds up on the server. The tab then comes back with the CPU slowed 4x (about a phone), connects, and
 // streams the hole. During that stream a recorder in the page keeps the long tasks, and a probe repeatedly switches tabs,
 // opens a thread and scrolls it, timing each in the page: click -> the new view's element exists; scroll -> the next
 // requestAnimationFrame.
@@ -20,7 +21,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { approveRequest, open, sleep, ok, done, closeAll, identity, radioKey, openConversation, keepHistory, pillCloud, syncState, waitSynced, throttleCpu, longTasks, drawAllNodes, LONGTASK_INIT, nodeOfKey, crc32, A_URL, RUN, PROJECT } from './lib.mjs';
+import { approveRequest, open, sleep, ok, done, closeAll, identity, radioKey, openConversation, askHistory, broadcastChannel, pillCloud, syncState, waitSynced, throttleCpu, longTasks, drawAllNodes, LONGTASK_INIT, nodeOfKey, crc32, A_URL, RUN, PROJECT } from './lib.mjs';
 
 const TAG = crypto.randomBytes(4).toString('hex');
 const TOTAL = Number(process.env.UR_PACKETS ?? 5000);
@@ -31,8 +32,7 @@ const ADMIN_KEY = fs.readFileSync(path.join(RUN, 'admin.key'), 'utf8').trim();
 const ADMIN_PUB = fs.readFileSync(path.join(RUN, 'admin.pub'), 'utf8').trim();
 const adminIdentity = JSON.stringify(JSON.stringify({ LongName: 'Admin', ShortName: 'ADM', PrivateKey: ADMIN_KEY }));
 const CHANNELS = Array.from({ length: 4 }, (_, i) => ({ name: `Ur${TAG.slice(0, 4)}${'abcd'[i]}`, key: crypto.randomBytes(32) }));
-const quiet = { PositionPrecision: 13, BroadcastPosition: false, PositionRequests: false };
-const savedChannels = JSON.stringify(CHANNELS.map(c => ({ Name: c.name, Psk: c.key.toString('base64'), ...quiet })));
+const savedChannels = JSON.stringify(CHANNELS.map((c, i) => broadcastChannel(c.name, c.key.toString('base64'), i)));
 const STAGE = `try { if (localStorage.getItem('staged26') !== '${TAG}') { localStorage.setItem('staged26', '${TAG}'); localStorage.setItem('mesh_identity', ${adminIdentity}); localStorage.setItem('mesh_channels', ${JSON.stringify(savedChannels)}); localStorage.setItem('mesh_participating', '1'); } } catch {}`;
 // What the page records on its own clock (performance.now(), the same one the long task entries use): when the app first
 // showed its tabs, and when the Connection icon's sync arrows (a history stream is running) appeared and went.
@@ -147,7 +147,7 @@ const PROBE = `window.__urMeasure = (kind, arg) => new Promise(res => {
 const measure = (p, kind, arg) => p.ev(`window.__urMeasure(${JSON.stringify(kind)}, ${JSON.stringify(arg)})`);
 const percentile = (xs, q) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)] : 0; };
 
-// ---- Setup: A keeps four channels and three DM threads ----
+// ---- Setup: the history of four channels and of the messages with three radios is approved ----
 await closeAll();
 const A = await open(A_URL, { seed: false, init: STAGE + LONGTASK_INIT + RECORDER });
 const mine = await identity(A);
@@ -161,11 +161,12 @@ await sleep(3000);
 let kept = 0;
 for (const name of [...CHANNELS.map(c => c.name), ...peers.map(r => r.name)]) {
   await openConversation(A, name);
-  await approveRequest(A); // a DM from a radio is a request until it is approved; a request has no settings to keep it from
-  if (!(await pillCloud(A))?.stored) await keepHistory(A, 'Keep history'); // a run on a used stack: the threads may be kept already
-  if ((await pillCloud(A))?.stored) kept++;
+  await approveRequest(A); // a DM from a radio is a request until it is approved; a request has no settings to ask from
+  if (!(await pillCloud(A))?.stored) await askHistory(A); // an admin's own request is approved at once; on a used stack it may be approved already
+  // The server has taken the app in once the cloud says stored: what is stored from then on is its to load.
+  if (await A.waitFor(`!!document.querySelector('.conv-thread .channel-history-cloud.stored')`, 20000)) kept++;
 }
-ok('UR.1 A keeps the four channels and the three DM threads on the relay', kept === CHANNELS.length + PEERS, `${kept} kept`);
+ok('UR.1 the history of the four channels and the three message threads is approved and kept on the server', kept === CHANNELS.length + PEERS, `${kept} kept`);
 // A live probe through the same recipes the flood uses: a text on a channel arrives, so the flood's encoding is the app's.
 await openConversation(A, CHANNELS[0].name);
 await publish([channelPacket(CHANNELS[0], radios[PEERS], data(PORT.text, Buffer.from(`probe ${TAG}`)))]);

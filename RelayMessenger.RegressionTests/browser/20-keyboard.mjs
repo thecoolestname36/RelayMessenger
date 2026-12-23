@@ -60,7 +60,8 @@ const rect = sel => A.ev(`(()=>{const r=document.querySelector(${JSON.stringify(
 const chatButton = () => A.ev(`document.querySelector('.map-toolbar [aria-label="Chat on the map"]').click()`);
 await A.tab('Map');
 await chatButton(); await sleep(1500);
-await A.ev(`document.querySelector('.map-chat .conv-card')?.click()`); await sleep(1500);
+// The list is newest first: LongFast by name, so that the thread is one with an open text field.
+await A.ev(`[...document.querySelectorAll('.map-chat .conv-card')].find(c => c.querySelector('.conv-title')?.textContent.trim() === 'LongFast')?.click()`); await sleep(1500);
 const chatBefore = await rect('.map-chat');
 await A.ev(`document.querySelector('.map-chat .conv-composer textarea')?.focus()`);
 await screen(542);

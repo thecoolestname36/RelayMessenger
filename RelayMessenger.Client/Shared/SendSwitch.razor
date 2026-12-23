@@ -1,0 +1,16 @@
+@* "Direct | Broadcast", side by side: how what the user sends goes out. The one in use is filled, green or blue; the words say which. *@
+<span class="send-switch" role="radiogroup" aria-label="@ChannelSendingText.Title">
+    <button type="button" role="radio" class="send-switch-btn direct" aria-checked="@(Mode == DeliveryMode.Direct ? "true" : "false")" disabled="@DirectDisabled"
+            data-testid="@DirectTestId" @onclick="OnDirect">@ChannelSendingText.Direct</button>
+    <button type="button" role="radio" class="send-switch-btn broadcast" aria-checked="@(Mode == DeliveryMode.Broadcast ? "true" : "false")"
+            data-testid="@BroadcastTestId" @onclick="OnBroadcast">@ChannelSendingText.Broadcast</button>
+</span>
+
+@code {
+    [Parameter, EditorRequired] public DeliveryMode Mode { get; set; }
+    [Parameter] public bool DirectDisabled { get; set; }
+    [Parameter, EditorRequired] public string DirectTestId { get; set; } = "";
+    [Parameter, EditorRequired] public string BroadcastTestId { get; set; } = "";
+    [Parameter, EditorRequired] public EventCallback OnDirect { get; set; }
+    [Parameter, EditorRequired] public EventCallback OnBroadcast { get; set; }
+}

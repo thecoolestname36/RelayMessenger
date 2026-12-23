@@ -4,7 +4,8 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Shared.UnitTests;
 
 /// <summary>
-/// The channel's signing key, its signatures and the public table (docs/no-server-keys-plan.md §2.3). The pinned values were
+/// The signing key and certificate of a channel's Broadcast side and the public table (docs/no-server-keys-plan.md §2.3); the text
+/// signature is made with the Direct side's key (<see cref="DirectChannelTests"/>). The pinned values were
 /// computed independently with Node's crypto (<c>crypto.hkdfSync('sha256', psk, '', 'relaymessenger/channel-sign/v1', 32)</c>,
 /// then <c>crypto.sign(null, message, ed25519 key from that seed)</c>); Ed25519 signatures are deterministic (RFC 8032), so
 /// both implementations must give the same bytes.
@@ -21,27 +22,23 @@ public class ChannelSignatureTests
     [InlineData(DefaultKey, "LongFast",
         "49880e7f51b500783abf9bccf5d5d7e162d0b717b3f684efd522d1fd0d09a2fd",
         "8c81ab4e150da34105620efb3c1c8e44c8808f4bc85d289e07dd2fdc79d1d9f3",
-        "AmcRb9P4TZQgSr2dA2xmGSgmmDrfjz63ePycQ9rpbqi9/bKqAwTIfEdUxPaFpVxgj5GxGwKjtHb61u80CSacAQ==",
         "sdcpslNv8U5YV2fOBrKV0sRLPBoKI85pdGM4KrPfxBS4GfNs8P21GOapL/icmmVPwLHaNBZncQVR3EzVA7zLCg==")]
     [InlineData(Psk16, "Test",
         "862aeb0d28dfedbcafab3d1ae51c8d48e16f3e850cd0d871f72f156494af2a7b",
         "59a489fd5a96185b1690d2ffa411ac2f05993aaeb26f80740278045980838fe4",
-        "QPbwtW+TS8Ox2JlBBKKEIGLbwAVu1PlVTT1rskDn8uVCEyc+iRkKuicryHlIihrGubUQ+bavX2xKojQ/Wr+aDQ==",
         "7VtgBG/TUFmfEST6LFpPs+9VbeA/QTg8nm/lAab6H/O5m8++E74ddr38mJSyCFa1h822Hf5nldshCx0TfOZzDw==")]
     [InlineData(Psk32, "Café:1",
         "2537dd110debad46d51f47dd39cdd8824bc9b2f3c7d6bb718decdd4f6b3dc0ac",
         "a0b007c09545b8683426c13d3883b0c3dcc50d739d71ebf8c84586756aa1bdb8",
-        "P2wZJNhConU32MV0limdnbsdnZgAtvxSzbL6WqzLm3ktdkR74jiQgw9YZCi/3bEzTsuA7jmPITjqhJHKdVU+Dg==",
         "qUdFnxaYwKSgbeEgII9UFCEgzNgSccZNZiKjbU9MxE61wU9KTaUBRzZsy1OisUEoMBBCtBDuqY5Zqi50UJDiAA==")]
-    public void PinnedVectors_SeedPublicKeyTextSignatureAndCertificate(string psk, string name, string seed, string publicKey, string text, string member)
+    public void PinnedVectors_SeedPublicKeyAndCertificate(string psk, string name, string seed, string publicKey, string member)
     {
         var key = ChannelSigner.Derive(Convert.FromHexString(psk))!;
         Assert.Equal(seed, Convert.ToHexStringLower(key.PrivateKey));
         Assert.Equal(publicKey, Convert.ToHexStringLower(key.PublicKey));
         Assert.Equal(publicKey, key.KeyId);
-        Assert.Equal(text, Convert.ToBase64String(ChannelSigner.SignText(key, Sender, PacketId, name)));
         Assert.Equal(member, Convert.ToBase64String(ChannelSigner.SignMember(key, Sender, name)));
-        Assert.Equal(ChannelSignature.Base64Length, text.Length);
+        Assert.Equal(ChannelSignature.Base64Length, member.Length);
     }
 
     [Fact]
@@ -60,30 +57,24 @@ public class ChannelSignatureTests
         var key = ChannelSigner.Derive(Convert.FromHexString(Psk16))!;
         var other = Sender.ToArray();
         other[0] ^= 1;
-        var text = ChannelSigner.SignText(key, Sender, PacketId, "Test");
-        Assert.True(ChannelSignature.VerifyText(key.PublicKey, Sender, PacketId, "Test", text));
-        Assert.False(ChannelSignature.VerifyText(key.PublicKey, other, PacketId, "Test", text)); // another sender
-        Assert.False(ChannelSignature.VerifyText(key.PublicKey, Sender, PacketId + 1, "Test", text)); // another packet
-        Assert.False(ChannelSignature.VerifyText(key.PublicKey, Sender, PacketId, "Test2", text)); // another name
-        Assert.False(ChannelSignature.VerifyText(ChannelSigner.Derive(Convert.FromHexString(Psk32))!.PublicKey, Sender, PacketId, "Test", text)); // another channel key
-        Assert.False(ChannelSignature.VerifyMember(key.PublicKey, Sender, "Test", text)); // a text signature is no certificate
-
         var member = ChannelSigner.SignMember(key, Sender, "Test");
         Assert.True(ChannelSignature.VerifyMember(key.PublicKey, Sender, "Test", member));
         Assert.False(ChannelSignature.VerifyMember(key.PublicKey, other, "Test", member)); // another member
         Assert.False(ChannelSignature.VerifyMember(key.PublicKey, Sender, "test", member)); // another name
-        Assert.False(ChannelSignature.VerifyText(key.PublicKey, Sender, PacketId, "Test", member));
+        Assert.False(ChannelSignature.VerifyMember(ChannelSigner.Derive(Convert.FromHexString(Psk32))!.PublicKey, Sender, "Test", member)); // another channel key
+        Assert.False(ChannelSignature.VerifyText(key.PublicKey, Sender, PacketId, "Test", member)); // a certificate is no text signature
 
-        var changed = text.ToArray();
+        var changed = member.ToArray();
         changed[10] ^= 1;
-        Assert.False(ChannelSignature.VerifyText(key.PublicKey, Sender, PacketId, "Test", changed));
+        Assert.False(ChannelSignature.VerifyMember(key.PublicKey, Sender, "Test", changed));
     }
 
     [Fact]
     public void TheChecks_NeverThrowForBadInput()
     {
-        var key = ChannelSigner.Derive(Convert.FromHexString(Psk16))!;
-        var text = ChannelSigner.SignText(key, Sender, PacketId, "Test");
+        var key = DirectChannelKeys.Derive("Test", Convert.FromHexString(Psk16));
+        var text = DirectChannelKeys.SignText(key, Sender, PacketId, "Test");
+        Assert.True(ChannelSignature.VerifyText(key.PublicKey, Sender, PacketId, "Test", text));
         Assert.False(ChannelSignature.VerifyText([], Sender, PacketId, "Test", text));
         Assert.False(ChannelSignature.VerifyText(key.PublicKey, Sender.AsSpan(1), PacketId, "Test", text));
         Assert.False(ChannelSignature.VerifyText(key.PublicKey, Sender, PacketId, null, text));

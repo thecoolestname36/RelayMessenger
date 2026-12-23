@@ -1,18 +1,17 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using RelayMessenger.Server.Services.Common;
-using RelayMessenger.Server.Services.Common.Access;
-using RelayMessenger.Server.Services.Common.Auth;
+using RelayMessenger.Server.Services.Common.Approvals;
 using RelayMessenger.Server.Services.Common.Hub;
+using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Access.UnitTests;
@@ -20,82 +19,123 @@ namespace RelayMessenger.Server.Services.Access.UnitTests;
 /// <summary>Records the nudges Access sends.</summary>
 internal sealed class RecordingNotifier : IHubNotifier
 {
-    public ConcurrentQueue<string> AccessChanged { get; } = new();
+    public ConcurrentQueue<(ApprovalNews News, string? Asker)> ApprovalChanged { get; } = new();
     public ConcurrentQueue<int> AdminChanged { get; } = new();
 
-    public Task AccessChangedAsync(string key, CancellationToken ct = default) { AccessChanged.Enqueue(key); return Task.CompletedTask; }
+    public Task ApprovalChangedAsync(ApprovalNews news, string? asker = null, CancellationToken ct = default) { ApprovalChanged.Enqueue((news, asker)); return Task.CompletedTask; }
     public Task AdminChangedAsync(int pendingRequests, CancellationToken ct = default) { AdminChanged.Enqueue(pendingRequests); return Task.CompletedTask; }
     public Task StatusChangedAsync(KeyedConversationId conversation, CancellationToken ct = default) => Task.CompletedTask;
+
+    public void Clear() { ApprovalChanged.Clear(); AdminChanged.Clear(); }
 }
 
-/// <summary>Records who was told about a revoke; one can be made to fail.</summary>
-internal sealed class RecordingSubscriber(string name, bool throws = false) : IAccessSubscriber
+/// <summary>A module's say: refuses what <see cref="Refuse"/> names, and records what it was asked and told.</summary>
+internal sealed class RecordingRule : IApprovalRule
 {
-    public string Name { get; } = name;
-    public ConcurrentQueue<string> Revoked { get; } = new();
+    /// <summary>The refusal for a service and its sides (text), or null.</summary>
+    public Func<string, string[], string?> Refuse { get; set; } = (_, _) => null;
 
-    /// <summary>Runs inside <see cref="OnRevokedAsync"/>, with the token it was given.</summary>
-    public Action<CancellationToken>? OnRevoke { get; set; }
+    /// <summary>Holds up the next call, as a store that does not answer would.</summary>
+    public Held Hang() => _held = new Held();
 
-    public Task OnRevokedAsync(string key, CancellationToken ct = default)
+    private Held? _held;
+
+    private Task WaitAsync() => Interlocked.Exchange(ref _held, null)?.WaitAsync() ?? Task.CompletedTask;
+
+    /// <summary>One call that is held up.</summary>
+    internal sealed class Held
     {
-        OnRevoke?.Invoke(ct);
-        Revoked.Enqueue(key);
-        return throws ? throw new InvalidOperationException("boom") : Task.CompletedTask;
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _goOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Done once the call is there.</summary>
+        public Task Reached => _reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        public void GoOn() => _goOn.SetResult();
+
+        public Task WaitAsync() { _reached.SetResult(); return _goOn.Task; }
     }
+
+    /// <summary>Runs inside <see cref="OnGoneAsync"/>, with the token it was given.</summary>
+    public Action<CancellationToken>? OnGone { get; set; }
+
+    public ConcurrentQueue<(string What, string[] Sides, string[] Approved)> Checked { get; } = new();
+    public ConcurrentQueue<(string What, string[] Sides, string[] Approved)> Gone { get; } = new();
+
+    public async Task<string?> CheckAsync(string what, IReadOnlyList<KeyedConversationId> sides, IReadOnlyList<KeyedConversationId> approved, CancellationToken ct = default)
+    {
+        Checked.Enqueue((what, Texts(sides), Texts(approved)));
+        await WaitAsync();
+        return Refuse(what, Texts(sides));
+    }
+
+    public async Task OnGoneAsync(string what, IReadOnlyList<KeyedConversationId> sides, IReadOnlyList<KeyedConversationId> approved, CancellationToken ct = default)
+    {
+        Gone.Enqueue((what, Texts(sides), Texts(approved)));
+        await WaitAsync();
+        OnGone?.Invoke(ct);
+    }
+
+    private static string[] Texts(IReadOnlyList<KeyedConversationId> ids) => [.. ids.Select(id => id.ToString())];
 }
 
-/// <summary>Common and Access on an in-memory test server, as the host composes them.</summary>
+/// <summary>Common and Access on an in-memory test server, as the host composes them, with a module's rule before and after <see cref="Rule"/>.</summary>
 internal sealed class TestHost : IAsyncDisposable
 {
-    private readonly WebApplication _app;
+    public const string RelayKey = "relay-test-key";
+    public const string WebApp = "https://app.example.com";
 
-    private TestHost(WebApplication app, string dir, bool ownsDir)
+    private readonly WebApplication _app;
+    private readonly bool _ownsDir;
+
+    private TestHost(WebApplication app, string dir, bool ownsDir, RecordingRule rule)
     {
         _app = app;
         Dir = dir;
         _ownsDir = ownsDir;
+        Rule = rule;
         Client = app.GetTestClient();
     }
 
-    private readonly bool _ownsDir;
-
     public string Dir { get; }
     public HttpClient Client { get; }
+    public RecordingRule Rule { get; }
     public IServiceProvider Services => _app.Services;
     public RecordingNotifier Notifier => (RecordingNotifier)Services.GetRequiredService<IHubNotifier>();
-    public RecordingSubscriber Subscriber => Services.GetServices<IAccessSubscriber>().OfType<RecordingSubscriber>().First(s => !s.Name.StartsWith("bad"));
+    public IApprovals Approvals => Services.GetRequiredService<IApprovals>();
+    public string StateFile => Path.Combine(Dir, "approvals.json");
 
-    public static async Task<TestHost> StartAsync(TestIdentity[]? admins = null, int? maxRequests = null, string? dir = null,
-        bool failingSubscriber = false, Action<WebApplicationBuilder>? configure = null)
+    public static async Task<TestHost> StartAsync(TestIdentity[]? admins = null, int? maxRequests = null, string? dir = null, string relayKey = RelayKey,
+        Dictionary<string, string?>? settings = null, Action<WebApplicationBuilder>? configure = null)
     {
         var ownsDir = dir is null;
         dir ??= Directory.CreateTempSubdirectory("access-").FullName;
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing", ContentRootPath = dir });
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
-        var settings = new Dictionary<string, string?>
+        var all = new Dictionary<string, string?>(settings ?? [])
         {
             ["Services:RelayUrl"] = "ws://127.0.0.1:1/msh",
             ["Services:Region"] = "US",
             ["Services:StateDirectory"] = ".",
+            ["Services:AllowedOrigins:0"] = WebApp,
+            ["Access:RelayKey"] = relayKey,
         };
-        for (var i = 0; i < (admins?.Length ?? 0); i++) settings[$"Access:AdminKeys:{i}"] = admins![i].Key;
-        if (maxRequests is { } max) settings["Access:MaxAccessRequests"] = max.ToString();
-        builder.Configuration.AddInMemoryCollection(settings);
+        for (var i = 0; i < (admins?.Length ?? 0); i++) all[$"Access:AdminKeys:{i}"] = admins![i].Key;
+        if (maxRequests is { } max) all["Access:MaxApprovalRequests"] = max.ToString();
+        builder.Configuration.AddInMemoryCollection(all);
 
+        var rule = new RecordingRule();
         builder.Services.AddSingleton<IHubNotifier>(new RecordingNotifier());
-        builder.Services.AddSingleton<IAccessSubscriber>(new RecordingSubscriber("one"));
-        if (failingSubscriber) builder.Services.AddSingleton<IAccessSubscriber>(new RecordingSubscriber("bad", throws: true));
-        builder.Services.AddSingleton<IAccessSubscriber>(new RecordingSubscriber("two"));
+        builder.Services.AddSingleton<IApprovalRule>(new RecordingRule { OnGone = _ => throw new TaskCanceledException("this module's store does not answer") });
+        builder.Services.AddSingleton<IApprovalRule>(rule);
         builder.Services.AddServicesCommon(builder.Configuration).AddAccessModule(builder.Configuration);
-        builder.Services.AddControllers().AddApplicationPart(typeof(TestHost).Assembly);
         configure?.Invoke(builder);
 
         var app = builder.Build();
         app.UseServicesCommon();
         await app.StartAsync();
-        return new TestHost(app, dir, ownsDir);
+        return new TestHost(app, dir, ownsDir, rule);
     }
 
     public async Task<string> LoginAsync(TestIdentity who)
@@ -108,14 +148,55 @@ internal sealed class TestHost : IAsyncDisposable
     }
 
     /// <summary>A client for one identity: logs in once; every call carries its token.</summary>
-    public async Task<Who> AsAsync(TestIdentity identity) => new(this, identity, await LoginAsync(identity));
+    public async Task<Who> AsAsync(TestIdentity? identity = null)
+    {
+        identity ??= new TestIdentity();
+        return new(this, identity, await LoginAsync(identity));
+    }
+
+    // ---- The relay ----
+
+    /// <summary>Asks as the relay does, or with another key (null: none) and headers.</summary>
+    public Task<HttpResponseMessage> QuestionAsync(object question, string? key = RelayKey, string? origin = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, BroadcastCheck.Route) { Content = JsonContent.Create(question, question.GetType()) };
+        if (key is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        if (origin is not null) request.Headers.Add("Origin", origin);
+        return Client.SendAsync(request);
+    }
+
+    private async Task<bool> IsAllowedAsync(BroadcastQuestion question)
+    {
+        var response = await QuestionAsync(question);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<BroadcastAnswer>())!.Allowed!.Value;
+    }
+
+    /// <summary>May a packet of this channel pass?</summary>
+    public Task<bool> MayBroadcastAsync(TestChannel channel) => IsAllowedAsync(new BroadcastQuestion(channel.Name, channel.Hash));
+
+    /// <summary>May a sealed message pass, from the session that proved <paramref name="from"/> to a node?</summary>
+    public Task<bool> MayBroadcastAsync(TestIdentity from, uint to) => MayBroadcastAsync(from.Key, to);
+
+    public Task<bool> MayBroadcastAsync(string fromKey, uint to)
+        => IsAllowedAsync(new BroadcastQuestion(From: Convert.ToHexStringLower(Convert.FromBase64String(fromKey)), To: "!" + to.ToString("x8")));
+
+    // ---- Answers ----
 
     public static async Task<(int Status, string? Code)> ErrorOf(HttpResponseMessage response)
     {
+        var (status, code, _) = await RefusalOf(response);
+        return (status, code);
+    }
+
+    /// <summary>The status, the code and the taken side of an error.</summary>
+    public static async Task<(int Status, string? Code, string? Side)> RefusalOf(HttpResponseMessage response)
+    {
         var text = await response.Content.ReadAsStringAsync();
-        if (text.Length == 0 || response.Content.Headers.ContentType?.MediaType != "application/problem+json") return ((int)response.StatusCode, null);
+        if (text.Length == 0 || response.Content.Headers.ContentType?.MediaType != "application/problem+json") return ((int)response.StatusCode, null, null);
         using var doc = JsonDocument.Parse(text);
-        return ((int)response.StatusCode, doc.RootElement.TryGetProperty(ServicesErrors.CodeExtension, out var code) ? code.GetString() : null);
+        string? Member(string name) => doc.RootElement.TryGetProperty(name, out var value) ? value.GetString() : null;
+        return ((int)response.StatusCode, Member(ServicesErrors.CodeExtension), Member(ServicesErrors.SideExtension));
     }
 
     public async ValueTask DisposeAsync()
@@ -129,6 +210,7 @@ internal sealed class TestHost : IAsyncDisposable
     }
 }
 
+/// <summary>One person's web app.</summary>
 internal sealed class Who(TestHost host, TestIdentity identity, string token)
 {
     public TestIdentity Identity { get; } = identity;
@@ -143,34 +225,70 @@ internal sealed class Who(TestHost host, TestIdentity identity, string token)
 
     public Task<HttpResponseMessage> GetAsync(string path) => host.Client.SendAsync(Request(HttpMethod.Get, path));
 
-    public Task<HttpResponseMessage> PostAsync(string path, object? body = null)
+    public Task<HttpResponseMessage> PostAsync(string path, object body)
     {
         var request = Request(HttpMethod.Post, path);
-        if (body is not null) request.Content = JsonContent.Create(body, body.GetType(), options: ServicesJson.Options);
+        request.Content = JsonContent.Create(body, body.GetType(), options: ServicesJson.Options);
         return host.Client.SendAsync(request);
     }
 
-    public async Task<AccessMeResponse> MeAsync() => (await (await GetAsync(ServicesRoutes.AccessMe)).Content.ReadFromJsonAsync<AccessMeResponse>(ServicesJson.Options))!;
+    private static async Task<T> ReadAsync<T>(Task<HttpResponseMessage> call)
+    {
+        var response = await call;
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        return (await response.Content.ReadFromJsonAsync<T>(ServicesJson.Options))!;
+    }
 
-    public Task<HttpResponseMessage> AskAsync(string subject, string? proof = null, string module = ServicesModules.History, string? label = null)
-        => PostAsync(ServicesRoutes.AccessRequests, new AccessRequestBody(module, subject, label, proof));
+    public async Task<AccessMeResponse> MeAsync() => await ReadAsync<AccessMeResponse>(GetAsync(ServicesRoutes.AccessMe));
 
-    /// <summary>A request for a channel this identity is a member of: it shows its own certificate.</summary>
-    public Task<HttpResponseMessage> AskAsync(TestChannel channel, string module = ServicesModules.History, string? label = null)
-        => AskAsync(channel.Id, channel.Certificate(Identity), module, label);
+    // ---- A member ----
 
-    public async Task<AccessAdminOverview> OverviewAsync()
-        => (await (await GetAsync(ServicesRoutes.AccessAdmin)).Content.ReadFromJsonAsync<AccessAdminOverview>(ServicesJson.Options))!;
+    /// <summary>The message conversation with somebody.</summary>
+    public ConversationProof With(TestIdentity peer) => new(KeyedConversationId.Direct(Identity.PublicKey, peer.PublicKey).ToString());
 
-    public Task<HttpResponseMessage> ApproveAsync(string key) => PostAsync(ServicesRoutes.AccessAdminApprove, new AdminKeyBody(key));
-    public Task<HttpResponseMessage> DenyAsync(string key) => PostAsync(ServicesRoutes.AccessAdminDeny, new AdminKeyBody(key));
-    public Task<HttpResponseMessage> RevokeAsync(string key) => PostAsync(ServicesRoutes.AccessAdminRevoke, new AdminKeyBody(key));
-}
+    public Task<HttpResponseMessage> TryAskAsync(string what, ConversationProof[] sides, int? number = null, string? label = null, string? peerNode = null)
+        => PostAsync(ServicesRoutes.ApprovalRequests, new ApprovalRequestBody(what, sides, label, number, peerNode));
 
-/// <summary>A route that needs the Approved policy, to see trust follow approval and revoke at request time.</summary>
-[ApiController]
-public sealed class ApprovedOnlyController : ControllerBase
-{
-    [HttpGet("/test/approved"), Authorize(Policy = ServicesAuth.Approved)]
-    public IActionResult Get() => Ok("approved");
+    public Task<ApprovalStatus> AskAsync(string what, ConversationProof[] sides, int? number = null, string? label = null, string? peerNode = null)
+        => ReadAsync<ApprovalStatus>(TryAskAsync(what, sides, number, label, peerNode));
+
+    /// <summary>Asks for the channel's Broadcast, as an app does: with both its sides and a number.</summary>
+    public Task<ApprovalStatus> AskBroadcastAsync(TestChannel channel, int number = 1) => AskAsync(ApprovalKinds.Broadcast, channel.BothSides(Identity), number);
+
+    public Task<ApprovalStatus[]> StatusAsync(string what, params ConversationProof[] conversations)
+        => ReadAsync<ApprovalStatusResponse>(PostAsync(ServicesRoutes.ApprovalStatus, new ApprovalStatusRequest(what, conversations))).ContinueWith(t => t.Result.Statuses);
+
+    /// <summary>The state of one conversation.</summary>
+    public async Task<string> StateAsync(string what, ConversationProof conversation) => Assert.Single(await StatusAsync(what, conversation)).State;
+
+    public Task<HttpResponseMessage> WithdrawAsync(string what, string conversation) => PostAsync(ServicesRoutes.ApprovalRequestsWithdraw, new ApprovalBody(what, conversation));
+
+    public Task<HttpResponseMessage> EndAsync(string conversation, string what = ApprovalKinds.History) => PostAsync(ServicesRoutes.ApprovalEnd, new ApprovalBody(what, conversation));
+
+    // ---- An admin ----
+
+    public Task<ApprovalsOverview> OverviewAsync() => ReadAsync<ApprovalsOverview>(GetAsync(ServicesRoutes.ApprovalsAdmin));
+
+    /// <summary>Answers as the admin's app does: loads the list, and names what it shows for that conversation, the open request or else the earlier no.</summary>
+    public async Task<HttpResponseMessage> TryApproveAsync(string what, string conversation) => await TryApproveAsync(what, conversation, await SeenAsync(what, conversation));
+    public async Task<HttpResponseMessage> TryDenyAsync(string what, string conversation) => await TryDenyAsync(what, conversation, await SeenAsync(what, conversation));
+
+    /// <summary>Answers the request with that time, or with null whatever there is.</summary>
+    public Task<HttpResponseMessage> TryApproveAsync(string what, string conversation, long? atMs) => PostAsync(ServicesRoutes.ApprovalsAdminApprove, new ApprovalBody(what, conversation, atMs));
+    public Task<HttpResponseMessage> TryDenyAsync(string what, string conversation, long? atMs) => PostAsync(ServicesRoutes.ApprovalsAdminDeny, new ApprovalBody(what, conversation, atMs));
+
+    private async Task<long?> SeenAsync(string what, string conversation)
+    {
+        var response = await GetAsync(ServicesRoutes.ApprovalsAdmin);
+        if (!response.IsSuccessStatusCode) return null; // no admin
+        var list = (await response.Content.ReadFromJsonAsync<ApprovalsOverview>(ServicesJson.Options))!;
+        return list.Requests.FirstOrDefault(r => r.What == what && r.Conversations.Contains(conversation))?.AtMs
+            ?? list.Decisions.FirstOrDefault(d => d.What == what && !d.Approved && d.Conversations.Contains(conversation))?.AtMs;
+    }
+
+    public Task<HttpResponseMessage> TryTakeBackAsync(string what, string conversation) => PostAsync(ServicesRoutes.ApprovalsAdminWithdraw, new ApprovalBody(what, conversation));
+
+    public Task<ApprovalsOverview> ApproveAsync(string what, string conversation) => ReadAsync<ApprovalsOverview>(TryApproveAsync(what, conversation));
+    public Task<ApprovalsOverview> DenyAsync(string what, string conversation) => ReadAsync<ApprovalsOverview>(TryDenyAsync(what, conversation));
+    public Task<ApprovalsOverview> TakeBackAsync(string what, string conversation) => ReadAsync<ApprovalsOverview>(TryTakeBackAsync(what, conversation));
 }

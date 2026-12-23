@@ -1,5 +1,7 @@
 # Store
 
+> **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md) §7** (built 2026-12-23): the store is no longer optional for history. It alone holds stored packets; without it there is none.
+
 Status: built 2026-12-15, part of v0.2.
 
 ## Goal

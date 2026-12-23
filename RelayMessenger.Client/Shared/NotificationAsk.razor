@@ -1,13 +1,14 @@
-@* Asked once per chat (after joining a channel with notifications on, or opening a push-enabled DM while the browser has not
-   been asked yet), after the location ask. Allow (or Ask the admin) and Skip; Skip turns that chat's notifications off.
+@* Asked once per chat (after joining a channel whose link proposes notifications, or opening a push-enabled DM while the browser has not
+   been asked yet), after the location ask. Allow (or Ask the admin; for an admin, Approve) and Skip; Skip turns that chat's notifications off.
    The service queues and remembers; this only shows INotificationAskService.Current. *@
 @implements IDisposable
 @inject INotificationAskService Ask
 @inject LocationSharingService Location
+@inject IRelayServicesClient Services
 
 @if (Ask.Current is { } ask && Location.AskFor is null)
 {
-    var text = NotificationText.Ask(ask);
+    var text = NotificationText.Ask(ask, Services.Access == ServicesAccess.Admin);
     <Modal LabelledBy="notify-ask-title" TestId="notification-ask" Alert OnClose="SkipAsync">
         <h3 id="notify-ask-title">@text.Title</h3>
         <p>@text.Body</p>

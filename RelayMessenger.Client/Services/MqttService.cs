@@ -13,12 +13,38 @@ namespace RelayMessenger.Client.Services;
 /// </summary>
 public sealed class PublishUnconfirmedException(string message, Exception? inner = null) : Exception(message, inner);
 
+/// <summary>Why a packet meant for Broadcast did not go on the air (docs/approvals-contract.md §2.3); saved with the message.</summary>
+public enum BroadcastRefusal
+{
+    None = 0,
+    /// <summary>No admin has approved the channel or the conversation, or the approval was taken back.</summary>
+    NotApproved = 1,
+    /// <summary>Relay Services gave the relay no answer, so nobody could check.</summary>
+    Unchecked = 2,
+}
+
+/// <summary>
+/// A packet for <c>msh/</c> was refused because Broadcast is not approved there, or could not be checked. The one refusal after which a
+/// text goes Direct instead. The same packet can go out later, once the conversation is approved.
+/// </summary>
+/// <param name="reason">What the relay said (PUBACK <see cref="RelayProtocol.BroadcastRefusalProperty"/>).</param>
+/// <param name="byRelay">
+/// The relay refused it, so no copy of it was ever passed on: it confirms the repeat of a packet it did pass on. False when the app's own
+/// gate held it back (<see cref="MeshPass.NotApproved"/>): then only this try did not go out.
+/// </param>
+public sealed class BroadcastRefusedException(BroadcastRefusal reason, bool byRelay)
+    : Exception(reason == BroadcastRefusal.Unchecked ? "Broadcast could not be checked." : "Broadcast is not approved there.")
+{
+    public BroadcastRefusal Reason { get; } = reason;
+    public bool ByRelay { get; } = byRelay;
+}
+
 public interface IMqttService
 {
     event Action<bool> OnConnectionStatusChanged;
     /// <summary>A mesh message on a subscribed topic (see <see cref="MeshDelivery"/>).</summary>
     event Action<MeshDelivery> RawMessageReceived;
-    /// <summary>A Direct message on a <c>web/</c> topic (see <see cref="WebDelivery"/>); never raised for <c>msh/</c>, and <see cref="RawMessageReceived"/> never carries <c>web/</c>.</summary>
+    /// <summary>A message on a <c>web/</c> topic, from a person or in a Direct channel (see <see cref="WebDelivery"/>); never raised for <c>msh/</c>, and <see cref="RawMessageReceived"/> never carries <c>web/</c>.</summary>
     event Action<WebDelivery> WebMessageReceived;
 
     Task SubscribeAsync(string topic);
@@ -33,15 +59,17 @@ public interface IMqttService
     /// Publishes raw (binary protobuf) bytes to a <c>msh/</c> topic (QoS 1, not retained) and returns once the relay has
     /// confirmed it. <paramref name="headers"/> are the app headers (<c>app-*</c>, MQTT 5 user properties, <see cref="MeshPublish.Headers"/>;
     /// <see cref="MeshPublish.NoHeaders"/> for none): the one method, so no caller can leave them out by taking another overload.
-    /// Throws <see cref="PublishUnconfirmedException"/> when the link failed first, and
-    /// <see cref="ArgumentException"/> when the relay can never accept it (or a header is not an app header).
+    /// Throws <see cref="PublishUnconfirmedException"/> when the link failed first, <see cref="BroadcastRefusedException"/> when Broadcast is
+    /// not approved there or could not be checked, and <see cref="ArgumentException"/> when the relay can never accept it, a header is not
+    /// an app header, or the user does not send there on Broadcast (<see cref="MeshGate"/>).
     /// </summary>
     Task PublishAsync(string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken ct = default);
     /// <summary>
-    /// Publishes a sealed Direct message to a <c>web/</c> topic (QoS 1, not retained) and returns once the relay has confirmed it;
+    /// Publishes a sealed message to a <c>web/</c> topic (QoS 1, not retained) and returns once the relay has confirmed it;
     /// confirmation, silence and refusals are as for <see cref="PublishAsync"/>. Only a topic whose <c>from</c> is the key this
-    /// connection proved: anything else throws <see cref="ArgumentException"/>. Throws <see cref="InvalidOperationException"/>
-    /// unless <see cref="WebDm"/> is <see cref="WebDmStatus.Ready"/>.
+    /// connection proved, and in a Direct channel only while the connection holds it (<see cref="ChannelStatus"/>; a subscription
+    /// under way is waited for): anything else throws <see cref="ArgumentException"/>. Throws
+    /// <see cref="InvalidOperationException"/> unless <see cref="WebDm"/> is <see cref="WebDmStatus.Ready"/>.
     /// </summary>
     Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default);
     /// <summary>
@@ -61,6 +89,21 @@ public interface IMqttService
 
     /// <summary>Whether this connection can carry <c>web/</c>; it changes with <see cref="OnConnectionStatusChanged"/>.</summary>
     WebDmStatus WebDm { get; }
+
+    /// <summary>
+    /// Whether this connection holds the Direct channel <paramref name="channelId"/> (<see cref="DirectChannelKey.ChannelId"/>). It
+    /// holds every channel of this device, up to the number the relay allows.
+    /// </summary>
+    WebChannelStatus ChannelStatus(string channelId);
+
+    /// <summary>
+    /// The relay has Relay Services registered (CONNACK <c>broadcast-approval</c>), so what this app sends on Broadcast needs an admin's approval,
+    /// also while Relay Services is down. False on a relay alone. What the last connection said, until the next one says otherwise.
+    /// </summary>
+    bool BroadcastNeedsApproval { get; }
+
+    /// <summary>Raised when <see cref="ChannelStatus"/> may have changed while connected (a channel came or went).</summary>
+    event Action? OnChannelStatusChanged;
 
     /// <summary>
     /// The relay's clock minus ours, from its CONNACK (zero until known). Our own messages are stamped in relay time,
@@ -122,6 +165,9 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     private readonly string _brokerUrl;
     private readonly string _region;
     private readonly MeshIdentityService _identity;
+    private readonly ChannelService _channels;
+    private readonly ChannelKeyring _keyring;
+    private readonly MeshGate _meshGate;
     private readonly ILogger<MqttService> _logger;
     private readonly object _gate = new();
     private readonly CancellationTokenSource _disposeCts = new();
@@ -141,7 +187,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     /// that decide whether the link can carry a packet (publishing, pings, the reconnect loop) look at the raw client.
     /// </summary>
     private volatile bool _subscribed;
-    /// <summary>The relay said <c>web-dm</c> = 1 on this connection and both <c>web/</c> filters are in (set before "connected" is announced).</summary>
+    /// <summary>The relay said <c>web-dm</c> = 1 on this connection and both filters for messages are in (set before "connected" is announced).</summary>
     private volatile bool _webReady;
     /// <summary>What the CONNACK of this connection said about <c>web-dm</c>: null when it did not say.</summary>
     private bool? _webDmAnswer;
@@ -150,6 +196,15 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     private byte[]? _unprovenKey;
     /// <summary>A connect is repeated at most this often for a key the relay could not confirm; then the connection stays, <c>msh/</c> only.</summary>
     internal const int MaxUnprovenRetries = 3;
+    /// <summary>The most Direct channels in one SUBSCRIBE: each takes about 250 bytes with its certificate, and a packet over 32 KB ends the connection.</summary>
+    internal const int ChannelsPerSubscribe = 100;
+    /// <summary>One change of the channels' subscriptions at a time.</summary>
+    private readonly SemaphoreSlim _channelTurn = new(1, 1);
+    /// <summary>The Direct channels this connection holds (their SUBACK is in), and those over the relay's limit. Replaced, never changed, under <see cref="_gate"/>.</summary>
+    private (IReadOnlySet<string> Held, IReadOnlySet<string> Over) _webChannels = NoChannels;
+    private static readonly (IReadOnlySet<string>, IReadOnlySet<string>) NoChannels = (new HashSet<string>(), new HashSet<string>());
+    /// <summary>How many Direct channels the relay lets this connection hold (<c>web-channels</c>); 0 when it did not say.</summary>
+    private int _maxWebChannels;
     private Task? _connectTask;
     private Task? _reconnectTask;
     private bool _wantConnected;
@@ -160,6 +215,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     public event Action<MeshDelivery>? RawMessageReceived;
     public event Action<WebDelivery>? WebMessageReceived;
     public event Action<LinkActivity>? OnActivity;
+    public event Action? OnChannelStatusChanged;
 
     public TimeSpan MinPublishInterval { get; private set; }
     public TimeSpan MinWebPublishInterval { get; private set; }
@@ -177,13 +233,17 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     public DateTime? LastConnectedAtUtc { get; private set; }
     public DateTime? LastDisconnectedAtUtc { get; private set; }
 
-    public MqttService(Func<IMqttClient> createClient, string brokerUrl, string region, ILogger<MqttService> logger, MeshIdentityService identity)
+    public MqttService(Func<IMqttClient> createClient, string brokerUrl, string region, ILogger<MqttService> logger, MeshIdentityService identity,
+        ChannelService channels, ChannelKeyring keyring, MeshGate meshGate)
     {
         _createClient = createClient;
         _brokerUrl = brokerUrl;
         _region = region;
         _logger = logger;
         _identity = identity;
+        _channels = channels;
+        _keyring = keyring;
+        _meshGate = meshGate;
         _meshBucket = new PublishBucket(() => Slower(MinPublishInterval), RelayProtocol.WebClientBurst);
         _webBucket = new PublishBucket(() => Slower(MinWebPublishInterval), RelayProtocol.WebDirectBurst);
 
@@ -191,6 +251,20 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         Hook(_client);
         // A new key (regenerate, restore) must be proved to the relay: connect again so the next check uses it.
         _identity.OnIdentityChanged += OnIdentityChanged;
+        _channels.OnChannelsChanged += OnChannelsChanged;
+    }
+
+    /// <summary>A session starts, or ended, with no subscriptions.</summary>
+    private void ForgetSubscriptions()
+    {
+        lock (_gate)
+        {
+            _subscribed = false;
+            _webReady = false;
+            _webDmAnswer = null; // until this session's CONNACK says so, nothing of web/ is asked for
+            _maxWebChannels = 0;
+            _webChannels = NoChannels;
+        }
     }
 
     private void MarkHeard()
@@ -224,8 +298,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         {
             if (_disposed || !ReferenceEquals(old, _client)) return; // already replaced
             Unhook(old);
-            _subscribed = false;
-            _webReady = false;
+            ForgetSubscriptions();
             _client = _createClient();
             Hook(_client);
         }
@@ -269,8 +342,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
 
     internal async Task HandleConnectedAsync(MqttClientConnectedEventArgs args)
     {
-        _subscribed = false; // a new session starts with no subscriptions
-        _webReady = false;
+        ForgetSubscriptions();
         MarkHeard();
         LastConnectedAtUtc = DateTime.UtcNow;
         // The relay says how fast it lets us publish (RelayProtocol); the OutboundQueue never goes faster.
@@ -315,7 +387,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             if (_disposed || !ReferenceEquals(client, _client)) return;
             _isConnecting = false;
             if (_subscribed) return;
-            _webReady = web; // before "connected": WebDm is never Ready without its filters
+            _webReady = web; // before "connected": WebDm is never Ready without the filters for messages and channels
             _subscribed = true;
         }
         RaiseStatus(true);
@@ -324,8 +396,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     internal Task HandleDisconnectedAsync(MqttClientDisconnectedEventArgs args)
     {
         _isConnecting = false;
-        _subscribed = false;
-        _webReady = false;
+        ForgetSubscriptions();
         LastDisconnectedAtUtc = DateTime.UtcNow;
         _rateLimited = args?.Reason == MqttClientDisconnectReason.MessageRateTooHigh;
         if (_rateLimited)
@@ -339,13 +410,15 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     }
 
     /// <summary>
-    /// What the CONNACK says about <c>web/</c>: whether our key was proven (<c>web-dm</c>) and the budget (its own bucket, as
-    /// <c>rate-interval-ms</c> and <c>rate-burst</c> are for <c>msh/</c>).
+    /// What the CONNACK says about <c>web/</c>: whether our key was proven (<c>web-dm</c>), how many Direct channels we may hold
+    /// (<c>web-channels</c>) and the budget (its own bucket, as <c>rate-interval-ms</c> and <c>rate-burst</c> are for <c>msh/</c>).
     /// </summary>
     private void ReadWebConnack(MqttClientConnectResult? result)
     {
         var props = result?.UserProperties;
         _webDmAnswer = ReadLong(props, RelayProtocol.WebDmProperty) is { } dm ? dm == 1 : null;
+        BroadcastNeedsApproval = ReadLong(props, RelayProtocol.BroadcastApprovalProperty) == 1;
+        _maxWebChannels = (int)Math.Clamp(ReadLong(props, RelayProtocol.WebChannelsProperty) ?? 0, 0, int.MaxValue);
         var intervalMs = ReadLong(props, RelayProtocol.WebRateIntervalProperty);
         MinWebPublishInterval = intervalMs is > 0 ? TimeSpan.FromMilliseconds(intervalMs.Value) : TimeSpan.Zero;
         var burst = ReadLong(props, RelayProtocol.WebRateBurstProperty);
@@ -402,7 +475,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
 
     private async Task ConnectCoreAsync(CancellationToken cancellationToken)
     {
-        _subscribed = false; // not connected, as consumers see it, until this attempt has subscribed
+        ForgetSubscriptions(); // not connected, as consumers see it, until this attempt has subscribed
         SetConnecting(true);
         // Every attempt ends: we pass MQTTnet a cancellable token, which turns its own time limit off.
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
@@ -415,6 +488,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         {
             // The identity check runs inside the connect (RelayAuthHandler): the relay knows who we are before CONNACK.
             // The client id is fixed per connect because the proof is bound to it.
+            await _channels.EnsureLoadedAsync().ConfigureAwait(false); // the saved ones, or their subscriptions would be of the defaults
             var identity = await _identity.GetAsync(limit.Token).ConfigureAwait(false);
             var clientId = RelayProtocol.WebClientIdPrefix + Guid.NewGuid().ToString("N")[..16];
             var builder = new MqttClientOptionsBuilder()
@@ -472,9 +546,10 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     }
 
     /// <summary>
-    /// Subscribes what was asked for and, when the relay proved <paramref name="key"/>, the two <c>web/</c> filters made from it
-    /// (not kept in <c>_subscriptions</c>: they are made anew at each connect, so a changed key never leaves the old key's filter,
-    /// which the relay would close the connection for). True when the <c>web/</c> filters are in.
+    /// Subscribes what was asked for and, when the relay proved <paramref name="key"/>, the two filters for messages made from it
+    /// and the Direct channels, each with a member certificate for that key (none of it is kept in <c>_subscriptions</c>: it is made
+    /// anew at each connect, so a changed key never leaves the old key's filter or certificate, which the relay would close the
+    /// connection for). True when all of <c>web/</c> is in.
     /// </summary>
     private async Task<bool> SubscribeAllAsync(IMqttClient client, byte[]? key, CancellationToken ct)
     {
@@ -487,16 +562,105 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         if (_webDmAnswer is not true || key is null) return false;
         await SubscribeAsync(client, WebTopic.ToMeFilter(key), ct).ConfigureAwait(false);
         await SubscribeAsync(client, WebTopic.FromMeFilter(key), ct).ConfigureAwait(false);
+        await SyncChannelsAsync(client, key, ct).ConfigureAwait(false);
         return true;
     }
 
-    /// <summary>One filter, acknowledged. Throws when the relay refuses it: a link that is deaf to it must not count as connected.</summary>
-    private static async Task SubscribeAsync(IMqttClient client, string topic, CancellationToken ct)
+    public bool BroadcastNeedsApproval { get; private set; }
+
+    // ---- Direct channels (docs/conversation-modes-plan.md §5.1, §5.4) ----
+
+    public WebChannelStatus ChannelStatus(string channelId)
     {
-        var options = new MqttClientSubscribeOptions
+        var web = WebDm;
+        if (web == WebDmStatus.Unproven) return WebChannelStatus.Unproven;
+        lock (_gate)
         {
-            TopicFilters = [new MqttTopicFilter { Topic = topic, QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce, NoLocal = true }]
-        };
+            return web == WebDmStatus.NotConnected ? WebChannelStatus.Waiting
+                : _webChannels.Held.Contains(channelId) ? WebChannelStatus.Ready
+                : _webChannels.Over.Contains(channelId) ? WebChannelStatus.OverLimit
+                : WebChannelStatus.Waiting;
+        }
+    }
+
+    /// <summary>
+    /// Makes this connection hold the channels this device has, in their order and no more than the relay allows: those that went are
+    /// unsubscribed, then the new ones subscribed, as many to a packet as fit. Each shows its certificate for <paramref name="key"/>,
+    /// the key this connection proved: the relay closes a connection that shows another one's, or asks for one channel too many.
+    /// </summary>
+    private async Task SyncChannelsAsync(IMqttClient client, byte[] key, CancellationToken ct)
+    {
+        await _channelTurn.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            IReadOnlySet<string> before;
+            lock (_gate)
+            {
+                if (_disposed || !ReferenceEquals(client, _client)) return;
+                before = _webChannels.Held;
+            }
+            var ours = _channels.Channels.DistinctBy(c => IdOf(c)).ToDictionary(IdOf);
+            var stay = ours.Keys.Where(before.Contains).ToList();
+            var join = ours.Keys.Where(id => !before.Contains(id)).Take(Math.Max(0, _maxWebChannels - stay.Count)).ToList();
+            var gone = before.Where(id => !ours.ContainsKey(id)).ToList();
+            if (gone.Count > 0)
+            {
+                Hold(stay);
+                await client.UnsubscribeAsync(new MqttClientUnsubscribeOptions { TopicFilters = gone.ConvertAll(WebTopic.ChannelFilter) }, ct).ConfigureAwait(false);
+            }
+            foreach (var part in join.Chunk(ChannelsPerSubscribe))
+            {
+                await SubscribeAsync(client, new MqttClientSubscribeOptions
+                {
+                    TopicFilters = [.. part.Select(id => FilterFor(WebTopic.ChannelFilter(id)))],
+                    UserProperties = [.. part.Select(id => new MqttUserProperty(RelayProtocol.MemberProofProperty,
+                        new ReadOnlyMemory<byte>(System.Text.Encoding.UTF8.GetBytes(_keyring.DirectProofOf(ours[id].Name, ours[id].Key, key)))))],
+                }, ct).ConfigureAwait(false);
+                stay.AddRange(part);
+            }
+            Hold(stay);
+
+            void Hold(List<string> held)
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(client, _client)) _webChannels = (held.ToHashSet(), ours.Keys.Except(held).Except(join).ToHashSet());
+                }
+            }
+        }
+        finally { _channelTurn.Release(); }
+        try { OnChannelStatusChanged?.Invoke(); }
+        catch (Exception ex) { _logger.LogError(ex, "A channel status handler failed"); }
+
+        string IdOf(MeshChannel c) => _keyring.DirectKeyOf(c.Name, c.Key).ChannelId;
+    }
+
+    /// <summary>A channel was added or removed: the connection follows. A connect that is under way, or the next one, takes them all anyway.</summary>
+    private async void OnChannelsChanged()
+    {
+        var client = _client;
+        try
+        {
+            if (_disposed || !client.IsConnected || _webDmAnswer is not true || _connectedKey is not { } key) return;
+            await SyncChannelsAsync(client, key, _disposeCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (_disposed) return;
+            // As at a connect: a link that is deaf to one of its channels must not count as connected.
+            _logger.LogWarning(ex, "Subscribing to a channel failed; reconnecting");
+            if (ReferenceEquals(client, _client)) DropDeadLink(client);
+        }
+    }
+
+    private static MqttTopicFilter FilterFor(string topic) => new() { Topic = topic, QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce, NoLocal = true };
+
+    private static Task SubscribeAsync(IMqttClient client, string topic, CancellationToken ct)
+        => SubscribeAsync(client, new MqttClientSubscribeOptions { TopicFilters = [FilterFor(topic)] }, ct);
+
+    /// <summary>Filters, acknowledged. Throws when the relay refuses one: a link that is deaf to it must not count as connected.</summary>
+    private static async Task SubscribeAsync(IMqttClient client, MqttClientSubscribeOptions options, CancellationToken ct)
+    {
         var result = await client.SubscribeAsync(options, ct).ConfigureAwait(false);
         if (result?.Items.FirstOrDefault(i => i.ResultCode > MqttClientSubscribeResultCode.GrantedQoS2) is { } refused)
             throw new InvalidOperationException($"The relay refused a subscription: {refused.ResultCode}.");
@@ -650,28 +814,38 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             throw new ArgumentException("Topic must be within the msh/ namespace.", nameof(topic));
         if (headers.Keys.Any(name => !AppHeaders.IsAppOwned(name)))
             throw new ArgumentException("Only app headers (app-*) go with a publish.", nameof(headers));
-        return PublishCoreAsync(topic, payload, headers, _meshBucket, ct);
+        return PublishCoreAsync(topic, payload, headers, _meshBucket, () => PassGate(topic, payload), ct);
     }
 
-    public Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default)
+    public async Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(topic);
         ArgumentNullException.ThrowIfNull(payload);
         if (!WebTopic.TryParse(topic, out var parsed))
             throw new ArgumentException("Topic must be a web/ topic.", nameof(topic));
+        if (!parsed.IsMessage)
+        {
+            // A channel can be written to once its SUBACK is in: one that was just added may be on its way.
+            await _channelTurn.WaitAsync(ct).ConfigureAwait(false);
+            _channelTurn.Release();
+        }
         if (WebDm != WebDmStatus.Ready)
             throw new InvalidOperationException("The relay has not confirmed our key: web/ is not available.");
         // The relay refuses any other sender; saying so here keeps the message from ever going out.
         if (_connectedKey is not { } key || !string.Equals(parsed.From, Convert.ToHexStringLower(key), StringComparison.Ordinal))
             throw new ArgumentException("A web/ message goes out only from the key this connection proved.", nameof(topic));
-        return PublishCoreAsync(topic, payload, MeshPublish.NoHeaders, _webBucket, ct);
+        if (!parsed.IsMessage && ChannelStatus(parsed.Address) != WebChannelStatus.Ready)
+            throw new ArgumentException("This connection does not hold the channel.", nameof(topic));
+        await PublishCoreAsync(topic, payload, MeshPublish.NoHeaders, _webBucket, null, ct).ConfigureAwait(false);
     }
 
     /// <summary>The send both lanes share: its own turn in the bucket, QoS 1, the relay's confirmation, and what its silence means.</summary>
-    private async Task PublishCoreAsync(string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, PublishBucket bucket, CancellationToken ct)
+    /// <param name="gate">Called first, and again last, right before the packet leaves; it throws for one that must not.</param>
+    private async Task PublishCoreAsync(string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, PublishBucket bucket, Action? gate, CancellationToken ct)
     {
         if (!_client.IsConnected)
             throw new InvalidOperationException("MQTT client is not connected.");
+        gate?.Invoke(); // a refused packet takes no turn
 
         // QoS 1: a send into a link that died without saying so succeeds, so only the relay's PUBACK tells that it has the packet.
         var builder = new MqttApplicationMessageBuilder()
@@ -684,6 +858,9 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         await bucket.TakeAsync(ct).ConfigureAwait(false);
         var client = _client;
         if (!client.IsConnected) throw new InvalidOperationException("MQTT client is not connected."); // lost while waiting for our turn
+        // RADIO SAFETY: nothing may come between here and the send. What the user switched to Direct, or an admin took back, while the
+        // packet waited must not go out.
+        gate?.Invoke();
         MqttClientPublishResult? result;
         using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
@@ -718,6 +895,8 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         MarkHeard();
         if (result is { IsSuccess: false })
         {
+            if (result.ReasonCode == MqttClientPublishReasonCode.NotAuthorized && ReadBroadcastRefusal(result.UserProperties) is { } reason)
+                throw new BroadcastRefusedException(reason, byRelay: true);
             var refusal = $"The relay refused the packet: {result.ReasonCode}.";
             if (result.ReasonCode is MqttClientPublishReasonCode.NotAuthorized or MqttClientPublishReasonCode.TopicNameInvalid or MqttClientPublishReasonCode.PayloadFormatInvalid)
                 throw new ArgumentException(refusal, nameof(topic)); // never accepted, however often
@@ -725,6 +904,25 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         }
         RaiseActivity(LinkActivity.Sent);
     }
+
+    private void PassGate(string topic, byte[] payload)
+    {
+        switch (_meshGate.Check(topic, payload, BroadcastNeedsApproval))
+        {
+            case MeshPass.Allowed: return;
+            case MeshPass.NotApproved: throw new BroadcastRefusedException(BroadcastRefusal.NotApproved, byRelay: false);
+            default: throw new ArgumentException("Not sent: the user does not send on Broadcast there.", nameof(topic));
+        }
+    }
+
+    /// <summary>The reason a refused Broadcast carries; null for every other refusal, and for a reason this app does not know.</summary>
+    private static BroadcastRefusal? ReadBroadcastRefusal(IEnumerable<MqttUserProperty>? properties)
+        => properties?.FirstOrDefault(p => p.Name == RelayProtocol.BroadcastRefusalProperty)?.ReadValueAsString() switch
+        {
+            RelayProtocol.BroadcastNotApproved => BroadcastRefusal.NotApproved,
+            RelayProtocol.BroadcastUnchecked => BroadcastRefusal.Unchecked,
+            _ => null,
+        };
 
     /// <summary>
     /// Never throws: a subscriber (the light in the Connection icon) must not turn a packet the relay has into a failed send, which
@@ -807,6 +1005,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
 
         Unhook(_client);
         _identity.OnIdentityChanged -= OnIdentityChanged;
+        _channels.OnChannelsChanged -= OnChannelsChanged;
         try
         {
             if (_client.IsConnected) await _client.DisconnectAsync().ConfigureAwait(false);

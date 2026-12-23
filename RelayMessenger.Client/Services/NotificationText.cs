@@ -1,27 +1,23 @@
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Notifications;
-using RelayMessenger.Client.Services.RelayServices;
-using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;
 
 /// <summary>What a chat's notification row offers when its action is tapped.</summary>
-public enum NotificationRowAction { None, Enable, AskAdmin }
+public enum NotificationRowAction { None, AskAdmin }
 
 /// <summary>
-/// What <c>Shared/NotificationRow</c> shows for one chat: the bell, the status line, the switch (my own, once enabled), the one
-/// action button and the calm reason (<paramref name="Reason"/>: trusted-only or keyless).
+/// What <c>Shared/NotificationRow</c> shows for one chat: the bell, the status line, the switch (my own, once approved) and the one
+/// action button.
 /// </summary>
 public sealed record NotificationRowView(
     bool Visible, string Icon, string Color, string StateName, string Status,
     bool ShowSwitch, bool SwitchOn, bool SwitchEnabled,
-    NotificationRowAction Action, string? ActionLabel,
-    string? Reason);
+    NotificationRowAction Action, string? ActionLabel);
 
-/// <summary>Wording and decisions of the notification UI (docs/relay-services-plan.md §0, §3). Pure, so it is unit-tested.</summary>
+/// <summary>Wording and decisions of the notification UI (docs/conversation-modes-plan.md §8). Pure, so it is unit-tested.</summary>
 public static class NotificationText
 {
-    public const string TrustedOnlyReason = "This channel uses a public key that anyone knows, so only approved users can get its notifications.";
-    public const string KeylessReason = "This channel has no encryption, so the server does not keep its history or send its notifications.";
     public const string Offline = "Relay Services offline";
     public const string WaitingForNodeInfo = "Waiting for their node info";
 
@@ -30,87 +26,49 @@ public static class NotificationText
     /// <summary>Connection → Relay Services → Notifications: only a web app's message tells the server to alert (no server holds a key to read the rest).</summary>
     public const string RadioNoteTitle = "Messages from radios";
     public const string RadioNote = "A message sent from a radio does not notify. You see it when you open the app.";
+    public const string WhichChats = "Turn a chat's notifications on in its settings, once the admin has approved them for it.";
     public const string NotOffered = "The server does not send notifications.";
     public const string NotSupported = "This browser cannot receive notifications from Relay Services.";
     public const string NotRegistered = "The server could not register this device. It is tried again.";
     public const string NoBrowserSubscription = "The browser did not allow a push subscription, so nothing arrives here while the app is closed.";
     public const string DeviceTitle = "Notifications on this device";
     public const string DeviceSummary = "Off stops every notification here and removes this device's registration.";
-    public const string EnablesHistoryNote = "Enabling notifications also keeps this channel's history on the server.";
 
-    /// <summary>A channel with no encryption (§0): no history, no notifications. Keyless is exactly an empty expanded key.</summary>
-    public static bool IsKeyless(ChannelConfig channel)
+    /// <summary>The row for <paramref name="state"/>: a channel and a DM alike. <paramref name="admin"/>: an admin's own request is approved at once.</summary>
+    public static NotificationRowView Row(ChatNotificationState state, bool admin = false)
     {
-        try { return Mesh.MeshCrypto.ExpandPsk(channel.Psk ?? "").Length == 0; }
-        catch (FormatException) { return false; }
-    }
-
-    /// <summary>The message for a refused call (<c>name-taken</c> says to rename); null on success.</summary>
-    public static string? Error(ServicesResult result, string? name = null)
-    {
-        if (result.Ok) return null;
-        if (result.Unreachable) return Offline;
-        return result.Code switch
-        {
-            ServicesErrors.NameTaken => NameTaken(name ?? "this channel"),
-            ServicesErrors.Keyless => KeylessReason,
-            ServicesErrors.Forbidden => "Not allowed.",
-            ServicesErrors.NodeBound => NodeCollides,
-            ServicesErrors.Busy => "The server is busy. Try again.",
-            _ => "That did not work. Try again.",
-        };
-    }
-
-    /// <summary>In place of the row while a channel's name or key is being edited (it is another chat once saved).</summary>
-    public const string SaveFirst = "Save the channel to change notification settings";
-
-    /// <summary>An access request whose node number is a trusted user's, with another key: node numbers are 32 bits, so one can be made to match.</summary>
-    public const string NodeCollides = "This node number belongs to a user who is already approved, with another key. It may be someone posing as them, so it cannot be approved.";
-
-    public static string NameTaken(string name)
-        => $"A channel named {name} is already keeping history on this server. Rename your channel (everyone in it, radios included, needs the new name) to keep its history.";
-
-    /// <summary>The row for <paramref name="state"/>: a channel and a DM alike (enabling keeps its history, which enables every member).</summary>
-    public static NotificationRowView Row(ChatNotificationState state)
-    {
-        string? reason = state.TrustedOnly ? TrustedOnlyReason : null;
-        NotificationRowView V(string icon, string color, string name, string status, bool sw = false, bool on = false, bool enabled = true,
+        NotificationRowView V(string icon, string color, string name, string status, bool sw = false, bool on = false,
             NotificationRowAction action = NotificationRowAction.None, string? label = null)
-            => new(true, icon, color, name, status, sw, on, enabled, action, label, reason);
+            => new(true, icon, color, name, status, sw, on, true, action, label);
 
         switch (state.Availability)
         {
             case ChatNotificationAvailability.Hidden:
-                return new(false, "bi-bell-slash", "grey", "hidden", "", false, false, false, NotificationRowAction.None, null, null);
+                return new(false, "bi-bell-slash", "grey", "hidden", "", false, false, false, NotificationRowAction.None, null);
             case ChatNotificationAvailability.Offline:
                 return V("bi-bell-slash", "grey", "offline", Offline);
-            case ChatNotificationAvailability.Unencrypted:
-                return new(true, "bi-bell-slash", "grey", "keyless", "Off", true, false, false, NotificationRowAction.None, null, KeylessReason);
             case ChatNotificationAvailability.Blocked:
                 return V("bi-bell-slash", "grey", "blocked", "Blocked in browser settings.");
-            case ChatNotificationAvailability.NeedsTrust:
-                return state.Request switch
+            case ChatNotificationAvailability.NeedsApproval:
+                return state.Approval switch
                 {
-                    AccessRequestStates.Pending => V("bi-bell", "yellow", "pending", "Waiting for approval."),
-                    AccessRequestStates.Denied => V("bi-bell-slash", "red", "denied", "Not approved by the admin.",
-                        action: NotificationRowAction.AskAdmin, label: "Ask again"),
+                    ApprovalState.Pending => V("bi-bell", "yellow", "pending", "Waiting for approval."),
+                    ApprovalState.Denied => V("bi-bell-slash", "red", "denied", $"{ApprovalText.Refused}.",
+                        action: NotificationRowAction.AskAdmin, label: ApprovalText.Button(admin, refused: true)),
                     _ => V("bi-bell-slash", "grey", "ask", "Off",
-                        action: NotificationRowAction.AskAdmin, label: "Ask the admin"),
+                        action: NotificationRowAction.AskAdmin, label: ApprovalText.Button(admin, refused: false)),
                 };
-            case ChatNotificationAvailability.CanEnable:
-                return V("bi-bell-slash", "grey", "off", "Off",
-                    action: NotificationRowAction.Enable, label: "Keep history and notify");
             default: // Enabled: my own switch
                 if (!state.Mine) return V("bi-bell-slash", "grey", "muted", "Off for me", sw: true, on: false);
                 return V("bi-bell-fill", "green", "on", "On", sw: true, on: true);
         }
     }
 
-    /// <summary>Main-button label, title and body of the popup.</summary>
-    public static (string Title, string Body, string Allow) Ask(NotificationAsk ask) => (
+    /// <summary>Main-button label, title and body of the popup. <paramref name="admin"/>: an admin approves where a user asks.</summary>
+    public static (string Title, string Body, string Allow) Ask(NotificationAsk ask, bool admin = false) => (
         $"Notify about {ask.Title}?",
-        ask.Action == NotificationAskAction.AskAdmin
-            ? "Only approved users can turn on notifications for this chat. The admin will be asked."
-            : "Get a notification when a new message arrives.",
-        ask.Action == NotificationAskAction.AskAdmin ? "Ask the admin" : "Allow");
+        ask.Action != NotificationAskAction.AskAdmin ? "Get a notification when a new message arrives."
+            : admin ? "Notifications are not approved for this chat yet. As an admin you approve them for everyone in it."
+            : "An admin has to approve notifications for this chat first. The admin will be asked.",
+        ask.Action == NotificationAskAction.AskAdmin ? ApprovalText.Button(admin, refused: false) : "Allow");
 }

@@ -1,0 +1,69 @@
+@* What Broadcast means, before it is chosen for a channel or approved for it (docs/conversation-modes-plan.md §4.2): the user selects the
+   number where the channel has none. ApproveOnly: an admin approves it for everyone without changing how they send themselves. *@
+@inject MessageRouterService Router
+@inject ChannelService Channels
+@inject IRelayServicesClient Services
+
+<Modal LabelledBy="broadcast-title" TestId="channel-send-ask" OnClose="OnClose">
+    <h3 id="broadcast-title"><i class="bi bi-broadcast mode-broadcast me-2" aria-hidden="true"></i>@(ApproveOnly ? ChannelSendingText.ApproveTitle : ChannelSendingText.DialogTitle)</h3>
+    <p data-testid="channel-send-warning">@ChannelSendingText.Warning(Channel.Psk)</p>
+    @if (AsksNumber)
+    {
+        <p class="num-title">@ChannelSendingText.NumberTitle</p>
+        <ChannelNumberPicker @bind-Value="_number" />
+        <p class="pref-summary mt-1">@ChannelSendingText.NumberSummary @(Channel.Number is null ? $"{Channels.FirstFreeNumber} is the first free one on this device." : "")</p>
+    }
+    @if (Approval == ApprovalState.Pending)
+    {
+        <p class="dialog-note wait"><i class="bi bi-clock" aria-hidden="true"></i><span>@ChannelSendingText.AlreadyAsked</span></p>
+    }
+    else if (Asks)
+    {
+        <p class="dialog-note @(Admin ? "ok" : "wait")"><i class="bi @(Admin ? "bi-check-lg" : "bi-clock")" aria-hidden="true"></i><span>@ChannelSendingText.ConfirmNote(Admin)</span></p>
+    }
+    @if (_error is not null) { <p class="text-danger" role="alert" data-testid="channel-send-error">@_error</p> }
+    <div class="app-modal-actions">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="channel-send-cancel" @onclick="OnClose">Cancel</button>
+        <button type="button" class="btn btn-sm btn-success" disabled="@_busy" data-testid="channel-send-confirm" @onclick="ConfirmAsync">@Confirm</button>
+    </div>
+</Modal>
+
+@code {
+    /// <summary>The channel as it is saved now.</summary>
+    [Parameter, EditorRequired] public ChannelConfig Channel { get; set; } = default!;
+
+    [Parameter] public bool ApproveOnly { get; set; }
+
+    [Parameter, EditorRequired] public EventCallback OnClose { get; set; }
+
+    private int _number;
+    private bool _busy;
+    private string? _error;
+
+    private ConversationKey Key => ConversationKey.ForChannel(Channel.Name);
+    private ApprovalState? Approval => Router.BroadcastApproval(Key);
+    private bool Admin => Services.IsAvailable && Services.Access == ServicesAccess.Admin;
+    private string Confirm => ApproveOnly ? ApprovalText.Approve : ChannelSendingText.ConfirmLabel(Asks, Admin);
+
+    /// <summary>Confirming asks for an approval: this relay wants one, and there is neither a yes nor a request that waits.</summary>
+    private bool Asks => Approval is not (null or ApprovalState.Approved or ApprovalState.Pending);
+
+    /// <summary>The user selects the number: on a relay alone for a channel that has none, else for the request, unless it is approved or asked for already.</summary>
+    private bool AsksNumber => Approval is { } approval ? approval is not (ApprovalState.Approved or ApprovalState.Pending) : Channel.Number is null;
+
+    protected override void OnInitialized() => _number = Channel.Number ?? Channels.FirstFreeNumber;
+
+    private async Task ConfirmAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            if (ApproveOnly) await Router.AskForBroadcastAsync(Key, _number);
+            else await Router.ChooseBroadcastAsync(Key, _number);
+            await OnClose.InvokeAsync();
+        }
+        catch (InvalidOperationException ex) { _error = ErrorText.Of(ex); }
+        finally { _busy = false; }
+    }
+}

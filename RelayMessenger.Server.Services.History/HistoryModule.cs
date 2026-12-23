@@ -1,15 +1,15 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using RelayMessenger.Server.Services.Common.Access;
+using RelayMessenger.Server.Services.Common.Approvals;
 using RelayMessenger.Server.Services.Common.Controllers;
-using RelayMessenger.Server.Services.Common.History;
+using RelayMessenger.Server.Services.Common.Hub;
 using RelayMessenger.Server.Services.Common.Membership;
 using RelayMessenger.Server.Services.Common.Options;
 using RelayMessenger.Server.Services.Common.Relay;
-using RelayMessenger.Server.Services.Common.Storage;
 using RelayMessenger.Server.Services.History.Hosted;
 using RelayMessenger.Server.Services.History.Options;
 using RelayMessenger.Server.Services.History.Services;
@@ -19,10 +19,10 @@ using RelayMessenger.Server.Services.History.Storage.Remote;
 namespace RelayMessenger.Server.Services.History;
 
 /// <summary>
-/// The History module's one registration entry point (docs/relay-services-plan.md §2): its services, hosted services, storage,
-/// options (section <see cref="Section"/>) and controllers. <see cref="IKeptConversations"/> and
-/// the access subscriber are always registered; with <c>History:Enabled</c> false there is no relay connection and the
-/// routes are 404, as an app is told of every module that is off.
+/// The History module's one registration entry point (docs/relay-services-plan.md §2): its services, hosted services, the store's
+/// caller, options (section <see cref="Section"/>) and controllers. History is on only with a store (<c>Store:Url</c>): this host holds
+/// no stored packet. Without one, or with <c>History:Enabled</c> false, there is no relay connection and the routes are 404, as an app is
+/// told of every module that is off. What is always there is History's say in the approvals (<see cref="HistoryApprovalRule"/>): then a no.
 /// </summary>
 public static class HistoryModule
 {
@@ -30,9 +30,6 @@ public static class HistoryModule
 
     /// <summary>Where the relay account is read from (<c>History:Relay</c>).</summary>
     public const string RelaySection = Section + ":Relay";
-
-    /// <summary>The keep store's file name, under <c>Services:StateDirectory</c>.</summary>
-    public const string StateFileName = "history.json";
 
     /// <summary>The longest one call to the store may take. It is on the LAN and answers from memory.</summary>
     private static readonly TimeSpan StoreTimeout = TimeSpan.FromSeconds(5);
@@ -43,35 +40,39 @@ public static class HistoryModule
         ArgumentNullException.ThrowIfNull(configuration);
 
         services.AddOptions<HistoryOptions>().Bind(configuration.GetSection(Section)).ValidateOnStart();
-        services.AddOptions<ServicesOptions>().Bind(configuration.GetSection(ServicesOptions.Section)); // the state directory
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<HistoryOptions>, HistoryOptionsValidator>());
         services.TryAddSingleton(TimeProvider.System);
-        services.AddMembership();
-
-        services.TryAddSingleton<IKeepStore>(sp => new JsonKeepStore(
-            StateFiles.PathOf(sp, StateFileName), sp.GetRequiredService<ILogger<JsonKeepStore>>()));
         services.AddStoreOptions(configuration);
-        var remote = !string.IsNullOrEmpty(configuration[$"{StoreOptions.Section}:Url"]);
+
+        var enabled = configuration.GetSection(Section).GetValue(nameof(HistoryOptions.Enabled), true);
+        var hasStore = !string.IsNullOrEmpty(configuration[$"{StoreOptions.Section}:Url"]);
+        services.AddSingleton<IApprovalRule>(sp => new HistoryApprovalRule(enabled && hasStore, sp.GetService<HistoryCleanup>(),
+            sp.GetRequiredService<IHubNotifier>(), sp.GetRequiredService<ILogger<HistoryApprovalRule>>()));
+        if (!hasStore)
+        {
+            if (enabled) services.AddHostedService<NoStoreNotice>();
+            return services;
+        }
+
+        // Also while History is switched off: an approval that is taken back then still deletes what the store has of it.
         services.TryAddSingleton<IHistoryRepository>(sp =>
         {
-            if (!remote) return new MemoryHistoryRepository(sp.GetRequiredService<IOptions<HistoryOptions>>().Value.MaxPackets);
             var store = sp.GetRequiredService<IOptions<StoreOptions>>().Value;
             var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) }; // one client for good: look its name up again now and then
             return new RemoteHistoryRepository(new HttpClient(handler) { BaseAddress = new Uri(store.Url), Timeout = StoreTimeout }, store.Key,
                 sp.GetRequiredService<TimeProvider>());
         });
+        services.TryAddSingleton<HistoryCleanup>();
+        if (!enabled) return services;
+
+        services.AddMembership();
+        services.TryAddSingleton<ApprovedHistory>();
         services.TryAddSingleton<HistoryRelayState>();
-        services.TryAddSingleton<KeptConversations>();
-        services.TryAddSingleton<IKeptConversations>(sp => sp.GetRequiredService<KeptConversations>());
         services.TryAddSingleton<IHistoryService, HistoryService>();
-        services.AddSingleton<IAccessSubscriber, HistoryAccessSubscriber>();
-
-        if (!configuration.GetSection(Section).GetValue(nameof(HistoryOptions.Enabled), true)) return services;
-
         services.TryAddSingleton<HistoryIngest>();
         services.AddRelayConnection<HistoryIngest>("history", RelaySection,
             TimeSpan.FromSeconds(configuration.GetSection(Section).GetValue(nameof(HistoryOptions.PingIntervalSeconds), HistoryOptions.DefaultPingIntervalSeconds)));
-        if (remote) services.AddHostedService<HistoryTidy>();
+        services.AddHostedService<HistoryTidy>();
         return services.AddModuleControllers(typeof(HistoryModule).Assembly);
     }
 }

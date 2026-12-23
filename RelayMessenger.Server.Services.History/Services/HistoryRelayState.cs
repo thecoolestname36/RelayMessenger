@@ -29,6 +29,12 @@ public sealed class HistoryRelayState(TimeProvider time)
 
     public long AsOfMs { get { lock (_gate) return _asOfMs; } }
 
+    /// <summary>
+    /// The relay time at which somebody who shows up now joins a channel's history; null before the first CONNACK. Everything up to
+    /// <see cref="AsOfMs"/> has arrived already, and nothing that is still to come is stamped at or before either time.
+    /// </summary>
+    public long? JoinMs { get { lock (_gate) return RelayTimeLocked(Moment.Now(time)) is { } now ? Math.Max(now, _asOfMs) : null; } }
+
     /// <summary>A CONNACK: the relay's clock from here on.</summary>
     public void Connected(RelayConnected connected)
     {

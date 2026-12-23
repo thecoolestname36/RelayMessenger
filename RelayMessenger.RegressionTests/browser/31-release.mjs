@@ -1,13 +1,15 @@
 // RB: the Release build, as it is deployed (the other scripts run a Debug one): published from the tracked files, served as plain
-// static files, then the basics of the app. Never the operator's settings: those files are git-ignored, so they are not in the copy, and
+// static files, then the basics of the app: channel texts Direct and on Broadcast, direct messages with a radio and another web app, a signed
+// text that alerts, the map and a reload. Never the operator's settings: those files are git-ignored, so they are not in the copy, and
 // the page refuses any WebSocket that is not to this machine.
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { RELAY_PORT, SERVICES_PORT, open, sleep, ok, done, closeAll, identity, radio, radioTry, radioAsync, pushesFor, channelSpec, radioKey, radioListen, openConversation, openCard, messageNode, approveRequest, say, thread, stubMapHost, waitSynced, A_URL, PROJECT, RUN } from './lib.mjs';
+import { RELAY_PORT, SERVICES_PORT, open, sleep, ok, done, closeAll, identity, radio, radioTry, radioAsync, pushesFor, askApproval, setSending, channelSpec, radioKey, radioListen, openConversation, openCard, messageNode, approveRequest, say, thread, stubMapHost, waitSynced, A_URL, PROJECT, RUN } from './lib.mjs';
 import { person } from './direct.mjs';
+import { listen } from './keyless-radio.mjs';
 
 const REPO = path.resolve(PROJECT, '..'), DIR = path.join(RUN, 'release'), SRC = path.join(DIR, 'src'), WWW = path.join(DIR, 'out', 'wwwroot');
 const PORT = 5080, URL_ = `http://localhost:${PORT}/`; // an origin the Development relay allows
@@ -58,11 +60,11 @@ await new Promise((r, e) => { server.on('listening', r); server.on('error', e); 
 const LOCAL = `(() => { window.__csp = []; document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI + ' ' + (e.sourceFile ?? ''))); })(); (() => { const Real = window.WebSocket; window.WebSocket = class extends Real { constructor(url, p) { if (!['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('not a local relay: ' + url); super(url, p); } }; })();`;
 await closeAll();
 const A = await open(A_URL); // the Debug app, another user
-const R = await open('about:blank', { app: false, init: LOCAL });
+const R = await open('about:blank', { app: false, seed: false, init: LOCAL }); // its own first start: Direct everywhere
 await stubMapHost(R);
 // RB.17 first: a first visit on which a runtime file cannot be fetched says so and offers Reload, which starts it.
 refuse = /^\/_framework\/.*[.]wasm$/;
-const F = await open('about:blank', { app: false, init: LOCAL }); await F.send('Page.navigate', { url: URL_ });
+const F = await open('about:blank', { app: false, seed: false, init: LOCAL }); await F.send('Page.navigate', { url: URL_ });
 const said = await F.waitFor(`document.getElementById('boot-failed')?.hidden === false`, 30000), words = await F.ev(`document.getElementById('boot-failed')?.innerText ?? ''`);
 refuse = null; await F.ev(`document.getElementById('boot-reload')?.click(); true`);
 ok('RB.17 a start that fails says so, and Reload starts the app', said && /could not start/.test(words) && await F.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000), words);
@@ -76,42 +78,54 @@ ok('RB.3 the history sync finishes', await waitSynced(R, 60000));
 const TAG = Date.now().toString(36);
 const who = await identity(R);
 const heads = await R.ev(`[...document.querySelectorAll('.conv-card')].map(c => c.innerText)`);
-radio('nodeinfo', 'canon', 'RB31', 'Release Radio'); radio('text', 'canon', 'RB31', `to the release ${TAG}`);
-// The channel a first visit starts with depends on its settings: LongFast is added when it is not there.
-await R.tab('Conversations');
-if (!(await R.ev(`[...document.querySelectorAll('.conv-card')].some(c => c.innerText.includes('LongFast'))`))) {
-  const set = (sel, v) => R.ev(`(()=>{const i=document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
+// The channel a first visit starts with depends on its settings: LongFast is added when it is not there. A new channel is Direct.
+const field = (sel, v) => R.ev(`(()=>{const i=document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
+const addChannel = async (name, psk) => {
+  await R.tab('Conversations');
   await R.ev(`document.querySelector('[data-testid=conv-add-channel]').click()`); await R.waitFor(`!!document.querySelector('[data-testid=channel-name]')`, 5000);
-  await set('[data-testid=channel-name]', 'LongFast'); await set('[data-testid=channel-key]', 'AQ=='); await sleep(300);
-  await R.ev(`document.querySelector('[data-testid=channel-save]').click()`); await sleep(1500);
-}
+  await field('[data-testid=channel-name]', name); await field('[data-testid=channel-key]', psk); await sleep(300);
+  await R.ev(`document.querySelector('[data-testid=channel-save]').click()`);
+  await R.waitFor(`!!document.querySelector('[data-testid=share-dialog]')`, 10000);
+  await R.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(500);
+};
+await R.tab('Conversations');
+if (!(await R.ev(`[...document.querySelectorAll('.conv-card .conv-title')].some(t => t.textContent.trim() === 'LongFast')`))) await addChannel('LongFast', 'AQ==');
 await openConversation(R, 'LongFast');
 const has = (p, t, ms = 30000) => p.waitFor(`[...document.querySelectorAll('.conv-text')].some(e => e.textContent === ${JSON.stringify(t)})`, ms);
-ok('RB.4 LongFast shows a radio\'s text (live, or from the relay\'s history when the channel was just added)', await has(R, `to the release ${TAG}`), String(heads));
+radio('nodeinfo', 'canon', 'RB31', 'Release Radio'); radio('text', 'canon', 'RB31', `to the release ${TAG}`);
+ok('RB.4 LongFast, on Direct, shows a radio\'s text', await has(R, `to the release ${TAG}`), String(heads));
 
-const mine = `from the release ${TAG}`;
-await R.ev(`(() => { const i = document.querySelector('.conv-composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(i, ${JSON.stringify(mine)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-await R.waitFor(`document.querySelector('.conv-send')?.disabled === false`, 5000);
-await R.ev(`document.querySelector('.conv-send').click(); true`);
+// A Direct text in a channel, both ways: sealed and opened by the trimmed build, and nothing of it on the air.
+const mine = `from the release ${TAG}`, back = `to the release, Direct ${TAG}`;
+const air = await listen();
+await say(R, mine);
 await openConversation(A, 'LongFast');
-ok('RB.5 a message it sends arrives in another browser', await has(A, mine));
+const there = await has(A, mine);
+const sentAs = await R.ev(`[...document.querySelectorAll('[data-testid=conv-status]')].at(0)?.dataset.mode ?? null`);
+ok('RB.5 a message it sends arrives in another browser', there);
+await setSending(A, 'LongFast', 'direct'); await openConversation(A, 'LongFast');
+await say(A, back);
+const got = await has(R, back);
+const onAir = air.heard().filter(h => h.gateway === who.node);
+air.close();
+const marked = await R.ev(`[...document.querySelectorAll('.conv-bubble')].find(b => b.querySelector('.conv-text')?.textContent === ${JSON.stringify(back)})?.querySelector('[data-testid=msg-mode]')?.dataset.mode ?? null`);
+ok('RB.20 a Direct text in a channel works between two people in the Release build: each reads the other\'s, marked Direct, and nothing of it is on the air',
+  sentAs === 'direct' && there && got && marked === 'direct' && onAir.length === 0, JSON.stringify([sentAs, there, got, marked, onAir.map(h => h.topic)]));
 
-// A channel text from the Release build is signed (HKDF and Ed25519 survive the trimming of BouncyCastle) and so still alerts: a subscription
-// the tool registers for the admin identity on a private channel the Release build adds (kept by the admin's lease) gets one push.
+// A channel text on Broadcast from the Release build is signed (HKDF and Ed25519 survive the trimming of BouncyCastle) and so alerts: a
+// subscription the tool registers for the admin identity on a private channel the Release build adds (its notifications approved) gets one push.
 const PRIV = `Rb${TAG}`, PSK = crypto.randomBytes(32).toString('base64'), EP = `rb${TAG}`, ADMIN = path.join(RUN, 'admin.key');
-const field = (sel, v) => R.ev(`(()=>{const i=document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
-await R.tab('Conversations');
-await R.ev(`document.querySelector('[data-testid=conv-add-channel]').click()`); await R.waitFor(`!!document.querySelector('[data-testid=channel-name]')`, 5000);
-await field('[data-testid=channel-name]', PRIV); await field('[data-testid=channel-key]', PSK); await sleep(300);
-await R.ev(`document.querySelector('[data-testid=channel-save]').click()`); await sleep(1500);
+await addChannel(PRIV, PSK);
+const allowed = askApproval('notifications', channelSpec(PRIV, PSK));
 const subscribed = radioTry('pushsub', '--keyfile', ADMIN, '--endpoint', EP, '--channel', `${PRIV}:${PSK}`);
-const kept = radioTry('weblease', '--keyfile', ADMIN, channelSpec(PRIV, PSK));
+const chosen = await setSending(R, PRIV, 'broadcast', { number: 1 });
 await openConversation(R, PRIV);
 const alertsBefore = pushesFor(EP);
 await say(R, `signed from the release ${TAG}`);
 const alertEnd = Date.now() + 20000; let alerts = alertsBefore;
 while (alerts < alertsBefore + 1 && Date.now() < alertEnd) { await sleep(500); alerts = pushesFor(EP); }
-ok('RB.15 a channel text sent from the Release build is signed and still alerts a subscriber of the kept channel', subscribed.code === 0 && kept.code === 0 && alerts === alertsBefore + 1, JSON.stringify([subscribed.out, kept.out, alertsBefore, alerts]));
+const signedAs = await R.ev(`[...document.querySelectorAll('[data-testid=conv-status]')].at(0)?.dataset.mode ?? null`);
+ok('RB.15 a channel text sent on Broadcast from the Release build is signed and alerts a subscriber of the approved channel', allowed.code === 0 && subscribed.code === 0 && chosen && signedAs === 'broadcast' && alerts === alertsBefore + 1, JSON.stringify([allowed.out, subscribed.out, signedAs, alertsBefore, alerts]));
 await openConversation(R, 'LongFast');
 await R.ev(`[...document.querySelectorAll('.conv-sender')].find(e => e.innerText.includes('Release Radio'))?.click(); true`);
 const detail = await R.waitFor(`document.querySelector('.node-detail')?.innerText.includes('Release Radio')`, 8000);
@@ -165,6 +179,7 @@ const js = await R.ev(`performance.getEntriesByType('resource').map(e => new URL
 const inRelease = n => n.startsWith(`/r/${stamps[0]}/js/`);
 ok('RB.9 every script of ours comes from the release folder, the ones .NET imports too', js.some(n => n.includes('threadTop')) && js.every(inRelease), js.filter(n => !inRelease(n)).join(', ') || `${js.length} scripts`);
 ok('RB.10 nothing was missing on the server and the app shows no error', lost.length === 0 && await R.ev(`(() => { const e = document.getElementById('blazor-error-ui'); return !e || getComputedStyle(e).display === 'none'; })()`), lost.join(', '));
+await setSending(A, 'LongFast', 'broadcast'); // as the scripts after this one expect it
 await R.close(); await A.close();
 server.close();
 fs.rmSync(DIR, { recursive: true, force: true });

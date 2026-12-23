@@ -1,0 +1,153 @@
+@* What an admin approves for one saved conversation (docs/conversation-modes-plan.md §6, §9), one card: Broadcast (on a relay that asks),
+   Notifications and History, each in one of its states, as a user or as an admin. The card of a channel and of a message alike. *@
+@using RelayMessenger.Client.Services.Approvals
+@implements IDisposable
+@inject MessageRouterService Router
+@inject ChannelService Channels
+@inject ConversationService Conversations
+@inject DeliveryModeService Delivery
+@inject NodeService Nodes
+@inject MeshIdentityService Identity
+@inject ConversationIds Ids
+@inject ApprovalsClient Approvals
+@inject IRelayServicesClient Services
+
+@{
+    var name = Conversations.TitleFor(Key);
+    var services = Services.IsAvailable && Approvals.IsOffered;
+    var broadcast = BroadcastShown;
+}
+@if (services || broadcast)
+{
+    <section class="pref-section titled" data-testid="approval-section">
+        <h2 class="pref-section-title">@(Admin ? "Your approval" : "Needs the admin's approval")</h2>
+        <div class="pref-section-intro">@(Admin ? $"As an admin you decide this {Whom}." : $"Approved once for this {(Message ? "conversation" : "channel")}, {Whom}.")</div>
+        <div class="pref-card pref-box">
+            @if (broadcast)
+            {
+                <div><BroadcastRow Key="Key" Name="@name" Answer="AnswerFor(ApprovalKinds.Broadcast)" Answered="LoadAsync" By="By" /></div>
+            }
+            @if (services)
+            {
+                @if (ServicesId is { } id)
+                {
+                    <div>
+                        @if (Message && !Delivery.IsSeenOnWeb(Key.DirectNode!.Value))
+                        {
+                            <ServiceRow Icon="bi-bell-slash" Title="Notifications">
+                                <Summary><span class="pref-summary" data-testid="notify-radio">A message sent from a radio does not notify.</span></Summary>
+                            </ServiceRow>
+                        }
+                        else
+                        {
+                            <NotificationRow Conversation="@id" From="@(Message ? name : null)" Name="@name" Answer="AnswerFor(ApprovalKinds.Notifications)" Answered="LoadAsync" />
+                        }
+                    </div>
+                }
+                else if (Message)
+                {
+                    <div>
+                        <ServiceRow Icon="bi-bell-slash" Title="Notifications">
+                            <Summary><span class="pref-summary" role="status" data-testid="notify-waiting-key">@NotificationText.WaitingForPublicKey</span></Summary>
+                        </ServiceRow>
+                    </div>
+                }
+                @if (ServicesId is null && Message)
+                {
+                    <div>
+                        <ServiceRow Icon="bi-cloud-slash" Title="History">
+                            <Summary><span class="pref-summary" role="status" data-testid="history-waiting-key">@NotificationText.WaitingForPublicKey</span></Summary>
+                        </ServiceRow>
+                    </div>
+                }
+                else
+                {
+                    <div>
+                        <HistoryControls Key="Key" Name="@name" DefaultKey="@HistoryNotice.IsDefaultKey(Channels.Find(Key.Channel)?.Psk)" Answer="AnswerFor(ApprovalKinds.History)" Answered="LoadAsync" />
+                    </div>
+                }
+            }
+        </div>
+        <div class="pref-footer" data-testid="approval-footer">@Footer(name)</div>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public ConversationKey Key { get; set; } = default!;
+
+    private ApprovalsOverview? _overview;
+    private RefreshThrottle? _load, _draw;
+    private bool _disposed;
+
+    private bool Message => Key.IsMessage;
+    private bool Admin => Services.IsAvailable && Services.Access == ServicesAccess.Admin;
+    private string Whom => Message ? "for both of you" : "for everyone in the channel";
+    private string? ServicesId => Ids.For(Key)?.ToString();
+
+    // Of a channel or a message the user sends in on Broadcast, in whatever state it is; on a Direct one while a request waits or was denied,
+    // and of a channel to an admin always, who can approve first.
+    private bool BroadcastShown
+    {
+        get
+        {
+            if (Router.BroadcastApproval(Key) is not { } state) return false;
+            if (state is ApprovalState.Pending or ApprovalState.Denied) return true;
+            if (Key.DirectNode is { } peer) return Delivery.ModeOf(peer) == DeliveryMode.Broadcast;
+            return Admin || Channels.Find(Key.Channel)?.Mode == DeliveryMode.Broadcast;
+        }
+    }
+
+    private AdminAnswer AnswerFor(string what) => Admin ? AdminAnswer.Of(_overview, what, Ids.AllIdsOf(Key)) : new();
+
+    private string By(string node)
+        => uint.TryParse(node.TrimStart('!'), System.Globalization.NumberStyles.HexNumber, null, out var n)
+            ? n == Identity.Current?.NodeNum ? "you" : Nodes.DisplayName(n)
+            : node;
+
+    private string Footer(string name)
+    {
+        if (!Message) return "Whoever has the link can join. They read what is written from then on.";
+        var peer = Key.DirectNode!.Value;
+        if (!Delivery.IsSeenOnWeb(peer) && Router.BroadcastApproval(Key) is { } state && state != ApprovalState.Approved)
+            return $"Until then {name} does not learn that its messages arrived, and shows them as not delivered.";
+        return Admin ? "Only the two of you can read the stored messages." : "Either of you can end the history at any time. What is stored is then deleted.";
+    }
+
+    protected override void OnInitialized()
+    {
+        // What is on this device is only drawn again; the admin's list is fetched when an approval changed.
+        _load = new RefreshThrottle(() => InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); }));
+        _draw = new RefreshThrottle(() => InvokeAsync(StateHasChanged));
+        Approvals.Changed += _load.Request;
+        Services.OnChanged += _load.Request;
+        Services.AdminChanged += OnAdmin;
+        Router.OnBroadcastChanged += _draw.Request;
+        Delivery.OnChanged += _draw.Request;
+        Nodes.OnNodesUpdated += _draw.Request;
+        _ = LoadAsync().ContinueWith(_ => InvokeAsync(StateHasChanged), TaskScheduler.Default);
+    }
+
+    private void OnAdmin(int pending) => _load?.Request();
+
+    // The admin's list, for the answers of this conversation; nobody else is given it.
+    private async Task LoadAsync()
+    {
+        if (!Admin || !Services.IsReachable || _disposed) return;
+        var result = await Services.SendAsync<ApprovalsOverview>(HttpMethod.Get, ServicesRoutes.ApprovalsAdmin);
+        if (result.Value is { } overview) _overview = overview;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_load is not { } load || _draw is not { } draw) return;
+        Approvals.Changed -= load.Request;
+        Services.OnChanged -= load.Request;
+        Services.AdminChanged -= OnAdmin;
+        Router.OnBroadcastChanged -= draw.Request;
+        Delivery.OnChanged -= draw.Request;
+        Nodes.OnNodesUpdated -= draw.Request;
+        load.Dispose();
+        draw.Dispose();
+    }
+}

@@ -7,12 +7,11 @@ using RelayMessenger.Client.Interops;
 namespace RelayMessenger.Client.Services.Direct;
 
 /// <summary>
-/// The per-device, per-DM state of Direct delivery (docs/direct-delivery-plan.md, Client, State): whether the user turned it
-/// off and since when it was last turned on, whether the DM is a request that waits (with the sender's key and when it began),
-/// and a contact link opened for that person with its token. One localStorage key, kept per own node (a new key of ours
-/// is a new node, so it starts with nothing) and per peer; only non-default entries are saved. Whether the other person
-/// was seen on the web app is the node's (<see cref="NodeService.GetWebSinceMs"/>). Unreadable data means no entries; nothing
-/// here throws.
+/// The per-device state of a message conversation: how the user sends in it (<see cref="ModeOf"/>), whether it is a request that waits
+/// (with the sender's key and when it began), and a contact link opened for that person with its token. One localStorage key, kept per
+/// own node (a new key of ours is a new node, so it starts with nothing) and per peer; only non-default entries are saved. Whether the
+/// other person was seen on the web app is the node's (<see cref="NodeService.GetWebSinceMs"/>). Unreadable data means no entries;
+/// nothing here throws.
 /// </summary>
 public sealed class DeliveryModeService
 {
@@ -20,8 +19,8 @@ public sealed class DeliveryModeService
 
     private sealed record Entry
     {
-        public bool Off { get; init; }
-        public long? OnSinceMs { get; init; }
+        public DeliveryMode? Mode { get; init; }
+        public bool KnowsUs { get; init; }
         public bool Waiting { get; init; }
         public string? WaitingKey { get; init; }
         public long? WaitingSinceMs { get; init; }
@@ -67,44 +66,33 @@ public sealed class DeliveryModeService
         lock (_gate) return _node is { } own && _entries.TryGetValue(own, out var m) && m.TryGetValue(peer, out var e) ? e : new Entry();
     }
 
-    /// <summary>Direct when the person was seen on the web app and the user has not turned it off; else Broadcast.</summary>
-    public DeliveryMode ModeOf(uint peer) => !IsLocked(peer) && !IsOff(peer) ? DeliveryMode.Direct : DeliveryMode.Broadcast;
-
-    /// <summary>The user turned Direct off for this DM (also while it is locked, or before any message).</summary>
-    public bool IsOff(uint peer) => EntryOf(peer).Off;
-
-    /// <summary>The person was never seen on the web app: nothing to choose, it is Broadcast.</summary>
-    public bool IsLocked(uint peer) => _nodes.GetWebSinceMs(peer) is null;
-
-    /// <summary>From when the DM is Direct: the later of <see cref="NodeService.GetWebSinceMs"/> and when the user last turned it on. Null when never seen.</summary>
-    public long? SinceMs(uint peer)
-    {
-        if (_nodes.GetWebSinceMs(peer) is not { } seen) return null;
-        return EntryOf(peer).OnSinceMs is { } on ? Math.Max(seen, on) : seen;
-    }
-
-    /// <summary>The DM's state as <see cref="DeliveryRules"/> reads it. <paramref name="hasConversation"/>: an approved DM with them exists.</summary>
-    public DmState StateOf(uint peer, bool hasConversation)
-    {
-        var standing = IsWaiting(peer) ? Standing.Waiting : hasConversation ? Standing.Approved : Standing.Unknown;
-        return new DmState(!IsLocked(peer), IsOff(peer), SinceMs(peer), standing);
-    }
-
-    // ---- The switch ----
-
     /// <summary>
-    /// Turns Direct on at <paramref name="relayNowMs"/> (the relay's current time). Refused (false) while locked; also false
-    /// when it was not off (nothing changes, so the starting point never moves). True when it went from off to on: the
-    /// caller then sends one empty <c>mode</c>.
+    /// How the user sends to this person (docs/conversation-modes-plan.md §4.3). It is kept with the conversation from its first text on
+    /// (<see cref="KeepModeAsync"/>) and changes only by the user's own switch (<see cref="SetModeAsync"/>): nobody knows whether somebody
+    /// who shows up on the web app is still on their radio. Before the first text: Direct for a person seen on the web app, else
+    /// Broadcast, because a radio has no other way.
     /// </summary>
-    public async Task<bool> TurnOnAsync(uint peer, long relayNowMs)
+    public DeliveryMode ModeOf(uint peer) => EntryOf(peer).Mode ?? (IsSeenOnWeb(peer) ? DeliveryMode.Direct : DeliveryMode.Broadcast);
+
+    /// <summary>The person was seen on the web app: a message can reach them Direct.</summary>
+    public bool IsSeenOnWeb(uint peer) => _nodes.GetWebSinceMs(peer) is not null;
+
+    /// <summary>The conversation has its first text: from now on it keeps <paramref name="mode"/>. Does nothing when it has a mode already.</summary>
+    public Task KeepModeAsync(uint peer, DeliveryMode mode) => ChangeAsync(peer, e => e.Mode is null ? e with { Mode = mode } : e);
+
+    /// <summary>The user's switch. Direct is refused (false) for a person never seen on the web app: nobody would get it.</summary>
+    public async Task<bool> SetModeAsync(uint peer, DeliveryMode mode)
     {
-        if (IsLocked(peer)) return false;
-        return await ChangeAsync(peer, e => e.Off ? e with { Off = false, OnSinceMs = relayNowMs } : e).ConfigureAwait(false);
+        if (mode == DeliveryMode.Direct && !IsSeenOnWeb(peer)) return false;
+        await ChangeAsync(peer, e => e with { Mode = mode }).ConfigureAwait(false);
+        return true;
     }
 
-    /// <summary>Turns Direct off, any time (also when locked or before a message); it holds until the user turns it on. True when it changed.</summary>
-    public Task<bool> TurnOffAsync(uint peer) => ChangeAsync(peer, e => e.Off ? e : e with { Off = true });
+    /// <summary>The other person sealed a message for us on the mesh, so their radio has our key: a message of ours can be opened there.</summary>
+    public bool KnowsUs(uint peer) => EntryOf(peer).KnowsUs;
+
+    /// <summary>Notes <see cref="KnowsUs"/>; false once their radio said that it has no key for us.</summary>
+    public Task NoteKnowsUsAsync(uint peer, bool knows) => ChangeAsync(peer, e => e with { KnowsUs = knows });
 
     // ---- A request that waits ----
 
@@ -235,7 +223,7 @@ public sealed class DeliveryModeService
                 {
                     // Anything unusable is no entry: a peer that is not a node number, nothing in it, or a bad time.
                     if (!uint.TryParse(peerText, out var peer) || entry is null || entry.IsDefault) continue;
-                    if (entry.OnSinceMs is <= 0 || entry.WaitingSinceMs is <= 0) continue;
+                    if (entry.WaitingSinceMs is <= 0 || entry.Mode is { } mode && !Enum.IsDefined(mode)) continue;
                     if (!loaded.TryGetValue(own, out var m)) loaded[own] = m = new();
                     m[peer] = entry;
                 }
@@ -258,13 +246,13 @@ public sealed class DeliveryModeService
         }
     }
 
-    private async Task<bool> ChangeAsync(uint peer, Func<Entry, Entry> change)
+    private async Task ChangeAsync(uint peer, Func<Entry, Entry> change)
     {
         await EnsureLoadedAsync().ConfigureAwait(false);
         bool changed;
         lock (_gate)
         {
-            if (_node is not { } own) return false;
+            if (_node is not { } own) return;
             if (!_entries.TryGetValue(own, out var m)) _entries[own] = m = new();
             var before = m.GetValueOrDefault(peer) ?? new Entry();
             var after = change(before);
@@ -273,7 +261,6 @@ public sealed class DeliveryModeService
             Prune(own);
         }
         await SaveAndNotifyAsync(changed).ConfigureAwait(false);
-        return changed;
     }
 
     private void Prune(uint own)

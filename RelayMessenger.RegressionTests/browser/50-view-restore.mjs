@@ -1,7 +1,9 @@
 // VR: a page that is loaded again in the same tab returns to the view the user left (Services/SavedView, BackNavigation.RestoreView). A phone
 // drops a background tab and loads it again when the browser comes back: the user must find the conversation they had open, not the first
-// screen. The view is kept in the tab's session storage; a draft screen (the channel editor) is not kept, and a new tab starts on the first screen.
-import { open, sleep, ok, done, closeAll, radio, radioKey, openConversation, nodeCards, A_URL } from './lib.mjs';
+// screen. The view is kept in the tab's session storage: a thread of the conversation list, a node, a message's settings page. A channel's
+// page holds a draft (position and map wait for Save) and is not kept, neither a saved channel's nor the new one: the view it was opened
+// from comes back. A new tab starts on the first screen.
+import { open, sleep, ok, done, closeAll, radio, radioKey, identity, openConversation, approveRequest, nodeCards, A_URL } from './lib.mjs';
 
 await closeAll();
 const A = await open(A_URL);
@@ -30,6 +32,30 @@ ok('VR.1 a thread is open, the page is loaded again: the same thread is open, wi
 await A.ev(`history.back(); true`);
 const listed = await A.waitFor(`!document.querySelector('.conv-thread .conv-composer') && document.querySelectorAll('.conv-card').length > 0`, 10000);
 ok('VR.2 Back from the restored thread shows the conversation list (the first screen is the step under it)', listed, J(await view()));
+
+// A saved channel's settings page, opened from its thread.
+await openConversation(A, 'LongFast');
+await A.ev(`document.querySelector('[data-testid=channel-settings-button]')?.click(); true`);
+const onPage = await A.waitFor(`!!document.querySelector('[data-testid=channel-send-broadcast]')`, 10000);
+await reload();
+const threadBack = await A.waitFor(`!!document.querySelector('.conv-thread .conv-composer') && !document.querySelector('[data-testid=channel-send-broadcast]')`, 20000);
+const fromPage = await view();
+ok('VR.6 a channel\'s settings page is open, the page is loaded again: the thread it was opened from is back', onPage && threadBack && fromPage.thread === before.thread, J([onPage, threadBack, fromPage]));
+
+// A message's settings page. The radio writes first; the request is approved, and only then are there settings.
+const me = await identity(A);
+radio('dm', 'canon', R, me.node.slice(1), me.pub, `vr to you ${run}`);
+await A.tab('Conversations');
+const card = `[...document.querySelectorAll('.conv-card')].find(c => c.querySelector('.conv-title')?.textContent.trim() === ${J(name)})`;
+await A.waitFor(`!!${card}`, 15000);
+await A.ev(`${card}?.click(); true`);
+await A.waitFor(`!!document.querySelector('[data-testid=request-approve]')`, 10000);
+await approveRequest(A);
+await A.ev(`document.querySelector('[data-testid=direct-settings-button]')?.click(); true`);
+const onSettings = await A.waitFor(`!!document.querySelector('[data-testid=direct-mode]')`, 10000);
+await reload();
+const settingsBack = await A.waitFor(`!!document.querySelector('[data-testid=direct-mode]')`, 20000);
+ok('VR.7 a message\'s settings page is open, the page is loaded again: the same page is open', onSettings && settingsBack, J([onSettings, settingsBack, await view()]));
 
 // A node's details.
 await nodeCards(A);

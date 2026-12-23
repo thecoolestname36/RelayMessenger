@@ -37,14 +37,14 @@ public class PushClientTests
     private Task RegisterAsync(params ChannelConfig[] channels) => _client.SubscribeAsync(new PushSubscriptionInfo("https://push/e", "p", "a"), channels, allDirects: true, mutedDirects: []);
 
     [Fact]
-    public async Task Register_SendsACertificatePerChannel_ForThisIdentity_AndLeavesAKeylessOneOut()
+    public async Task Register_SendsACertificatePerChannel_ForThisIdentity_AlsoForOneWithoutAKey()
     {
         await RegisterAsync(Private(), new ChannelConfig("Open", ""));
 
         var body = (PushRegistration)_services.To(ServicesRoutes.PushSubscribe).Single().Body!;
-        var entry = Assert.Single(body.Channels); // the channel with no encryption proves nothing and is left out
-        Assert.Equal(TestIds.Channel("Private", PrivatePsk), entry.Id);
-        AssertCertifies(entry, "Private", PrivatePsk);
+        Assert.Equal([TestIds.DirectSide("Private", PrivatePsk), TestIds.DirectSide("Open", "")], body.Channels.Select(c => c.Id)); // no name is told
+        AssertCertifies(body.Channels[0]);
+        AssertCertifies(body.Channels[1]);
     }
 
     [Fact]
@@ -53,8 +53,8 @@ public class PushClientTests
         await _client.SubscribeAsync(new PushSubscriptionInfo("https://push/e", "p", "a"), [Private("A"), Private("B")], allDirects: true, mutedDirects: []);
 
         var body = (PushRegistration)_services.To(ServicesRoutes.PushSubscribe).Single().Body!;
-        Assert.Equal(["A", "B"], body.Channels.Select(c => KeyedConversationId.TryParse(c.Id, out var id) ? id.ChannelName : null));
-        foreach (var (entry, name) in body.Channels.Zip(new[] { "A", "B" })) AssertCertifies(entry, name, PrivatePsk);
+        Assert.Equal([TestIds.DirectSide("A", PrivatePsk), TestIds.DirectSide("B", PrivatePsk)], body.Channels.Select(c => c.Id));
+        foreach (var entry in body.Channels) AssertCertifies(entry);
         Assert.NotEqual(body.Channels[0].Proof, body.Channels[1].Proof); // a certificate names the channel
         // Nothing was asked of the server first, and the record has no challenge field.
         Assert.Empty(_services.To(ServicesRoutes.AuthChallenge));
@@ -90,12 +90,10 @@ public class PushClientTests
         Assert.DoesNotContain(fields, f => f.Contains("Psk") || f.Contains("Challenge") || f.Contains("Sealed"));
     }
 
-    private void AssertCertifies(ConversationProof entry, string name, string psk)
+    private void AssertCertifies(ConversationProof entry)
     {
         Assert.True(KeyedConversationId.TryParse(entry.Id, out var id));
-        Assert.True(id.TryGetChannelKey(out var channelKey));
         Assert.Equal(88, entry.Proof!.Length);
-        Assert.True(ChannelSignature.VerifyMember(channelKey, _me.PublicKey, name, Convert.FromBase64String(entry.Proof)));
-        Assert.Equal(Convert.ToHexStringLower(ChannelSigner.Derive(MeshCrypto.ExpandPsk(psk))!.PublicKey), id.KeyId);
+        Assert.True(DirectChannel.VerifyMember(id.ChannelId, _me.PublicKey, Convert.FromBase64String(entry.Proof)));
     }
 }

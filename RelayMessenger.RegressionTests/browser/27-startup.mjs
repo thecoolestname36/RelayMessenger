@@ -29,7 +29,7 @@ await p.ev(`(async () => {
   for (let c = 0; c < ${CONVS}; c++)
     await relayMessenger.messageStore.write(Array.from({ length: ${PER} }, (_, i) => { const ts = now - (${PER} - i) * 1000; return {
       from: 0x10000000 + c, id: i + 1, to: 0x22222222, fromName: 'Node ' + c, text: 'Saved message ' + i + ' with about sixty characters of ordinary chat',
-      channel: null, direct: true, out: false, ts, pending: false, relayMs: ts }; }), []);
+      channel: null, isMessage: true, out: false, ts, pending: false, relayMs: ts }; }), []);
   return true; })()`);
 const ready = `[...document.querySelectorAll('.conv-card')].filter(c => c.innerText.includes('Saved message ${PER - 1} ')).length >= ${CONVS}`;
 await start(p, ready); // the first load trims to the limit

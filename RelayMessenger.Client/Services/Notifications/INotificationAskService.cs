@@ -1,10 +1,9 @@
 namespace RelayMessenger.Client.Services.Notifications;
 
 /// <summary>
-/// The <c>NotificationAsk</c> popup's state (docs/relay-services-plan.md §3), after <c>LocationSharingService.BeforeAdding</c> /
-/// <c>AskIfNeeded</c> and <c>Shared/LocationAsk.razor</c>, queued after the location ask. Asked once per chat (remembered per
-/// conversation whatever the answer); Skip turns that chat's notifications off. Permission already granted and nothing
-/// else needed = no popup, just register.
+/// The <c>NotificationAsk</c> popup's state (docs/relay-services-plan.md §3), queued after the location ask
+/// (<c>Shared/LocationAsk.razor</c>). Asked once per chat (remembered per conversation whatever the answer): Allow turns that
+/// chat's notifications on, Skip turns them off.
 /// </summary>
 public interface INotificationAskService
 {
@@ -13,7 +12,7 @@ public interface INotificationAskService
 
     event Action? OnChanged;
 
-    /// <summary>After saving an imported channel whose notification switch is on (<c>notify=1</c>). <paramref name="conversation"/> is its id.</summary>
+    /// <summary>After joining a channel whose link proposes notifications (<c>notify=1</c>). <paramref name="conversation"/> is its id.</summary>
     void AskAfterJoin(string conversation, string title);
 
     /// <summary>On opening a push-enabled DM while the browser permission is still <c>default</c>.</summary>

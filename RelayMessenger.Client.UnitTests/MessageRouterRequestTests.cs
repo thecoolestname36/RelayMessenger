@@ -1,5 +1,3 @@
-using Google.Protobuf;
-using Meshtastic.Protobufs;
 using RelayMessenger.Client.Services;
 using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
@@ -121,35 +119,32 @@ public class MessageRouterRequestTests
         Assert.Equal(sam.Me.PublicKey, mia.Nodes.GetPublicKey(sam.Me.NodeNum));
         Assert.Equal(sam.Me.LongName, mia.Nodes.GetUser(sam.Me.NodeNum)!.LongName);
         Assert.Equal(DeliveryMode.Direct, mia.Delivery.ModeOf(sam.Me.NodeNum));
-        Assert.True(mia.Delivery.SinceMs(sam.Me.NodeNum) <= first.RelayMs);
+        Assert.True(mia.Nodes.GetWebSinceMs(sam.Me.NodeNum) <= first.RelayMs);
         Assert.False(mia.Conversations.IsRequest(sam.Me.NodeNum));
         Assert.Equal(2, mia.Thread(sam).Count);
     }
 
     [Fact]
-    public async Task ApprovingARequestOfBroadcastTexts_OwesTheMode_ThatListsThem()
+    public async Task ApprovingARequest_ConfirmsItsBroadcastTextsToo_OnWeb_OnceTheirWebAppIsSeen()
     {
         var sam = await PeerAsync("Sam");
         var mia = await PeerAsync("Mia");
         mia.Know(sam, seen: false);
-        sam.Know(mia, seen: false);
-        var text = MeshPacketCodec.TextData("by radio");
-        var pub = MeshPacketCodec.BuildPkiPacket("US", sam.Me, mia.Me.NodeNum, mia.Me.PublicKey, text);
-        var envelope = ServiceEnvelope.Parser.ParseFrom(pub.Payload);
-        envelope.Packet.WantAck = true;
-        mia.Mqtt.Raise(m => m.RawMessageReceived += null,
-            new MeshDelivery(pub.Topic, envelope.ToByteArray(), DateTimeOffset.FromUnixTimeMilliseconds(_relay.Next()).UtcDateTime, false));
-        await DirectPeer.UntilAsync(() => mia.Thread(sam).Count == 1);
-        Assert.True(mia.Router.IsRequest(sam.Me.NodeNum));
-
-        // Their web app is seen at the same moment (a Direct text earlier than the radio one), so approving owes a mode.
-        await sam.Router.SetDirectDeliveryAsync(mia.Me.NodeNum, true);
+        sam.Know(mia);
+        await sam.Router.ChooseBroadcastAsync(ConversationKey.ForDirect(mia.Me.NodeNum));
+        await sam.Router.SendDirectTextAsync(mia.Me.NodeNum, "on the air");
+        await sam.Router.ChooseDirectAsync(ConversationKey.ForDirect(mia.Me.NodeNum));
         await sam.Router.SendDirectTextAsync(mia.Me.NodeNum, "by web");
         await DirectPeer.UntilAsync(() => mia.Thread(sam).Count == 2);
+        Assert.True(mia.Router.IsRequest(sam.Me.NodeNum));
+        await DirectPeer.QuietAsync();
+        Assert.Empty(mia.WebPublished);
+        Assert.Empty(mia.MeshPublished);
+
         await mia.Conversations.ApproveRequestAsync(sam.Me.NodeNum);
 
-        await DirectPeer.UntilAsync(() => mia.WebPublished.Count > 0);
-        Assert.All(mia.Sent(WebTopic.Mode), m => Assert.Equal(sam.Me.PublicKey, m.Topic.ToKey));
+        await DirectPeer.UntilAsync(() => sam.Thread(mia).All(m => m.Receipt == Receipt.Delivered));
+        Assert.Empty(mia.MeshPublished);
     }
 
     [Fact]
@@ -274,8 +269,8 @@ public class MessageRouterRequestTests
         Assert.False(mia.Router.IsRequest(sam.Me.NodeNum));
         Assert.Equal(sam.Me.PublicKey, mia.Nodes.GetPublicKey(sam.Me.NodeNum));
         Assert.Single(mia.Thread(sam));
-        Assert.Empty(mia.Sent(WebTopic.Mode));
         Assert.Single(mia.Sent(WebTopic.Ack));
+        Assert.Single(mia.WebPublished);
         Assert.Empty(mia.MeshPublished);
     }
 
@@ -306,7 +301,7 @@ public class MessageRouterRequestTests
     }
 
     [Fact]
-    public async Task AModeFromSomeoneWhoseLinkWasOpened_IsKept_AfterAReload_WithNoMessageWrittenYet()
+    public async Task AnAckFromSomeoneWhoseLinkWasOpened_ShowsTheirWebApp_AfterAReload_WithNoMessageWrittenYet()
     {
         var (sam, mia) = await StrangerAsync();
         mia.Know(sam, seen: false); // their link was opened, but their web app is not yet seen
@@ -314,10 +309,24 @@ public class MessageRouterRequestTests
         await mia.ReloadAsync();
         Assert.Null(mia.Nodes.GetWebSinceMs(sam.Me.NodeNum));
 
-        var mode = mia.Seal(sam.Me, WebTopic.Mode, DirectTexts.Mode());
-        mia.DeliverWeb(mode.Topic, mode.Payload);
+        var ack = mia.Seal(sam.Me, WebTopic.Ack, DirectTexts.Ack(5));
+        mia.DeliverWeb(ack.Topic, ack.Payload);
 
         await DirectPeer.UntilAsync(() => mia.Nodes.GetWebSinceMs(sam.Me.NodeNum) is not null);
+    }
+
+    [Fact]
+    public async Task AnAckFromSomeoneWeHaveNoConversationWith_CausesNothing()
+    {
+        var (sam, mia) = await StrangerAsync();
+        mia.Know(sam, seen: false);
+        var ack = mia.Seal(sam.Me, WebTopic.Ack, DirectTexts.Ack(5));
+
+        mia.DeliverWeb(ack.Topic, ack.Payload);
+        await DirectPeer.QuietAsync();
+
+        Assert.Null(mia.Nodes.GetWebSinceMs(sam.Me.NodeNum));
+        Assert.Empty(mia.WebPublished);
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using RelayMessenger.Client.Interops;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.RelayServices;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
@@ -14,6 +15,11 @@ namespace RelayMessenger.Client.Services.History;
 /// (<see cref="MessageRouterService.HandleReplayedAsync"/>) and only then moving the hole's top. A packet leaves Services only
 /// as an HTTPS response to this device and never goes near MQTT.
 /// <para>
+/// A channel is in the set by each side the server is told (<see cref="ConversationIds.SidesOf"/>), each with its own certificate and
+/// its own holes. The server takes a member in at the first sync or status that shows the certificate after history is approved, so
+/// both are sent as soon as an approval says so (<see cref="ApprovalsClient.HistoryChanged"/>).
+/// </para>
+/// <para>
 /// Services never see keys or content. Failures (unreachable, not ready, busy) are <see cref="LastError"/>, never exceptions.
 /// </para>
 /// </summary>
@@ -25,7 +31,7 @@ public sealed class HistorySync : IDisposable
     private readonly IMqttService _mqtt;
     private readonly IRelayServicesClient _services;
     private readonly Func<string, byte[], DateTime?, byte[]?, Task> _handle;
-    private readonly RelayHistoryService? _history;
+    private readonly ApprovalsClient _approvals;
     private readonly ChannelService _channels;
     private readonly ConversationService _conversations;
     private readonly HistoryChoiceService _choices;
@@ -89,18 +95,18 @@ public sealed class HistorySync : IDisposable
     /// of the book: their holes have moved past them, so the book must never be saved without them.
     /// </param>
     /// <param name="handle">Hands one stored packet (topic, payload, relay time, the sender's proven key) to the router as replayed; completes once handled (<see cref="MessageRouterService.HandleReplayedAsync"/>).</param>
-    /// <param name="history">The keeper controls: its answers carry statuses, which are applied here at once.</param>
+    /// <param name="approvals">Watches the set on the hub, and says when to ask for a history status.</param>
     /// <param name="flushArchive">Writes the saved messages now (<see cref="MessageArchive.FlushAsync"/>): a cursor is sent only once what it covers is on disk.</param>
     public HistorySync(IMqttService mqtt, IRelayServicesClient services, Func<string, byte[], DateTime?, byte[]?, Task> handle, ChannelService channels,
         ConversationService conversations, HistoryChoiceService choices,
-        MeshIdentityService identity, ConversationIds ids, IStorageInterop storage, Action<bool>? setStreaming = null,
+        MeshIdentityService identity, ConversationIds ids, IStorageInterop storage, ApprovalsClient approvals, Action<bool>? setStreaming = null,
         Action<Func<Task>>? addPageHideFlush = null, IPageVisibility? visibility = null, ILogger<HistorySync>? logger = null,
-        Func<Task>? saveHeld = null, RelayHistoryService? history = null, Func<Task>? flushArchive = null)
+        Func<Task>? saveHeld = null, Func<Task>? flushArchive = null)
     {
         _mqtt = mqtt ?? throw new ArgumentNullException(nameof(mqtt));
         _services = services ?? throw new ArgumentNullException(nameof(services));
         _handle = handle ?? throw new ArgumentNullException(nameof(handle));
-        _history = history;
+        _approvals = approvals ?? throw new ArgumentNullException(nameof(approvals));
         _channels = channels ?? throw new ArgumentNullException(nameof(channels));
         _conversations = conversations ?? throw new ArgumentNullException(nameof(conversations));
         _choices = choices ?? throw new ArgumentNullException(nameof(choices));
@@ -118,8 +124,7 @@ public sealed class HistorySync : IDisposable
         _mqtt.OnConnectionStatusChanged += OnConnection;
         _services.Reconnected += OnServicesBack;
         _services.StatusChanged += OnStatusChanged;
-        _services.AccessChanged += OnAccessChanged;
-        if (_history is not null) { _history.StatusAnswered += _statuses.Apply; _history.StatusStale += OnStatusStale; }
+        _approvals.HistoryChanged += OnHistoryApproval;
         _channels.OnChannelsChanged += ScheduleResync;
         _choices.OnChanged += ScheduleResync;
         _conversations.OnChanged += ScheduleResync;
@@ -183,12 +188,15 @@ public sealed class HistorySync : IDisposable
     /// </summary>
     public IReadOnlyDictionary<string, ConversationStatus> Statuses => _statuses.All;
 
-    /// <summary>The relay's last word on a conversation, or null.</summary>
+    /// <summary>The relay's last word on a thread, or null: stored when any side of it is.</summary>
     public ConversationStatus? GetStatus(ConversationKey key)
-        => ConversationIdFor(key)?.ToString() is { } id && Statuses.TryGetValue(id, out var s) ? s : null;
+    {
+        var known = IdsOf(key).Select(id => Statuses.GetValueOrDefault(id)).OfType<ConversationStatus>().ToArray();
+        return known.FirstOrDefault(s => s.Stored) ?? known.FirstOrDefault();
+    }
 
-    /// <summary>True while a hole of this conversation is still to be filled (the thread shows "Loading earlier messages…").</summary>
-    public bool HasHole(ConversationKey key) => ConversationIdFor(key)?.ToString() is { } id && HasHole(id);
+    /// <summary>True while a hole of this thread is still to be filled (it shows "Loading earlier messages…").</summary>
+    public bool HasHole(ConversationKey key) => IdsOf(key).Any(HasHole);
 
     /// <summary>True while a hole of this conversation (its id in text form) is still to be filled.</summary>
     public bool HasHole(string conversationId)
@@ -196,11 +204,14 @@ public sealed class HistorySync : IDisposable
         lock (_lock) { return _book?.HasHole(conversationId) == true; }
     }
 
-    /// <summary>
-    /// The id Services know a conversation by (<see cref="KeyedConversationId"/>: a channel's name, hash and key id, or the DM's
-    /// two public keys), or null when it has none: a DM whose other key is not known yet.
-    /// </summary>
-    public KeyedConversationId? ConversationIdFor(ConversationKey key) => _ids.For(key);
+    // Every id a thread can be held under, to look up what was said about it; none for a DM whose other key is not known yet. It
+    // says nothing to Services: what they are told comes from ConversationIds.SidesOf.
+    private IEnumerable<string> IdsOf(ConversationKey key)
+    {
+        if (_ids.For(key) is not { } first) yield break;
+        yield return first.ToString();
+        if (_channels.Find(key.Channel) is { } channel && _ids.Channel(channel) is { } broadcast) yield return broadcast.ToString();
+    }
 
     // ---- Commands ----
 
@@ -240,8 +251,8 @@ public sealed class HistorySync : IDisposable
     {
         ArgumentNullException.ThrowIfNull(conversation);
         if (_disposed) return false;
-        var id = ConversationIdFor(conversation)?.ToString();
-        if (id is null) return false;
+        var ids = IdsOf(conversation).ToArray();
+        if (ids.Length == 0) return false;
         try
         {
             var (ct, gen) = Token();
@@ -251,9 +262,13 @@ public sealed class HistorySync : IDisposable
                 if (gen != _gen) return false;
                 lock (_lock)
                 {
-                    if (!_ready || !_set.TryGetValue(id, out var e) || !e.Load) return false;
-                    _scrolls.RemoveAll(s => s.Conversation == id);
-                    _scrolls.Add(new ArchiveScroll(id, relayMs));
+                    var loaded = ids.Where(id => _set.TryGetValue(id, out var e) && e.Load).ToArray();
+                    if (!_ready || loaded.Length == 0) return false;
+                    foreach (var id in loaded)
+                    {
+                        _scrolls.RemoveAll(s => s.Conversation == id);
+                        _scrolls.Add(new ArchiveScroll(id, relayMs));
+                    }
                 }
                 StartStream(ct);
                 return true; // remembered: if this stream is stopped or interrupted, the next one resumes it
@@ -333,8 +348,12 @@ public sealed class HistorySync : IDisposable
     {
         if (_identity.Current is not { } me) return;
         uint from, to;
-        if (WebTopic.TryParse(topic, out var web)) (from, to) = (web.FromNode, web.ToNode);
-        else if (MeshEnvelope.TryReadHeader(topic, payload, out var header) && header.Conversation.IsDirect) (from, to) = (header.From, header.To);
+        if (WebTopic.TryParse(topic, out var web))
+        {
+            if (!web.IsMessage) return;
+            (from, to) = (web.FromNode, web.ToNode);
+        }
+        else if (MeshEnvelope.TryReadHeader(topic, payload, out var header) && header.Conversation.IsMessage) (from, to) = (header.From, header.To);
         else return;
         if (from != me.NodeNum && to != me.NodeNum) return;
         if (_ids.Direct(from == me.NodeNum ? to : from)?.ToString() is not { } dm) return;
@@ -506,15 +525,15 @@ public sealed class HistorySync : IDisposable
             if (seen.Add(text)) list.Add(new SetEntry(text, key, _choices.Loads(key), _choices.FromMs(key)));
         }
 
-        foreach (var c in _channels.Channels)
+        foreach (var c in _channels.Configs)
         {
-            // a channel with no encryption never goes to History; an invalid name has no id
-            if (_ids.Channel(c) is { IsKeyless: false } id) Add(ConversationKey.ForChannel(c.Name), id);
+            var key = ConversationKey.ForChannel(c.Name);
+            foreach (var side in _ids.SidesOf(key)) Add(key, side);
         }
         // The summaries list DM threads by most recent message. A DM whose other key is not known has no id: nothing is asked for it.
         foreach (var s in _conversations.GetConversations())
         {
-            if (s.Key.DirectNode is { } peer && _ids.Direct(peer) is { } id) Add(s.Key, id);
+            if (s.Key.IsMessage) foreach (var id in _ids.SidesOf(s.Key)) Add(s.Key, id);
         }
         return list.Take(ServicesLimits.MaxConversations).ToList();
     }
@@ -531,14 +550,13 @@ public sealed class HistorySync : IDisposable
     private async Task<SyncAnswer> SyncAsync(IEnumerable<SetEntry> entries, CancellationToken ct)
     {
         var ids = entries.Select(e => e.Id).ToArray();
-        // The hub tells which of these change (sent again after every reconnect by the client). It is told first, so that no change
-        // falls between the answer and the watch.
-        _ = _services.WatchAsync(ProofsOf(ids), CancellationToken.None);
+        // The hub tells which of these change. It is told first, so that no change falls between the answer and the watch.
+        _approvals.Follow(ids);
         var asked = _statuses.Ask();
         var r = await _services.SendAsync<HistorySyncResponse>(HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest(ProofsOf(ids)), ct).ConfigureAwait(false);
         if (r.Value is not { } v) return new SyncAnswer(RelayHistoryService.ErrorOf(r.Status, r.Code), [], 0, asked);
         var more = v.Statuses.Select(s => s.Conversation).Except(ids, StringComparer.Ordinal).ToArray(); // stored DMs we did not name
-        if (more.Length > 0) _ = _services.WatchAsync(ProofsOf(ids.Concat(more)), CancellationToken.None);
+        if (more.Length > 0) _approvals.Follow(more);
         return new SyncAnswer(null, v.Statuses, v.EpochMs, asked);
     }
 
@@ -928,21 +946,11 @@ public sealed class HistorySync : IDisposable
     // A watched conversation's status changed (no body): fetch it.
     private void OnStatusChanged(string conversation) => _ = FetchStatusesAsync([conversation]);
 
-    private void OnStatusStale(string conversation)
+    // What is approved for these changed: every side of their threads is asked for, which is also how a member joins it.
+    private void OnHistoryApproval(IReadOnlyList<string> conversations)
     {
-        if (conversation != "*") OnStatusChanged(conversation);
-        else OnAccessChanged();
-    }
-
-    // Trust changed: a status's Request and Mine are per key, so every watched status is fetched again.
-    private void OnAccessChanged() => _ = RefreshStatusesAsync();
-
-    /// <summary>Fetches every known status again, and <paramref name="first"/>'s even when it is not in the set yet. False when Services gave no answer.</summary>
-    public Task<bool> RefreshStatusesAsync(string? first = null)
-    {
-        string[] ids;
-        lock (_lock) { ids = (first is null ? [] : new[] { first }).Concat(_set.Keys).Concat(_statuses.All.Keys).ToArray(); }
-        return FetchStatusesAsync(ids);
+        var all = conversations.SelectMany(c => KeyedConversationId.TryParse(c, out var id) && _ids.KeyOf(id) is { } key ? _ids.SidesOf(key).Select(s => s.ToString()).Prepend(c) : [c]);
+        _ = FetchStatusesAsync(all.ToArray());
     }
 
     private Task<bool> FetchStatusesAsync(string[] conversations)
@@ -1086,8 +1094,7 @@ public sealed class HistorySync : IDisposable
         _mqtt.OnConnectionStatusChanged -= OnConnection;
         _services.Reconnected -= OnServicesBack;
         _services.StatusChanged -= OnStatusChanged;
-        _services.AccessChanged -= OnAccessChanged;
-        if (_history is not null) { _history.StatusAnswered -= _statuses.Apply; _history.StatusStale -= OnStatusStale; }
+        _approvals.HistoryChanged -= OnHistoryApproval;
         _channels.OnChannelsChanged -= ScheduleResync;
         _choices.OnChanged -= ScheduleResync;
         _conversations.OnChanged -= ScheduleResync;

@@ -1,11 +1,12 @@
-// DK: a DM's packets leave the server once every web app that reads the DM has saved them (docs/dm-history-cursors-plan.md). Bob (A, the relay admin)
-// keeps his DM with Alice (B, wearing the network gate of `direct.mjs`, so that she can be taken off the relay and Relay Services); a fake radio is the
-// DM's other side in the last scenario. The server is observed through the admin's storage numbers: the tool's `webusage` reads
-// GET /history/admin and prints the packets held in the DM's key-pair bucket and in its node-pair bucket (what a radio sent).
-// A sender never hears its own packet back (the app subscribes with no-local), so a sender is never waited for on its own packets: each packet
-// leaves once the DM's other reader has saved it, with no later traffic needed.
+// DK: the packets of a message between two people leave the server once every web app that reads it has saved them
+// (docs/dm-history-cursors-plan.md). Bob (A, the relay admin) has his messages with Alice (B, wearing the network gate of `direct.mjs`, so
+// that she can be taken off the relay and Relay Services) approved for history; a fake radio is the other side in the last scenario. The
+// server is observed through the admin's storage numbers: the tool's `webusage` reads GET /history/admin and prints the packets held in the
+// conversation's key-pair bucket and in its node-pair bucket (what a radio sent). A sender never hears its own packet back (the app
+// subscribes with no-local), so a sender is never waited for on its own packets: each packet leaves once the other reader has saved it,
+// with no later traffic needed. The words of the History row, for a message and a channel, are checked at the end.
 import path from 'node:path';
-import { ok, done, closeAll, sleep, radio, radioAsync, radioKey, radioTry, openConversation, messageNode, approveRequest, keepHistory, openHistory, closeHistory, historyState, pillCloud, say, waitSynced, RUN, A_URL, B_URL } from './lib.mjs';
+import { ok, done, closeAll, sleep, radio, radioAsync, radioKey, radioTry, openConversation, messageNode, approveRequest, askHistory, openHistory, closeHistory, historyState, pillCloud, say, waitSynced, RUN, A_URL, B_URL } from './lib.mjs';
 import { person, keyFile, openDm, dmTitles, goOffline, goOnline, TAG } from './direct.mjs';
 
 const ADMIN = path.join(RUN, 'admin.key');
@@ -25,17 +26,32 @@ async function clearedWithin(x, y, ms) {
 }
 const read = (p, t) => p.waitFor(`document.body.innerText.includes(${JSON.stringify(t)})`, 90000);
 const json = u => JSON.stringify(u);
+const click = (p, id) => p.ev(`(()=>{const e=document.querySelector('[data-testid=${id}]'); e?.click(); return !!e})()`);
+const textOf = (p, id) => p.ev(`document.querySelector('[data-testid=${id}]')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
+/** Opens the thread's settings page, waits for the History row to say it is kept, and reads it. */
+async function keptRow(p) {
+  await openHistory(p);
+  await p.waitFor(`document.querySelector('[data-testid=history-approval]')?.dataset.state === 'approved'`, 20000);
+  return historyState(p);
+}
 
 await closeAll();
 const A = await person(A_URL, 'Bob', 'BOB', { admin: true });
 const B = await person(B_URL, `Alice ${TAG.slice(0, 4)}`, 'ALIC', { gate: true });
 const [a, b] = [A.who, B.who];
 
-// They hear each other on the channel, which makes their DM Direct (as in 42); Bob keeps the DM on the server.
+// They hear each other on the channel, which makes their messages Direct (as in 42); Bob asks for them to be kept, which as an admin he
+// approves himself. The confirm step's words are checked in DK.8.
 await openConversation(A, 'LongFast'); await openConversation(B, 'LongFast');
 await say(A, `dk hello ${TAG} from Bob`); await sleep(2500); await say(B, `dk hello ${TAG} from Alice`); await sleep(2500);
 await messageNode(A, b.node);
-await keepHistory(A, 'Keep history');
+await openHistory(A);
+await click(A, 'history-ask');
+await A.waitFor(`!!document.querySelector('[data-testid=history-ask-confirm]')`, 5000);
+const askWords = await textOf(A, 'history-ask-confirm');
+await click(A, 'history-ask-yes');
+await A.waitFor(`document.querySelector('[data-testid=history-approval]')?.dataset.state === 'approved'`, 10000);
+await closeHistory(A);
 
 // ---- both apps online: the text is gone once both have it ----
 const t1 = `dk one ${TAG}`;
@@ -70,7 +86,7 @@ const rk = radioKey(seed);
 radio('nodeinfo', 'canon', seed, `Dk Radio ${TAG}`, '--short', 'DKRD');
 await sleep(1500);
 await messageNode(A, rk.node);
-await keepHistory(A, 'Keep history'); // the DM with the radio is stored from here on
+await askHistory(A); // the messages with the radio are stored from here on
 const w3 = watchUsage(a.pub, rk.pub, 120, 2);
 await say(A, `dk to radio ${TAG}`);
 radio('dm', 'canon', seed, a.node.slice(1), a.pub, `dk from radio ${TAG}`);
@@ -93,35 +109,31 @@ const titles3 = await dmTitles(A3);
 ok('DK.7 a fresh browser with Bob\'s key gets nothing of the cleared DM: none of its texts, and no card for Alice', [t1, t2, t3].every(t => !text3.includes(t)) && !titles3.includes(b.long), JSON.stringify(titles3));
 await A3.close();
 
-// ---- the words of the DM's History section, and a channel's, as before ----
+// ---- the words of the History row, for a message and for a channel ----
 await openDm(A, B);
-await openHistory(A);
-await A.waitFor(`document.querySelector('[data-testid=history-status]')?.textContent.trim() === 'Held until delivered'`, 20000);
-const hBob = await historyState(A);
-await A.ev(`document.querySelector('[data-testid=history-keeper]')?.click()`);
-await A.waitFor(`!!document.querySelector('[data-testid=history-keeper-confirm]')`, 5000);
-const release = (await historyState(A)).confirm ?? '';
-await A.ev(`document.querySelector('[data-testid=history-keeper-no]')?.click()`);
+const hBob = await keptRow(A);
+await click(A, 'history-end');
+await A.waitFor(`!!document.querySelector('[data-testid=history-end-confirm]')`, 5000);
+const endWords = (await historyState(A)).confirm ?? '';
+await click(A, 'history-end-no');
 await closeHistory(A);
-ok('DK.8 Bob, who keeps the DM: the status says "Held until delivered", the keeper note "The server holds messages for offline users", the info line says what the server does, and stopping asks "If the other person does not keep it either, messages still waiting on the server are deleted."',
-  hBob.status === 'Held until delivered' && hBob.note === 'The server holds messages for offline users'
-  && hBob.warning === 'The server holds a message only until every app in this conversation has saved it. Only the two of you can download it; it stays encrypted, but the server sees who sent it and when.'
-  && release.includes('If the other person does not keep it either, messages still waiting on the server are deleted.'), JSON.stringify([hBob, release]));
+ok('DK.8 Bob, who asked: the confirm step said "The server holds a message only until every app in this conversation has saved it. Only the two of you can download it; it stays encrypted, but the server sees who sent it and when."; then "Kept on the server until both of you have it.", with "End" asking "The server deletes what it still holds of this conversation, for both of you. ..."',
+  askWords.includes('The server holds a message only until every app in this conversation has saved it. Only the two of you can download it; it stays encrypted, but the server sees who sent it and when.')
+  && hBob.status === 'Kept on the server until both of you have it.' && hBob.canEnd
+  && endWords.includes('The server deletes what it still holds of this conversation, for both of you. Messages on your devices stay. Either of you can ask again.'), JSON.stringify([askWords, hBob, endWords]));
 await openDm(B, A);
-await openHistory(B);
-await B.waitFor(`document.querySelector('[data-testid=history-status]')?.textContent.trim() === 'Held until delivered · by the other person'`, 20000);
-const hAlice = await historyState(B);
+const hAlice = await keptRow(B);
+const aliceTakesBack = await B.ev(`!!document.querySelector('[data-testid=settings-take-back]')`);
 await closeHistory(B);
-ok('DK.9 Alice, whom Bob\'s keep serves: "Held until delivered · by the other person" and, under the keeper, "Ask the server to hold messages for offline users"',
-  hAlice.status === 'Held until delivered · by the other person' && hAlice.note === 'Ask the server to hold messages for offline users', JSON.stringify(hAlice));
+ok('DK.9 Alice, whom Bob\'s request serves: the same "Kept on the server until both of you have it.", nothing to ask or take back, and she can end it too',
+  hAlice.status === 'Kept on the server until both of you have it.' && hAlice.ask === null && hAlice.canEnd && !aliceTakesBack, JSON.stringify(hAlice));
 await openConversation(A, 'LongFast');
-if (!(await pillCloud(A))?.stored) await keepHistory(A, 'Keep history');
-await openHistory(A);
-const hChannel = await historyState(A);
+if (!(await pillCloud(A))?.stored) await askHistory(A);
+const hChannel = await keptRow(A);
 await closeHistory(A);
-ok('DK.10 a channel\'s History section keeps today\'s words: "Stored…", a channel\'s keeper note ("You keep this history on the server" or "Ask the server to store this history"), the public-key warning; none of the DM\'s',
-  /^Stored/.test(hChannel.status) && ['You keep this history on the server', 'Ask the server to store this history'].includes(hChannel.note) && hChannel.warning === 'Anyone can read this channel\'s history: it uses the public default key.'
-  && !/Held until delivered|offline users|every app in this conversation/.test(JSON.stringify(hChannel)), JSON.stringify(hChannel));
+ok('DK.10 a channel\'s History row has a channel\'s words: "Kept on the server for its members.", the public-key warning, no "End"; none of a message\'s',
+  hChannel.status === 'Kept on the server for its members.' && hChannel.warning === 'Anyone can read this channel\'s history: it uses the public default key.' && !hChannel.canEnd
+  && !/until both of you|every app in this conversation/.test(JSON.stringify(hChannel)), JSON.stringify(hChannel));
 
 for (const p of [A, B]) await p.close();
 done();

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using MQTTnet.Exceptions;
@@ -16,15 +17,21 @@ namespace RelayMessenger.Server.Relay.Broker;
 /// <summary>
 /// Connection and publish guards: who may connect (a service account, the radio login or our identity check), the topic
 /// ACL (<c>msh/</c>, and <c>web/</c> for a proven key), the ban on publishing by service accounts, the web publish rate
-/// limit, and the stamp every subscriber can trust (<see cref="RelayStamp"/>).
+/// limit, the admin's approval of what a web app sends on <c>msh/</c> where Relay Services is registered
+/// (<see cref="IBroadcastApproval"/>), and the stamp every subscriber can trust (<see cref="RelayStamp"/>).
 /// </summary>
 public static class RelayGuards
 {
-    /// <summary>The most topic filters one web session holds; the app uses three. Each is matched against every publish.</summary>
-    public const int MaxWebSubscriptions = 16;
+    /// <summary>
+    /// The most topic filters one web session holds: one for each Direct channel (<see cref="RelayProtocol.MaxWebChannels"/>), and the
+    /// app uses three more. Each is matched against every publish.
+    /// </summary>
+    public const int MaxWebSubscriptions = 64;
+
+    /// <summary>The most member certificates the relay checks for one connection; the next one closes it. A check takes about 0.2 ms.</summary>
+    public const int MaxCertificateChecks = 256;
 
     private const int MaxWebClientIdLength = 64;
-    private const string SubscriptionsKey = "relay-subscriptions";
 
     /// <summary>How long the identity check waits for the client's AUTH answer before it gives the connection up.</summary>
     private static readonly TimeSpan IdentityAnswerTimeout = TimeSpan.FromSeconds(10);
@@ -35,10 +42,15 @@ public static class RelayGuards
     /// </summary>
     public static readonly TimeSpan ClientTimeout = TimeSpan.FromSeconds(10);
 
-    public static void Attach(MqttServer server, PublishRateLimiter limiter, RelayAuthOptions auth, RelayClock clock, int devicePort, ILogger logger)
+    /// <param name="approval">Relay Services, when it is registered with this relay (<c>Approval:Url</c>). Null is a relay alone: nobody approves anything.</param>
+    public static void Attach(MqttServer server, PublishRateLimiter limiter, RelayAuthOptions auth, RelayClock clock, int devicePort, ILogger logger, IBroadcastApproval? approval)
     {
         var services = auth.ValidateServices(logger); // throws: a service named like the device login stops start-up
         logger.LogInformation("Relay service accounts loaded: {Count}.", services.Count);
+        if (approval is not null)
+            logger.LogInformation("Relay Services is registered (Approval:Url): what a web app sends on msh/ passes only with an admin's approval. Radios always pass.");
+        else if (services.Count > 0)
+            logger.LogWarning("There is a login for Relay Services (RelayAuth:Services), but it is not registered (Approval:Url is empty): nothing is administered, and every web app may broadcast.");
 
         server.ValidatingConnectionAsync += async e =>
         {
@@ -105,6 +117,9 @@ public static class RelayGuards
 
             // A failed proof does not refuse the connection, so the client cannot otherwise know that web/ is open to it.
             e.ResponseUserProperties!.Add(RelayWire.Property(RelayProtocol.WebDmProperty, identity.Proven ? 1 : 0));
+            e.ResponseUserProperties.Add(RelayWire.Property(RelayProtocol.WebChannelsProperty, RelayProtocol.MaxWebChannels));
+            // Registered, whether it is up or not: the app then knows before its first send that Broadcast needs an admin.
+            if (approval is not null) e.ResponseUserProperties.Add(RelayWire.Property(RelayProtocol.BroadcastApprovalProperty, 1));
 
             // Tell the client the publish limits it is held to (web sessions only).
             if (limiter.Enabled)
@@ -118,45 +133,58 @@ public static class RelayGuards
             }
         };
 
+        // The order of the checks is docs/approvals-contract.md §2.2. The broker works on one packet of a client at a time, so the wait
+        // for an answer holds up this client and nobody else. A Will message comes through here as well.
         var forwarded = new ForwardedWebPackets();
-        server.InterceptingPublishAsync += args =>
+        server.InterceptingPublishAsync += async args =>
         {
             var topic = args.ApplicationMessage.Topic;
             var kind = ClientKinds.Get(args.SessionItems);
+            var identity = RelayIdentities.Get(args.SessionItems);
 
             // The kind belongs to the session, the login to this connection. They agree unless a connection came to hold a
             // session another one made (two CONNECTs for one client id crossing): nothing it sends is passed on.
             if (!string.Equals(ClientKinds.LoginOf(args.SessionItems), args.UserName ?? "", StringComparison.Ordinal))
             {
-                args.ProcessPublish = false;
-                args.Response.ReasonCode = MqttPubAckReasonCode.NotAuthorized;
+                Refuse(args);
                 logger.LogWarning("Client {Client} holds a session made with another login; its publish is dropped and it is disconnected.", args.ClientId);
                 Disconnect(server, args.ClientId, MqttDisconnectReasonCode.NotAuthorized, "Not authorized", logger);
-                return Task.CompletedTask;
+                return;
             }
 
             // First the limit: a publish we refuse costs us as much as one we take.
             var decision = limiter.Check(args.ClientId, kind, TopicAcl.IsWebNamespace(topic));
             if (decision != PublishRateLimiter.Decision.Allowed)
             {
-                args.ProcessPublish = false; // dropped: not delivered
-                args.Response.ReasonCode = MqttPubAckReasonCode.QuotaExceeded; // so the client knows this one did not get through
+                Refuse(args, MqttPubAckReasonCode.QuotaExceeded); // so the client knows this one did not get through
                 if (decision == PublishRateLimiter.Decision.ExceededFirstTime)
                 {
                     logger.LogWarning("Client {Client} exceeded its publish rate limit; disconnecting it.", args.ClientId);
                     Disconnect(server, args.ClientId, MqttDisconnectReasonCode.MessageRateTooHigh, "Message rate too high", logger);
                 }
-                return Task.CompletedTask;
+                return;
             }
 
             // A service account never publishes, on either listener, nor through a Will message (MQTTnet dispatches a Will
             // through this interceptor with the session's items). A publishing account would reach radios.
-            if (!TopicAcl.MayPublish(kind, RelayIdentities.Get(args.SessionItems), topic, args.ApplicationMessage.Payload.Length))
+            var held = kind == ClientKind.Web ? WebSubscriptions.Of(args.SessionItems) : null;
+            if (!TopicAcl.MayPublish(kind, identity, topic, args.ApplicationMessage.Payload.Length, held))
             {
-                args.ProcessPublish = false;
-                args.Response.ReasonCode = MqttPubAckReasonCode.NotAuthorized; // a refused publish is never acknowledged as accepted
+                Refuse(args);
                 logger.LogWarning("Blocked unauthorized publish attempt by {Kind} {Client} on topic: {Topic} ({Length} bytes)", kind, args.ClientId, ForLog(topic), args.ApplicationMessage.Payload.Length);
-                return Task.CompletedTask;
+                return;
+            }
+
+            // Where Relay Services is registered it is asked about everything a web app sends on msh/. A radio acts on the envelope and
+            // never looks at the topic, so the two have to say the same, or an approval of one would let the other pass. A gateway
+            // radio with its MQTT encryption off would send an open packet on with the channel's key.
+            MeshEnvelopeHeader? broadcast = null;
+            if (approval is not null && kind == ClientKind.Web && !TopicAcl.IsWebNamespace(topic) &&
+                !BroadcastEnvelope.TryRead(topic, args.ApplicationMessage.Payload.ToArray(), out broadcast))
+            {
+                Refuse(args);
+                logger.LogWarning("Blocked a publish of {Client} on topic {Topic}: its envelope cannot be read, is open, or names another channel.", args.ClientId, ForLog(topic));
+                return;
             }
 
             // RADIO SAFETY: never keep a retained message. The broker would hand it to every later subscriber, e.g. a
@@ -168,33 +196,49 @@ public static class RelayGuards
             args.ApplicationMessage.QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce;
             args.ApplicationMessage.Dup = false;
 
-            // RADIO SAFETY: a packet a web client sends again because our acknowledgment got lost is acknowledged, but not passed on again.
-            if (kind == ClientKind.Web && !forwarded.TryAdd(topic, args.ApplicationMessage.Payload))
+            if (kind == ClientKind.Web)
             {
-                args.ProcessPublish = false;
-                logger.LogDebug("Client {Client} sent a packet again that was already passed on.", args.ClientId);
-                return Task.CompletedTask;
+                // RADIO SAFETY: a packet a web client sends again because our acknowledgment got lost is acknowledged, but not passed on
+                // again. It is no new broadcast, so nobody is asked: the radios have it, also when Relay Services is down by now.
+                var packet = ForwardedWebPackets.Fingerprint(topic, args.ApplicationMessage.Payload);
+                var isRepeat = forwarded.Contains(packet);
+                if (!isRepeat)
+                {
+                    if (broadcast is not null && !await MayBroadcastAsync(approval!, args, identity, broadcast, logger)) return;
+                    // Remembered only now, so a refused packet can be sent again. RADIO SAFETY: the client may have reconnected and sent the
+                    // same packet again while this copy waited for its answer. Only one of the two gets through here.
+                    isRepeat = !forwarded.TryAdd(packet);
+                }
+                if (isRepeat)
+                {
+                    args.ProcessPublish = false;
+                    logger.LogDebug("Client {Client} sent a packet again that was already passed on.", args.ClientId);
+                    return;
+                }
             }
             RelayStamp.Apply(args, clock);
-            return Task.CompletedTask;
         };
 
-        // Nobody may subscribe outside msh/, but for the web/ filters of a proven key (a service account: its four).
+        // Nobody may subscribe outside msh/, but for the web/ filters of a proven key, of a Direct channel with its certificate, and of a
+        // service account. MQTTnet asks once for each filter and gives every call the same property list, so the list is never edited.
         server.InterceptingSubscriptionAsync += args =>
         {
             var topic = args.TopicFilter?.Topic;
             var kind = ClientKinds.Get(args.SessionItems);
-            var allowed = TopicAcl.MaySubscribe(kind, RelayIdentities.Get(args.SessionItems), topic);
-            if (allowed && (kind != ClientKind.Web || SubscriptionsOf(args.SessionItems).TryHold(topic!))) return Task.CompletedTask;
+            var held = WebSubscriptions.Of(args.SessionItems);
+            var allowed = TopicAcl.MaySubscribe(kind, RelayIdentities.Get(args.SessionItems), topic, held, args.UserProperties);
+            args.UserProperties = null; // MQTTnet would send the client's own properties, its certificates, back in the SUBACK
+            if (allowed && (kind != ClientKind.Web || held.TryHold(topic!))) return Task.CompletedTask;
 
             logger.LogWarning("Blocked a subscription of {Client} ({Why}): {Topic}", args.ClientId, allowed ? "too many" : "not authorized", ForLog(topic));
             args.ProcessSubscription = false;
+            args.Response.ReasonCode = MqttSubscribeReasonCode.NotAuthorized; // else the SUBACK says "granted", and the app writes to a channel once it has that
             args.CloseConnection = true;
             return Task.CompletedTask;
         };
         server.InterceptingUnsubscriptionAsync += args =>
         {
-            if (ClientKinds.Get(args.SessionItems) == ClientKind.Web) SubscriptionsOf(args.SessionItems).Release(args.Topic);
+            if (ClientKinds.Get(args.SessionItems) == ClientKind.Web) WebSubscriptions.Of(args.SessionItems).Release(args.Topic);
             return Task.CompletedTask;
         };
 
@@ -250,6 +294,42 @@ public static class RelayGuards
         };
     }
 
+    /// <summary>The publish goes nowhere, and its sender is told so: a refused publish is never acknowledged as accepted.</summary>
+    private static void Refuse(InterceptingPublishEventArgs args, MqttPubAckReasonCode reason = MqttPubAckReasonCode.NotAuthorized)
+    {
+        args.ProcessPublish = false;
+        args.Response.ReasonCode = reason;
+    }
+
+    /// <summary>
+    /// Asks Relay Services about one packet of a web app, and refuses it on anything but a yes. A sealed message is asked about under the
+    /// key its session proved, so it must name that key's node as its sender; a packet on a channel's topic by its channel alone, also
+    /// when it goes to one node. Only a refusal that comes from the approval says why (<see cref="RelayProtocol.BroadcastRefusalProperty"/>):
+    /// with it the app sends the text on <c>web/</c> instead.
+    /// </summary>
+    private static async Task<bool> MayBroadcastAsync(IBroadcastApproval approval, InterceptingPublishEventArgs args, RelayIdentity? identity, MeshEnvelopeHeader packet, ILogger logger)
+    {
+        var channel = packet.Conversation.ChannelName;
+        BroadcastVerdict verdict;
+        if (channel is not null) verdict = await approval.ForChannelAsync(channel, packet.Conversation.ChannelHash, args.CancellationToken);
+        else if (identity is { Proven: true } && packet.From == identity.Node) verdict = await approval.ForMessageAsync(identity.PublicKey, packet.To, args.CancellationToken);
+        else
+        {
+            Refuse(args);
+            logger.LogWarning("Blocked a sealed message of {Client}: its sender is not the node of a key the session proved.", args.ClientId);
+            return false;
+        }
+        if (verdict == BroadcastVerdict.Allowed) return true;
+
+        Refuse(args);
+        var notApproved = verdict == BroadcastVerdict.NotApproved;
+        args.Response.UserProperties = [RelayWire.Property(RelayProtocol.BroadcastRefusalProperty, notApproved ? RelayProtocol.BroadcastNotApproved : RelayProtocol.BroadcastUnchecked)];
+        // Without an answer whoever asked has logged it, once for many packets.
+        logger.Log(notApproved ? LogLevel.Information : LogLevel.Debug, "Refused a broadcast of {Client} on {Channel}: {Why}.", args.ClientId,
+            ForLog(channel ?? MeshTopic.PkiChannel), notApproved ? "not approved" : "Relay Services gave no answer");
+        return false;
+    }
+
     // Not awaited: this is called inside the client's own packet loop. (MQTTnet's StopAsync sends the MQTT 5 DISCONNECT with
     // the reason, then closes; for 3.1.1 clients it just closes.)
     private static void Disconnect(MqttServer server, string clientId, MqttDisconnectReasonCode reason, string text, ILogger logger)
@@ -282,21 +362,6 @@ public static class RelayGuards
     {
         try { return await server.GetSessionAsync(clientId); }
         catch (InvalidOperationException) { return null; }
-    }
-
-    /// <summary>The filters a web session holds, counted.</summary>
-    private sealed class HeldSubscriptions
-    {
-        private readonly HashSet<string> _filters = new(StringComparer.Ordinal);
-        public bool TryHold(string filter) { lock (_filters) return _filters.Contains(filter) || (_filters.Count < MaxWebSubscriptions && _filters.Add(filter)); }
-        public void Release(string filter) { lock (_filters) _filters.Remove(filter); }
-    }
-
-    private static HeldSubscriptions SubscriptionsOf(System.Collections.IDictionary items)
-    {
-        if (items[SubscriptionsKey] is HeldSubscriptions held) return held;
-        items[SubscriptionsKey] = held = new HeldSubscriptions();
-        return held;
     }
 
     /// <summary>What a client named (a topic, an id) as it may stand in the log: short, and on one line.</summary>

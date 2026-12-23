@@ -6,14 +6,11 @@ namespace RelayMessenger.Client.Services;
 
 /// <summary>
 /// The push part of Relay Services (<c>ServicesRoutes.Push*</c>), authorised by the identity token. A channel is named by its
-/// id and proved with this identity's member certificate (docs/no-server-keys-plan.md §2.9): nothing secret is sent, there is no
+/// Direct side, which tells no name, and proved with this identity's member certificate (docs/no-server-keys-plan.md §2.9): nothing secret is sent, there is no
 /// challenge, and no key is uploaded. Never throws: every call is a <see cref="ServicesResult"/>.
 /// </summary>
 public sealed class PushClient(IRelayServicesClient services, ConversationIds ids)
 {
-    /// <summary>Whether the channel has a key to prove membership with: an unencrypted channel has none.</summary>
-    public bool CanProve(ChannelConfig channel) => ids.Channel(channel) is { IsKeyless: false };
-
     /// <summary>The key to subscribe the browser with; 404 when the server sends no notifications.</summary>
     public Task<ServicesResult<VapidResponse>> GetVapidKeyAsync(CancellationToken ct = default)
         => services.SendAsync<VapidResponse>(HttpMethod.Get, ServicesRoutes.PushVapid, ct: ct);
@@ -32,9 +29,9 @@ public sealed class PushClient(IRelayServicesClient services, ConversationIds id
     public Task<ServicesResult> UnsubscribeAsync(string endpoint, CancellationToken ct = default)
         => services.SendAsync(HttpMethod.Post, ServicesRoutes.PushUnsubscribe, new PushUnregisterBody(endpoint), ct);
 
-    // Every channel that has a key, each with the certificate of this identity.
+    // Every channel's Direct side, each with the certificate of this identity.
     private ConversationProof[] ProofsOf(IReadOnlyList<ChannelConfig> channels)
-        => channels.Select(c => ids.Channel(c) is { IsKeyless: false } id && ids.CertificateOf(c) is { } cert ? new ConversationProof(id.ToString(), cert) : null)
+        => channels.Select(c => ids.DirectSide(c) is { } side ? ids.ProofFor(c, side) : null)
             .OfType<ConversationProof>()
             .Take(ServicesLimits.MaxConversations)
             .ToArray();

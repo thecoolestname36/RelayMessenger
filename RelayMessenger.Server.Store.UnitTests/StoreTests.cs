@@ -24,7 +24,7 @@ public sealed class StoreTests
         using var store = TestStore.Start("secret");
         using var http = store.Client();
         if (given is not null) http.DefaultRequestHeaders.Authorization = new("Bearer", given);
-        foreach (var route in new[] { StoreHistoryRoutes.Packets, StoreHistoryRoutes.Page, StoreHistoryRoutes.Purge, StoreHistoryRoutes.Cursors })
+        foreach (var route in new[] { StoreHistoryRoutes.Packets, StoreHistoryRoutes.Page, StoreHistoryRoutes.Purge, StoreHistoryRoutes.Cursors, StoreHistoryRoutes.Joined, StoreHistoryRoutes.Forget })
             Assert.Equal(HttpStatusCode.Unauthorized, (await http.PostAsJsonAsync(route, new { })).StatusCode);
         foreach (var route in new[] { StoreHistoryRoutes.Usage, StoreHistoryRoutes.Newest, "/" })
             Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync(route)).StatusCode);
@@ -45,7 +45,7 @@ public sealed class StoreTests
     public async Task APacket_ComesBackExactlyAsItWasStored()
     {
         using var store = TestStore.Start();
-        var dm = Packet with { Bucket = ConversationId.Direct(0xFFFFFFF0, 7), From = 0xFFFFFFF0, Id = uint.MaxValue, RelayTimeMs = 1_797_000_000_123, Trusted = false, SenderKey = "c2VuZGVy" };
+        var dm = Packet with { Bucket = ConversationId.Direct(0xFFFFFFF0, 7), From = 0xFFFFFFF0, Id = uint.MaxValue, RelayTimeMs = 1_797_000_000_123, Proven = false, SenderKey = "c2VuZGVy" };
         var r = store.Repository(null);
         await r.AddAsync(dm);
         var back = Assert.Single((await r.GetPageAsync([new PageSource(dm.Bucket, 0)], null, 10)).Packets);
@@ -60,6 +60,11 @@ public sealed class StoreTests
     [InlineData("/history/cursors", "{}")]
     [InlineData("/history/cursors", """{"key":"A","moves":[{"bucket":"nonsense","upToMs":100}]}""")]
     [InlineData("/history/cursors", """{"moves":[{"bucket":"ch:8:LongFast","upToMs":100}]}""")]
+    [InlineData("/history/joined", "{}")]
+    [InlineData("/history/joined", """{"key":"A","buckets":["nonsense"],"nowMs":100}""")]
+    [InlineData("/history/joined", """{"buckets":["ch:8:LongFast"],"nowMs":100}""")]
+    [InlineData("/history/forget", "{}")]
+    [InlineData("/history/forget", """{"bucket":"dc:nonsense"}""")]
     [InlineData("/history/page", "{}")]
     [InlineData("/history/page", """{"sources":[{"bucket":"nonsense"}],"limit":5}""")]
     [InlineData("/history/page", """{"sources":[],"limit":0}""")]
@@ -80,6 +85,29 @@ public sealed class StoreTests
     [InlineData("History:MaxPackets", "0")]
     public void ABadSetting_StopsItAtStartUp(string key, string value)
         => Assert.Throws<InvalidOperationException>(() => TestStore.Build(new() { [key] = value }));
+
+    /// <summary>
+    /// The store answers and never asks (docs/approvals-contract.md §5): its code refers to nothing that opens a connection, neither
+    /// .NET's nor History's own caller of a store, which is in the library it shares with Relay Services.
+    /// </summary>
+    [Fact]
+    public void TheStore_CallsNoOtherServer()
+    {
+        Assert.DoesNotContain(TypesReferredToBy(typeof(Program).Assembly), CallsAServer);
+        Assert.Contains(TypesReferredToBy(typeof(StoreTests).Assembly), CallsAServer); // these tests do: the check can fail
+        Assert.Contains(TypesReferredToBy(typeof(RemoteHistoryRepository).Assembly), CallsAServer);
+
+        static bool CallsAServer(string type) => type is nameof(RemoteHistoryRepository) or "Socket" or "TcpClient" or "UdpClient" or "ClientWebSocket"
+            or "WebClient" or "WebRequest" or "HubConnectionBuilder" or "SocketsHttpHandler" or "HttpMessageInvoker"
+            || type.Contains("HttpClient", StringComparison.Ordinal);
+    }
+
+    private static List<string> TypesReferredToBy(Assembly assembly)
+    {
+        using var pe = new PEReader(File.OpenRead(assembly.Location));
+        var metadata = pe.GetMetadataReader();
+        return metadata.TypeReferences.Select(h => metadata.GetString(metadata.GetTypeReference(h).Name)).ToList();
+    }
 
     /// <summary>
     /// Radio safety: the process that holds old packets has no way to reach the relay. Its own code and the storage library do

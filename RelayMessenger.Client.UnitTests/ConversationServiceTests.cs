@@ -22,7 +22,7 @@ public class ConversationServiceTests
     {
         _mqtt.SetupGet(m => m.Region).Returns("US");
         var identity = _identityService = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
-        _channels = TestChannels.WithLongFast(_storage.Object);
+        _channels = TestChannels.WithLongFast(_storage.Object).OnBroadcast();
         _router = new MessageRouterService(_mqtt.Object, _nodes, identity, _channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
         _router.InboundSlice = TimeSpan.MaxValue; // handle each raised packet synchronously
         _svc = new ConversationService(_router, _channels, _nodes);
@@ -122,7 +122,7 @@ public class ConversationServiceTests
         _nodes.UpdateUser(new MeshUser(other.NodeNum, "Bob", "BOB", other.PublicKey, "", DateTime.UtcNow));
         Raise(MeshPacketCodec.BuildPkiPacket("US", other, me.NodeNum, me.PublicKey, MeshPacketCodec.TextData("psst")));
 
-        var dm = Assert.Single(_svc.GetConversations(), c => c.Key.IsDirect);
+        var dm = Assert.Single(_svc.GetConversations(), c => c.Key.IsMessage);
         Assert.Equal("Bob", dm.Title);
         Assert.Equal("Bob: psst", dm.Subtitle);
         Assert.Equal(1, dm.UnreadCount);
@@ -186,7 +186,7 @@ public class ConversationServiceTests
         var me = _identityService.Current!;
         _nodes.UpdateUser(new MeshUser(other.NodeNum, "Robin", "RBN", other.PublicKey, "", DateTime.UtcNow));
         Raise(MeshPacketCodec.BuildPkiPacket("US", other, me.NodeNum, me.PublicKey, MeshPacketCodec.TextData(text)));
-        return Assert.Single(_svc.GetConversations(), c => c.Key.IsDirect);
+        return Assert.Single(_svc.GetConversations(), c => c.Key.IsMessage);
     }
 
     [Fact]
@@ -210,7 +210,7 @@ public class ConversationServiceTests
         var other = MeshPacketCodecTests.NewIdentity();
         _nodes.UpdateUser(new MeshUser(other.NodeNum, "Robin", "RBN", other.PublicKey, "", DateTime.UtcNow));
         InboundChannelText(other, LocationShare.Text(other.NodeNum));
-        Assert.Equal("Robin: @Robin shared their location", Assert.Single(_svc.GetConversations(), c => !c.Key.IsDirect).Subtitle);
+        Assert.Equal("Robin: @Robin shared their location", Assert.Single(_svc.GetConversations(), c => !c.Key.IsMessage).Subtitle);
     }
 
     [Fact]
@@ -226,7 +226,7 @@ public class ConversationServiceTests
     {
         var share = new ChatMessage(1, 0xaa, 0xbb, "x", LocationShare.Text(0xaa), null, true, false, DateTime.UtcNow);
         Assert.Equal("Robin shared their location", ConversationService.ShownText(share, _ => "Robin", "Robin"));
-        var inChannel = share with { IsDirect = false, Channel = "LongFast" };
+        var inChannel = share with { IsMessage = false, Channel = "LongFast" };
         Assert.Equal("@Robin shared their location", ConversationService.ShownText(inChannel, _ => "Robin", "Robin"));
         var someoneElse = share with { Text = LocationShare.Text(0xcc) };
         Assert.Equal("@Dana shared their location", ConversationService.ShownText(someoneElse, _ => "Dana", "Robin"));

@@ -6,7 +6,7 @@ namespace RelayMessenger.Client.Services.RelayServices;
 public interface IServicesHubLink : IAsyncDisposable
 {
     bool IsConnected { get; }
-    event Action? AccessChanged;
+    event Action<ApprovalNews>? ApprovalChanged;
     event Action<int>? AdminChanged;
     event Action<string>? StatusChanged;
 

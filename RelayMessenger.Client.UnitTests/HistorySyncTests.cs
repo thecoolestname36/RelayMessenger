@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.History;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Client.Services.RelayServices;
@@ -22,6 +23,7 @@ public class HistorySyncTests
     private readonly NodeService _nodes = new(NullLogger<NodeService>.Instance);
     private readonly MeshIdentityService _identity;
     private readonly ConversationIds _ids;
+    private readonly ApprovalsClient _approvals;
     private readonly ChannelService _channels;
     private readonly MessageRouterService _router;
     private readonly ConversationService _conversations;
@@ -55,7 +57,9 @@ public class HistorySyncTests
         });
         _identity = new MeshIdentityService(_storage.Object, NullLogger<MeshIdentityService>.Instance);
         _channels = TestChannels.WithLongFast(_storage.Object);
-        _ids = new ConversationIds(_channels, _identity, _nodes, new ChannelKeyring());
+        _ids = new ConversationIds(_channels, _identity, _nodes, new ChannelKeyring(),
+            name => _conversations!.GetMessages(ConversationKey.ForChannel(name)).Any(m => m.Mode == RelayMessenger.Client.Services.Direct.DeliveryMode.Broadcast));
+        _approvals = new ApprovalsClient(_services, _identity, _channels, _ids, _storage.Object);
         _mqtt.SetupGet(m => m.Region).Returns("US");
         _mqtt.SetupGet(m => m.BrokerUrl).Returns(Broker);
         _mqtt.SetupGet(m => m.IsConnected).Returns(false);
@@ -68,9 +72,10 @@ public class HistorySyncTests
         _pages = _ => new HistoryPageResponse([], false, _asOf);
         _services.Handle = (method, route, body) => route switch
         {
-            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, true, false)).ToArray(), _epoch), null),
+            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, true)).ToArray(), _epoch), null),
             ServicesRoutes.HistoryPage => (200, _pages((HistoryPageRequest)body!), null),
-            ServicesRoutes.HistoryStatus => (200, new HistoryStatusResponse(((HistoryStatusRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, true, true, Mine: true)).ToArray()), null),
+            ServicesRoutes.HistoryStatus => (200, new HistoryStatusResponse(((HistoryStatusRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, false)).ToArray()), null),
+            ServicesRoutes.ApprovalStatus => (200, new ApprovalStatusResponse(((ApprovalStatusRequest)body!).Conversations.Select(c => new ApprovalStatus(c.Id, ApprovalStates.None)).ToArray()), null),
             ServicesRoutes.HistoryCursors => (_cursorStatus, null, null),
             _ => (200, null, null),
         };
@@ -85,7 +90,7 @@ public class HistorySyncTests
             {
                 if (_beforeHandled is { } gate) await gate();
                 lock (_handled) _handled.Add((topic, at));
-            }, _channels, _conversations, _choices, _identity, _ids, _storage.Object,
+            }, _channels, _conversations, _choices, _identity, _ids, _storage.Object, _approvals,
             addPageHideFlush: null, visibility: _visibility, logger: NullLogger<HistorySync>.Instance,
             saveHeld: () => { lock (_order) _order.Add("held"); return Task.CompletedTask; },
             flushArchive: () => { lock (_order) _order.Add("flush"); return Task.CompletedTask; })
@@ -118,7 +123,8 @@ public class HistorySyncTests
     private List<HistoryPageRequest> Pages() => _services.To(ServicesRoutes.HistoryPage).Select(c => (HistoryPageRequest)c.Body!).ToList();
     private List<HistorySyncRequest> Syncs() => _services.To(ServicesRoutes.HistorySync).Select(c => (HistorySyncRequest)c.Body!).ToList();
 
-    private static readonly string ChanId = TestIds.Channel("LongFast", "AQ==");
+    private static readonly string ChanId = TestIds.DirectSide("LongFast", "AQ==");
+    private static readonly string AirId = TestIds.Channel("LongFast", "AQ==");
     private static ConversationKey ChanKey => ConversationKey.ForChannel("LongFast");
     private static HistoryPacket Packet(long relayMs) => new("msh/US/2/e/LongFast/!00000001", [1, 2, 3], relayMs);
 
@@ -140,16 +146,22 @@ public class HistorySyncTests
         lock (_handled) Assert.Equal([9_000L, 8_000L], _handled.Select(h => new DateTimeOffset(h.At!.Value).ToUnixTimeMilliseconds()).ToArray()); // newest first
         Assert.NotNull(sync.GetStatus(ChanKey));
         Assert.True(sync.GetStatus(ChanKey)!.Stored);
-        Assert.Equal(ChanId, sync.ConversationIdFor(ChanKey)!.ToString());
+        Assert.DoesNotContain(AirId, Syncs()[0].Conversations.Select(c => c.Id)); // never on the air: the server is not told its name
     }
 
     private bool Certifies(string id, string? proof)
-        => KeyedConversationId.TryParse(id, out var k) && k.TryGetChannelKey(out var key) && proof is not null
-            && ChannelSignature.VerifyMember(key, _identity.Current!.PublicKey, k.ChannelName, Convert.FromBase64String(proof));
+    {
+        if (!KeyedConversationId.TryParse(id, out var k) || !k.TryGetChannelKey(out var key) || proof is null) return false;
+        var certificate = Convert.FromBase64String(proof);
+        return k.ChannelId is { } channelId
+            ? DirectChannel.VerifyMember(channelId, _identity.Current!.PublicKey, certificate)
+            : ChannelSignature.VerifyMember(key, _identity.Current!.PublicKey, k.ChannelName, certificate);
+    }
 
     [Fact]
-    public async Task Sync_Status_Page_Lease_AndWatch_CarryTheCertificate()
+    public async Task Sync_Status_Page_AndWatch_CarryACertificateForEachSide()
     {
+        _channels.OnBroadcast(); // it was on the air: the server is told both sides
         await _identity.GetAsync();
         var peer = TestIds.Learn(_nodes, 5);
         _conversations.EnsureThread(ConversationKey.ForDirect(peer));
@@ -159,23 +171,68 @@ public class HistorySyncTests
         Connect();
         await Until(() => !sync.IsPending && Pages().Count > 0);
 
-        // sync: the channel with its certificate, the DM with none
+        // sync: each side of the channel with its own certificate, the DM with none
         var set = Syncs()[0].Conversations;
         Assert.True(Certifies(ChanId, set.Single(c => c.Id == ChanId).Proof));
+        Assert.True(Certifies(AirId, set.Single(c => c.Id == AirId).Proof));
+        Assert.NotEqual(set.Single(c => c.Id == ChanId).Proof, set.Single(c => c.Id == AirId).Proof);
         Assert.Null(set.Single(c => c.Id == dm).Proof);
         // page
-        var paged = Pages()[0].Conversations.Single(c => c.Id == ChanId);
-        Assert.True(Certifies(ChanId, paged.Proof));
+        Assert.All(new[] { ChanId, AirId }, id => Assert.True(Certifies(id, Pages().SelectMany(p => p.Conversations).First(c => c.Id == id).Proof)));
         // watch
-        Assert.True(Certifies(ChanId, _services.Watched.Single(w => w.Id == ChanId).Proof));
+        Assert.All(new[] { ChanId, AirId }, id => Assert.True(Certifies(id, _services.Watched.Single(w => w.Id == id).Proof)));
         // status
-        Assert.True(await sync.RefreshStatusesAsync());
-        var asked = ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus).Last().Body!).Conversations;
-        Assert.True(Certifies(ChanId, asked.Single(c => c.Id == ChanId).Proof));
-        // lease
-        var history = new RelayHistoryService(_services, _mqtt.Object, _channels, _identity, _ids, _storage.Object, NullLogger<RelayHistoryService>.Instance, _choices);
-        await history.AddLeaseAsync(ChanKey);
-        Assert.True(Certifies(ChanId, ((LeaseBody)_services.To(ServicesRoutes.HistoryLeases).Single().Body!).Proof));
+        _services.RaiseStatusChanged(AirId);
+        await Until(() => _services.To(ServicesRoutes.HistoryStatus).Count > 0);
+        Assert.True(Certifies(AirId, ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus).Last().Body!).Conversations.Single().Proof));
+    }
+
+    [Fact]
+    public async Task ABroadcastMessageInAChannel_AddsItsBroadcastSide()
+    {
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending);
+        Assert.DoesNotContain(AirId, Syncs()[0].Conversations.Select(c => c.Id));
+
+        var radio = TestIds.Identity(3);
+        var heard = MeshPacketCodec.BuildChannelPacket("US", radio, _channels.Channels[0], MeshPacketCodec.TextData("from a radio"));
+        _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(heard.Topic, heard.Payload, null, false));
+
+        await Until(() => Syncs().Any(s => s.Conversations.Any(c => c.Id == AirId)));
+    }
+
+    [Fact]
+    public async Task AnApprovalOfHistory_TellsNoNameOfAChannelThatWasNeverOnTheAir()
+    {
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && sync.Statuses.Count > 0);
+
+        _services.RaiseApprovalChanged(new ApprovalNews(ApprovalKinds.History, ChanId, ApprovalStates.Approved));
+
+        await Until(() => _services.To(ServicesRoutes.HistoryStatus).Count > 0);
+        Assert.All(_services.To(ServicesRoutes.HistoryStatus), c => Assert.Equal([ChanId], ((HistoryStatusRequest)c.Body!).Conversations.Select(e => e.Id).Distinct()));
+        Assert.DoesNotContain(_services.Watched, w => w.Id == AirId);
+    }
+
+    [Fact]
+    public async Task AnApprovalOfHistory_IsFollowedByAStatusOfEverySide_SoTheMemberJoins()
+    {
+        _channels.OnBroadcast();
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && sync.Statuses.Count > 0);
+
+        _services.RaiseApprovalChanged(new ApprovalNews(ApprovalKinds.History, ChanId, ApprovalStates.Approved));
+
+        await Until(() => _services.To(ServicesRoutes.HistoryStatus)
+            .Any(c => ((HistoryStatusRequest)c.Body!).Conversations.Select(e => e.Id).ToHashSet().IsSupersetOf([ChanId, AirId])));
+        var asked = ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus)[0].Body!).Conversations;
+        Assert.All(asked, c => Assert.True(Certifies(c.Id, c.Proof)));
     }
 
     [Fact]
@@ -188,8 +245,8 @@ public class HistorySyncTests
         Connect();
         await Until(() => Syncs().Count > 0);
 
-        Assert.Null(sync.ConversationIdFor(ConversationKey.ForDirect(stranger)));
-        Assert.All(Syncs()[0].Conversations, c => Assert.StartsWith("ch:", c.Id));
+        Assert.Null(_ids.For(ConversationKey.ForDirect(stranger)));
+        Assert.All(Syncs()[0].Conversations, c => Assert.StartsWith("dc:", c.Id));
         Assert.False(sync.HasHole(ConversationKey.ForDirect(stranger)));
     }
 
@@ -201,29 +258,30 @@ public class HistorySyncTests
         var named = KeyedConversationId.Direct(_identity.Current!.PublicKey, other.PublicKey).ToString();
         // The server lists a stored DM that names our key: the thread is filed under the node the key makes, and nothing more.
         _services.Handle = (method, route, body) => route == ServicesRoutes.HistorySync
-            ? (200, new HistorySyncResponse([new HistoryStatus(named, true, false)], _epoch), null)
+            ? (200, new HistorySyncResponse([new HistoryStatus(named, true)], _epoch), null)
             : (200, new HistoryPageResponse([], false, _asOf), null);
         var sync = NewSync();
         Connect();
         await Until(() => sync.Statuses.ContainsKey(named));
 
         Assert.Null(_nodes.GetPublicKey(other.NodeNum));
-        Assert.Null(sync.ConversationIdFor(ConversationKey.ForDirect(other.NodeNum))); // so the thread still has no id of its own
+        Assert.Null(_ids.For(ConversationKey.ForDirect(other.NodeNum))); // so the thread still has no id of its own
     }
 
     [Fact]
-    public async Task AChannelWithNoEncryption_IsNeverSentToHistory()
+    public async Task AChannelWithNoEncryption_IsInTheSetAsAnyOther_ItsBroadcastSideWithoutAProof()
     {
-        await _channels.SaveAsync([new ChannelConfig("LongFast", "AQ=="), new ChannelConfig("Open", ""), new ChannelConfig("Zero", "AA==")]);
+        await _channels.SaveAsync([new ChannelConfig("Open", "").OnAir(1)]);
         await _identity.GetAsync();
         var sync = NewSync();
         Connect();
         await Until(() => Syncs().Count > 0);
 
-        var set = Syncs()[0].Conversations.Select(c => c.Id).ToArray();
-        Assert.Contains(ChanId, set);
-        Assert.DoesNotContain(set, c => c.EndsWith(":Open") || c.EndsWith(":Zero"));
-        Assert.True(sync.ConversationIdFor(ConversationKey.ForChannel("Open"))!.IsKeyless);
+        var set = Syncs()[0].Conversations;
+        var direct = set.Single(c => c.Id == TestIds.DirectSide("Open", ""));
+        Assert.True(Certifies(direct.Id, direct.Proof));
+        Assert.Null(set.Single(c => c.Id == TestIds.Channel("Open", "")).Proof);
+        Assert.Equal(2, set.Length);
     }
 
     [Fact]
@@ -496,26 +554,12 @@ public class HistorySyncTests
         var sync = NewSync();
         Connect();
         await Until(() => !sync.IsPending && sync.Statuses.Count > 0);
-        Assert.False(sync.GetStatus(ChanKey)!.Mine);
+        Assert.True(sync.GetStatus(ChanKey)!.Stored);
 
-        _services.RaiseStatusChanged(ChanId);
+        _services.RaiseStatusChanged(ChanId); // deleted
 
-        await Until(() => sync.GetStatus(ChanKey)!.Mine);
+        await Until(() => !sync.GetStatus(ChanKey)!.Stored);
         Assert.Equal([ChanId], ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus).Single().Body!).Conversations.Select(c => c.Id));
-    }
-
-    [Fact]
-    public async Task AccessChanged_FetchesEveryWatchedStatus()
-    {
-        await _identity.GetAsync();
-        var sync = NewSync();
-        Connect();
-        await Until(() => !sync.IsPending && sync.Statuses.Count > 0);
-
-        _services.RaiseAccessChanged();
-
-        await Until(() => _services.To(ServicesRoutes.HistoryStatus).Count > 0);
-        Assert.Contains(ChanId, ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus)[0].Body!).Conversations.Select(c => c.Id));
     }
 
     [Fact]
@@ -678,12 +722,25 @@ public class HistorySyncTests
     {
         var (sync, dm) = await ConnectedWithDmAsync();
         await sync.SaveAsync();
-        var topic = WebTopic.Build(WebTopic.Text, _identity.Current!.PublicKey, TestIds.Identity(5).PublicKey).Topic;
+        var topic = WebTopic.ForMessage(WebTopic.Text, _identity.Current!.PublicKey, TestIds.Identity(5).PublicKey).Topic;
 
         sync.OnLiveHandled(new MeshDelivery(topic, [1], DateTimeOffset.FromUnixTimeMilliseconds(_asOf + 7_000).UtcDateTime, false));
         await sync.SaveAsync();
 
         Assert.Equal([new HistoryCursor(dm, _asOf + 7_000)], Cursors()[1]);
+    }
+
+    [Fact]
+    public async Task ATextInADirectChannel_IsNoDm_AndSendsNoCursor()
+    {
+        var (sync, _) = await ConnectedWithDmAsync();
+        await sync.SaveAsync();
+        var topic = WebTopic.ForChannel(WebTopic.Text, DirectChannelKeys.Derive("LongFast", MeshCrypto.ExpandPsk("AQ==")).ChannelId, TestIds.Identity(5).PublicKey).Topic;
+
+        sync.OnLiveHandled(new MeshDelivery(topic, [1], DateTimeOffset.FromUnixTimeMilliseconds(_asOf + 7_000).UtcDateTime, false));
+        await sync.SaveAsync();
+
+        Assert.Single(Cursors());
     }
 
     [Fact]
@@ -746,7 +803,7 @@ public class HistorySyncTests
     [Fact]
     public async Task Save_SplitsMoreDmsThanACallTakes()
     {
-        var many = Enumerable.Range(2, ServicesLimits.MaxConversations + 5).Select(k => new HistoryStatus(TestIds.Dm(1, (byte)k), true, false)).ToArray();
+        var many = Enumerable.Range(2, ServicesLimits.MaxConversations + 5).Select(k => new HistoryStatus(TestIds.Dm(1, (byte)k), true)).ToArray();
         var inner = _services.Handle;
         _services.Handle = (m, r, b) => r == ServicesRoutes.HistorySync && inner(m, r, b).Value is HistorySyncResponse v
             ? (200, v with { Statuses = v.Statuses.Concat(many).ToArray() }, null) : inner(m, r, b);

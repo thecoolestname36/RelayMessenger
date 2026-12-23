@@ -12,9 +12,9 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
+using RelayMessenger.Server.Services.Common.Approvals;
 using RelayMessenger.Server.Services.Common.Auth;
 using RelayMessenger.Server.Services.Common.Controllers;
-using RelayMessenger.Server.Services.Common.History;
 using RelayMessenger.Server.Services.Common.Relay;
 using RelayMessenger.Server.Services.Common.Trust;
 using RelayMessenger.Server.Services.Push.Hosted;
@@ -55,33 +55,26 @@ internal sealed class TrustHandler(ITrustedUsers trust) : AuthorizationHandler<T
 
 /// <summary>
 /// The Push module on a test server: its real services, storage in a temp directory, the controllers behind a fake token
-/// scheme with the three policies, and Moq for <c>IKeptConversations</c> and <c>ITrustedUsers</c>.
+/// scheme with the two policies, and Moq for <c>IApprovals</c> and <c>ITrustedUsers</c>.
 /// The relay connection is not started: tests feed <see cref="RelayPacket"/>s to the ingest handler.
 /// </summary>
 internal sealed class PushHost : IAsyncDisposable
 {
     private readonly WebApplication _app;
-    private readonly HashSet<string> _kept = [];
+    private readonly HashSet<(string What, string Conversation)> _approved = [];
     private bool _owns = true;
 
-    private PushHost(WebApplication app, string dir, TestClock clock, LogCapture logs, Mock<IKeptConversations> keptMock,
-        Mock<ITrustedUsers> trustMock)
+    private PushHost(WebApplication app, string dir, TestClock clock, LogCapture logs)
     {
         _app = app;
         Directory = dir;
         Clock = clock;
         Logs = logs;
-        KeptMock = keptMock;
-        TrustMock = trustMock;
     }
 
     public string Directory { get; }
     public TestClock Clock { get; }
     public LogCapture Logs { get; }
-    public Mock<IKeptConversations> KeptMock { get; }
-    public Mock<ITrustedUsers> TrustMock { get; }
-    public bool HistoryEnabled { get; set; } = true;
-    public Dictionary<string, TrustLevel> Levels { get; } = [];
     public Dictionary<uint, string> Bound { get; } = [];
 
     public IServiceProvider Services => _app.Services;
@@ -108,23 +101,21 @@ internal sealed class PushHost : IAsyncDisposable
         builder.Logging.AddProvider(logs);
 
         var clock = new TestClock();
-        var keptMock = new Mock<IKeptConversations>();
-        var trustMock = new Mock<ITrustedUsers>();
+        var approvalsMock = new Mock<IApprovals>();
+        var trustMock = new Mock<ITrustedUsers>(); // nobody is an admin: GetTrustAsync answers None
         PushHost? host = null;
-        keptMock.SetupGet(k => k.IsEnabled).Returns(() => host!.HistoryEnabled);
-        keptMock.Setup(k => k.IsKeptAsync(It.IsAny<KeyedConversationId>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((KeyedConversationId c, CancellationToken _) => host!._kept.Contains(c.ToString()));
-        keptMock.Setup(k => k.GetKeptDirectsAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((byte[] key, CancellationToken _) => (IReadOnlyList<KeyedConversationId>)host!._kept
-                .Select(t => KeyedConversationId.TryParse(t, out var id) ? id : null!).Where(id => id is { IsDirect: true } && id.IncludesKey(key)).ToArray());
-        trustMock.Setup(t => t.GetTrustAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string key, CancellationToken _) => host!.Levels.GetValueOrDefault(key, TrustLevel.None));
+        approvalsMock.Setup(a => a.IsApprovedAsync(It.IsAny<string>(), It.IsAny<KeyedConversationId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string what, KeyedConversationId c, CancellationToken _) => host!._approved.Contains((what, c.ToString())));
+        approvalsMock.Setup(a => a.GetApprovedMessagesAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string what, byte[] key, CancellationToken _) => (IReadOnlyList<KeyedConversationId>)host!._approved
+                .Where(a => a.What == what)
+                .Select(a => KeyedConversationId.TryParse(a.Conversation, out var id) ? id : null!).Where(id => id is { IsMessage: true } && id.IncludesKey(key)).ToArray());
         trustMock.Setup(t => t.GetBoundKeyAsync(It.IsAny<uint>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((uint node, CancellationToken _) => host!.Bound.GetValueOrDefault(node));
 
         var services = builder.Services;
         services.AddSingleton<TimeProvider>(clock);
-        services.AddSingleton(keptMock.Object);
+        services.AddSingleton(approvalsMock.Object);
         services.AddSingleton(trustMock.Object);
         services.AddPushServices(builder.Configuration);
         services.AddModuleControllers(typeof(PushModule).Assembly);
@@ -135,7 +126,6 @@ internal sealed class PushHost : IAsyncDisposable
         services.AddSingleton<IAuthorizationHandler, TrustHandler>();
         services.AddAuthorizationBuilder()
             .AddPolicy(ServicesAuth.Proven, p => p.AddAuthenticationSchemes(ServicesAuth.Scheme).RequireAuthenticatedUser())
-            .AddPolicy(ServicesAuth.Approved, p => p.AddAuthenticationSchemes(ServicesAuth.Scheme).RequireAuthenticatedUser().AddRequirements(new TrustRequirement(TrustLevel.Approved)))
             .AddPolicy(ServicesAuth.Admin, p => p.AddAuthenticationSchemes(ServicesAuth.Scheme).RequireAuthenticatedUser().AddRequirements(new TrustRequirement(TrustLevel.Admin)));
         configure?.Invoke(services);
 
@@ -143,7 +133,7 @@ internal sealed class PushHost : IAsyncDisposable
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapControllers();
-        host = new PushHost(app, dir, clock, logs, keptMock, trustMock) { _owns = owns };
+        host = new PushHost(app, dir, clock, logs) { _owns = owns };
         await app.StartAsync();
         return host;
     }
@@ -156,17 +146,9 @@ internal sealed class PushHost : IAsyncDisposable
         return client;
     }
 
-    public void Keep(string conversation) => _kept.Add(conversation);
-    public void Keep(KeyedConversationId conversation) => _kept.Add(conversation.ToString());
-    public void Unkeep(string conversation) => _kept.Remove(conversation);
-    public void Trust(TestBrowser who, TrustLevel level = TrustLevel.Approved) => Levels[who.Key] = level;
-
-    /// <summary>Approves <paramref name="who"/> and keeps the channel: the channel is push-enabled for them once they subscribe.</summary>
-    public void Enable(TestBrowser who, TestChannel channel)
-    {
-        Trust(who);
-        Keep(channel.Id);
-    }
+    public void Approve(KeyedConversationId conversation, string what = ApprovalKinds.Notifications) => _approved.Add((what, conversation.ToString()));
+    public void Approve(TestChannel channel, string what = ApprovalKinds.Notifications) => Approve(channel.Id, what);
+    public void Withdraw(KeyedConversationId conversation) => _approved.Remove((ApprovalKinds.Notifications, conversation.ToString()));
 
     public async Task<HttpResponseMessage> SubscribeAsync(TestBrowser who, ConversationProof[] channels, bool allDirects = false, string[]? muted = null)
         => await As(who).PostAsJsonAsync(ServicesRoutes.PushSubscribe,

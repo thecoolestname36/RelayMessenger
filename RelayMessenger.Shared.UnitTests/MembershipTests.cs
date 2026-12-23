@@ -40,10 +40,39 @@ public class ConversationIdsByKeyTests
         var dm = KeyedConversationId.Direct(TestKeys.Alice, TestKeys.Bob);
         Assert.True(KeyedConversationId.TryParse(dm.ToString(), out var dmBack));
         Assert.Equal(dm, dmBack);
-        Assert.True(dmBack.IsDirect);
+        Assert.True(dmBack.IsMessage);
+        Assert.False(back.IsMessage);
+        Assert.Null(back.ChannelId);
+        Assert.Null(dmBack.ChannelId);
         Assert.Null(dmBack.KeyId);
         Assert.False(dmBack.IsKeyless);
         Assert.False(dmBack.TryGetChannelKey(out _));
+    }
+
+    [Fact]
+    public void AChannelsDirectSide_RoundTrips_AndTellsNoName()
+    {
+        var channelId = DirectChannelKeys.Derive("Hikers", Convert.FromHexString(ChannelSignatureTests.Psk16)).ChannelId;
+        var side = KeyedConversationId.DirectChannel(channelId);
+        Assert.Equal($"dc:{channelId}", side.ToString());
+        Assert.True(KeyedConversationId.TryParse(side.ToString(), out var back));
+        Assert.Equal(side, back);
+        Assert.Equal(channelId, back.ChannelId);
+        Assert.False(back.IsMessage); // a Direct channel is no message
+        Assert.Null(back.ChannelName);
+        Assert.Null(back.KeyId);
+        Assert.False(back.IsKeyless);
+        Assert.True(back.TryGetChannelKey(out var key));
+        Assert.Equal(channelId, Convert.ToHexStringLower(key));
+        Assert.False(back.IncludesKey(key));
+
+        Assert.True(ConversationId.TryParse(back.Bucket.ToString(), out var bucket)); // filed under the exact channel
+        Assert.Equal(back.Bucket, bucket);
+        Assert.Equal(channelId, bucket.ChannelId);
+        Assert.False(bucket.IsMessage);
+        Assert.False(bucket.HasKeys);
+        Assert.Null(bucket.NodeBucket);
+        Assert.Throws<ArgumentException>(() => KeyedConversationId.DirectChannel("Hikers"));
     }
 
     [Fact]
@@ -112,6 +141,11 @@ public class ConversationIdsByKeyTests
     [InlineData("xx:8:{k}:LongFast")]
     [InlineData("dm:{hi}:{lo}")]
     [InlineData("dm:{K}:{hi}")]
+    [InlineData("dc:{K}")]
+    [InlineData("dc:{k}0")]
+    [InlineData("dc:{k}:Hikers")]
+    [InlineData("dc:")]
+    [InlineData("dc")]
     [InlineData("")]
     [InlineData(null)]
     public void Rejects(string? template)
@@ -127,6 +161,7 @@ public class ConversationIdsByKeyTests
     {
         var channel = KeyedConversationId.Channel(new string('n', ConversationId.MaxChannelNameLength), 255, KeyId16);
         Assert.Equal(104, channel.ToString().Length);
+        Assert.Equal(67, KeyedConversationId.DirectChannel(KeyId16).ToString().Length);
         var dm = KeyedConversationId.Direct(TestKeys.Alice, TestKeys.Bob);
         Assert.Equal(132, dm.ToString().Length);
         Assert.Equal(132, KeyedConversationId.MaxLength);
@@ -182,10 +217,53 @@ public class MembershipRuleTests
     }
 
     [Fact]
-    public void AKeylessChannel_HasNoMember()
+    public void ADirectSide_TakesItsOwnCertificateOnly()
     {
-        var keyless = ChannelSigner.ConversationId("Test", []);
-        Assert.False(MembershipRule.IsMember(TestKeys.Alice, keyless, Certificate(TestKeys.Alice)));
+        var direct = DirectChannelKeys.Derive("Test", Psk);
+        var side = KeyedConversationId.DirectChannel(direct.ChannelId);
+        var certificate = Convert.ToBase64String(DirectChannelKeys.SignMember(direct, TestKeys.Alice));
+        Assert.True(MembershipRule.IsMember(TestKeys.Alice, side, certificate));
+        Assert.False(MembershipRule.IsMember(TestKeys.Bob, side, certificate)); // copied
+        Assert.False(MembershipRule.IsMember(TestKeys.Alice, side, Certificate(TestKeys.Alice))); // of the Broadcast side
+        Assert.False(MembershipRule.IsMember(TestKeys.Alice, Channel, certificate)); // and the other way round
+        Assert.False(MembershipRule.IsMember(TestKeys.Alice, KeyedConversationId.DirectChannel(DirectChannelKeys.Derive("Other", Psk).ChannelId), certificate));
+        Assert.False(MembershipRule.IsMember(TestKeys.Alice, side, null));
+        Assert.False(MembershipRule.IsMember(TestKeys.Alice, KeyedConversationId.DirectChannel(ChannelKeyId.Keyless), certificate)); // 64 zeros are no key here either
+    }
+
+    [Fact]
+    public void AChannelWithNoKey_ItsBroadcastSideTakesAnyProvenKey_ItsDirectSideACertificate()
+    {
+        var broadcast = ChannelSigner.ConversationId("Open", []);
+        Assert.True(MembershipRule.IsMember(TestKeys.Alice, broadcast, null));
+        Assert.True(MembershipRule.IsMember(TestKeys.Bob, broadcast, null));
+        Assert.False(MembershipRule.IsMember([], broadcast, null)); // but no caller without one
+
+        var direct = DirectChannelKeys.Derive("Open", []);
+        var side = KeyedConversationId.DirectChannel(direct.ChannelId);
+        Assert.False(MembershipRule.IsMember(TestKeys.Alice, side, null));
+        Assert.True(MembershipRule.IsMember(TestKeys.Alice, side, Convert.ToBase64String(DirectChannelKeys.SignMember(direct, TestKeys.Alice))));
+    }
+
+    [Fact]
+    public void NamingAChannelThatHasAKey_AsOneThatHasNone_OpensNothing()
+    {
+        // The two share the bucket (name, hash): the claim "there is no key" with that channel's hash must not pass.
+        var keyed = ChannelSigner.ConversationId("Test", Convert.FromHexString(ChannelSignatureTests.Psk32));
+        var claimed = KeyedConversationId.Channel("Test", keyed.ChannelHash, ChannelKeyId.Keyless);
+        Assert.Equal(keyed.Bucket, claimed.Bucket);
+        Assert.False(MembershipRule.IsMember(TestKeys.Alice, claimed, null));
+        Assert.False(MembershipRule.IsMember(TestKeys.Alice, claimed, Certificate(TestKeys.Alice)));
+
+        // One key in 256 has bytes that XOR to 0 and leaves the name's own hash: the bucket cannot tell the two apart, the ids do.
+        // So whatever is approved or served has to be looked up by the whole id, never by its bucket.
+        Assert.Equal(ChannelSigner.ConversationId("Test", []).Bucket, Channel.Bucket);
+        Assert.NotEqual(ChannelSigner.ConversationId("Test", []), Channel);
+    }
+
+    [Fact]
+    public void AKeyIdThatIsNoKey_HasNoMember()
+    {
         var notAKey = KeyedConversationId.Channel("Test", Channel.ChannelHash, Convert.ToHexStringLower(new byte[] { 1 }.Concat(new byte[31]).ToArray()));
         Assert.False(MembershipRule.IsMember(TestKeys.Alice, notAKey, Certificate(TestKeys.Alice)));
     }
@@ -235,6 +313,13 @@ public class NoKeyContractTests
             }
         }
         Assert.Contains(typeof(ConversationProof), seen);
+
+        // The relay's question has two names and two numbers in the clear; its only key is a public one, the proven sender's.
+        Assert.Equal(["Channel", "From", "Hash", "To"], typeof(BroadcastQuestion).GetProperties().Select(p => p.Name).Order());
+        Assert.Equal(["Allowed"], typeof(BroadcastAnswer).GetProperties().Select(p => p.Name));
+        foreach (var added in new[] { typeof(ApprovalRequestBody), typeof(ApprovalStatusRequest), typeof(ApprovalStatusResponse), typeof(ApprovalBody),
+                     typeof(ApprovalsOverview), typeof(PendingApproval), typeof(ApprovalDecision), typeof(ApprovalNews), typeof(WebLocation), typeof(WebPin) })
+            Assert.Contains(added, seen);
 
         // No route names one, and no type of the contract's namespace is a sealed-key or key-proof type.
         foreach (var field in typeof(ServicesRoutes).GetFields().Where(f => f.IsLiteral))

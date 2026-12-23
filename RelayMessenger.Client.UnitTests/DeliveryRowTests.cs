@@ -4,42 +4,34 @@ using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
-/// <summary>What a DM's "Delivery" section shows (docs/direct-delivery-plan.md, UI, DM settings page): the three states and the unproven line.</summary>
+/// <summary>What "How you send" shows on a message's settings page: the three states and the unproven line.</summary>
 public class DeliveryRowTests
 {
     [Fact]
-    public void On_SaysDirect_WithTheSwitchOn_AndTheDirectIconGreen()
+    public void Direct_SaysWhoseWebAppGetsIt()
     {
-        var row = DeliveryRow.From(DeliveryMode.Direct, locked: false, WebDmStatus.Ready, "Alice");
+        var row = DeliveryRow.From(DeliveryMode.Direct, unseen: false, WebDmStatus.Ready, "Alice");
 
-        Assert.Equal("Direct: web app to web app. Radios are left out.", row.Text);
-        Assert.True(row.SwitchOn);
-        Assert.False(row.SwitchDisabled);
-        Assert.True(row.IsGreen(DeliveryMode.Direct));
-        Assert.False(row.IsGreen(DeliveryMode.Broadcast));
+        Assert.Equal("To Alice's web app", row.Text);
+        Assert.False(row.DirectDisabled);
     }
 
     [Fact]
-    public void Off_SaysBroadcast_WithTheSwitchOffButUsable_AndTheBroadcastIconGreen()
+    public void Broadcast_ToSomebodyWithTheWebApp_LeavesDirectToChoose()
     {
-        var row = DeliveryRow.From(DeliveryMode.Broadcast, locked: false, WebDmStatus.Ready, "Alice");
+        var row = DeliveryRow.From(DeliveryMode.Broadcast, unseen: false, WebDmStatus.Ready, "Alice");
 
-        Assert.Equal("Broadcast: everyone on this server, radios included.", row.Text);
-        Assert.False(row.SwitchOn);
-        Assert.False(row.SwitchDisabled);
-        Assert.True(row.IsGreen(DeliveryMode.Broadcast));
-        Assert.False(row.IsGreen(DeliveryMode.Direct));
+        Assert.Equal("To Alice over the mesh", row.Text);
+        Assert.False(row.DirectDisabled);
     }
 
     [Fact]
-    public void OffAndLocked_NamesThePerson_AndDisablesTheSwitch()
+    public void ARadioAlone_HasNoDirect_AndTheLineSaysWhy()
     {
-        var row = DeliveryRow.From(DeliveryMode.Broadcast, locked: true, WebDmStatus.Ready, "Ridge Runner");
+        var row = DeliveryRow.From(DeliveryMode.Broadcast, unseen: true, WebDmStatus.Ready, "Ridge Runner");
 
-        Assert.Equal("Broadcast: Ridge Runner has not been seen on the web app.", row.Text);
-        Assert.False(row.SwitchOn);
-        Assert.True(row.SwitchDisabled);
-        Assert.True(row.IsGreen(DeliveryMode.Broadcast));
+        Assert.Equal("Only seen on a radio. Direct needs the web app.", row.Text);
+        Assert.True(row.DirectDisabled);
     }
 
     [Theory]
@@ -52,11 +44,11 @@ public class DeliveryRowTests
     }
 
     [Fact]
-    public void AnUnprovenConnection_LeavesTheSwitchWorking()
+    public void AnUnprovenConnection_LeavesDirectToChoose()
     {
-        var row = DeliveryRow.From(DeliveryMode.Direct, locked: false, WebDmStatus.Unproven, "Alice");
+        var row = DeliveryRow.From(DeliveryMode.Direct, unseen: false, WebDmStatus.Unproven, "Alice");
 
-        Assert.False(row.SwitchDisabled);
+        Assert.False(row.DirectDisabled);
     }
 
     [Fact]
@@ -69,14 +61,14 @@ public class DeliveryRowTests
         var peer = other.Me.NodeNum;
 
         var locked = DeliveryRow.For(me.Delivery, WebDmStatus.Ready, peer, "Sam");
-        Assert.True(locked.SwitchDisabled);
+        Assert.True(locked.DirectDisabled);
 
         me.Know(other);
         Assert.Equal(DeliveryMode.Direct, DeliveryRow.For(me.Delivery, WebDmStatus.Ready, peer, "Sam").Mode);
 
-        await me.Router.SetDirectDeliveryAsync(peer, false);
+        await me.Router.ChooseBroadcastAsync(ConversationKey.ForDirect(peer));
         var off = DeliveryRow.For(me.Delivery, WebDmStatus.Ready, peer, "Sam");
         Assert.Equal(DeliveryMode.Broadcast, off.Mode);
-        Assert.False(off.SwitchDisabled);
+        Assert.False(off.DirectDisabled);
     }
 }

@@ -7,8 +7,8 @@ namespace RelayMessenger.Client.Services;
 // when a NodeInfo brings it.
 public sealed partial class MessageRouterService
 {
-    /// <summary>A DM held for its sender's key; <paramref name="Seq"/> is the holding order (oldest = lowest).</summary>
-    private readonly record struct HeldDm(long Seq, uint Id, string Topic, byte[] Payload, DateTime? RelayTime, bool Replayed);
+    /// <summary>A DM held for its sender's key; <paramref name="Seq"/> is the holding order (oldest = lowest). <paramref name="WebKey"/>: the key the relay proved for it, when a web app sent it.</summary>
+    private readonly record struct HeldDm(long Seq, uint Id, string Topic, byte[] Payload, DateTime? RelayTime, bool Replayed, byte[]? WebKey);
 
     /// <summary>Held DMs to us, waiting for their sender's key, per sender and oldest first (bounded by <see cref="MaxHeldForKey"/> unless streaming).</summary>
     private readonly Dictionary<uint, List<HeldDm>> _heldForKey = new();
@@ -21,8 +21,8 @@ public sealed partial class MessageRouterService
     /// <summary>localStorage key of the held DMs, still encrypted (JSON).</summary>
     internal const string HeldKey = "mesh_held_dms";
 
-    /// <summary>A held DM as saved: its topic, the raw envelope, its relay time and when its sender's node info was asked for (Unix ms).</summary>
-    private sealed record SavedHeld(string Topic, byte[] Payload, long? RelayMs, long? AskedMs = null);
+    /// <summary>A held DM as saved: its topic, the raw envelope, its relay time, when its sender's node info was asked for (Unix ms) and the key the relay proved.</summary>
+    private sealed record SavedHeld(string Topic, byte[] Payload, long? RelayMs, long? AskedMs = null, byte[]? WebKey = null);
 
     /// <summary>
     /// Saves the held DMs when they changed. <c>HistorySync</c> calls it before each save of its holes: those have moved past
@@ -37,7 +37,7 @@ public sealed partial class MessageRouterService
             if (!_heldDirty) return;
             _heldDirty = false;
             held = _heldForKey.SelectMany(e => e.Value.Select(h => (e.Key, Held: h))).OrderBy(h => h.Held.Seq)
-                .Select(h => new SavedHeld(h.Held.Topic, h.Held.Payload, RelayMsOf(h.Held.RelayTime), _askedNodeInfo.TryGetValue(h.Key, out var asked) ? RelayMsOf(asked) : null)).ToArray();
+                .Select(h => new SavedHeld(h.Held.Topic, h.Held.Payload, RelayMsOf(h.Held.RelayTime), _askedNodeInfo.TryGetValue(h.Key, out var asked) ? RelayMsOf(asked) : null, h.Held.WebKey)).ToArray();
         }
         try { await _storage.SetItemAsync(HeldKey, JsonSerializer.Serialize(held)).ConfigureAwait(false); }
         catch { lock (_gate) { _heldDirty = true; } throw; }
@@ -60,7 +60,7 @@ public sealed partial class MessageRouterService
             if (h is not { Topic: not null, Payload: not null }) continue;
             if (h.AskedMs is { } asked && MeshEnvelope.TryReadHeader(h.Topic, h.Payload, out var header))
                 lock (_gate) { _askedNodeInfo[header.From] = DateTimeOffset.FromUnixTimeMilliseconds(asked).UtcDateTime; }
-            try { await HandleRawAsync(h.Topic, h.Payload, h.RelayMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : null, replayed: true).ConfigureAwait(false); }
+            try { await HandleRawAsync(h.Topic, h.Payload, h.RelayMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : null, replayed: true, h.WebKey).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogWarning(ex, "A saved held message could not be handled"); }
         }
         lock (_gate) { _heldDirty = true; }
@@ -109,50 +109,15 @@ public sealed partial class MessageRouterService
     /// <inheritdoc />
     public event Action? Changed;
 
-    /// <summary>A sender's node info is asked for again only after this long: the request goes on the air, and the sender announces itself every few hours anyway.</summary>
-    private static readonly TimeSpan AskNodeInfoGap = TimeSpan.FromHours(24);
-
-    // When each sender's node info was last asked for (guarded by _gate). Saved with the held messages, so a page load does not ask again.
-    private readonly Dictionary<uint, DateTime> _askedNodeInfo = new();
-
-    /// <summary>
-    /// Asks <paramref name="from"/> for its node info (a new live packet), at most once per <see cref="AskNodeInfoGap"/>. Only once
-    /// this browser takes part in the mesh: a request carries our own NodeInfo, and nobody chose to announce it yet. One that
-    /// could not go out (no channel known, not connected) is tried again later.
-    /// </summary>
-    private async Task AskNodeInfoAsync(uint from)
-    {
-        try
-        {
-            if (!await _identity.IsParticipatingAsync().ConfigureAwait(false)) return;
-            var now = Clock();
-            DateTime? before;
-            lock (_gate)
-            {
-                before = _askedNodeInfo.TryGetValue(from, out var last) ? last : null;
-                if (before is { } b && now - b < AskNodeInfoGap) return;
-                _askedNodeInfo[from] = now;
-                _heldDirty = true;
-            }
-            try { await RequestUserInfoAsync(from).ConfigureAwait(false); }
-            catch
-            {
-                lock (_gate) { if (before is { } b) _askedNodeInfo[from] = b; else _askedNodeInfo.Remove(from); }
-                throw;
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Could not ask {Node} for its node info yet", from); }
-    }
-
     /// <summary>Asks everyone whose messages wait for their key.</summary>
     private void AskForWaitingKeys()
     {
-        uint[] waiting;
-        lock (_gate) { waiting = _heldForKey.Keys.ToArray(); }
-        foreach (var from in waiting) _ = AskNodeInfoAsync(from);
+        (uint From, byte[]? WebKey)[] waiting;
+        lock (_gate) { waiting = _heldForKey.Select(h => (h.Key, WebKeyOf(h.Value))).ToArray(); }
+        foreach (var (from, webKey) in waiting) _ = AskNodeInfoAsync(from, webKey);
     }
 
-    private void OnMqttConnection(bool connected) { if (connected) AskForWaitingKeys(); }
+    private void OnMqttConnection(bool connected) { if (connected) OnApprovalsChanged(); } // this relay may ask for approvals, or not
 
     /// <summary>The conversation is gone: what waited in it goes too.</summary>
     private void DropHeld(uint? only)
@@ -170,15 +135,19 @@ public sealed partial class MessageRouterService
         if (dropped) Changed?.Invoke();
     }
 
-    private void HoldForKey(uint from, uint id, string topic, byte[] payload, DateTime? relayTimeUtc, bool replayed)
+    private static byte[]? WebKeyOf(List<HeldDm> held) => held.Find(h => h.WebKey is not null).WebKey;
+
+    private void HoldForKey(uint from, HeldDm dm)
     {
         var added = false;
+        byte[]? webKey;
         lock (_gate)
         {
-            _seen.Remove((from, id)); // not handled yet: its retry must not count as a duplicate
+            _seen.Remove((from, dm.Id)); // not handled yet: its retry must not count as a duplicate
             if (!_heldForKey.TryGetValue(from, out var list)) _heldForKey[from] = list = new List<HeldDm>();
-            if (list.Exists(h => h.Id == id)) return; // another gateway's copy, or one the stream brought again
-            list.Add(new HeldDm(_heldSeq++, id, topic, payload, relayTimeUtc, replayed));
+            if (list.Exists(h => h.Id == dm.Id)) return; // another gateway's copy, or one the stream brought again
+            list.Add(dm with { Seq = _heldSeq++ });
+            webKey = WebKeyOf(list);
             _heldCount++;
             _heldDirty = true;
             added = true;
@@ -186,7 +155,7 @@ public sealed partial class MessageRouterService
         }
         if (!added) return;
         Changed?.Invoke();
-        _ = AskNodeInfoAsync(from); // the thread says "Waiting for their node info"; the answer arrives live
+        _ = AskNodeInfoAsync(from, webKey); // the thread says "Waiting for their node info"; the answer arrives live
     }
 
     /// <summary>Decodes the DMs held for <paramref name="from"/> now that its key is known.</summary>
@@ -201,6 +170,6 @@ public sealed partial class MessageRouterService
             _heldDirty = true;
         }
         Changed?.Invoke();
-        foreach (var h in ready) await HandleRawAsync(h.Topic, h.Payload, h.RelayTime, h.Replayed).ConfigureAwait(false);
+        foreach (var h in ready) await HandleRawAsync(h.Topic, h.Payload, h.RelayTime, h.Replayed, h.WebKey).ConfigureAwait(false);
     }
 }

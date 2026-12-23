@@ -1,10 +1,13 @@
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using MQTTnet;
 using MQTTnet.Packets;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Approvals;
+using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
@@ -15,8 +18,35 @@ namespace RelayMessenger.Client.UnitTests;
 /// <summary>Shared setup for the MqttService tests: a real identity service on a mock store.</summary>
 internal static class MqttServiceTestKit
 {
+    /// <summary>The device's identity: <see cref="TestIds.Identity"/> 1, whose packets <see cref="PublishTextAsync"/> publishes (the gate takes no other's).</summary>
     public static MeshIdentityService Identity(IStorageInterop? storage = null)
-        => new(storage ?? new Mock<IStorageInterop>().Object, NullLogger<MeshIdentityService>.Instance);
+    {
+        var identity = new MeshIdentityService(storage ?? new Mock<IStorageInterop>().Object, NullLogger<MeshIdentityService>.Instance);
+        identity.ImportPrivateKeyAsync(Convert.ToBase64String(TestIds.Identity(1).PrivateKey)).GetAwaiter().GetResult();
+        return identity;
+    }
+
+    /// <summary>The service with the real gate in front of <c>msh/</c>. Its messages are in the mode a person never seen on the web app has: Broadcast.</summary>
+    public static MqttService Service(Func<IMqttClient> create, MeshIdentityService? identity = null, ChannelService? channels = null, IApprovalStates? approvals = null,
+        string brokerUrl = "ws://x/msh", string region = "US", ILogger<MqttService>? logger = null)
+    {
+        identity ??= Identity();
+        channels ??= Channels();
+        var nodes = new NodeService(NullLogger<NodeService>.Instance);
+        var delivery = new DeliveryModeService(nodes, new Mock<IStorageInterop>().Object, identity);
+        return new MqttService(create, brokerUrl, region, logger ?? NullLogger<MqttService>.Instance, identity, channels, new ChannelKeyring(),
+            new MeshGate(identity, channels, new BroadcastRule(channels, delivery, () => approvals)));
+    }
+
+    /// <summary>Publishes a text on LongFast, as the router hands one over.</summary>
+    public static Task PublishTextAsync(this IMqttService service, IReadOnlyDictionary<string, string>? headers = null)
+    {
+        var p = MeshPacketCodec.BuildChannelPacket("US", TestIds.Identity(1), MeshChannel.FromBase64("LongFast", ChannelService.DefaultPsk), MeshPacketCodec.TextData("hi"));
+        return service.PublishAsync(p.Topic, p.Payload, headers ?? MeshPublish.NoHeaders);
+    }
+
+    /// <summary>LongFast, on Broadcast: what these tests publish on <c>msh/</c> passes the gate (<see cref="MeshGate"/>).</summary>
+    public static ChannelService Channels() => TestChannels.WithLongFast(new Mock<IStorageInterop>().Object).OnBroadcast();
 }
 
 public class MqttService_RelayTests
@@ -35,7 +65,7 @@ public class MqttService_RelayTests
         _client.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
             .Callback<MqttApplicationMessage, CancellationToken>((m, _) => _published.Add(m))
             .ReturnsAsync(new MqttClientPublishResult(0, MqttClientPublishReasonCode.Success, null, []));
-        return new MqttService(() => _client.Object, "ws://x/msh", "US", NullLogger<MqttService>.Instance, _identity);
+        return MqttServiceTestKit.Service(() => _client.Object, _identity);
     }
 
     private static ReadOnlyMemory<byte> Utf8(string v) => Encoding.UTF8.GetBytes(v);
@@ -159,7 +189,7 @@ public class MqttService_RelayTests
         var sentBefore = -1;
         service.OnActivity += k => { Assert.Equal(LinkActivity.Sent, k); sentBefore = _published.Count; };
 
-        await service.PublishAsync("msh/US/2/e/LongFast/!1", [1], MeshPublish.NoHeaders);
+        await service.PublishTextAsync();
 
         Assert.Equal(1, sentBefore);
     }
@@ -170,7 +200,9 @@ public class MqttService_RelayTests
         var service = Create(connected: true);
         var headers = new Dictionary<string, string> { [AppHeaders.Kind] = AppHeaders.KindText, [AppHeaders.To] = new string('b', 64) };
 
-        await service.PublishAsync("msh/US/2/e/PKI/!1", [1], headers);
+        var (me, you) = (TestIds.Identity(1), TestIds.Identity(2));
+        var dm = MeshPacketCodec.BuildPkiPacket("US", me, you.NodeNum, you.PublicKey, MeshPacketCodec.TextData("hi"));
+        await service.PublishAsync(dm.Topic, dm.Payload, headers);
 
         var properties = Assert.Single(_published).UserProperties!;
         Assert.Equal(headers.OrderBy(h => h.Key).Select(h => (h.Key, h.Value)), properties.OrderBy(p => p.Name).Select(p => (p.Name, p.ReadValueAsString())));
@@ -180,7 +212,7 @@ public class MqttService_RelayTests
     public async Task MeshPublish_WithoutHeaders_CarriesNoUserProperty()
     {
         var service = Create(connected: true);
-        await service.PublishAsync("msh/US/2/e/LongFast/!1", [1], MeshPublish.NoHeaders);
+        await service.PublishTextAsync();
         Assert.True(Assert.Single(_published).UserProperties is null or { Count: 0 });
     }
 
@@ -190,7 +222,7 @@ public class MqttService_RelayTests
     public async Task MeshPublish_RefusesAHeaderThatIsNotAnAppHeader(string name)
     {
         var service = Create(connected: true);
-        await Assert.ThrowsAsync<ArgumentException>(() => service.PublishAsync("msh/US/2/e/LongFast/!1", [1], new Dictionary<string, string> { [name] = "x" }));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.PublishTextAsync(new Dictionary<string, string> { [name] = "x" }));
         Assert.Empty(_published);
     }
 
@@ -198,7 +230,7 @@ public class MqttService_RelayTests
     public async Task MeshPublish_AsksTheRelayToConfirm()
     {
         var service = Create(connected: true);
-        await service.PublishAsync("msh/US/2/e/LongFast/!1", [1], MeshPublish.NoHeaders);
+        await service.PublishTextAsync();
         Assert.Equal(MQTTnet.Protocol.MqttQualityOfServiceLevel.AtLeastOnce, Assert.Single(_published).QualityOfServiceLevel);
     }
 
@@ -214,7 +246,7 @@ public class MqttService_RelayTests
         _client.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MqttClientPublishResult(1, answer, null, []));
 
-        var ex = await Record.ExceptionAsync(() => service.PublishAsync("msh/US/2/e/LongFast/!1", [1], MeshPublish.NoHeaders));
+        var ex = await Record.ExceptionAsync(() => service.PublishTextAsync());
 
         Assert.Equal(thrown, ex?.GetType());
         Assert.Equal(thrown is null ? 1 : 0, raised);
@@ -226,7 +258,7 @@ public class MqttService_RelayTests
         var service = Create(connected: true);
         service.OnActivity += _ => throw new InvalidOperationException("a broken subscriber");
 
-        await service.PublishAsync("msh/US/2/e/LongFast/!1", [1], MeshPublish.NoHeaders); // must not throw: the packet went out
+        await service.PublishTextAsync(); // must not throw: the packet went out
 
         Assert.Single(_published);
     }

@@ -25,7 +25,9 @@ ok('MC.3 the docked chat lists the conversations, one pane at a time', await A.e
 ok('MC.4 the Map tab\'s accessible label says the conversations are docked (no visual mark)', /docked/.test(await A.ev(`[...document.querySelectorAll('.app-tab')].find(b=>b.textContent.includes('Map'))?.getAttribute('aria-label') ?? ''`)) && !(await A.ev(`!!document.querySelector('.app-tab-joined, .app-side-joined')`)));
 
 // A thread opens in the chat, on the Map tab; Back returns to the list.
-await A.ev(`document.querySelector('.map-chat .conv-card')?.click()`); await sleep(1500);
+// A channel's card: the list is one list, newest first, and a message's thread may have its text field closed.
+const channelCard = `document.querySelector('.map-chat .conv-card[data-kind=channel]')?.click()`;
+await A.ev(channelCard); await sleep(1500);
 const opened = await thread(A);
 ok('MC.5 a conversation opens inside the chat, the map stays', opened.length > 0 && await view(A) === 'Map' && !!(await rect(A, '.map-pane .map-view')), opened);
 ok('MC.6 the Conversations tab shows the same thread', await (async () => { await A.tab('Conversations'); const t = await A.ev(`document.querySelector('.conv-thread .conv-header-title')?.textContent?.trim() ?? ''`); await A.tab('Map'); return t === opened; })());
@@ -42,7 +44,7 @@ ok('MC.16 a draft follows the thread from the Conversations tab to the docked ch
 await typeDraft('', '.app-page'); await A.tab('Map'); await sleep(800);
 await A.ev(`document.querySelector('.map-chat .conv-back').click()`); await sleep(800);
 ok('MC.7 Back in the docked chat returns to the list', !(await thread(A)) && await view(A) === 'Map');
-await A.ev(`document.querySelector('.map-chat .conv-card')?.click()`); await sleep(1000);
+await A.ev(channelCard); await sleep(1000);
 await A.tab('Map'); // the active tab again
 ok('MC.8 tapping the active Map tab closes the open thread', !(await thread(A)) && !!(await rect(A, '.map-chat .conv-list')));
 

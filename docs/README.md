@@ -4,7 +4,10 @@ The [main README](../README.MD) says what RelayMessenger is, how to run it and h
 
 **How it works**
 - [architecture.md](architecture.md): the parts and what each one does.
-- [login-flow.md](login-flow.md): how the web app, radios and Relay Services sign in, and who may do what.
+- [login-flow.md](login-flow.md): how the web app, radios and the servers sign in, and who may do what.
+- [conversation-modes-plan.md](conversation-modes-plan.md): nothing is broadcast unless the user asks. Unicast and multicast on `web/`, broadcast on `msh/`; in a channel each member chooses how they send; approvals per channel or message conversation; history in the store only. Built 2026-12-23.
+  [approvals-contract.md](approvals-contract.md) holds the calls for it: the question the relay asks Relay Services, and how people ask an admin for Broadcast, notifications and history.
+  [conversation-modes-runbook.md](conversation-modes-runbook.md) is how it was built with background workers, with the record of what was decided on the way.
 
 **Design records**: why it was built this way. They describe the plan at the time; where they differ, the code and the pages above are right.
 The history was squashed on 2026-12-21 into v0.1 and v0.2, so these pages name no older versions; a design record describes the plan at the time.

@@ -1,8 +1,8 @@
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Notifications;
-using RelayMessenger.Client.Services.RelayServices;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
@@ -18,7 +18,7 @@ public class NotificationAskServiceTests
     private readonly Mock<IStorageInterop> _storage = new();
     private bool _locationOpen;
     private Action? _locationChanged;
-    private ChatNotificationState _state = new(ChatNotificationAvailability.CanEnable, true, false, null);
+    private ChatNotificationState _state = new(ChatNotificationAvailability.Enabled, true, ApprovalState.Approved);
 
     public NotificationAskServiceTests()
     {
@@ -29,8 +29,7 @@ public class NotificationAskServiceTests
         _notifications.Setup(n => n.UpdateStateAsync(It.IsAny<string>())).ReturnsAsync(true);
         _notifications.Setup(n => n.GetState(It.IsAny<string>())).Returns(() => _state);
         _notifications.Setup(n => n.RequestPermissionAsync()).Returns(Task.CompletedTask);
-        _notifications.Setup(n => n.EnableAsync(It.IsAny<string>())).ReturnsAsync(new ServicesResult(200));
-        _notifications.Setup(n => n.AskAdminAsync(It.IsAny<string>())).ReturnsAsync(new ServicesResult(200));
+        _notifications.Setup(n => n.AskAdminAsync(It.IsAny<string>())).ReturnsAsync((string?)null);
     }
 
     private NotificationAskService Service() => new(_notifications.Object, () => _locationOpen, h => _locationChanged = h, _storage.Object);
@@ -42,7 +41,7 @@ public class NotificationAskServiceTests
     }
 
     [Fact]
-    public async Task AfterJoin_ATrustedUser_IsAskedToAllow()
+    public async Task AfterJoin_AnApprovedChat_IsAskedToAllow()
     {
         var service = Service();
         service.AskAfterJoin(Chat, "Hike");
@@ -51,9 +50,9 @@ public class NotificationAskServiceTests
     }
 
     [Fact]
-    public async Task AnUntrustedUser_IsOfferedAskTheAdmin()
+    public async Task AChatThatIsNotApproved_IsOfferedAskTheAdmin()
     {
-        _state = _state with { Availability = ChatNotificationAvailability.NeedsTrust };
+        _state = _state with { Availability = ChatNotificationAvailability.NeedsApproval };
         var service = Service();
         service.AskAfterJoin(Chat, "Hike");
         await Until(() => service.Current is not null);
@@ -65,7 +64,7 @@ public class NotificationAskServiceTests
     {
         // Before the answer an enabled channel looks like one that needs the admin.
         var enabled = _state with { Availability = ChatNotificationAvailability.Enabled };
-        _state = _state with { Availability = ChatNotificationAvailability.NeedsTrust };
+        _state = _state with { Availability = ChatNotificationAvailability.NeedsApproval };
         _notifications.Setup(n => n.UpdateStateAsync(Chat)).Returns(async () => { await Task.Delay(20); _state = enabled; return true; });
         var service = Service();
         service.AskAfterJoin(Chat, "Hike");
@@ -102,7 +101,7 @@ public class NotificationAskServiceTests
     }
 
     [Fact]
-    public async Task Allow_RequestsThePermission_AndEnablesTheChat_AndRemembersIt()
+    public async Task Allow_RequestsThePermission_AndRemembersTheChat()
     {
         var service = Service();
         service.AskAfterJoin(Chat, "Hike");
@@ -111,23 +110,23 @@ public class NotificationAskServiceTests
         await service.AllowAsync();
 
         _notifications.Verify(n => n.RequestPermissionAsync(), Times.Once);
-        _notifications.Verify(n => n.EnableAsync(Chat), Times.Once);
+        _notifications.Verify(n => n.AskAdminAsync(It.IsAny<string>()), Times.Never);
+        _notifications.Verify(n => n.SetMineAsync(Chat, true), Times.Once);
         Assert.Null(service.Current);
         Assert.True(service.WasAsked(Chat));
         Assert.Contains(Chat, _store[NotificationAskService.AskedKey]);
     }
 
     [Fact]
-    public async Task AllowOnAskAdmin_FilesTheRequest_InsteadOfEnabling()
+    public async Task AllowOnAskAdmin_FilesTheRequest()
     {
-        _state = _state with { Availability = ChatNotificationAvailability.NeedsTrust };
+        _state = _state with { Availability = ChatNotificationAvailability.NeedsApproval };
         var service = Service();
         service.AskAfterJoin(Chat, "Hike");
         await Until(() => service.Current is not null);
         await service.AllowAsync();
         _notifications.Verify(n => n.AskAdminAsync(Chat), Times.Once);
         _notifications.Verify(n => n.RequestPermissionAsync(), Times.Never); // asking the admin requests it: twice would prompt twice
-        _notifications.Verify(n => n.EnableAsync(It.IsAny<string>()), Times.Never);
     }
 
     [Fact]
@@ -161,9 +160,9 @@ public class NotificationAskServiceTests
     }
 
     [Fact]
-    public async Task OnOpeningADm_OnlyAPushEnabledOne_WhilePermissionIsDefault()
+    public async Task OnOpeningADm_OnlyAnApprovedOne_WhilePermissionIsDefault()
     {
-        _state = new ChatNotificationState(ChatNotificationAvailability.Enabled, true, false, null);
+        _state = new ChatNotificationState(ChatNotificationAvailability.Enabled, true, ApprovalState.Approved);
         var service = Service();
         service.AskOnOpenDirect(Dm, "Ann");
         await Until(() => service.Current is not null);
@@ -177,20 +176,22 @@ public class NotificationAskServiceTests
     }
 
     [Fact]
-    public async Task PermissionGrantedAndNothingElseNeeded_AsksNothing_JustRegisters()
+    public async Task AfterJoin_ALinkOnlyProposes_SoItAsksEvenWhereTheBrowserAllowsAlready()
     {
-        _state = new ChatNotificationState(ChatNotificationAvailability.Enabled, true, false, null);
+        _state = new ChatNotificationState(ChatNotificationAvailability.Enabled, false, ApprovalState.Approved);
         _notifications.SetupGet(n => n.Permission).Returns("granted");
         var service = Service();
         service.AskAfterJoin(Chat, "Hike");
-        await Task.Delay(100);
-        Assert.Null(service.Current);
-        _notifications.Verify(n => n.RequestPermissionAsync(), Times.Once);
+        await Until(() => service.Current is not null);
+        _notifications.Verify(n => n.SetMineAsync(It.IsAny<string>(), true), Times.Never);
+
+        await service.AllowAsync();
+
+        _notifications.Verify(n => n.SetMineAsync(Chat, true), Times.Once);
     }
 
     [Theory]
     [InlineData(ChatNotificationAvailability.Hidden)]
-    [InlineData(ChatNotificationAvailability.Unencrypted)]
     [InlineData(ChatNotificationAvailability.Blocked)]
     [InlineData(ChatNotificationAvailability.Offline)]
     public async Task WhereNotificationsCannotWork_NothingIsAsked(ChatNotificationAvailability availability)

@@ -3,6 +3,7 @@ using Xunit;
 using MQTTnet;
 using Microsoft.Extensions.Logging;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Client.Interops;
 
 namespace RelayMessenger.Client.UnitTests;
@@ -25,7 +26,8 @@ public class MqttService_SubscriptionTests
     {
         // Arrange
         _mockClient.SetupGet(c => c.IsConnected).Returns(true);
-        var service = new MqttService(() => _mockClient.Object, "ws://localhost", "test-region", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
+        var service = MqttServiceTestKit.Service(() => _mockClient.Object, MqttServiceTestKit.Identity(_mockStorage.Object), region: "test-region", logger: _mockLogger.Object);
+        _mockStorage.Invocations.Clear(); // the identity was saved
         var topic = "msh/test-subscription";
 
         // Act
@@ -50,7 +52,7 @@ public class MqttService_SubscriptionTests
             .ReturnsAsync(new MqttClientConnectResult());
         _mockClient.Setup(c => c.SubscribeAsync(It.IsAny<MqttClientSubscribeOptions>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MqttClientSubscribeResult(0, [], "", []));
-        var service = new MqttService(() => _mockClient.Object, "ws://localhost", "test-region", _mockLogger.Object, MqttServiceTestKit.Identity(_mockStorage.Object));
+        var service = MqttServiceTestKit.Service(() => _mockClient.Object, MqttServiceTestKit.Identity(_mockStorage.Object), region: "test-region", logger: _mockLogger.Object);
 
         await service.SubscribeAsync("msh/topic1");
         await service.SubscribeAsync("msh/topic2");

@@ -377,11 +377,11 @@
                 }
                 else if (r.PublicKey is not null)
                 {
-                    <i class="bi bi-lock-fill node-key node-key-ok" role="img" aria-label="Public key known" title="Public key known: direct messages are encrypted"></i>
+                    <i class="bi bi-lock-fill node-key node-key-ok" role="img" aria-label="Public key known" title="Public key known: messages are encrypted"></i>
                 }
                 else
                 {
-                    <i class="bi bi-unlock-fill node-key" role="img" aria-label="No public key yet" title="No public key yet: wait for its NODEINFO to send a direct message"></i>
+                    <i class="bi bi-unlock-fill node-key" role="img" aria-label="No public key yet" title="No public key yet: wait for its NODEINFO to send a message"></i>
                 }
                 <div class="node-main">
                     <div class="node-name">@r.LongName</div>
@@ -413,7 +413,7 @@
                     }
                     @if (r.DmPositionText is { } pdm)
                     {
-                        <span class="node-metric node-metric-channel" title="Its newest position came in a direct message" data-testid="node-position-channel"><i class="bi bi-geo-alt"></i><b>@pdm</b></span>
+                        <span class="node-metric node-metric-channel" title="Its newest position came in a message" data-testid="node-position-channel"><i class="bi bi-geo-alt"></i><b>@pdm</b></span>
                     }
                     else if (r.PositionChannel is { } pch)
                     {

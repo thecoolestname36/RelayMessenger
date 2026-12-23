@@ -1,5 +1,7 @@
 # A DM's history leaves the server once both sides have it
 
+> Since [conversation-modes-plan.md](conversation-modes-plan.md) (built 2026-12-23): a message's history is stored by an admin's approval, not by leases.
+
 Status: **built** 2026-12-21 on a work branch, part of v0.2. Channels are not part of it (user, 2026-12-21).
 
 | Part | For | What it is |

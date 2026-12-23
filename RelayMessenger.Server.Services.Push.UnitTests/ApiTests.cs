@@ -16,7 +16,7 @@ public sealed class ApiTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _host = await PushHost.StartAsync();
-        _host.Enable(new TestBrowser("https://fcm.googleapis.com/fcm/send/owner"), TestChannel.Hiking);
+        _host.Approve(TestChannel.Hiking);
     }
 
     public async Task DisposeAsync() => await _host.DisposeAsync();
@@ -64,10 +64,10 @@ public sealed class ApiTests : IAsyncLifetime
         var hiking = TestChannel.Hiking;
 
         var states = await Body<PushStatesResponse>(await RegisterAsync(browser, hiking.Proof(browser)));
-        Assert.Equal(new PushChannelState(hiking.IdText, true, false), Assert.Single(states.Channels));
+        Assert.Equal(new PushChannelState(hiking.IdText, true), Assert.Single(states.Channels));
         Assert.Equal([hiking.IdText], Assert.Single(await _host.Subscriptions.GetByKeyAsync(browser.Key)).Channels);
 
-        // Someone else's certificate, no certificate, a certificate for another channel name, a made-up one: each is refused whole.
+        // Someone else's certificate, no certificate, a made-up one, another channel's: each is refused whole.
         var stored = await _host.Subscriptions.CountAsync();
         foreach (var bad in new[]
                  {
@@ -75,27 +75,37 @@ public sealed class ApiTests : IAsyncLifetime
                      new ConversationProof(hiking.IdText, null),
                      new ConversationProof(hiking.IdText, Convert.ToBase64String(new byte[64])),
                      new ConversationProof(hiking.IdText, "!!"),
-                     hiking.Proof(browser) with { Id = (hiking with { Name = "hiking" }).IdText },
+                     TestChannel.Other.Proof(browser) with { Id = hiking.IdText },
                  })
             await AssertProblem(await RegisterAsync(browser.WithEndpoint("https://fcm.googleapis.com/fcm/send/other"), bad), HttpStatusCode.BadRequest, ServicesErrors.WrongKey);
         Assert.Equal(stored, await _host.Subscriptions.CountAsync());
     }
 
     [Fact]
-    public async Task Register_WithAKeylessOrBadEntry_IsRefusedWhole()
+    public async Task Register_TakesADirectSideOnly_AndOneBadEntryRefusesItWhole()
     {
         var browser = new TestBrowser();
         var good = TestChannel.Hiking.Proof(browser);
-        await AssertProblem(await RegisterAsync(browser, good, new ConversationProof(TestChannel.Open.IdText, null)), HttpStatusCode.Conflict, ServicesErrors.Keyless);
+        var keyless = KeyedConversationId.Channel("Open", TestChannel.Open.Hash, ChannelKeyId.Keyless); // any proven key is its member
         foreach (var bad in new[]
                  {
-                     new ConversationProof("nonsense", null), new ConversationProof("ch:7:00:Hiking", null),
+                     new ConversationProof("nonsense", null), new ConversationProof("dc:00", null),
+                     new ConversationProof(keyless.ToString(), null),
+                     new ConversationProof(KeyedConversationId.Channel("Hiking", TestChannel.Hiking.Hash, TestChannel.Hiking.ChannelId).ToString(), good.Proof),
                      new ConversationProof(KeyedConversationId.Direct(browser.PublicKey, new TestBrowser().PublicKey).ToString(), null),
                      new ConversationProof("dm:0badcafe:0badcaff", null),
                  })
             await AssertProblem(await RegisterAsync(browser, good, bad), HttpStatusCode.BadRequest, ServicesErrors.BadRequest);
         Assert.Equal(0, await _host.Subscriptions.CountAsync());
         Assert.Single((await Body<PushStatesResponse>(await RegisterAsync(browser, good))).Channels);
+    }
+
+    [Fact]
+    public async Task AChannelWithNoKey_IsRegisteredByItsDirectSide()
+    {
+        var browser = new TestBrowser();
+        var states = await Body<PushStatesResponse>(await RegisterAsync(browser, TestChannel.Open.Proof(browser)));
+        Assert.Equal(new PushChannelState(TestChannel.Open.IdText, false), Assert.Single(states.Channels));
     }
 
     [Fact]
@@ -108,42 +118,42 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Register_ShowsWhetherAChannelIsEnabledNow_AndTrustedOnly()
+    public async Task Register_ShowsWhetherAChannelNotifiesNow()
     {
-        var medium = TestChannel.MediumFast;
-        _host.Keep(medium.Id);
+        var medium = TestChannel.MediumFast; // a public key: its approval is the gate, as for any channel
         var browser = new TestBrowser();
-        async Task<PushChannelState> Check(TestChannel channel) => Assert.Single((await Body<PushStatesResponse>(await RegisterAsync(browser, channel.Proof(browser)))).Channels);
+        async Task<PushChannelState> Check() => Assert.Single((await Body<PushStatesResponse>(await RegisterAsync(browser, medium.Proof(browser)))).Channels);
 
-        var state = await Check(medium);
-        Assert.True(state.TrustedOnly);
-        Assert.False(state.Enabled); // not approved
-        _host.Trust(browser);
-        Assert.True((await Check(medium)).Enabled);
+        _host.Approve(medium, ApprovalKinds.History); // another service's approval
+        Assert.Equal(new PushChannelState(medium.IdText, false), await Check());
+        _host.Approve(medium);
+        Assert.Equal(new PushChannelState(medium.IdText, true), await Check());
         _host.Bound[browser.Node] = new TestBrowser().Key;
-        Assert.False((await Check(medium)).Enabled); // the node belongs to another key
-        _host.Bound.Remove(browser.Node);
-        _host.Unkeep(medium.IdText); // History stopped keeping it
-        Assert.False((await Check(medium)).Enabled);
+        Assert.False((await Check()).Enabled); // the node belongs to another key
+        _host.Bound[browser.Node] = browser.Key;
+        Assert.True((await Check()).Enabled);
+        _host.Withdraw(medium.Id);
+        Assert.False((await Check()).Enabled);
     }
 
     [Fact]
-    public async Task AnUnkeptChannel_IsStoredNotRefused()
+    public async Task AnUnapprovedChannel_IsStoredNotRefused()
     {
         var browser = new TestBrowser();
         var states = await Body<PushStatesResponse>(await RegisterAsync(browser, TestChannel.Other.Proof(browser)));
-        Assert.Equal(new PushChannelState(TestChannel.Other.IdText, false, false), Assert.Single(states.Channels));
+        Assert.Equal(new PushChannelState(TestChannel.Other.IdText, false), Assert.Single(states.Channels));
         Assert.Equal([TestChannel.Other.IdText], Assert.Single(await _host.Subscriptions.GetByKeyAsync(browser.Key)).Channels);
     }
 
     [Fact]
-    public async Task EnabledDirects_AreTheKeptDmsOfTheCallersKey()
+    public async Task EnabledDirects_AreTheCallersMessagesApprovedForNotifications()
     {
         var browser = new TestBrowser();
         var peer = new TestBrowser();
         var dm = KeyedConversationId.Direct(browser.PublicKey, peer.PublicKey);
-        _host.Keep(dm);
-        _host.Keep(KeyedConversationId.Direct(new TestBrowser().PublicKey, peer.PublicKey));
+        _host.Approve(dm);
+        _host.Approve(KeyedConversationId.Direct(new TestBrowser().PublicKey, peer.PublicKey));
+        _host.Approve(KeyedConversationId.Direct(browser.PublicKey, new TestBrowser().PublicKey), ApprovalKinds.Broadcast);
         Assert.Equal([dm.ToString()], (await Body<PushStatesResponse>(await RegisterAsync(browser))).EnabledDirects);
         Assert.Empty((await Body<PushStatesResponse>(await RegisterAsync(new TestBrowser()))).EnabledDirects);
     }
@@ -170,14 +180,15 @@ public sealed class ApiTests : IAsyncLifetime
             await File.ReadAllTextAsync(Path.Combine(_host.Directory, PushModule.SubscriptionFile)), System.Text.Json.JsonSerializerOptions.Web)!);
         var file = string.Join('\n', [stored.Key, stored.Endpoint, stored.P256dh, stored.Auth, .. stored.Channels, .. stored.MutedDirects]);
         Assert.DoesNotContain("push.json", Directory.GetFiles(_host.Directory).Select(Path.GetFileName));
-        // What may be there: the identity's public key, the channel's id (with its public signing key), a peer's public key.
+        // What may be there: the identity's public key, the channel's id (its public signing key), a peer's public key.
         Assert.Contains(browser.Key, file);
         Assert.Contains(hiking.IdText, file);
         Assert.Contains(peer.Hex, file);
         // What may not: the PSK, the signing key's private half, a private identity key, the member certificate.
         foreach (var secret in new[]
                  {
-                     hiking.Expanded, hiking.Signing!.PrivateKey, browser.PrivateKey, ChannelSigner.SignMember(hiking.Signing, browser.PublicKey, hiking.Name),
+                     hiking.Expanded, hiking.Keys.PrivateKey, hiking.Keys.SealingKey, hiking.Keys.Secret, browser.PrivateKey,
+                     DirectChannelKeys.SignMember(hiking.Keys, browser.PublicKey),
                  })
         {
             Assert.DoesNotContain(Convert.ToHexStringLower(secret), file, StringComparison.OrdinalIgnoreCase);

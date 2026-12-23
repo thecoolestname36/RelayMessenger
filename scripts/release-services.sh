@@ -15,10 +15,13 @@
 # admin keys (Access:AdminKeys), the allowed web origins (Services:AllowedOrigins; empty refuses every browser), the relay
 # address (Services:RelayUrl) and the History and Push service accounts, which must exist in the relay's settings too
 # (RelayAuth:Services). Never reuse the device login: Services would become a radio that can publish.
+# Access:RelayKey is the secret the relay shows when it asks whether a web app may broadcast (Approval:Key in the relay's settings; its
+# Approval:Url is this server's address). A relay on another machine asks over the LAN: add an endpoint for it (Kestrel:Endpoints:Lan:Url).
+# Store:Url and Store:Key are the store's (release-store.sh). Without a store there is no history: leave the section out.
 #
 # BACK THAT FILE UP: it holds the VAPID private key, and a new key voids every subscription.
 #
-# The state (access.json, history.json, subscriptions.json) is kept in STATE_DIR, outside the releases.
+# The state (approvals.json, subscriptions.json) is kept in STATE_DIR, outside the releases.
 #
 # The service listens on http://localhost:5100 (Kestrel:Endpoints:Web:Url); browsers need it over HTTPS, so put a tunnel
 # or reverse proxy in front, without client-certificate requests (they break SignalR as they broke wss on the relay).
@@ -27,11 +30,11 @@ set -euo pipefail
 NAME=release-services
 WHAT="Relay Services"
 PROJECT=RelayMessenger.Server.Services
-DESCRIPTION="RelayMessenger Relay Services (access, history, Web Push)"
+DESCRIPTION="RelayMessenger Relay Services (approvals, history, Web Push)"
 RUN_AS="${RUN_AS:-relaymessenger-services}"   # the account it runs as: a dedicated service account (created), or e.g. RUN_AS=$USER
 SERVICE="${SERVICE:-relaymessenger-services}"
 APP_DIR="${APP_DIR:-/var/www/RelayMessengerServices}"
-STATE_DIR="${STATE_DIR:-/var/lib/relaymessenger-services}" # access.json, history.json, subscriptions.json, outside the releases so they survive them
+STATE_DIR="${STATE_DIR:-/var/lib/relaymessenger-services}" # approvals.json, subscriptions.json, outside the releases so they survive them
 UNIT_EXTRA="Environment=Services__StateDirectory=$STATE_DIR
 UMask=0077
 ReadWritePaths=$STATE_DIR"
@@ -40,7 +43,7 @@ ReadWritePaths=$STATE_DIR"
 install_more() { sudo install -d -m 700 -o "$RUN_AS" -g "$1" "$STATE_DIR"; }
 
 # publish copies every .json in the project: a clone's local state files do not belong in a release.
-clean_output() { rm -f "$1"/subscriptions.json* "$1"/access.json* "$1"/history.json*; }
+clean_output() { rm -f "$1"/subscriptions.json* "$1"/approvals.json*; }
 
 # ---- settings: the clone's appsettings.Production.json ----
 check_settings() {
@@ -52,7 +55,8 @@ check_settings() {
     "RelayUrl": "wss://relay.example.com/msh",
     "AllowedOrigins": [ "https://app.example.com" ]
   },
-  "Access": { "AdminKeys": [ "ADMIN-PUBLIC-KEY-BASE64.example.com" ] },
+  "Access": { "AdminKeys": [ "ADMIN-PUBLIC-KEY-BASE64.example.com" ], "RelayKey": "CHANGE-ME.example.com" },
+  "Store": { "Url": "http://store.example.com:5200", "Key": "CHANGE-ME.example.com" },
   "History": { "Relay": { "Username": "history", "Password": "CHANGE-ME.example.com" } },
   "Push": {
     "Enabled": true,

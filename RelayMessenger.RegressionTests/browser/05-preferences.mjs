@@ -1,14 +1,19 @@
-// PR: saved preferences load exactly as saved, and removed older formats are ignored, not migrated.
+// PR: saved preferences load exactly as saved; a format the app does not read is ignored, not migrated (a map setting, and a
+// channel list without the way its channels send). Then the layout of the Settings and Connection pages.
 import { open, ok, done, closeAll, A_URL, sleep, openGroup } from './lib.mjs';
 
 await closeAll();
 let A = await open(A_URL);
 await A.ev(`localStorage.setItem('location_sharing', JSON.stringify({Enabled:false,IntervalMinutes:20,SmartEnabled:true,SmartMinDistanceMeters:250,SmartMinIntervalSeconds:60}))`);
 await A.ev(`localStorage.setItem('map_layers_hidden', '["pkg:x"]')`); // a removed old format
+await A.ev(`localStorage.setItem('mesh_channels', JSON.stringify([{ Name: 'Old05', Psk: 'AQ==', PositionPrecision: 13 }]))`); // no Mode: unreadable
 await A.close(); A = await open(A_URL);
 await A.tab('Settings');
 const inputs = await A.ev(`[...document.querySelectorAll('input[type=number]:not([aria-label=Days])')].map(e=>e.value).join(',')`);
 ok('PR.1 the saved location preference loads (20 min, 250 m, 60 s)', inputs === '20,250,60', inputs);
+await A.tab('Conversations');
+const cards = await A.ev(`[...document.querySelectorAll('.conv-card[data-kind=channel]')].map(c => c.querySelector('.conv-title').textContent.trim() + ':' + c.querySelector('[data-testid=conv-card-mode]').textContent.trim()).join()`);
+ok('PR.1b a saved channel list that says nothing about how its channels send is dropped: the app starts with "Default" on Direct', cards === 'Default:Direct', cards);
 await A.tab('Map');
 await A.clickText('.map-tool', 'Layers');
 const map = await A.all();
@@ -40,7 +45,7 @@ await A.tab('Connection');
 const connGroups = await A.ev(`[...document.querySelectorAll('.pref-acc')].map(d=>d.querySelector('.pref-title')?.textContent.trim()).join(',')`);
 const sections = await A.ev(`[...document.querySelectorAll('.pref-view > .pref-section-title')].map(h=>h.textContent.trim()).join(',')`);
 ok('PR.10b the first visit to Connection: Relay Broker and Relay Services, each opening with its Connection details group; every group is collapsed; no Debug section',
-  (await openGroups(A)) === '' && sections === 'Relay Broker,Relay Services' && connGroups === 'Connection details,Set up a radio,Connection details,Access,History,Notifications'
+  (await openGroups(A)) === '' && sections === 'Relay Broker,Relay Services' && connGroups === 'Connection details,Set up a radio,Connection details,Approvals,History,Notifications'
   && await A.ev(`document.querySelector('.conn-status')?.checkVisibility() === false && !!document.querySelector('[data-testid=packet-stream-switch]')`), `${sections} | ${connGroups}`);
 // The two Connection details rows: the server's own icon (Wi-Fi, diagram-3) in its state's colour, the state as summary, no address.
 const connRow = g => A.ev(`(()=>{ const d = document.querySelector('details.pref-acc[data-group=${g}]'), i = d?.querySelector('summary .pref-icon i');
@@ -71,4 +76,5 @@ ok('PR.11 Copy node ID: the button itself shows "Copied", no status line below',
   && !(await A.ev(`[...document.querySelectorAll('.pref-status')].some(s=>/Copied/.test(s.textContent))`)), copied + ' / ' + clip);
 await sleep(2400);
 ok('PR.12 it turns back into the copy icon after a moment', await A.ev(`!document.querySelector('.copy-btn.copied') && !!document.querySelector('.copy-btn[aria-label="Copy node ID"] .bi-clipboard')`));
+await A.ev(`localStorage.removeItem('mesh_channels'); true`); // the next script's tab is given its channels again
 done();

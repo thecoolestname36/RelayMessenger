@@ -1,0 +1,22 @@
+@* A pin as a line in the thread of a message (docs/conversation-modes-plan.md §4.8): a tap opens it on the map. The thread gets its
+   lines from MessageRouterService.PinLines and places each by its time. *@
+@inject MessageRouterService Router
+@inject AppNavigationState Nav
+
+<div class="pin-line @(Line.IsOurs ? "out" : "in")">
+    <button type="button" class="pin-line-button" data-testid="conv-pin" title="Show on the map" @onclick="Open" @onclick:stopPropagation>
+        <span aria-hidden="true">@Line.Icon</span>
+        <span class="pin-line-words">@(Line.IsOurs ? "You shared a pin" : "A pin"): @Line.Title</span>
+        @if (Line.Status is { } status) { <small class="pin-line-status @(Line.Failed ? "failed" : "")" data-testid="conv-pin-status">@status</small> }
+    </button>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public PinLine Line { get; set; } = default!;
+
+    private void Open()
+    {
+        Router.Pins.RequestFocus(Line.PinId);
+        if (Nav.CurrentView != AppView.Map) Nav.SelectTab(AppView.Map);
+    }
+}

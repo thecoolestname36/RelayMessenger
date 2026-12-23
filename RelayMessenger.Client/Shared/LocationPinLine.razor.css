@@ -1,0 +1,6 @@
+.pin-line { display: flex; margin: 4px 0; }
+.pin-line.out { justify-content: flex-end; }
+.pin-line-button { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; max-width: 85%; padding: 8px 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); text-align: left; }
+.pin-line-words { overflow-wrap: anywhere; }
+.pin-line-status { color: var(--text-2); }
+.pin-line-status.failed { color: #ffc107; }

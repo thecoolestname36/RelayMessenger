@@ -1,22 +1,32 @@
-@* "Share channel" (a thread's header): the channel's link. For a channel with its own key the link is the key. *@
+@* "Share channel" (a thread's header): the channel's link for a web app, as a QR code and to copy, and a Meshtastic link for a radio.
+   For a channel with its own key both are the key. *@
 @inject NavigationManager NavManager
 
 <ShareDialog Title="@($"Share \"{Channel.Name}\"")" Url="@ChannelLink.ShareUrl(NavManager.BaseUri, Channel)" QrLabel="@($"QR code to join {Channel.Name}")"
              ShareTitle="@($"Join {Channel.Name}")" ShareBody="@($"Join the \"{Channel.Name}\" channel on RelayMessenger")" OnClose="OnClose">
-    @if (ChannelKey.KindOf(Channel.Psk) == ChannelKeyKind.Secret)
-    {
-        @* The app's danger look (prefs.css .pref-danger, #ff6b6b). *@
-        <div class="share-danger" role="alert" data-testid="share-danger">
-            <i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i>
-            <span><strong>This link and QR code contain the channel's key.</strong> Anyone who has either one can read and send on this channel. Share them only with people you want in it.</span>
+    <ChildContent>
+        @if (ChannelKey.KindOf(Channel.Psk) == ChannelKeyKind.Secret)
+        {
+            @* The app's danger look (prefs.css .pref-danger, #ff6b6b). *@
+            <div class="share-danger" role="alert" data-testid="share-danger">
+                <i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i>
+                <span><strong>This link and QR code contain the channel's key.</strong> Anyone who has either one can read and send on this channel. Share them only with people you want in it.</span>
+            </div>
+        }
+        else
+        {
+            @* A default key or none: nothing secret to give away, so a plain note. *@
+            <p>@ChannelInviteText.OpenChannel(Channel.Psk)</p>
+        }
+        <p class="share-position" data-testid="share-position">@ChannelInviteText.Includes(Channel)</p>
+    </ChildContent>
+    <Below>
+        <div class="share-radio">
+            <p class="share-position">@ChannelInviteText.RadioLink</p>
+            <p class="share-link-text" data-testid="share-radio-link">@ChannelLink.RadioUrl(Channel)</p>
+            <CopyButton Text="@ChannelLink.RadioUrl(Channel)" Label="Copy the link for a radio" />
         </div>
-    }
-    else
-    {
-        @* A default key or none: nothing secret to give away, so a plain note. *@
-        <p>@ChannelInviteText.OpenChannel(Channel.Psk)</p>
-    }
-    <p class="share-position" data-testid="share-position">@ChannelInviteText.Includes(Channel)</p>
+    </Below>
 </ShareDialog>
 
 @code {

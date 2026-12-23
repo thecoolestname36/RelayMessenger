@@ -124,7 +124,7 @@ await A.ev(`document.querySelector('.node-card').click(); true`); await sleep(80
 ok('MS.10 on a wide screen the arrow shows only when it leads back to the conversation', fromThread && back && !(await arrow()), JSON.stringify({ fromThread, back }));
 await A.send('Emulation.clearDeviceMetricsOverride');
 
-// Web addresses in a message are links; an invite link is answered in this tab (a new one would take the node).
+// Web addresses in a message are links; an invite link is joined in this tab (a new one would take the node).
 await size(412, 892, true);
 await A.send('Page.reload'); await sleep(1000); await A.waitFor(`document.querySelectorAll('.conv-card').length > 0`, 60000); await sleep(3000);
 await openConversation(A, 'LongFast');
@@ -149,10 +149,14 @@ const picked = await A.ev(`document.querySelectorAll('.conv-bubble.selected').le
 ok('MS.15 while messages are selected, a tap on a link selects and opens nothing', picked === 2 && await targets() === pages, JSON.stringify({ picked, pages, now: await targets() }));
 await A.ev(`document.querySelector('.conv-selbar-thread [aria-label=Cancel]').click(); true`); await sleep(500);
 
+const saved = await A.ev(`localStorage.getItem('mesh_channels')`);
 await A.ev(`${bubble}.querySelectorAll('a')[2].click(); true`);
-await A.waitFor(`!!document.querySelector('[data-testid=invite-join]')`, 8000);
-const offered = await A.ev(`document.body.innerText`);
-await A.ev(`document.querySelector('[data-testid=page-cancel]').click(); true`);
-ok('MS.16 the invite link offers its channel in this tab; Cancel returns to the thread', offered.includes('Join') && await inThread() && await targets() === pages);
+const joined = await A.waitFor(`document.querySelector('.conv-thread .conv-header-title .conv-title')?.textContent.trim() === 'MsLink'`, 8000);
+await sleep(1000);
+const asks = await A.ev(`!!document.querySelector('[data-testid=invite-dialog]')`);
+const added = JSON.parse(await A.ev(`localStorage.getItem('mesh_channels')`)).find(c => c.Name === 'MsLink');
+ok('MS.16 the invite link adds its channel without asking and opens its thread in this tab; a link without a number gives a channel on Direct, without one',
+  joined && !asks && added?.Mode === 1 && added.Number == null && await targets() === pages, JSON.stringify({ joined, asks, added: added && { Mode: added.Mode, Number: added.Number ?? null } }));
+await A.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(saved)}); true`); // the channels as they were
 await A.send('Emulation.clearDeviceMetricsOverride');
 done();

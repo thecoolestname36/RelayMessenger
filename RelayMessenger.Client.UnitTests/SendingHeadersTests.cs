@@ -2,6 +2,7 @@ using Meshtastic.Protobufs;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared.Services;
 using Xunit;
@@ -18,16 +19,16 @@ public class SendingHeadersTests
     private static readonly string PrivatePsk = PushClientTests.PrivatePsk;
     private static readonly MeshChannel PrivateChannel = MeshChannel.FromBase64("Private", PrivatePsk);
     private static readonly MeshChannel DefaultChannel = MeshChannel.FromBase64("LongFast", "AQ==");
-    private static readonly ChannelSigningKey PrivateKey = ChannelSigner.Derive(PrivateChannel.Key)!;
+    private static readonly DirectChannelKey PrivateKey = DirectChannelKeys.Derive(PrivateChannel.Name, PrivateChannel.Key);
 
     private readonly FakeRelay _relay = new();
 
     private async Task<(DirectPeer A, MeshIdentity Radio)> StartAsync()
     {
         var a = await DirectPeer.StartAsync(_relay, "Ann");
-        await a.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", BroadcastPosition: true), new ChannelConfig("Private", PrivatePsk), new ChannelConfig(Open, "")]);
+        await a.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", BroadcastPosition: true).OnAir(0), new ChannelConfig("Private", PrivatePsk).OnAir(1), new ChannelConfig(Open, "").OnAir(2)]);
         var radio = MeshPacketCodecTests.NewIdentity();
-        a.Nodes.UpdateUser(new MeshUser(radio.NodeNum, "Radio", "RAD", radio.PublicKey, "X", DateTime.UtcNow));
+        a.Nodes.UpdateUser(new MeshUser(radio.NodeNum, "Radio", "RAD", radio.PublicKey, "X", DateTime.UtcNow), channel: "LongFast");
         return (a, radio);
     }
 
@@ -54,7 +55,7 @@ public class SendingHeadersTests
         Assert.Contains("/Private/", topic);
         Assert.Equal(3, headers.Count);
         Assert.Equal(AppHeaders.KindText, headers[AppHeaders.Kind]);
-        Assert.Equal(PrivateKey.KeyId, headers[AppHeaders.Channel]);
+        Assert.Equal(PrivateKey.ChannelId, headers[AppHeaders.Channel]);
         // The signature binds this text's sender, packet id and channel: it is what a server verifies, with the public key alone.
         Assert.True(ChannelSignature.VerifyText(PrivateKey.PublicKey, a.Me.PublicKey, packet.Packet.Id, "Private", Convert.FromBase64String(headers[AppHeaders.Signature])));
         Assert.False(ChannelSignature.VerifyText(PrivateKey.PublicKey, a.Me.PublicKey, packet.Packet.Id + 1, "Private", Convert.FromBase64String(headers[AppHeaders.Signature])));
@@ -74,14 +75,16 @@ public class SendingHeadersTests
     }
 
     [Fact]
-    public async Task AKeylessChannelsText_CarriesNoHeader()
+    public async Task AKeylessChannelsText_CarriesThemAsAnyOther()
     {
         var (a, radio) = await StartAsync();
         await a.Router.SendTextAsync("anyone?", Open);
 
-        var (topic, _, headers) = Sent(a, radio).Single(p => IsText(p.Packet));
+        var (topic, packet, headers) = Sent(a, radio).Single(p => IsText(p.Packet));
         Assert.Contains("/Open/", topic);
-        Assert.Empty(headers); // a keyless channel has no key pair, no history and no notifications
+        var key = DirectChannelKeys.Derive(Open, []); // made from the name alone
+        Assert.Equal(key.ChannelId, headers[AppHeaders.Channel]);
+        Assert.True(ChannelSignature.VerifyText(key.PublicKey, a.Me.PublicKey, packet.Packet.Id, Open, Convert.FromBase64String(headers[AppHeaders.Signature])));
     }
 
     [Fact]
@@ -205,14 +208,18 @@ public class SendingHeadersTests
     {
         var (a, radio) = await StartAsync();
         var secrets = new List<byte[]> { a.Me.PrivateKey };
-        foreach (var psk in new[] { PrivatePsk, "AQ==" })
+        foreach (var (name, psk) in new[] { ("Private", PrivatePsk), ("LongFast", "AQ=="), (Open, "") })
         {
             var expanded = MeshCrypto.ExpandPsk(psk);
+            var direct = DirectChannelKeys.Derive(name, expanded);
+            secrets.AddRange([direct.Secret, direct.PrivateKey, direct.SealingKey]); // of a channel without a key too: its secret is made from the name alone
+            if (expanded.Length == 0) continue;
             secrets.Add(expanded);
             secrets.Add(ChannelSigner.Derive(expanded)!.PrivateKey);
         }
 
-        // What goes to the relay: a text, a reply, a DM, a reaction, a share, a position, the NodeInfo, an acknowledgment, a resend.
+        // What goes to the relay: a text, a reply, a DM, a reaction, a share, a position, the NodeInfo, an acknowledgment, a resend,
+        // and Direct a text and a reaction.
         await a.Router.SendTextAsync("hello", "Private");
         await a.Router.SendTextAsync("hello all", "LongFast", replyId: 7);
         await a.Router.SendDirectTextAsync(radio.NodeNum, "psst");
@@ -223,7 +230,19 @@ public class SendingHeadersTests
         a.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(ask.Topic, ask.Payload, null, false));
         await DirectPeer.UntilAsync(() => Sent(a, radio).Any(p => p.Packet.Data?.Portnum == PortNum.RoutingApp));
 
+        foreach (var name in new[] { "Private", "LongFast", Open })
+        {
+            await a.Channels.SetModeAsync(name, RelayMessenger.Client.Services.Direct.DeliveryMode.Direct);
+            await a.Router.SendTextAsync("quietly in " + name, name);
+            await a.Router.SendReactionAsync(a.Router.Messages.Single(m => m.Text == "quietly in " + name), "👍");
+        }
+        await DirectPeer.UntilAsync(() => a.WebPublished.Count == 6);
+
         var captured = new List<(string What, byte[] Bytes)>();
+        foreach (var (topic, payload) in a.WebPublished) captured.AddRange([(topic, System.Text.Encoding.UTF8.GetBytes(topic)), ("payload of " + topic, payload)]);
+        // What a SUBSCRIBE shows for each channel.
+        var ring = new ChannelKeyring();
+        captured.AddRange(a.Channels.Channels.Select(c => ("proof of " + c.Name, System.Text.Encoding.UTF8.GetBytes(ring.DirectProofOf(c.Name, c.Key, a.Me.PublicKey)))));
         lock (a.MeshSent)
             foreach (var (topic, payload, headers) in a.MeshSent)
             {
@@ -233,25 +252,28 @@ public class SendingHeadersTests
             }
         Assert.True(captured.Count > 8);
 
-        // What goes to Relay Services: the checks, the registration, a lease, a request, an admin's keep, the hub's watch.
+        // What goes to Relay Services: the registration, requests of every kind, an admin's pre-approval, the statuses, a cursor
+        // and the hub's watch.
         var services = new FakeRelayServices { Access = ServicesAccess.Admin };
-        services.Handle = (_, route, _) => route switch
+        services.Handle = (_, route, body) => route switch
         {
             ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
-            _ => (200, new HistoryStatus("x", true, true), null),
+            ServicesRoutes.ApprovalRequests => (200, new ApprovalStatus(((ApprovalRequestBody)body!).Conversations[0].Id, ApprovalStates.Approved), null),
+            ServicesRoutes.ApprovalStatus => (200, new ApprovalStatusResponse([]), null),
+            _ => (200, null, null),
         };
         var ids = new ConversationIds(a.Channels, a.Identity, a.Nodes, new ChannelKeyring());
         var push = new PushClient(services, ids);
         var configs = a.Channels.Configs;
         await push.SubscribeAsync(new PushSubscriptionInfo("https://push.example/e", "p", "a"), configs, allDirects: true, [Hex(radio.PublicKey)]);
-        var history = new RelayHistoryService(services, new Mock<IMqttService>().Object, a.Channels, a.Identity, ids, new Mock<IStorageInterop>().Object);
-        await history.AddLeaseAsync(ConversationKey.ForChannel("Private"));
-        await history.RequestAccessAsync(ConversationKey.ForChannel("Private"));
-        await history.RequestAccessAsync(ConversationKey.ForDirect(radio.NodeNum));
-        var keep = history.OwnKeepBody(history.ConversationIdFor(ConversationKey.ForChannel("Private"))!.ToString())!;
-        captured.Add(("admin keep body", System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(ServicesJson.Serialize(keep)))));
+        var approvals = new ApprovalsClient(services, a.Identity, a.Channels, ids, new Mock<IStorageInterop>().Object);
+        await approvals.AskAsync(ApprovalKinds.Broadcast, ConversationKey.ForChannel("Private"), number: 1);
+        await approvals.AskAsync(ApprovalKinds.History, ConversationKey.ForChannel(Open));
+        await approvals.AskAsync(ApprovalKinds.Broadcast, ConversationKey.ForDirect(radio.NodeNum));
+        await approvals.PreApproveAsync("Private", PrivatePsk, ApprovalKinds.All.ToArray(), 2);
+        await approvals.RefreshAsync();
+        await approvals.IdleAsync();
         await services.SendAsync(HttpMethod.Post, ServicesRoutes.HistoryCursors, new HistoryCursorsRequest([new HistoryCursor(TestIds.Dm(1, 2), 1_000)]));
-        await services.WatchAsync(configs.Select(c => ids.ProofOf(ids.Channel(c)!)).OfType<ConversationProof>().ToArray());
         lock (services.Calls)
             foreach (var (method, route, body) in services.Calls)
                 captured.Add(($"{method} {route}", System.Text.Encoding.UTF8.GetBytes(route + "\n" + (body is null ? "" : System.Text.Encoding.UTF8.GetString(ServicesJson.Serialize(body))))));

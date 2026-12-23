@@ -1,4 +1,4 @@
-using RelayMessenger.Server.Services.Common.History;
+using RelayMessenger.Server.Services.Common.Approvals;
 using RelayMessenger.Server.Services.Common.Membership;
 using RelayMessenger.Server.Services.Common.Trust;
 using RelayMessenger.Server.Services.Push.Storage;
@@ -7,7 +7,7 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Push.Services;
 
-public sealed class SubscriptionService(ISubscriptionRepository subscriptions, IKeptConversations kept, ITrustedUsers trust,
+public sealed class SubscriptionService(ISubscriptionRepository subscriptions, IApprovals approvals, ITrustedUsers trust,
     IMembership membership, TimeProvider time, Microsoft.Extensions.Options.IOptions<Options.PushOptions>? options = null) : ISubscriptionService
 {
     public async Task<PushResult<PushStatesResponse>> RegisterAsync(PushRegistration registration, string key, CancellationToken ct = default)
@@ -43,8 +43,9 @@ public sealed class SubscriptionService(ISubscriptionRepository subscriptions, I
     }
 
     /// <summary>
-    /// Every entry must be a channel, not keyless, with a member certificate that verifies for the caller (<see cref="IMembership"/>).
-    /// One bad entry refuses the whole request. An unkept channel is no error: it is stored and filtered at send time.
+    /// Every entry must be a channel's Direct side (<c>dc:</c>), with a member certificate that verifies for the caller
+    /// (<see cref="IMembership"/>). One bad entry refuses the whole request. A channel not approved for notifications is no error: it
+    /// is stored and filtered at send time.
     /// </summary>
     private PushResult<KeyedConversationId[]> Verify(ConversationProof[] entries, string key)
     {
@@ -55,35 +56,25 @@ public sealed class SubscriptionService(ISubscriptionRepository subscriptions, I
         var ids = new List<KeyedConversationId>();
         foreach (var entry in entries)
         {
-            if (!KeyedConversationId.TryParse(entry.Id, out var id) || id.IsDirect) return PushFailure.BadRequest("channels");
+            if (!KeyedConversationId.TryParse(entry.Id, out var id) || id.ChannelId is null) return PushFailure.BadRequest("channels");
             if (ids.Contains(id)) continue;
-            if (id.IsKeyless) return PushFailure.Keyless();
             if (!membership.IsMember(keyBytes, id, entry.Proof)) return PushFailure.WrongKey("The member certificate does not verify.");
             ids.Add(id);
         }
         return ids.ToArray();
     }
 
+    /// <summary>A channel notifies this key now when it is approved for notifications and the key's node is not bound to another key.</summary>
     private async Task<PushStatesResponse> StatesAsync(KeyedConversationId[] channels, string key, CancellationToken ct)
     {
         var keyBytes = Convert.FromBase64String(key);
+        var bound = await trust.GetBoundKeyAsync(MeshNodeNumber.FromPublicKey(keyBytes), ct);
+        var shutOut = bound is not null && bound != key;
         var states = new List<PushChannelState>();
         foreach (var id in channels)
-        {
-            var trustedOnly = id.TryGetChannelKey(out var channelKey) && PublicChannelKeys.Contains(channelKey);
-            states.Add(new PushChannelState(id.ToString(), await IsEnabledAsync(id, trustedOnly, key, ct), trustedOnly));
-        }
+            states.Add(new PushChannelState(id.ToString(), !shutOut && await approvals.IsApprovedAsync(ApprovalKinds.Notifications, id, ct)));
 
-        var directs = kept.IsEnabled ? (await kept.GetKeptDirectsAsync(keyBytes, ct)).Select(d => d.ToString()) : [];
-        return new PushStatesResponse([.. states], [.. directs]);
-    }
-
-    /// <summary>Push-enabled for this key now: History keeps the chat, an approved user for a trusted-only channel, and the node is bound to this key when bound.</summary>
-    private async Task<bool> IsEnabledAsync(KeyedConversationId id, bool trustedOnly, string key, CancellationToken ct)
-    {
-        if (!kept.IsEnabled || !await kept.IsKeptAsync(id, ct)) return false;
-        if (trustedOnly && await trust.GetTrustAsync(key, ct) < TrustLevel.Approved) return false;
-        var node = MeshNodeNumber.FromPublicKey(Convert.FromBase64String(key));
-        return await trust.GetBoundKeyAsync(node, ct) is not { } bound || bound == key;
+        var directs = await approvals.GetApprovedMessagesAsync(ApprovalKinds.Notifications, keyBytes, ct);
+        return new PushStatesResponse([.. states], [.. directs.Select(d => d.ToString())]);
     }
 }

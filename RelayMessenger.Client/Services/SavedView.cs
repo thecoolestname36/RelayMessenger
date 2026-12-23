@@ -6,7 +6,7 @@ namespace RelayMessenger.Client.Services;
 /// The view a tab returns to when its page is loaded again (a phone that dropped the tab in the background, a reload, an
 /// update): the tab, the open thread, the node and the settings screen, as one line of text kept in the tab's session
 /// storage (<see cref="BackNavigation"/>). Pure: writing and reading only. A screen that holds a draft is not kept (the
-/// channel editor, an invite): the draft is gone with the page, so the view falls back to where that screen was opened from.
+/// channel editor): the draft is gone with the page, so the view falls back to where that screen was opened from.
 /// </summary>
 public static class SavedView
 {
@@ -16,11 +16,11 @@ public static class SavedView
     public static NavStep Kept(NavStep step)
     {
         ArgumentNullException.ThrowIfNull(step);
-        if (step.SettingsPage != SettingsPage.Channel) return step with { EditingChannel = null, EditingInvite = null };
-        // The channel editor or an invite page: back to the tab it was opened from (unless another tab shows), else to the channel list.
+        if (step.SettingsPage != SettingsPage.Channel) return step with { EditingChannel = null };
+        // The channel editor: back to the tab it was opened from (unless another tab shows), else to the channel list.
         return step.SettingsReturnTo is { } from
-            ? step with { View = step.View == AppView.Settings ? from : step.View, SettingsPage = SettingsPage.Root, EditingChannel = null, EditingInvite = null, SettingsReturnTo = null }
-            : step with { SettingsPage = SettingsPage.Channels, EditingChannel = null, EditingInvite = null };
+            ? step with { View = step.View == AppView.Settings ? from : step.View, SettingsPage = SettingsPage.Root, EditingChannel = null, SettingsReturnTo = null }
+            : step with { SettingsPage = SettingsPage.Channels, EditingChannel = null };
     }
 
     /// <summary><see cref="Kept"/> of <paramref name="step"/> as text.</summary>

@@ -3,6 +3,7 @@ using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Options;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Direct;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
@@ -39,7 +40,8 @@ public class ChannelDefaultsTests
         var c = New(null, new DefaultChannelOptions { Name = " Local ", Psk = Key16, BroadcastPosition = true, PositionPrecision = 13 });
         await c.LoadAsync();
         Assert.Equal(["Local"], c.Configs.Select(x => x.Name));
-        Assert.Equal("Local", c.Primary?.Name);
+        Assert.Null(c.Primary); // it has no number, and sends Direct, as every channel at first
+        Assert.Equal(DeliveryMode.Direct, c.Configs[0].SendsAs);
         Assert.Equal(Key16, c.Configs[0].Psk);
         Assert.Equal(13, c.Configs[0].PositionPrecision);
         Assert.Equal("Local", c.BroadcastChannel?.Name);
@@ -63,15 +65,19 @@ public class ChannelDefaultsTests
     [Fact]
     public async Task SavedChannels_AlwaysWinOverTheConfiguration()
     {
-        var c = New("""[{"Name":"Mine","Psk":"AQ==","PositionPrecision":13,"SharesPosition":false}]""", new DefaultChannelOptions { Name = "Local", Psk = Key16 });
+        var c = New("""[{"Name":"Mine","Psk":"AQ==","PositionPrecision":13,"Number":2,"Mode":1}]""", new DefaultChannelOptions { Name = "Local", Psk = Key16 });
         await c.LoadAsync();
         Assert.Equal(["Mine"], c.Configs.Select(x => x.Name));
     }
 
-    [Fact]
-    public async Task UnreadableSavedChannels_FallBackToTheConfiguration()
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""[{"Name":"Mine","Psk":"AQ==","PositionPrecision":13,"BroadcastPosition":false,"PositionRequests":false,"ShowOnMap":true}]""")] // from before a channel had a mode
+    [InlineData("""[{"Name":"Mine","Psk":"AQ==","Number":8,"Mode":0}]""")]                                                                 // no such number
+    [InlineData("""[{"Name":"Mine","Psk":"AQ==","Mode":1},{"Name":"Mine","Psk":"","Mode":1}]""")]                                          // one name twice
+    public async Task UnreadableSavedChannels_FallBackToTheConfiguration(string saved)
     {
-        var c = New("not json", new DefaultChannelOptions { Name = "Local", Psk = Key16 });
+        var c = New(saved, new DefaultChannelOptions { Name = "Local", Psk = Key16 });
         await c.LoadAsync();
         Assert.Equal(["Local"], c.Configs.Select(x => x.Name));
     }

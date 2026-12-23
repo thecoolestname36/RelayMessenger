@@ -47,17 +47,18 @@ ok('TB.12 F5 on the active tab: it starts as the active tab again', await second
 await sleep(3000);
 ok('TB.12b and stays active', await second.ev(running), await second.state());
 
-// A share link opened in a new tab while another tab is the node: the new tab runs and offers the invite.
+// A share link opened in a new tab while another tab is the node: the new tab runs and joins, asking nothing.
 const bytes = (tag, b) => Buffer.concat([Buffer.from([tag, b.length]), b]);
 const chan = 'Tab06';
 const settings = Buffer.concat([bytes(0x12, crypto.randomBytes(16)), bytes(0x1a, Buffer.from(chan))]); // ChannelSettings: psk, name
 const invite = `${new URL(A_URL).origin}/#channel=${bytes(0x0a, settings).toString('base64url')}`;    // ChannelSet.settings
 const third = await open(invite, { app: false });
-ok('TB.13 a tab opened with a channel invite while another tab is the node runs the app and asks to join',
-  await third.waitFor(`${running} && document.querySelector('[data-testid=invite-join]') !== null && document.querySelector('[data-testid=channel-name]')?.value === '${chan}'`, 30000),
-  await third.ev(`document.querySelector('[data-testid=channel-name]')?.value ?? '(no invite page)'`));
+const title = `document.querySelector('.conv-thread .conv-header-title .conv-title')?.textContent.trim()`;
+ok('TB.13 a tab opened with a channel invite while another tab is the node runs the app and joins, asking nothing: the channel\'s thread is open',
+  await third.waitFor(`${running} && ${title} === '${chan}'`, 30000) && !(await third.ev(`!!document.querySelector('[data-testid=invite-dialog], [data-testid=invite-error]')`)),
+  await third.ev(`${title} ?? '(no thread)'`));
 ok('TB.13b the tab that was the node now waits', await second.waitFor(elsewhere, 30000), await second.state());
-await third.ev(`document.querySelector('[data-testid=page-cancel]')?.click(); true`);
+await third.ev(`localStorage.setItem('mesh_channels', JSON.stringify(JSON.parse(localStorage.getItem('mesh_channels')).filter(c => c.Name !== '${chan}'))); true`);
 
 // Plain http on a network address (not localhost) has no Web Locks: the app runs, with a warning that stays.
 const lan = process.env.INSECURE_URL ?? (() => {

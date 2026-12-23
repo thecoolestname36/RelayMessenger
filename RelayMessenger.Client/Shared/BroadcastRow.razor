@@ -1,0 +1,112 @@
+@* The Broadcast row of a conversation's settings (docs/conversation-modes-plan.md §6, §9): how far an admin has approved it, the button
+   that asks and, for an admin, the answer. Shown only on a relay that asks for approvals. *@
+@using RelayMessenger.Client.Services.Approvals
+@implements IDisposable
+@inject MessageRouterService Router
+@inject ChannelService Channels
+@inject ApprovalsClient Approvals
+@inject IRelayServicesClient Services
+
+@if (Router.BroadcastApproval(Key) is { } state)
+{
+    var view = Approvals.View(ApprovalKinds.Broadcast, Key);
+    var approved = state == ApprovalState.Approved;
+    var request = Admin ? Answer.Request : null;
+    var decision = Admin ? Answer.Decision : null;
+    <ServiceRow Icon="bi-broadcast" Color="@(approved ? "mode-broadcast" : "")" Title="@BroadcastApprovalText.Title">
+        <Summary>
+            @if (request is not null)
+            {
+                <span class="pref-summary">@Asker(request) asked at @ApprovalText.When(request.AtMs)@(request.Number is { } n ? $", for number {n}" : ""). @(Message ? "Your answer holds for both of you." : "Until you approve it, everyone here sends Direct.")</span>
+                @if (request.PeerNode is { } node) { <span class="pref-summary">@ApprovalText.PeerNodes([node])</span> }
+            }
+            else if (approved)
+            {
+                <span class="pref-summary">@(decision is { Approved: true } yes ? $"Approved by {By(yes.By)} on {ApprovalText.When(yes.AtMs)}." : Message ? BroadcastApprovalText.ApprovedMessage(Name) : BroadcastApprovalText.ApprovedChannel)</span>
+            }
+            else
+            {
+                <span class="pref-summary" role="status" data-testid="@(Message ? "direct-approval" : "channel-send-approval")" data-state="@state">
+                    @if (Router.CannotAskForBroadcast) { @SendBlockText.CannotAsk }
+                    else if (Admin) { @(decision is null ? "Nobody asked." : $"{BroadcastApprovalText.Denied}.") }
+                    else { @BroadcastApprovalText.NotYet(state, Name, Message, view.AskedAtMs is { } at ? ApprovalText.When(at) : null, view.AskedNumber) }
+                </span>
+                @if (decision is { Approved: false, PeerNodes: { Length: > 0 } nodes }) { <span class="pref-summary">@ApprovalText.PeerNodes(nodes)</span> }
+            }
+        </Summary>
+        <End>
+            @if (decision is { Approved: true } || (decision is not null && request is null))
+            {
+                <AdminAnswerButtons What="@ApprovalKinds.Broadcast" Answer="new AdminAnswer(null, decision)" Conversation="@Name" IsMessage="Message" Answered="Answered" />
+            }
+            else if (request is null && approved)
+            {
+                <ApprovalPill />
+            }
+            else if (request is null && state == ApprovalState.Pending && !Admin)
+            {
+                <ApprovalPill Waiting />
+            }
+            else if (request is null && !Router.CannotAskForBroadcast && BroadcastApprovalText.Button(state, Admin) is { } ask)
+            {
+                <button type="button" class="btn btn-sm btn-outline-success" data-testid="@(Message ? "direct-ask-admin" : "channel-ask-admin")" @onclick="AskAsync">@ask</button>
+            }
+        </End>
+        <ChildContent>
+            @if (request is not null)
+            {
+                <span class="svc-sub svc-actions"><AdminAnswerButtons What="@ApprovalKinds.Broadcast" Answer="new AdminAnswer(request)" Conversation="@Name" IsMessage="Message" Answered="Answered" /></span>
+            }
+            @if (_error is not null) { <span class="svc-sub pref-summary pref-summary-red" role="alert" data-testid="direct-send-error">@_error</span> }
+        </ChildContent>
+    </ServiceRow>
+    @if (_dialog && Channels.Find(Key.Channel) is { } channel)
+    {
+        <BroadcastDialog Channel="channel" ApproveOnly="@(Admin && channel.Mode == DeliveryMode.Direct)" OnClose="() => _dialog = false" />
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public ConversationKey Key { get; set; } = default!;
+
+    /// <summary>The conversation in words: a channel's name, or the other person's.</summary>
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+
+    /// <summary>What the admin's list says; empty for everybody else.</summary>
+    [Parameter] public AdminAnswer Answer { get; set; } = new();
+
+    [Parameter] public EventCallback Answered { get; set; }
+
+    /// <summary>Turns a node id of the admin's list into a name.</summary>
+    [Parameter] public Func<string, string> By { get; set; } = node => node;
+
+    private bool _dialog;
+    private string? _error;
+
+    private bool Message => Key.IsMessage;
+    private bool Admin => Services.IsAvailable && Services.Access == ServicesAccess.Admin;
+    private string Asker(PendingApproval request) => string.IsNullOrWhiteSpace(request.Label) ? By(request.Node) : request.Label;
+
+    protected override void OnInitialized()
+    {
+        Router.OnBroadcastChanged += Refresh;
+        Approvals.Changed += Refresh;
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    // A channel says first what Broadcast means, and takes its number.
+    private async Task AskAsync()
+    {
+        _error = null;
+        if (!Message) { _dialog = true; return; }
+        try { await Router.ChooseBroadcastAsync(Key); }
+        catch (InvalidOperationException ex) { _error = ErrorText.Of(ex); }
+    }
+
+    public void Dispose()
+    {
+        Router.OnBroadcastChanged -= Refresh;
+        Approvals.Changed -= Refresh;
+    }
+}

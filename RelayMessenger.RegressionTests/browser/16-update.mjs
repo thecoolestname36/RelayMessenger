@@ -1,5 +1,5 @@
-// UP: the "new version available" banner. The app compares the release stamp (?v=) in a freshly fetched index.html with the
-// release compiled into the running build, each time it comes back to the foreground (visibilitychange, focus, a
+// UP: the "new version available" banner. The app compares the release a freshly fetched index.html names (its relay-release
+// meta) with the release compiled into the running build, each time it comes back to the foreground (visibilitychange, focus, a
 // back/forward-cache restore, resume) or reconnects to the relay, at most once per 30 s. The stack's client is built as release 20000101000000
 // (start-stack.sh); the index.html fetches are answered here (DevTools Fetch domain) so the "served" release can change. The
 // page itself does the same check before the app starts (index.html), and reloads once for a newer release (UP.7).

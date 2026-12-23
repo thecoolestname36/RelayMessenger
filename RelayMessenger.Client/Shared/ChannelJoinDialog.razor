@@ -1,51 +1,68 @@
-@* An invite link's channels (Services/ChannelInvites). Already joined as offered: opens the thread, no question. Unless the link would change its notifications: then the channel page opens for review. One channel: the channel page opens with it filled in (Nav.OpenChannelInvite), where it can be changed before joining. Several: this dialog asks. A replaced key is a new conversation on the relay: the keep on the old one is released, and the dialog says so. *@
+@* An invite link's channels (Services/ChannelInvites). Joining asks nothing (docs/conversation-modes-plan.md §4.2): what is new is added and
+   its thread opens, and what is here already, by name and key, just opens. Only a name that is here with another key asks first, because
+   names are unique on a device: Replace removes that channel with its messages here, Cancel changes nothing.
+   What a link may only propose is said or asked once the channel is there: that it asks for a position (which stays off until the user turns
+   it on), and notifications (notify=1, the NotificationAsk popup). *@
 @implements IDisposable
 @inject ChannelInvites Invites
 @inject ChannelService Channels
-@inject RelayHistoryService History
 @inject AppNavigationState Nav
-@inject LocationSharingService Location
 @inject IRelayServicesClient Services
+@inject INotificationAskService NotificationAsk
+@inject ConversationIds Ids
 
-@if (Invites.Error is { } error)
+@if ((Invites.Error ?? (Asked is null ? _error : null)) is { } error)
 {
-    <Modal LabelledBy="invite-title" TestId="invite-error" Alert OnClose="Invites.Dismiss">
-        <h3 id="invite-title">Can't read this invite</h3>
+    <Modal LabelledBy="invite-title" TestId="invite-error" Alert OnClose="CloseError">
+        <h3 id="invite-title">@(Invites.Error is null ? "Can't join" : "Can't read this invite")</h3>
         <p>@error</p>
         <div class="app-modal-actions">
-            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Invites.Dismiss">Close</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseError">Close</button>
         </div>
     </Modal>
 }
-else if (Invites.Pending is { Count: > 1 } offered)
+else if (Asked is { } offered)
 {
-    var rows = offered.Select(c => (Channel: c, Match: Channels.Match(c), Warning: ChannelInviteText.Warning(c, Channels.Find(c.Name.Trim())))).ToList();
+    var rows = offered.Select(c => (Channel: c, Match: Channels.Match(c))).ToList();
     var replaces = rows.Count(r => r.Match == ChannelMatch.KeyDiffers);
-    <Modal LabelledBy="invite-title" TestId="invite-dialog" Class="invite-modal" Alert OnClose="Invites.Dismiss">
-        <h3 id="invite-title">Join @rows.Count channels?</h3>
-        <ul class="invite-list">
-            @foreach (var (c, match, warning) in rows)
-            {
-                <li>
-                    <strong>@c.Name</strong> · @ChannelKey.Describe(c.Psk)
-                    @if (match == ChannelMatch.Joined) { <span class="invite-note">already joined</span> }
-                    else if (match == ChannelMatch.KeyDiffers) { <span class="invite-note invite-warn">replaces your key</span> }
-                    else if (match == ChannelMatch.PositionDiffers) { <span class="invite-note invite-warn">changes position sharing</span> }
-                    @if (warning is not null) { <div class="invite-position" data-testid="invite-position">@warning</div> }
-                </li>
-            }
-        </ul>
-        @if (replaces > 0)
+    <Modal LabelledBy="invite-title" TestId="invite-dialog" Alert OnClose="Invites.Dismiss">
+        <h3 id="invite-title"><i class="bi bi-exclamation-triangle invite-warn-icon me-2" aria-hidden="true"></i>@(rows.Count == 1 ? $"Replace \"{rows[0].Channel.Name}\"?" : $"Join {rows.Count} channels?")</h3>
+        @if (rows.Count == 1)
         {
-            <p>You already have @(replaces == 1 ? "a channel" : $"{replaces} channels") by these names with a different key; joining uses the key in the link.</p>
-            @if (Services.IsAvailable && History.CanLease) { <p data-testid="invite-release">@HistoryNotice.ChangeReleaseWarning</p> }
+            <p data-testid="invite-other-key">@ChannelInviteText.OtherKey(rows[0].Channel.Name)</p>
         }
+        else
+        {
+            <ul class="invite-list">
+                @foreach (var (c, match) in rows)
+                {
+                    <li>
+                        <strong>@c.Name</strong> · @ChannelKey.Describe(c.Psk)
+                        @if (match == ChannelMatch.Joined) { <span class="invite-note">already joined</span> }
+                        else if (match == ChannelMatch.KeyDiffers) { <div class="invite-warn" data-testid="invite-other-key">@ChannelInviteText.OtherKey(c.Name)</div> }
+                    </li>
+                }
+            </ul>
+        }
+        <p class="invite-gone">@ChannelInviteText.WhatReplaceDoes(replaces)</p>
         @if (_error is not null) { <p class="text-danger" role="alert">@_error</p> }
         <div class="app-modal-actions">
-            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Invites.Dismiss">Cancel</button>
-            <button type="button" class="btn btn-sm btn-success" disabled="@_busy" @onclick="() => JoinAsync(offered)">
-                Join
-            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="invite-cancel" @onclick="Invites.Dismiss">Cancel</button>
+            <button type="button" class="btn btn-sm btn-danger" disabled="@_busy" data-testid="invite-replace" @onclick="() => JoinAsync(offered, replace: true)">@ChannelInviteText.Replace</button>
+        </div>
+    </Modal>
+}
+else if (_wantPosition is [var first, ..] wanting)
+{
+    <Modal LabelledBy="invite-title" TestId="invite-position" Alert OnClose="ClosePosition">
+        <h3 id="invite-title">Your position</h3>
+        @foreach (var c in wanting)
+        {
+            <p data-testid="invite-position-text">@ChannelInviteText.AsksForPosition(c)</p>
+        }
+        <div class="app-modal-actions">
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="invite-position-close" @onclick="ClosePosition">Close</button>
+            <button type="button" class="btn btn-sm btn-success" data-testid="invite-position-settings" @onclick="() => OpenPosition(first)">Position settings</button>
         </div>
     </Modal>
 }
@@ -53,67 +70,66 @@ else if (Invites.Pending is { Count: > 1 } offered)
 @code {
     private bool _busy;
     private string? _error;
+    private IReadOnlyList<ChannelConfig> _wantPosition = []; // joined just now, by a link that asks for our position
 
     protected override void OnInitialized()
     {
         Invites.OnChanged += OnInvite;
-        // Opened from a link, the dialog shows before Relay Services have said what this user may do: the release warning
-        // (CanLease) must appear once they have.
-        Services.OnChanged += OnServices;
         OnInvite();
     }
 
-    private void OnServices() => _ = InvokeAsync(StateHasChanged);
+    /// <summary>What this dialog asks about: a link with a name that is here with another key.</summary>
+    private IReadOnlyList<ChannelConfig>? Asked
+        => Invites.Pending is { } offered && offered.Any(c => Channels.Match(c) == ChannelMatch.KeyDiffers) ? offered : null;
 
-    private void OnInvite() => _ = InvokeAsync(() =>
+    private void OnInvite() => _ = InvokeAsync(async () =>
     {
         _error = null;
-        // Nothing to ask when every channel is already joined: just open it.
-        if (Invites.Pending is { Count: > 0 } offered && offered.All(c => Channels.Match(c) == ChannelMatch.Joined))
-        {
-            var first = offered[0];
-            var single = offered.Count == 1;
-            Invites.Dismiss();
-            // A single-channel link with notify=1 presets the switch on the invite page (it grants nothing): a channel already
-            // joined with its switch off opens that page, so the sharer's choice is offered. Anything else just opens the thread.
-            if (single && Services.IsAvailable && first.Notify && Channels.Find(first.Name.Trim())?.Notify == false) Nav.OpenChannelInvite(first);
-            else
-            {
-                Nav.OpenConversation(ConversationKey.ForChannel(first.Name));
-            }
-        }
-        else if (Invites.Pending is [var one])
-        {
-            Invites.Dismiss();
-            Nav.OpenChannelInvite(one);
-        }
+        await Channels.EnsureLoadedAsync(); // what is here already decides
+        if (Asked is null && !_busy && Invites.Pending is { Count: > 0 } offered) await JoinAsync(offered, replace: false);
         StateHasChanged();
     });
 
-    private async Task JoinAsync(IReadOnlyList<ChannelConfig> offered)
+    private async Task JoinAsync(IReadOnlyList<ChannelConfig> offered, bool replace)
     {
         _busy = true;
         _error = null;
         try
         {
-            // A replaced key is another conversation on the relay: once joined, the keep on the old one is released (best
-            // effort, 5 s at most). A join that fails releases nothing. The old ids are read before the join changes the key.
-            var released = offered.Where(c => Channels.Match(c) == ChannelMatch.KeyDiffers)
-                .Select(c => History.ConversationIdFor(ConversationKey.ForChannel(c.Name.Trim())))
-                .OfType<KeyedConversationId>().ToList();
-            Location.BeforeAdding();
-            await History.ChangeThenReleaseAsync(released, () => Channels.JoinAsync(offered));
+            var added = offered.Where(c => Channels.Match(c) != ChannelMatch.Joined).ToList();
+            await Channels.JoinAsync(offered, replace);
             Invites.Dismiss();
-            Nav.OpenConversation(ConversationKey.ForChannel(offered[0].Name.Trim()));
-            Location.AskIfNeeded(offered.Select(c => Channels.Find(c.Name.Trim())).FirstOrDefault(c => c is { SharesPosition: true }));
+            Nav.OpenAddedChannel(ConversationKey.ForChannel((added.FirstOrDefault() ?? offered[0]).Name.Trim()), share: false);
+            _wantPosition = added.Where(c => ChannelInviteText.AsksForPosition(c) is not null).ToList();
+            foreach (var c in added.Where(c => c.Notify)) AskAboutNotifications(c.Name.Trim());
         }
-        catch (ArgumentException ex) { _error = ErrorText.Of(ex); Location.AskIfNeeded(null); }
+        catch (ArgumentException ex)
+        {
+            if (Asked is null) Invites.Dismiss(); // nothing to answer: only why it did not work
+            _error = ErrorText.Of(ex);
+        }
         finally { _busy = false; }
     }
 
-    public void Dispose()
+    // The link proposes them (notify=1); the popup asks, once per chat.
+    private void AskAboutNotifications(string name)
     {
-        Invites.OnChanged -= OnInvite;
-        Services.OnChanged -= OnServices;
+        if (Services.IsAvailable && Channels.Find(name) is { } joined && Ids.DirectSide(joined) is { } id) NotificationAsk.AskAfterJoin(id.ToString(), name);
     }
+
+    private void CloseError()
+    {
+        _error = null;
+        Invites.Dismiss();
+    }
+
+    private void ClosePosition() => _wantPosition = [];
+
+    private void OpenPosition(ChannelConfig channel)
+    {
+        ClosePosition();
+        Nav.OpenChannelEditor(channel.Name.Trim(), focusPosition: true);
+    }
+
+    public void Dispose() => Invites.OnChanged -= OnInvite;
 }

@@ -25,6 +25,8 @@ window.relayMessenger = window.relayMessenger || {};
         return registration && registration.pushManager ? registration.pushManager.getSubscription() : null;
     };
 
+    let chatsDatabase = null;
+
     const notifications = {
         _readyTimeoutMs: 5000,
         _listener: null,
@@ -118,6 +120,27 @@ window.relayMessenger = window.relayMessenger || {};
             } catch (e) {
                 return 0;
             }
+        },
+
+        // Keeps the chats the service worker words a push with (Services/Notifications/ChatDirectory): { key, name, loads },
+        // replaced as a whole. service-worker.js reads the same database. Never rejects.
+        saveChats: async function (chats) {
+            try {
+                chatsDatabase ??= window.relayMessenger.idb('relay-messenger-push', 1, function (db) {
+                    if (!db.objectStoreNames.contains('chats')) db.createObjectStore('chats', { keyPath: 'key' });
+                });
+                await chatsDatabase.use(function (db) {
+                    return new Promise(function (resolve, reject) {
+                        const t = db.transaction('chats', 'readwrite');
+                        const store = t.objectStore('chats');
+                        store.clear();
+                        for (const chat of chats) store.put(chat);
+                        t.oncomplete = function () { resolve(); };
+                        t.onerror = function () { reject(t.error); };
+                        t.onabort = function () { reject(t.error); };
+                    });
+                });
+            } catch (e) { /* a notification says "New activity" and names no channel */ }
         },
 
         // Calls ref.OnNotificationOpened(conversationId) when a notification is tapped (the worker's 'rm-open' message).

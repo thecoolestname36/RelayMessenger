@@ -3,9 +3,9 @@ namespace RelayMessenger.Client.Services.Notifications;
 /// <summary>What the <c>NotificationAsk</c> popup's main button does.</summary>
 public enum NotificationAskAction
 {
-    /// <summary>Request the browser permission (and, for a trusted user on a chat not yet enabled, keep its history), then register.</summary>
+    /// <summary>Request the browser permission, then register.</summary>
     Allow,
 
-    /// <summary>The chat needs trust this user lacks: file an access request and request the browser permission, so approval registers with no further tap.</summary>
+    /// <summary>Notifications are not approved for the chat: ask the admin and request the browser permission, so an approval registers with no further tap.</summary>
     AskAdmin,
 }

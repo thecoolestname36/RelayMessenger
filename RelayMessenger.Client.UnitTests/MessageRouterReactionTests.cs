@@ -11,7 +11,7 @@ namespace RelayMessenger.Client.UnitTests;
 
 /// <summary>
 /// Reactions (docs/reactions-plan.md), as the Meshtastic apps send them: a text with the emoji flag and the id of the message,
-/// on its channel, as a PKI DM, or sealed on <c>web/1/react</c> in a Direct DM. Two apps and a radio on a fake relay.
+/// on its channel, as a PKI DM, or sealed on <c>web/1/dm/react</c> in a Direct DM. Two apps and a radio on a fake relay.
 /// </summary>
 public class MessageRouterReactionTests
 {
@@ -35,7 +35,7 @@ public class MessageRouterReactionTests
     private static MeshIdentity KnownRadio(DirectPeer a)
     {
         var radio = MeshPacketCodecTests.NewIdentity();
-        a.Nodes.UpdateUser(new MeshUser(radio.NodeNum, "Radio", "RAD", radio.PublicKey, "X", DateTime.UtcNow));
+        a.Nodes.UpdateUser(new MeshUser(radio.NodeNum, "Radio", "RAD", radio.PublicKey, "X", DateTime.UtcNow), channel: "LongFast");
         return radio;
     }
 
@@ -131,7 +131,7 @@ public class MessageRouterReactionTests
         await DirectPeer.QuietAsync();
 
         var sent = Assert.Single(b.Sent(WebTopic.React));
-        Assert.Equal(new WebReaction(target.PacketId, "👍", WebMessage.ReadReaction(sent.Content)!.SentMs), WebMessage.ReadReaction(sent.Content));
+        Assert.Equal(new WebReaction(target.PacketId, "👍", WebMessage.ReadReaction(sent.Content)!.SentMs, "Bob", "Bob"), WebMessage.ReadReaction(sent.Content));
         Assert.Equal(meshBefore, b.MeshPublished.Count);
         var got = a.Thread(b).Single(m => m.IsReaction);
         Assert.Equal((target.PacketId, DeliveryMode.Direct, false), (got.ReplyId, got.Mode, got.IsOutgoing));
@@ -203,7 +203,7 @@ public class MessageRouterReactionTests
         var b = await DirectPeer.StartAsync(_relay, "Bob");
         a.Know(b); b.Know(a); // keys known, but no conversation yet
 
-        var (topic, payload, _) = b.Seal(a.Me, WebTopic.React, ServicesJson.Serialize(new WebReaction(1234, "👍", 1)));
+        var (topic, payload, _) = b.Seal(a.Me, WebTopic.React, ServicesJson.Serialize(new WebReaction(1234, "👍", 1, "Sender", "SEND")));
         b.DeliverWeb(topic, payload);
         await DirectPeer.QuietAsync();
 
@@ -221,12 +221,12 @@ public class MessageRouterReactionTests
         var a = await DirectPeer.StartAsync(_relay, "Ann");
         var b = await DirectPeer.StartAsync(_relay, "Bob");
 
-        var unknown = b.Seal(a.Me, WebTopic.React, ServicesJson.Serialize(new WebReaction(1, "👍", 1)));
+        var unknown = b.Seal(a.Me, WebTopic.React, ServicesJson.Serialize(new WebReaction(1, "👍", 1, "Sender", "SEND")));
         b.DeliverWeb(unknown.Topic, unknown.Payload);
         var text = b.Seal(a.Me, WebTopic.Text, DirectTexts.Text("hi", "Ann"));
         b.DeliverWeb(text.Topic, text.Payload);
         await DirectPeer.UntilAsync(() => b.Router.IsRequest(a.Me.NodeNum));
-        var waiting = b.Seal(a.Me, WebTopic.React, ServicesJson.Serialize(new WebReaction(text.Id, "👍", 1)));
+        var waiting = b.Seal(a.Me, WebTopic.React, ServicesJson.Serialize(new WebReaction(text.Id, "👍", 1, "Sender", "SEND")));
         b.DeliverWeb(waiting.Topic, waiting.Payload);
         await DirectPeer.QuietAsync();
 
@@ -245,9 +245,9 @@ public class MessageRouterReactionTests
         var (a, b) = await PairAsync();
         var fresh = await DirectPeer.StartAsync(_relay, "Ann2", Convert.ToBase64String(a.Me.PrivateKey));
         var ours = MeshCrypto.NewPacketId();
-        var own = WebTopic.Build(WebTopic.Text, b.Me.PublicKey, a.Me.PublicKey);
+        var own = WebTopic.ForMessage(WebTopic.Text, b.Me.PublicKey, a.Me.PublicKey);
         var theirs = fresh.Seal(b.Me, WebTopic.Text, DirectTexts.Text("hey", "Bob"));
-        var reaction = fresh.Seal(b.Me, WebTopic.React, ServicesJson.Serialize(new WebReaction(ours, "👍", 1)));
+        var reaction = fresh.Seal(b.Me, WebTopic.React, ServicesJson.Serialize(new WebReaction(ours, "👍", 1, "Sender", "SEND")));
         var now = _relay.Next();
 
         // Newest first, as a history page brings them: their reaction, their text, then ours, which shows it is no request.
@@ -262,32 +262,28 @@ public class MessageRouterReactionTests
         Assert.Equal("👍", Assert.Single(MessageReactions.Of(fresh.Thread(b), fresh.Me.NodeNum).ChipsOf(target)).Emoji);
     }
 
+    /// <summary>It comes under a channel's key, and the user sends on Broadcast in that channel; what counts is how they send to the person.</summary>
     [Fact]
-    public async Task AReactionOnMsh_InADirectDm_IsIgnoredAndNotAcknowledged_AsATextWouldBe()
+    public async Task AReactionOnMsh_WhileTheUserSendsDirect_IsShown_AndNotAcknowledged_UntilTheySendOnBroadcast()
     {
-        // Anyone with the channel key can send a packet "from" Bob to Ann: a Direct DM takes Bob's reactions on web/ only.
         var (a, b) = await PairAsync();
         await a.Router.SendDirectTextAsync(b.Me.NodeNum, "hello");
         var ours = a.Thread(b).Single();
-        await DirectPeer.QuietAsync();
-        var meshBefore = a.MeshPublished.Count;
+        Assert.True(a.Router.SendsOnBroadcast(ConversationKey.ForChannel("LongFast")));
 
-        FromRadio(a, Forged(b.Me, a.Me, ours.PacketId, "💩"));
-        await DirectPeer.QuietAsync();
-
-        Assert.DoesNotContain(a.Thread(b), m => m.IsReaction);
-        Assert.Equal(meshBefore, a.MeshPublished.Count); // no acknowledgment on msh/
-        Assert.Equal(0, a.Conversations.GetConversations().Single(c => c.Key == ConversationKey.ForDirect(b.Me.NodeNum)).UnreadCount);
-
-        // A Broadcast DM takes it, as it takes such a text (the radio may lack our key).
-        await a.Router.SetDirectDeliveryAsync(b.Me.NodeNum, false);
-        FromRadio(a, Forged(b.Me, a.Me, ours.PacketId, "👍"));
+        FromRadio(a, OnChannel(b.Me, a.Me, ours.PacketId, "👍"));
         await DirectPeer.UntilAsync(() => a.Thread(b).Any(m => m.IsReaction));
-        await DirectPeer.UntilAsync(() => a.MeshPublished.Count > meshBefore);
+        await DirectPeer.QuietAsync();
+        Assert.Empty(a.MeshPublished);
+        Assert.Equal(DeliveryMode.Direct, a.Delivery.ModeOf(b.Me.NodeNum));
+
+        await a.Router.ChooseBroadcastAsync(ConversationKey.ForDirect(b.Me.NodeNum));
+        FromRadio(a, OnChannel(b.Me, a.Me, ours.PacketId, "🙏"));
+        await DirectPeer.UntilAsync(() => a.MeshPublished.Count == 1);
     }
 
     /// <summary>A live reaction under the channel key, from <paramref name="from"/> to <paramref name="to"/>, that asks for an acknowledgment.</summary>
-    private static MeshPublish Forged(MeshIdentity from, MeshIdentity to, uint target, string emoji)
+    private static MeshPublish OnChannel(MeshIdentity from, MeshIdentity to, uint target, string emoji)
     {
         var publish = MeshPacketCodec.BuildChannelPacket("US", from, Chan, MeshPacketCodec.TextData(emoji, target, emoji: true), to.NodeNum);
         var envelope = ServiceEnvelope.Parser.ParseFrom(publish.Payload);

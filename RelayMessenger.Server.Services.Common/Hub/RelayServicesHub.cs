@@ -8,8 +8,8 @@ namespace RelayMessenger.Server.Services.Common.Hub;
 
 /// <summary>
 /// The Services hub (<see cref="ServicesHub"/>): token-authorised; on connect the key's group and, for an admin, the admins'
-/// group; <c>Watch</c> sets the conversation groups of the conversations the caller is a member of. It only ever nudges (no argument but a conversation id or a count): it
-/// never carries packets. At most <see cref="ServicesLimits.MaxHubConnectionsPerKey"/> connections per key.
+/// group; <c>Watch</c> sets the conversation groups of the conversations the caller is a member of. It only ever nudges (no argument but a conversation id, a count or the
+/// state of an approval): it never carries packets. At most <see cref="ServicesLimits.MaxHubConnectionsPerKey"/> connections per key.
 /// </summary>
 [Authorize(Policy = ServicesAuth.Proven)]
 internal sealed class RelayServicesHub(ITrustedUsers trust, HubConnectionLimiter limiter, IMembership membership) : Microsoft.AspNetCore.SignalR.Hub

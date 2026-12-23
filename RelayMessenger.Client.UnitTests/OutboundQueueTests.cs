@@ -525,4 +525,55 @@ public class OutboundQueueTests
         await Until(() => Sent().Contains(msg.Packet.Id));
         Assert.False(queue.IsFailed(msg.Packet.Id));
     }
+
+    // ---- A refused Broadcast ----
+
+    /// <summary>
+    /// Given up at once, whatever kind it is, with the reason. The relay's no means that nobody has it, however often it was tried before; our
+    /// own gate's no, after a try that was never confirmed, does not: then it counts as unconfirmed, and nothing may go in its place.
+    /// </summary>
+    [Theory]
+    [InlineData(true, 0, BroadcastRefusal.Unchecked, false)]
+    [InlineData(true, 2, BroadcastRefusal.Unchecked, false)]
+    [InlineData(false, 0, BroadcastRefusal.NotApproved, false)]
+    [InlineData(false, 2, BroadcastRefusal.None, true)]
+    public async Task ARefusedBroadcast_IsGivenUpAtOnce_WithItsReason(bool byRelay, int unconfirmedBefore, BroadcastRefusal told, bool mayHaveIt)
+    {
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
+        var tries = 0;
+        _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
+            .Returns(() => Task.FromException(Interlocked.Increment(ref tries) <= unconfirmedBefore ? new PublishUnconfirmedException("silence")
+                : new BroadcastRefusedException(byRelay ? BroadcastRefusal.Unchecked : BroadcastRefusal.NotApproved, byRelay)));
+        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero) { ConnectedRetryDelay = TimeSpan.FromMilliseconds(1) };
+        var givenUp = new List<(OutboundKind, uint, BroadcastRefusal, bool)>();
+        queue.OnGivenUp += (kind, id, refusal) => givenUp.Add((kind, id, refusal, queue.IsFailed(id)));
+        var text = Text("hello");
+
+        queue.Enqueue(text, OutboundKind.Text);
+        await Until(() => queue.Count == 0);
+
+        Assert.Equal(unconfirmedBefore + 1, tries);
+        Assert.Equal([(OutboundKind.Text, text.Packet.Id, told, true)], givenUp); // failed already when it is told, so it never looks sent
+        Assert.Equal(mayHaveIt, queue.Unconfirmed(text.Packet.Id) is not null);
+    }
+
+    [Theory]
+    [InlineData(OutboundKind.NodeInfo)] // never given up for silence, but for a no
+    [InlineData(OutboundKind.Waypoint)]
+    [InlineData(OutboundKind.Position)]
+    [InlineData(OutboundKind.Ack)]
+    public async Task AnyOtherKind_IsToldToo_AndIsNoFailure(OutboundKind kind)
+    {
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
+        _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
+            .Returns(() => Task.FromException(new BroadcastRefusedException(BroadcastRefusal.NotApproved, byRelay: true)));
+        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero);
+        var givenUp = new List<(OutboundKind, uint, BroadcastRefusal)>();
+        queue.OnGivenUp += (k, id, refusal) => givenUp.Add((k, id, refusal));
+        var packet = Pos(1);
+        queue.Enqueue(packet, kind);
+        await Until(() => queue.Count == 0);
+        Assert.Equal([(kind, packet.Packet.Id, BroadcastRefusal.NotApproved)], givenUp);
+        Assert.False(queue.IsFailed(packet.Packet.Id));
+    }
 }

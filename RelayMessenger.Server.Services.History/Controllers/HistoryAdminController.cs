@@ -6,7 +6,7 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.History.Controllers;
 
-/// <summary>The Admin section's history operations (admin keys only).</summary>
+/// <summary>What is stored, and deleting it (admin keys only). What is approved for history is Access's.</summary>
 [Authorize(Policy = ServicesAuth.Admin)]
 internal sealed class HistoryAdminController(IHistoryService history) : HistoryControllerBase
 {
@@ -14,19 +14,7 @@ internal sealed class HistoryAdminController(IHistoryService history) : HistoryC
     public async Task<ActionResult<HistoryAdminOverview>> Overview(CancellationToken ct)
         => From(await history.OverviewAsync(ct));
 
-    [HttpPost(ServicesRoutes.HistoryAdminKeep)]
-    public async Task<ActionResult<HistoryStatus>> Keep(AdminKeepBody body, CancellationToken ct)
-        => From(await history.KeepAsync(Caller, body, ct));
-
-    [HttpPost(ServicesRoutes.HistoryAdminUnkeep)]
-    public async Task<ActionResult<HistoryStatus>> Unkeep(AdminConversationBody body, CancellationToken ct)
-        => From(await history.UnkeepAsync(Caller, body.Conversation, ct));
-
     [HttpPost(ServicesRoutes.HistoryAdminPurge)]
     public async Task<ActionResult<CountResponse>> Purge(AdminPurgeBody body, CancellationToken ct)
         => From(await history.PurgeAsync(body, ct));
-
-    [HttpPost(ServicesRoutes.HistoryAdminClearLease)]
-    public async Task<ActionResult<CountResponse>> ClearLease(AdminClearLeaseBody body, CancellationToken ct)
-        => From(await history.ClearLeaseAsync(body.Conversation, body.Key, ct));
 }

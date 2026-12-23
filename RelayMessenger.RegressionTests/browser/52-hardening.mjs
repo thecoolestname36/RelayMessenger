@@ -2,7 +2,7 @@
 // under our own node number, a waypoint off the globe, the browser closing the message database, and the two ways Back opened
 // the wrong channel's page. Needs only a running stack; the fake radio is the stranger (a logged-in radio may write any `from`).
 import crypto from 'node:crypto';
-import { radio, radioKey, open, sleep, ok, done, closeAll, identity, openConversation, say, stubMapHost, A_URL } from './lib.mjs';
+import { radio, radioKey, open, sleep, ok, done, closeAll, identity, openConversation, say, stubMapHost, broadcastChannel, directChannel, A_URL } from './lib.mjs';
 
 const TAG = crypto.randomBytes(3).toString('hex'), J = JSON.stringify;
 await closeAll();
@@ -62,7 +62,7 @@ const saved = await A.waitFor(inStore(`saved again ${TAG}`), 10000);
 ok('HD.4 after the browser closed the message database, the next message is saved again', wasThere && gone && saved && !(await A.ev(inStore(`after it ${TAG}`))), J({ wasThere, gone, saved }));
 
 // ---- Back out of a channel's page ----
-const channels = [{ Name: 'LongFast', Psk: 'AQ==' }, ...['Alpha', 'Beta', 'Gamma'].map(Name => ({ Name, Psk: crypto.randomBytes(16).toString('base64') }))];
+const channels = [broadcastChannel('LongFast', 'AQ==', 0), ...['Alpha', 'Beta', 'Gamma'].map(Name => directChannel(Name, crypto.randomBytes(16).toString('base64')))];
 await A.ev(`localStorage.setItem('mesh_channels', ${J(J(channels))})`);
 await A.send('Page.reload'); await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(3000);
 const editing = () => A.ev(`document.querySelector('[data-testid=channel-name]')?.value ?? null`);
@@ -74,7 +74,8 @@ async function edit(name) {
   return editing();
 }
 const opened = await edit('Alpha');
-await A.ev(`(() => { const i = document.querySelector('[data-testid=channel-name]'); i.value = 'Alphax'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await sleep(400);
+// Name and key are fixed; what waits for Save is under "Position and map".
+await A.ev(`document.querySelector('[data-testid=channel-show-on-map]')?.click(); true`); await sleep(400);
 await A.ev(`history.back(); true`);
 const question = await A.waitFor(`!!document.querySelector('[data-testid=discard-confirm]')`, 5000);
 await A.ev(`document.querySelector('[data-testid=discard-confirm]')?.click()`); await sleep(1500);

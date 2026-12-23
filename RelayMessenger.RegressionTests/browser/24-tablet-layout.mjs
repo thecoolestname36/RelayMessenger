@@ -1,7 +1,8 @@
 // TL: screens from 600 px wide, in portrait or landscape (small tablets, unfolded foldables, phones turned sideways), get the
 // sidebar layout, as 768 px and up do, with a slim 56 px rail (48 px tap targets, a little tighter on a short screen); phones
-// below 600 px keep the top bar and the bottom tabs.
-import { open, ok, done, closeAll, sleep, A_URL } from './lib.mjs';
+// below 600 px keep the top bar and the bottom tabs. On the narrowest sidebar screen the conversation list and a channel's settings
+// page fit the width.
+import { open, ok, done, closeAll, sleep, openConversation, A_URL } from './lib.mjs';
 
 const size = (p, width, height) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true }).then(() => sleep(800));
 const shown = (p, sel) => p.ev(`(()=>{const e=document.querySelector(${JSON.stringify(sel)}); return !!e && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0})()`);
@@ -24,6 +25,23 @@ const items = await A.ev(`[...document.querySelectorAll('.app-side .app-side-ite
 ok('TL.2 a slim 56 px rail whose buttons are 48 px tap targets (also location and profile in its foot)',
   rail?.w === 56 && items.length >= 7 && items.every(([w, h]) => w >= 48 && h >= 48), `${rail?.w} ${JSON.stringify(items)}`);
 ok('TL.2b no sidebar button on the slim rail (the full sidebar would not fit)', !(await shown(A, '.app-side-toggle')));
+
+// The one list and a channel's settings page beside the rail. What sticks out to the right of the content is listed.
+const sticking = sel => A.ev(`(() => { const edge = document.querySelector('.app-content').getBoundingClientRect().right + 0.5;
+  const all = [...document.querySelectorAll(${JSON.stringify(sel)})];
+  return { found: all.length, out: all.filter(e => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().right > edge).map(e => e.dataset.testid ?? e.className) }; })()`);
+await sideItem(A, 'Conversations');
+const list = await sticking('.conv-toolbar, .conv-toolbar > *, .conv-card, .conv-card .conv-card-mode');
+ok('TL.9 640x960: the list\'s count, Join link and Add, and its cards with their mode, are inside the width', list.found >= 6 && list.out.length === 0, JSON.stringify(list));
+await openConversation(A, 'LongFast');
+await A.ev(`document.querySelector('[data-testid=channel-settings-button]')?.click(); true`);
+await A.waitFor(`!!document.querySelector('[data-testid=channel-send-broadcast]')`, 10000);
+await sleep(800);
+const page = await sticking('.pref-page-head button, [data-testid=channel-send-direct], [data-testid=channel-send-broadcast], [data-testid=approval-section], [data-testid=position-precision-editor]');
+ok('TL.9b 640x960: a channel\'s settings page (its title bar, How you send, what the admin approves, Position and map) is inside the width',
+  page.found >= 7 && page.out.length === 0, JSON.stringify(page));
+await A.ev(`document.querySelector('.pref-page-head .pref-back')?.click(); true`); await sleep(800);
+await A.ev(`document.querySelector('.conv-thread .conv-back')?.click(); true`);
 
 // A choice saved on a bigger screen (the full sidebar) does not widen the slim rail.
 await A.ev(`localStorage.setItem('nav_sidebar', 'expanded'); location.reload(); true`);

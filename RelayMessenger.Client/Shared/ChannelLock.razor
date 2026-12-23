@@ -1,0 +1,18 @@
+@* The open lock of a channel anybody can read (a default key, or none), as the Conversations list and Settings → Channels show it; nothing
+   for a channel with a key of its own. Styles (.chan-key*) are global in css/prefs.css. *@
+@{ var kind = ChannelKey.KindOf(Psk); }
+@if (kind == ChannelKeyKind.Public)
+{
+    <i class="bi bi-unlock chan-key chan-key-default" role="img" aria-label="@PublicKey" title="@PublicKey"></i>
+}
+else if (kind != ChannelKeyKind.Secret)
+{
+    <i class="bi bi-unlock chan-key chan-key-none" role="img" aria-label="Not encrypted" title="Not encrypted"></i>
+}
+
+@code {
+    private const string PublicKey = "Default key: anyone on the mesh can read this channel";
+
+    /// <summary>The channel's base64 PSK.</summary>
+    [Parameter, EditorRequired] public string? Psk { get; set; }
+}

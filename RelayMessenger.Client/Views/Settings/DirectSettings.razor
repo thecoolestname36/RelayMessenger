@@ -1,86 +1,62 @@
-@* The settings page of one direct message thread (opened from its header's pill): how it is delivered (the Direct switch, shown with or without Relay Services), its history (the same section as a channel's) and, below it, its notifications: History is the parent, so keeping the history is
-   what enables notifications for both members. History and notifications show only with Relay Services. No Save: everything acts at once. Back returns to the tab it came from (the thread is kept); if the
-   thread is deleted meanwhile the page closes. The page watches the conversation so the relay's status stays current. *@
+@* The settings page of one message thread (opened from its header's pill): how the user sends there (Direct or Broadcast, with or without
+   Relay Services) and what an admin approves for it (ConversationApprovals). No Save: everything acts at once. Back returns to the tab it
+   came from (the thread is kept); if the thread is deleted meanwhile the page closes. *@
 @implements IDisposable
 @inject ConversationService Conversations
 @inject NodeService Nodes
 @inject AppNavigationState Nav
-@inject ConversationIds Ids
-@inject IRelayServicesClient Services
 @inject DeliveryModeService Delivery
 @inject MessageRouterService Router
 @inject IMqttService Mqtt
+@inject IRelayServicesClient Services
 
 @if (_peer is { } peer)
 {
+    var name = Conversations.TitleFor(peer);
+    var row = DeliveryRow.For(Delivery, Mqtt.WebDm, peer, name);
+    var key = ConversationKey.ForDirect(peer);
     <div class="pref-body">
-        <PrefPageHeader Title="@Conversations.TitleFor(peer)" />
-        @{ var row = DeliveryRow.For(Delivery, Mqtt.WebDm, peer, Conversations.TitleFor(peer)); }
-        <PrefSection Title="Delivery">
-            <ChildContent>
-                @* The icons are decoration (the words carry the meaning): the Broadcast one on the off side of the switch, the Direct one on the on side. *@
-                <div>
-                <div class="pref-row">
-                    <span class="pref-text"><span class="pref-title">Direct delivery</span></span>
-                    <span class="delivery-ctl">
-                        <span class="delivery-icon notify-color-@(row.IsGreen(DeliveryMode.Broadcast) ? "green" : "grey")"><ModeIcon Mode="DeliveryMode.Broadcast" Size="20" /></span>
-                        <span class="form-check form-switch pref-switch">
-                            <input class="form-check-input" type="checkbox" role="switch" aria-label="Direct delivery" data-testid="direct-switch" aria-describedby="direct-mode"
-                                   checked="@row.SwitchOn" disabled="@row.SwitchDisabled" @onchange="e => SetAsync(peer, e.Value is true)" />
-                        </span>
-                        <span class="delivery-icon notify-color-@(row.IsGreen(DeliveryMode.Direct) ? "green" : "grey")"><ModeIcon Mode="DeliveryMode.Direct" Size="20" /></span>
-                    </span>
-                </div>
-                <div class="pref-summary delivery-mode" id="direct-mode" data-testid="direct-mode" data-mode="@(row.Mode == DeliveryMode.Direct ? "direct" : "broadcast")">
-                    <span class="notify-color-green"><ModeIcon Mode="row.Mode" Size="15" /></span>
-                    <span>@row.Text</span>
-                </div>
-                @if (row.ShowUnproven)
-                {
-                    <div class="pref-summary delivery-mode" role="status" data-testid="direct-unproven">
-                        <i class="bi bi-exclamation-triangle-fill notify-color-yellow" aria-hidden="true"></i>
-                        <span>@DeliveryRow.UnprovenText</span>
-                    </div>
-                }
-                </div>
-            </ChildContent>
-        </PrefSection>
-        @if (Services.IsAvailable)
-        {
-            @* A DM is named by the two public keys: without the other person's key (no NodeInfo yet) it has no id, so no history and no notifications. *@
-            var dm = Ids.Direct(peer);
-            <PrefSection Title="History">
-                <ChildContent>
-                    @if (dm is null)
-                    {
-                        <p class="pref-summary pref-status-in" role="status" data-testid="history-waiting-key">@NotificationText.WaitingForPublicKey</p>
-                    }
-                    else
-                    {
-                        <HistoryControls Key="ConversationKey.ForDirect(peer)" />
-                    }
-                </ChildContent>
-                <Footer>Only you and @Conversations.TitleFor(peer) can keep this conversation on the server.</Footer>
-            </PrefSection>
-            @if (dm is not null)
+        <PrefPageHeader Title="@name" />
+        <div class="pref-box">
+            <div class="pref-row">
+                <span class="pref-text">
+                    <span class="pref-title">@ChannelSendingText.Title</span>
+                    <span class="pref-summary" data-testid="direct-mode" data-mode="@SendStatusText.DataMode(row.Mode)">@row.Text</span>
+                </span>
+                <SendSwitch Mode="row.Mode" DirectDisabled="row.DirectDisabled" DirectTestId="direct-send-direct" BroadcastTestId="direct-send-broadcast"
+                            OnDirect="() => SetAsync(peer, true)" OnBroadcast="() => SetAsync(peer, false)" />
+            </div>
+            @if (Delivery.IsSeenOnWeb(peer))
             {
-                <NotificationRow Conversation="@dm.ToString()" Title="@Conversations.TitleFor(peer)" />
+                <div class="pref-field">
+                    <span class="pref-title">@DeliveryRow.BroadcastForRadio</span>
+                    @if (Router.BroadcastApproval(key) is { } approval && approval != ApprovalState.Approved)
+                    {
+                        <span class="pref-summary">@(Admin ? "You approve it for this conversation." : "It needs the admin's approval.")</span>
+                    }
+                </div>
             }
-            else
+            @if (_error is not null)
             {
-                <PrefSection Title="Notifications">
-                    <ChildContent>
-                        <p class="pref-summary pref-status-in" role="status" data-testid="notify-waiting-key">@NotificationText.WaitingForPublicKey</p>
-                    </ChildContent>
-                </PrefSection>
+                <div class="pref-field text-danger" role="alert" data-testid="direct-send-error">@_error</div>
             }
-        }
+            @if (row.ShowUnproven)
+            {
+                <div class="pref-field pref-warning" role="status" data-testid="direct-unproven">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>@DeliveryRow.UnprovenText
+                </div>
+            }
+        </div>
+        <ConversationApprovals Key="key" />
     </div>
 }
 
 @code {
     private uint? _peer;
     private RefreshThrottle? _throttle;
+    private string? _error;
+
+    private bool Admin => Services.IsAvailable && Services.Access == ServicesAccess.Admin;
 
     protected override void OnInitialized()
     {
@@ -90,16 +66,23 @@
         Conversations.OnChanged += _throttle.Request;
         Nodes.OnNodesUpdated += _throttle.Request;
         Delivery.OnChanged += _throttle.Request;
+        Router.OnBroadcastChanged += _throttle.Request;
         Mqtt.OnConnectionStatusChanged += OnConnection;
         if (!ThreadExists(peer)) Nav.CloseSettingsPage();
     }
 
     private void OnConnection(bool _) => _throttle?.Request();
 
-    // The switch acts at once; nothing reaches the mesh by turning it.
+    // The choice acts at once, but for Broadcast that nobody has approved yet: then an admin is asked and it stays Direct. Nothing reaches the mesh by it.
     private async Task SetAsync(uint peer, bool direct)
     {
-        await Router.SetDirectDeliveryAsync(peer, direct);
+        _error = null;
+        try
+        {
+            if (direct) await Router.ChooseDirectAsync(ConversationKey.ForDirect(peer));
+            else await Router.ChooseBroadcastAsync(ConversationKey.ForDirect(peer));
+        }
+        catch (InvalidOperationException ex) { _error = ErrorText.Of(ex); }
         StateHasChanged();
     }
 
@@ -120,6 +103,7 @@
             Conversations.OnChanged -= t.Request;
             Nodes.OnNodesUpdated -= t.Request;
             Delivery.OnChanged -= t.Request;
+            Router.OnBroadcastChanged -= t.Request;
             Mqtt.OnConnectionStatusChanged -= OnConnection;
             t.Dispose();
         }

@@ -4,6 +4,7 @@ using Moq;
 using MQTTnet;
 using MQTTnet.Packets;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Mesh;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
@@ -35,11 +36,8 @@ public class MqttService_HistoryTests : IAsyncDisposable
                 if (_suback is { } gate) await gate.Task;
                 return null!;
             });
-        _service = new MqttService(() => _client.Object, "ws://x/msh", "US", NullLogger<MqttService>.Instance, MqttServiceTestKit.Identity())
-        {
-            MinReconnectDelay = TimeSpan.FromHours(1),
-            MaxReconnectDelay = TimeSpan.FromHours(1),
-        };
+        _service = MqttServiceTestKit.Service(() => _client.Object);
+        _service.MinReconnectDelay = _service.MaxReconnectDelay = TimeSpan.FromHours(1);
     }
 
     public ValueTask DisposeAsync() => _service.DisposeAsync();

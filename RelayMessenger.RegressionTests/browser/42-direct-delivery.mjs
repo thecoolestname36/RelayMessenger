@@ -1,11 +1,11 @@
-// DD: a DM between two web apps is Direct (docs/direct-delivery-plan.md). Bob (A, the relay admin) and Alice (B) hear each other on the web
-// app and their DM is Direct by itself; a fake radio listening as a gateway does, and a third web client (Sam, a browser context of its own),
+// DD: a DM between two web apps is Direct (docs/conversation-modes-plan.md §4.3). Bob (A, the relay admin) and Alice (B) hear each other on the
+// web app and their DM is Direct by itself; a fake radio listening as a gateway does, and a third web client (Sam, a browser context of its own),
 // are counted over the window, and a radio's DM sent as a control in the end is seen to arrive at both (a count that cannot move proves nothing).
-// Then Alice goes away, Bob writes, and Bob's other device (a fresh browser with his key) syncs the text Alice has not saved yet (the server
-// holds a DM's text only until both apps have it) with the mode on his own message; Alice comes back and gets it; a radio that holds Alice's
-// key sends Bob a DM that is not shown; after Bob turns Direct off it is shown, his texts reach the radio and not Alice's app, they say "Not
-// received", the switch stays off, and the text arrives once after the switch is on again and Resend.
-import { open, sleep, ok, done, closeAll, radio, radioTry, openConversation, openCard, messageNode, approveRequest, deliveryState, toggleDirect, backToThread, keepHistory, say, thread, waitSynced, received } from './lib.mjs';
+// Then Alice goes away, Bob writes, and Bob's other device (a fresh browser with his key) syncs the text Alice has not saved yet (the admin
+// approved the DM's history: the server holds a text only until both apps have it) with the mode on his own message; Alice comes back and gets it.
+// Each side's mode is for what that side sends: a radio that holds Alice's key sends Bob a DM that is shown as Broadcast; Bob chooses
+// Broadcast and his text reaches the radio and Alice's app; Alice answers Direct; Bob chooses Direct again and nothing is on the air.
+import { sleep, ok, done, closeAll, radio, openConversation, openCard, messageNode, approveRequest, deliveryState, chooseDelivery, backToThread, askHistory, say, thread, waitSynced } from './lib.mjs';
 import { person, keyFile, watch, isPki, isWeb, dmTitles, openDm, goOffline, goOnline, TAG } from './direct.mjs';
 import { A_URL, B_URL } from './lib.mjs';
 
@@ -16,6 +16,8 @@ const B = await person(B_URL, `Alice ${TAG.slice(0, 4)}`, 'ALIC', { gate: true }
 const C = await person(A_URL, 'Sam Field', 'SAMF', { context: true });
 const [a, b] = [A.who, B.who];
 const w = await watch(radio, [C]);
+const modeOfText = (p, t) => p.ev(`[...document.querySelectorAll('.conv-bubble')].find(b => b.querySelector('.conv-text')?.textContent === ${JSON.stringify(t)})?.querySelector('[data-testid=msg-mode]')?.dataset.mode ?? null`);
+const statusOfText = (t) => `[...document.querySelectorAll('.conv-bubble')].find(b => b.querySelector('.conv-text')?.textContent === ${JSON.stringify(t)})?.querySelector('[data-testid=conv-status]')`;
 const countText = (p, t) => p.ev(`[...document.querySelectorAll('.conv-text')].filter(x => x.innerText.includes(${JSON.stringify(t)})).length`);
 
 // They hear each other on the channel (a live packet from a proven web app), the first thing that shows a person on the web app.
@@ -25,10 +27,10 @@ await say(A, `dd hello ${TAG} from Bob`); await sleep(2500); await say(B, `dd he
 await messageNode(A, b.node);
 const t0 = await thread(A);
 const sw0 = await deliveryState(A);
-ok('DD.1 Bob has heard Alice on the web app: the new DM is Direct (the icon and the name in the header, switch on, its note says radios are left out)',
-  t0.modeIcon?.mode === 'direct' && t0.modeIcon.icon.includes('bi-arrow-left-right') && t0.placeholder === 'Type a message or send location' && /Direct/.test(t0.pill ?? '') && sw0.checked === true && sw0.mode === 'direct' && /Radios are left out/.test(sw0.text), JSON.stringify([t0.modeIcon, t0.placeholder, t0.pill, sw0]));
+ok('DD.1 Bob has heard Alice on the web app: the new DM is Direct (the icon and the name in the header, the settings page sends to her web app)',
+  t0.modeIcon?.mode === 'direct' && t0.modeIcon.icon.includes('bi-arrow-left-right') && t0.placeholder === 'Type a message or send location' && /Direct/.test(t0.pill ?? '') && sw0.mode === 'direct' && sw0.directDisabled === false && sw0.text === `To ${b.long}'s web app`, JSON.stringify([t0.modeIcon, t0.placeholder, t0.pill, sw0]));
 await backToThread(A);
-await keepHistory(A, 'Keep history'); // Bob is the admin: History keeps this conversation, for the device of the end
+const stored = await askHistory(A); // Bob is the admin: History stores this conversation from here on, for the device of the end
 
 // ---- the window: Direct texts both ways ----
 await w.mark();
@@ -71,7 +73,7 @@ const titled = await A2.ev(`[...document.querySelectorAll('.conv-card')].some(c 
 await openDm(A2, B);
 await A2.waitFor(`document.body.innerText.includes(${JSON.stringify(held)})`, 20000);
 const t2 = await thread(A2);
-ok('DD.7 a fresh device with Bob\'s key syncs the text Alice has not saved yet (held for her), and his own message there is a Direct one', t2.texts.some(x => x.includes(held)) && t2.status.length >= 1 && t2.status.every(s => s.mode === 'direct'), JSON.stringify(t2));
+ok('DD.7 a fresh device with Bob\'s key syncs the text Alice has not saved yet (held for her), and his own message there is a Direct one', stored === 'approved' && t2.texts.some(x => x.includes(held)) && t2.status.length >= 1 && t2.status.every(s => s.mode === 'direct'), JSON.stringify([stored, t2]));
 ok('DD.7b and the conversation is titled with the other person\'s name, not Bob\'s own', titled);
 await A2.close();
 await goOnline(B);
@@ -81,38 +83,49 @@ ok('DD.7c Alice comes back online and gets the text from History', await B.waitF
 // ---- Alice's key on a radio ----
 await openDm(A, B);
 const keyB = keyFile(B, `alice-${TAG}`);
-radio('dm', 'canon', 'x', a.node.slice(1), a.pub, `dd radio one ${TAG}`, '--keyfile', keyB);
-await sleep(6000);
-const ignored = !(await A.text()).includes(`dd radio one ${TAG}`);
-ok('DD.8 while the DM is Direct, a radio\'s DM from the same person is not shown (and the DM stays Direct)', ignored && (await deliveryState(A)).mode === 'direct');
-await backToThread(A);
+const radioOne = `dd radio one ${TAG}`;
+radio('dm', 'canon', 'x', a.node.slice(1), a.pub, radioOne, '--keyfile', keyB);
+const shown = await A.waitFor(`document.body.innerText.includes(${JSON.stringify(radioOne)})`, 20000);
+const onAir = await modeOfText(A, radioOne);
+ok('DD.8 while the DM is Direct on Bob\'s side, a radio\'s DM from the same person is shown, marked Broadcast', shown && onAir === 'broadcast', JSON.stringify([shown, onAir]));
 
-// ---- Direct off ----
+// ---- Bob chooses Broadcast ----
 const on = await deliveryState(A);
-await toggleDirect(A);
+await chooseDelivery(A, 'broadcast');
 const off = await deliveryState(A);
-ok('DD.9 the settings page names the mode the next message gets: the radio note only while the switch is on',
-  on.mode === 'direct' && /Radios are left out/.test(on.text) && off.mode === 'broadcast' && off.checked === false && !/Radios/.test(off.text) && /Broadcast/.test(off.text), JSON.stringify([on, off]));
+ok('DD.9 a radio writing changed nothing: Bob was still on Direct; the settings page names the mode the next message gets',
+  on.mode === 'direct' && on.text === `To ${b.long}'s web app` && off.mode === 'broadcast' && off.text === `To ${b.long} over the mesh`, JSON.stringify([on, off]));
 await backToThread(A);
-radio('dm', 'canon', 'x', a.node.slice(1), a.pub, `dd radio two ${TAG}`, '--keyfile', keyB);
-ok('DD.10 with Direct off, the radio\'s DM is shown', await A.waitFor(`document.body.innerText.includes('dd radio two ${TAG}')`, 20000));
 await openDm(B, A);
 await w.mark();
-const lost = `dd lost ${TAG}`;
-await say(A, lost);
-const sent = await thread(A);
-const notReceived = await A.waitFor(`[...document.querySelectorAll('[data-testid=conv-status]')].some(b => /Not received/.test(b.innerText))`, 30000);
+const air = `dd on air ${TAG}`;
+await say(A, air);
+const there = await B.waitFor(`document.body.innerText.includes(${JSON.stringify(air)})`, 20000);
+const delivered = await A.waitFor(`${statusOfText(air)}?.innerText.trim() === 'Delivered to recipient'`, 30000);
+const sent = await A.ev(`${statusOfText(air)}?.dataset.mode ?? null`);
 const reached = await w.since();
-ok('DD.11 his text goes out as Broadcast (as every DM did before Direct): the radio and the third web client get the packet; it is not shown in Alice\'s app, and his bubble says "Not received"',
-  reached.radio.filter(isPki).length === 1 && reached.web[0].filter(isPki).length === 1 && (await countText(B, lost)) === 0 && notReceived && sent.status.some(s => s.mode === 'broadcast'), JSON.stringify([reached.radio.filter(isPki).length, reached.web[0].filter(isPki).length, notReceived, sent.status]));
-ok('DD.12 the switch is still off', (await deliveryState(A)).checked === false);
-await toggleDirect(A); await backToThread(A);
-await A.ev(`[...document.querySelectorAll('[data-testid=conv-status]')].find(b => /Not received/.test(b.innerText))?.click(); true`); await sleep(700);
-const dialog = await A.ev(`document.querySelector('.app-modal')?.innerText ?? ''`);
-await A.clickExact('.app-modal button', 'Resend'); await sleep(4000);
-const after = await thread(A);
-ok('DD.13 with the switch on again, Resend sends it Direct in the same bubble: Alice shows it once, and the bubble is a Direct one',
-  /dropped this message/.test(dialog) && (await countText(B, lost)) === 1 && (await countText(A, lost)) === 1 && after.status.every(s => s.mode === 'direct'), JSON.stringify([dialog, after.status]));
+ok('DD.10 on Broadcast his text reaches the radio and the third web client as a packet, Alice\'s app shows it marked Broadcast, and his line says "Delivered to recipient"',
+  reached.radio.filter(isPki).length === 1 && reached.web[0].filter(isPki).length === 1 && there && (await countText(B, air)) === 1 && (await modeOfText(B, air)) === 'broadcast' && delivered && sent === 'broadcast',
+  JSON.stringify([reached.radio.filter(isPki).length, reached.web[0].filter(isPki).length, there, delivered, sent]));
+const hers = await deliveryState(B);
+await backToThread(B);
+const answer = `dd answer ${TAG}`;
+await say(B, answer);
+const came = await A.waitFor(`document.body.innerText.includes(${JSON.stringify(answer)})`, 20000);
+const answeredAs = await modeOfText(A, answer), still = await deliveryState(A);
+ok('DD.11 each side has its own mode: Alice is still on Direct and answers so, and Bob is still on Broadcast',
+  hers.mode === 'direct' && came && answeredAs === 'direct' && still.mode === 'broadcast', JSON.stringify([hers, came, answeredAs, still.mode]));
+await chooseDelivery(A, 'direct');
+const back = await deliveryState(A);
+await backToThread(A);
+await w.mark();
+const again2 = `dd direct again ${TAG}`;
+await say(A, again2);
+const received2 = await B.waitFor(`document.body.innerText.includes(${JSON.stringify(again2)})`, 20000);
+const quiet2 = await w.since();
+ok('DD.12 Bob chooses Direct again: his next text reaches Alice once, marked Direct, and nothing of it reaches the radio or the third web client',
+  back.mode === 'direct' && received2 && (await countText(B, again2)) === 1 && (await modeOfText(B, again2)) === 'direct' && quiet2.radio.length === 0 && quiet2.web[0].filter(t => isPki(t) || isWeb(t)).length === 0,
+  JSON.stringify([back.mode, received2, quiet2]));
 w.close();
 for (const p of [A, B, C]) await p.close();
 done();

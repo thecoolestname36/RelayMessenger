@@ -32,6 +32,7 @@ public sealed class ConversationService : IDisposable
         _router.OnMessagesChanged += HandleChanged;
         _router.OnRequestDropped += DropRequest;
         _channels.OnChannelsChanged += HandleChanged;
+        _channels.OnChannelReplaced += ForgetReadMarker;
         _nodes.OnNodesUpdated += HandleChanged;
         if (_archive is not null)
         {
@@ -125,27 +126,30 @@ public sealed class ConversationService : IDisposable
         if (changed) { SaveReadMarkers(); OnChanged?.Invoke(); }
     }
 
+    /// <summary>
+    /// The one list (docs/conversation-modes-plan.md §9): channels and messages together, the newest message first. What has no
+    /// message stands at the end, by name.
+    /// </summary>
     public IReadOnlyList<ConversationSummary> GetConversations()
     {
-        var result = new List<ConversationSummary>();
-
-        foreach (var cfg in _channels.Configs)
+        var channels = _channels.Configs.Select(c =>
         {
-            var key = ConversationKey.ForChannel(cfg.Name);
-            result.Add(Summarize(key, cfg.Name, _router.MessagesIn(key)));
-        }
+            var key = ConversationKey.ForChannel(c.Name);
+            return Summarize(key, c.Name, _router.MessagesIn(key));
+        });
 
         var nodes = new HashSet<uint>(_router.OpenedThreads);
         nodes.UnionWith(_router.DirectPeers());
-
-        var dms = nodes.Select(n =>
+        var messages = nodes.Select(n =>
         {
             var key = ConversationKey.ForDirect(n);
             return Summarize(key, TitleFor(n), _router.MessagesIn(key));
-        }).OrderByDescending(s => s.LastMessageUtc ?? DateTime.MinValue).ThenBy(s => s.Title, StringComparer.Ordinal);
+        });
 
-        result.AddRange(dms);
-        return result;
+        return channels.Concat(messages)
+            .OrderByDescending(s => s.LastMessageUtc ?? DateTime.MinValue)
+            .ThenBy(s => s.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     /// <summary>
@@ -157,10 +161,15 @@ public sealed class ConversationService : IDisposable
         ArgumentNullException.ThrowIfNull(name);
         if (_channels.Configs.Any(c => c.Name == name)) return 0;
         var removed = _router.RemoveChannelMessages(name);
-        lock (_gate) { _readMarkers.Remove(ConversationKey.ForChannel(name)); }
-        SaveReadMarkers();
+        ForgetReadMarker(name);
         OnChanged?.Invoke();
         return removed;
+    }
+
+    private void ForgetReadMarker(string channel)
+    {
+        lock (_gate) { _readMarkers.Remove(ConversationKey.ForChannel(channel)); }
+        SaveReadMarkers();
     }
 
     // ---- Deleting (as in the Meshtastic app): gone on this device, and relay history or a re-sent copy must not bring it back ----
@@ -229,7 +238,7 @@ public sealed class ConversationService : IDisposable
     }
 
     private static ConversationKey KeyOf(ChatMessage m)
-        => m.IsDirect ? ConversationKey.ForDirect(m.IsOutgoing ? m.To : m.From) : ConversationKey.ForChannel(m.Channel ?? "");
+        => m.IsMessage ? ConversationKey.ForDirect(m.IsOutgoing ? m.To : m.From) : ConversationKey.ForChannel(m.Channel ?? "");
 
     /// <summary>
     /// A DM's title: the recorded name; for a request that has none, the newest name its texts carried; else the node id.
@@ -264,7 +273,7 @@ public sealed class ConversationService : IDisposable
     public string TitleFor(ConversationKey key) => key.DirectNode is { } n ? TitleFor(n) : key.Channel ?? "";
 
     /// <summary>Whether a message is a location share: a DM text that is exactly the share text of its own sender.</summary>
-    public static bool IsShare(ChatMessage m) => m.IsDirect && !m.IsReaction && LocationShare.IsShareBy(m.Text, m.From);
+    public static bool IsShare(ChatMessage m) => m.IsMessage && !m.IsReaction && LocationShare.IsShareBy(m.Text, m.From);
 
     /// <summary>
     /// The words a message shows where it is not drawn as a bubble (a reply's quote, the "Replying to" bar, Copy): the share
@@ -340,6 +349,7 @@ public sealed class ConversationService : IDisposable
         _router.OnRequestDropped -= DropRequest;
         if (_archive is not null) _archive.Loaded -= OnArchiveLoaded;
         _channels.OnChannelsChanged -= HandleChanged;
+        _channels.OnChannelReplaced -= ForgetReadMarker;
         _nodes.OnNodesUpdated -= HandleChanged;
     }
 }

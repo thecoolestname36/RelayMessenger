@@ -1,5 +1,7 @@
 # Relay history: opt-in storage, lazy loading and trusted users
 
+> **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md) §6, §7** (built 2026-12-23): leases, keeps and approved users are gone; an admin approves history per conversation, and only a store holds it.
+
 > **Server side superseded by `docs/relay-services-plan.md` (2026-12-15):** storage, leases, approvals and admin moved from the relay to Relay Services (REST, `access.json`, `history.json`); `relay/req` is gone.
 
 Status: **Phases 1 and 2 (2a, 2b, 2c) built** (uncommitted). Parked: history password, passkeys for admins. Replaces the 24-hour "catch up on connect" described in `architecture.md`.

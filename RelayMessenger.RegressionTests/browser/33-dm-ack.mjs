@@ -1,14 +1,15 @@
-// DA: the app acknowledges direct messages as a radio does, so the sender's radio stops transmitting and shows "Delivered to
-// recipient"; never one that comes from history, which would put a late packet on the air. Then the UI half of a held DM (docs/relay-services-plan.md
-// section 3): a DM whose sender's NodeInfo the app has not heard shows one line, "Waiting for their node info", the app asks that sender for it
+// DA: the app acknowledges a radio's direct messages as a radio does, so the sender's radio stops transmitting and shows "Delivered to
+// recipient"; never one that comes from history, which would put a late packet on the air. The relay here is a relay alone, where nothing
+// needs an approval but history. Then the UI half of a held DM: a DM whose sender's NodeInfo the app has not heard shows one line, "Waiting for their node info", the app asks that sender for it
 // once (a live NodeInfo request a radio on the channel sees), and when the NodeInfo arrives the line goes and the text shows.
-import path from 'node:path';
-import { dmConversation, open, sleep, ok, done, closeAll, identity, radio, radioAsync, radioTry, radioKey, openConversation, waitSynced, A_URL, RUN } from './lib.mjs';
+import { dmConversation, open, sleep, ok, done, closeAll, identity, radio, radioAsync, radioKey, openConversation, waitSynced, askApproval, channelsInit, LONGFAST, A_URL } from './lib.mjs';
 import { listen, openDefaultKey } from './keyless-radio.mjs';
 
 const TAG = Date.now().toString(36), NAME = `Ack ${TAG}`;
+// LongFast on Broadcast whatever an earlier script saved: the app asks a radio for its NodeInfo only where it sends on Broadcast.
+const OPTIONS = { init: channelsInit([LONGFAST], { always: true }) };
 await closeAll();
-let A = await open(A_URL);
+let A = await open(A_URL, OPTIONS);
 await waitSynced(A, 60000);
 const me = await identity(A), sender = radioKey(NAME);
 radio('nodeinfo', 'canon', NAME, NAME);
@@ -22,21 +23,21 @@ ok('DA.1 a radio\'s direct message is acknowledged: once, without error, naming 
 await openConversation(A, NAME);
 ok('DA.2 and the app shows it', await A.waitFor(`document.body.innerText.includes('da live ${TAG}')`, 8000));
 
-// The relay keeps the conversation; a message sent while the app is closed reaches it as history.
-const lease = radioTry('weblease', '--keyfile', path.join(RUN, 'admin.key'), dmConversation(me.pub, sender.pub));
+// The admin approves the conversation's history (A is one of the two); a message sent while the app is closed reaches it from there.
+const approved = askApproval('history', dmConversation(me.pub, sender.pub));
 await sleep(1000);
 await A.close(); await sleep(1500);
 const late = radioAsync(...dm(`da history ${TAG}`, '--await', '30'));
 await sleep(4000);
-A = await open(A_URL);
+A = await open(A_URL, OPTIONS);
 await waitSynced(A, 60000);
 await openConversation(A, NAME);
 const shown = await A.waitFor(`document.body.innerText.includes('da history ${TAG}')`, 15000);
 const out = await late;
-ok('DA.3 a message that comes from history is shown, never acknowledged', lease.code === 0 && shown && out.at(-1) === '0 acks', JSON.stringify({ lease: lease.out, shown, out }));
+ok('DA.3 a message that comes from history is shown, never acknowledged', approved.out === 'approved' && shown && out.at(-1) === '0 acks', JSON.stringify({ approved: approved.out, shown, out }));
 // ---- A DM from a radio whose NodeInfo the app has not heard: held, with one line, and the sender is asked once ----
 await A.close(); await sleep(1000);
-A = await open(A_URL);
+A = await open(A_URL, OPTIONS);
 await waitSynced(A, 60000);
 const HELD = `Held ${TAG}`, heldKey = radioKey(HELD), sniffer = await listen();
 const asksOf = () => sniffer.heard().filter(h => h.to === parseInt(heldKey.node.slice(1), 16) && h.channelId === 'LongFast')

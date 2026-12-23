@@ -272,14 +272,14 @@ public class MessageRouterWebReceiptTests
     public async Task AnAckFromAnOwnDevice_MarksNothing_AndTheIdsAreNotConfirmedByThisDeviceAgain()
     {
         var (a, b, sent) = await UnconfirmedAsync();
-        var own = WebTopic.Build(WebTopic.Ack, b.Me.PublicKey, a.Me.PublicKey); // from our other device to Bob, about Bob's texts
+        var own = WebTopic.ForMessage(WebTopic.Ack, b.Me.PublicKey, a.Me.PublicKey); // from our other device to Bob, about Bob's texts
         a.DeliverWeb(own, WebMessage.Seal(a.Me.PrivateKey, own, MeshCrypto.NewPacketId(), DirectTexts.Ack(sent.PacketId)));
         await DirectPeer.QuietAsync();
         Assert.Equal(Receipt.None, a.Thread(b).Single().Receipt);
 
         // Bob's text reaches us after an own device confirmed it (the ids of an ack are Bob's texts: here one of his has the id)
         var theirs = MeshCrypto.NewPacketId();
-        var theirsAck = WebTopic.Build(WebTopic.Ack, b.Me.PublicKey, a.Me.PublicKey);
+        var theirsAck = WebTopic.ForMessage(WebTopic.Ack, b.Me.PublicKey, a.Me.PublicKey);
         a.DeliverWeb(theirsAck, WebMessage.Seal(a.Me.PrivateKey, theirsAck, MeshCrypto.NewPacketId(), DirectTexts.Ack(theirs)));
         var text = a.Seal(b.Me, WebTopic.Text, DirectTexts.Text("x", "Bob"), theirs);
         a.DeliverWeb(text.Topic, text.Payload);
@@ -289,21 +289,36 @@ public class MessageRouterWebReceiptTests
         Assert.Empty(a.AcksSent());
     }
 
+    /// <summary>A web app confirms on <c>web/</c> whatever it got, so a Broadcast message to a person costs no airtime for its confirmation.</summary>
     [Fact]
-    public async Task AnAckForABroadcastTextsId_MarksNothing()
+    public async Task ABroadcastText_ToAWebApp_IsConfirmedOnWeb_AndNothingGoesBackOverTheMesh()
     {
         var a = await PeerAsync("Ann");
         var b = await PeerAsync("Bob");
         a.Know(b, seen: false); a.OpenThread(b);
-        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "by radio");
-        var sent = a.Thread(b).Single();
-        Assert.Equal(DeliveryMode.Broadcast, sent.Mode);
-        var (topic, payload, _) = a.Seal(b.Me, WebTopic.Ack, DirectTexts.Ack(sent.PacketId));
+        b.Know(a, seen: false); b.OpenThread(a);
 
-        a.DeliverWeb(topic, payload);
-        await DirectPeer.QuietAsync();
+        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "on the air");
+        await DirectPeer.UntilAsync(() => a.Thread(b).Single().Receipt == Receipt.Delivered);
 
-        Assert.Equal(Receipt.None, a.Thread(b).Single().Receipt);
+        Assert.Equal(DeliveryMode.Broadcast, a.Thread(b).Single().Mode);
+        Assert.Equal([[a.Thread(b).Single().PacketId]], b.AcksSent());
+        Assert.Empty(b.MeshPublished);
+        Assert.Empty(b.HeldBack);
+    }
+
+    /// <summary>The same on a relay that asks: a confirmation on <c>web/</c> is no broadcast, so it needs no approval.</summary>
+    [Fact]
+    public async Task ThatConfirmation_NeedsNoApproval()
+    {
+        var (a, b) = await PairAsync();
+        b.NeedsApproval = true;
+        await a.Router.ChooseBroadcastAsync(ConversationKey.ForDirect(b.Me.NodeNum));
+
+        await a.Router.SendDirectTextAsync(b.Me.NodeNum, "on the air");
+        await DirectPeer.UntilAsync(() => a.Thread(b).Single().Receipt == Receipt.Delivered);
+
+        Assert.Empty(b.MeshPublished);
     }
 
     [Fact]
@@ -313,7 +328,7 @@ public class MessageRouterWebReceiptTests
         var fresh = await PeerAsync("Ann2", Convert.ToBase64String(a.Me.PrivateKey));
         var id = MeshCrypto.NewPacketId();
         var ack = fresh.Seal(b.Me, WebTopic.Ack, DirectTexts.Ack(id));
-        var own = WebTopic.Build(WebTopic.Text, b.Me.PublicKey, a.Me.PublicKey);
+        var own = WebTopic.ForMessage(WebTopic.Text, b.Me.PublicKey, a.Me.PublicKey);
 
         await fresh.ReplayWebAsync(ack.Topic, ack.Payload, At(_relay.Next())); // newest first: the ack comes before its text
         await fresh.ReplayWebAsync(own, WebMessage.Seal(a.Me.PrivateKey, own, id, DirectTexts.Text("hello", "Ann")), At(_relay.Next() - 10_000));
@@ -333,7 +348,7 @@ public class MessageRouterWebReceiptTests
         var fresh = await PeerAsync("Ann");
         var id = MeshCrypto.NewPacketId();
         var forged = fresh.Seal(forger.Me, WebTopic.Ack, DirectTexts.Ack(id));
-        var own = WebTopic.Build(WebTopic.Text, bob.Me.PublicKey, fresh.Me.PublicKey);
+        var own = WebTopic.ForMessage(WebTopic.Text, bob.Me.PublicKey, fresh.Me.PublicKey);
 
         await fresh.ReplayWebAsync(forged.Topic, forged.Payload, At(_relay.Next())); // no key on record yet, so it cannot be checked on arrival
         await fresh.ReplayWebAsync(own, WebMessage.Seal(fresh.Me.PrivateKey, own, id, DirectTexts.Text("hello", "Ann")), At(_relay.Next() - 10_000));

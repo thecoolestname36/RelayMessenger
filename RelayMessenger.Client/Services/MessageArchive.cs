@@ -12,15 +12,17 @@ public sealed record MessageKey(uint From, uint Id);
 /// <summary>
 /// A chat message as saved on this device: what the thread needs to be rebuilt. <paramref name="Pending"/> is set on our
 /// own message until the relay confirmed it (so one still waiting when the page closed comes back as failed);
-/// <paramref name="Sealed"/> is then a direct message's packet (base64): sealing is random, and only the same bytes let the relay drop a repeat.
+/// <paramref name="Sealed"/> is then what was sealed for it, a direct message's packet or anything on <c>web/</c> (base64): sealing is random, and only the same
+/// bytes let the relay drop a repeat.
 /// <paramref name="RelayMs"/>: the relay time it arrived with (ours: the relay-clock stamp it was sent with), the lower
 /// bound for streaming older history after a reload (docs/history-sync-plan.md §6); null when unknown.
-/// <paramref name="Mode"/> and <paramref name="Receipt"/>: how a DM travelled and what the other person's device said about ours; a
-/// message saved without them is Broadcast and nothing was heard. <paramref name="ReplyId"/> and <paramref name="Reaction"/>: see
+/// <paramref name="Mode"/>: how it travelled. <paramref name="Receipt"/>: what the other person's device said about our DM; without it
+/// nothing was heard. <paramref name="ReplyId"/>, <paramref name="Reaction"/>, <paramref name="Refused"/> and <paramref name="OnWeb"/>: see
 /// <see cref="ChatMessage"/>.
 /// </summary>
-public sealed record StoredMessage(uint From, uint Id, uint To, string FromName, string Text, string? Channel, bool Direct, bool Out, long Ts, bool Pending,
-    long? RelayMs = null, string? Sealed = null, DeliveryMode Mode = DeliveryMode.Broadcast, Receipt Receipt = Receipt.None, uint ReplyId = 0, bool Reaction = false)
+public sealed record StoredMessage(uint From, uint Id, uint To, string FromName, string Text, string? Channel, bool IsMessage, bool Out, long Ts, bool Pending,
+    long? RelayMs = null, string? Sealed = null, DeliveryMode Mode = DeliveryMode.Broadcast, Receipt Receipt = Receipt.None, uint ReplyId = 0, bool Reaction = false,
+    BroadcastRefusal Refused = BroadcastRefusal.None, bool OnWeb = false)
 {
     public MessageKey Key => new(From, Id);
 
@@ -30,11 +32,11 @@ public sealed record StoredMessage(uint From, uint Id, uint To, string FromName,
     /// </summary>
     internal long TrimMs => RelayMs ?? Ts;
 
-    public static StoredMessage Of(ChatMessage m, bool pending, long? relayMs = null, byte[]? sealedPacket = null) => new(m.From, m.PacketId, m.To, m.FromName, m.Text, m.Channel, m.IsDirect, m.IsOutgoing,
+    public static StoredMessage Of(ChatMessage m, bool pending, long? relayMs = null, byte[]? sealedPacket = null) => new(m.From, m.PacketId, m.To, m.FromName, m.Text, m.Channel, m.IsMessage, m.IsOutgoing,
         new DateTimeOffset(DateTime.SpecifyKind(m.TimestampUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds(), pending, relayMs ?? m.RelayMs,
-        sealedPacket is null ? null : Convert.ToBase64String(sealedPacket), m.Mode, m.Receipt, m.ReplyId, m.IsReaction);
+        sealedPacket is null ? null : Convert.ToBase64String(sealedPacket), m.Mode, m.Receipt, m.ReplyId, m.IsReaction, m.Refused, m.OnWeb);
 
-    public ChatMessage ToChat() => new(Id, From, To, FromName, Text, Channel, Direct, Out, DateTimeOffset.FromUnixTimeMilliseconds(Ts).UtcDateTime, RelayMs, Mode, Receipt, ReplyId, Reaction);
+    public ChatMessage ToChat() => new(Id, From, To, FromName, Text, Channel, IsMessage, Out, DateTimeOffset.FromUnixTimeMilliseconds(Ts).UtcDateTime, RelayMs, Mode, Receipt, ReplyId, Reaction, Refused, OnWeb);
 }
 
 /// <summary>The saved messages (IndexedDB). Calls are few and small; nothing here is called per packet.</summary>

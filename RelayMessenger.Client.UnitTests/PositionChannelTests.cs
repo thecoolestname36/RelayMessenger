@@ -19,7 +19,6 @@ public class PositionChannelTests
     private ChannelService NewChannels(string? stored = null)
     {
         _saved = stored;
-        TestChannels.AlreadyParticipating(_storage);
         _storage.Setup(s => s.GetItemAsync("mesh_channels")).ReturnsAsync(() => _saved);
         _storage.Setup(s => s.SetItemAsync("mesh_channels", It.IsAny<string>())).Callback<string, string>((_, v) => _saved = v).Returns(Task.CompletedTask);
         return TestChannels.WithLongFast(_storage.Object);
@@ -72,15 +71,15 @@ public class PositionChannelTests
     {
         var c = NewChannels();
         await c.SaveAsync([new("A", Own, 13, true), new("B", Own, 16, false)]);
-        await c.SetBroadcastAsync(1);
-        Assert.Equal(1, c.BroadcastIndex);
+        await c.SetBroadcastAsync("B");
+        Assert.Equal("B", c.BroadcastChannel?.Name);
         Assert.False(c.Configs[0].BroadcastPosition);
         Assert.Equal(13, c.Configs[0].PositionPrecision); // each channel remembers its precision
         Assert.Equal(16, c.Configs[1].PositionPrecision);
         await c.SetBroadcastAsync(null);
-        Assert.Null(c.BroadcastIndex);
+        Assert.Null(c.BroadcastChannel);
         await c.SaveAsync([new("A", Own, 13, true), new("B", Own, 16, true)]); // a safety net keeps the first
-        Assert.Equal(0, c.BroadcastIndex);
+        Assert.Equal("A", c.BroadcastChannel?.Name);
         Assert.False(c.Configs[1].BroadcastPosition);
     }
 
@@ -99,24 +98,21 @@ public class PositionChannelTests
     }
 
     [Fact]
-    public async Task Join_AddsChannelsWithPositionOff_AndReplacingAKeyKeepsItsChoices()
+    public async Task Join_AddsChannelsWithPositionOff_AndLeavesTheBroadcastChannelAlone()
     {
         var c = NewChannels();
         await c.SaveAsync([new("LongFast", "AQ==", 13, true), new("Ops", Own, 17, false)]);
         await c.JoinAsync([new ChannelConfig("New", Own, 19, true)]);
         Assert.False(c.Configs[2].BroadcastPosition);
-        Assert.Equal(0, c.BroadcastIndex);
-        await c.JoinAsync([new ChannelConfig("Ops", "AQ==")]);
-        Assert.Equal(15, c.Configs[1].PositionPrecision); // key now public: capped
-        Assert.False(c.Configs[1].BroadcastPosition);
+        Assert.Equal("LongFast", c.BroadcastChannel?.Name);
     }
 
     private async Task<(MessageRouterService router, List<byte[]> sent, ChannelService channels)> RouterAsync(params ChannelConfig[] configs)
     {
         var channels = NewChannels();
         await channels.SaveAsync(configs);
+        channels.OnBroadcast();
         var storage = new Mock<IStorageInterop>();
-        TestChannels.AlreadyParticipating(storage);
         var identity = new MeshIdentityService(storage.Object, NullLogger<MeshIdentityService>.Instance);
         _mqtt.SetupGet(m => m.Region).Returns("US");
         var sent = new List<string>();

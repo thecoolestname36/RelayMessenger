@@ -1,16 +1,17 @@
 namespace RelayMessenger.Shared.Services;
 
 /// <summary>
-/// A channel's identity beside its name (docs/no-server-keys-plan.md §2.1, §2.3): the channel's public signing key, 64
+/// The identity of a channel's Broadcast side beside its name (docs/no-server-keys-plan.md §2.1, §2.3): its public signing key, 64
 /// lower-case hex. Every member derives the key pair from the channel's PSK; a server sees only this public half, which opens
-/// no message. A keyless channel has no key pair and the id <see cref="Keyless"/>.
+/// no message. The Broadcast side of a channel with no key has no key pair and the id <see cref="Keyless"/>. A channel id
+/// (<see cref="DirectChannel"/>) has the same text form and is read with the same methods.
 /// </summary>
 public static class ChannelKeyId
 {
     /// <summary>Hex characters: a 32-byte Ed25519 public key.</summary>
     public const int Length = 64;
 
-    /// <summary>The key id of a channel without encryption: 64 zeros, which is not a valid key. No history, no notifications.</summary>
+    /// <summary>The key id of a channel without encryption: 64 zeros, which is not a valid key.</summary>
     public const string Keyless = "0000000000000000000000000000000000000000000000000000000000000000";
 
     /// <summary>The key id of a public key (32 bytes). Throws for another length.</summary>

@@ -1,12 +1,13 @@
 // SM: chat is kept on the device (IndexedDB) and can be deleted, as in the Meshtastic app. B (its own origin and
-// identity) has a channel the relay does not keep, so everything it shows after a reload comes from its own storage.
-// A (the admin, LongFast kept on the relay) checks the merge with relay history and that deleted history stays gone, and, on
-// a channel it keeps, that a busy conversation holds more than the archive's 500 texts in memory (and counts them unread)
+// identity) has a channel whose history nobody approved, so everything it shows after a reload comes from its own storage.
+// A (the admin, who approves LongFast's history) checks the merge with the server's history and that deleted history stays gone, and, on
+// a channel it approves too, that a busy conversation holds more than the archive's 500 texts in memory (and counts them unread)
 // while the device saves 500, and that scrolling to the top after a reload streams the older ones back, first in priority
-// (docs/history-sync-plan.md §6, "Router" and "Archive and scrolling further back"). Needs a running stack whose A is the
-// admin and keeps LongFast (01-03 first); it ends by reinstalling A.
+// (docs/history-sync-plan.md §6, "Router" and "Archive and scrolling further back"). The server gives a member what it stored from the
+// moment it saw the member in the approved channel, so A shows up there before the radios talk. Both channels are on Broadcast.
+// Needs a running stack whose A is the admin (01-03 first); it ends by reinstalling A.
 import crypto from 'node:crypto';
-import { open, ok, done, closeAll, sleep, identity, access, radio, openConversation, openHistory, keepHistory, waitSynced, radios, A_URL, B_URL } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, identity, access, radio, openConversation, askApproval, channelSpec, broadcastChannel, LONGFAST, waitSynced, radios, A_URL, B_URL } from './lib.mjs';
 
 const NAME = 'Saved12';
 const KEY = crypto.randomBytes(16).toString('base64');
@@ -35,8 +36,8 @@ const idb = (p, expr) => p.ev(`relayMessenger.messageStore.getPage(null, 100000)
 await closeAll();
 let B = await open(B_URL);
 const saved = await B.ev(`JSON.parse(localStorage.getItem('mesh_channels') || '[]')`);
-const list = saved.length ? saved : [{ Name: 'LongFast', Psk: 'AQ==' }];
-await B.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify([...list.filter(c => c.Name !== NAME), { Name: NAME, Psk: KEY }]))}); true`);
+const list = saved.length ? saved : [LONGFAST];
+await B.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify([...list.filter(c => c.Name !== NAME), broadcastChannel(NAME, KEY, 1)]))}); true`);
 B = await reload(B, B_URL);
 const me = await identity(B);
 
@@ -56,7 +57,7 @@ ok('SM.2 the DM thread is back with its message and its unread count', c.split('
 ok('SM.3 the thread I had read is still read', c.split('\n').some(l => l.startsWith(`${NAME} |`) && /badge:$/.test(l)), c);
 await openConversation(B, NAME);
 const afterReload = await bubbles(B);
-ok('SM.4 the thread holds both messages once, oldest first (nothing from the relay: it keeps no history of this channel)', afterReload.join('|') === 'saved one|saved mine', afterReload.join('|'));
+ok('SM.4 the thread holds both messages once, oldest first (nothing from the server: nobody approved this channel\'s history)', afterReload.join('|') === 'saved one|saved mine', afterReload.join('|'));
 
 // ---- SM.5-SM.6: our own messages still queued when the page closed come back "Not sent" ----
 // The queue sends one message a second, so most of these are still waiting when the page closes.
@@ -131,7 +132,7 @@ await listTab(B);
 ok('SM.21 still empty after a reload', !/saved two|dm again/.test(await cards(B)), await cards(B));
 
 // ---- SM.22-SM.23: the limit, newest 5,000 per conversation (MessageArchive.MaxPerConversation) ----
-await B.ev(`relayMessenger.messageStore.write(Array.from({ length: 5020 }, (_, i) => ({ from: 4660, id: 100 + i, to: 4294967295, fromName: 'Old', text: 'cap ' + i, channel: ${JSON.stringify(NAME)}, direct: false, out: false, ts: Date.now() - 7200000 + i * 1000, pending: false })), []).then(() => true)`);
+await B.ev(`relayMessenger.messageStore.write(Array.from({ length: 5020 }, (_, i) => ({ from: 4660, id: 100 + i, to: 4294967295, fromName: 'Old', text: 'cap ' + i, channel: ${JSON.stringify(NAME)}, isMessage: false, out: false, ts: Date.now() - 7200000 + i * 1000, pending: false })), []).then(() => true)`);
 B = await reload(B, B_URL);
 await openConversation(B, NAME);
 b = await bubbles(B);
@@ -140,18 +141,30 @@ await sleep(1500);
 const stored = await idb(B, `(r => [r.length, Math.min(...r)])(rows.filter(r => r.channel === ${JSON.stringify(NAME)}).map(r => r.id - 100))`);
 ok('SM.23 5,020 saved messages of one conversation are cut to the newest 5,000', stored[0] === 5000 && stored[1] === 20, stored.join(', from cap '));
 
-// ---- SM.24-SM.28: A keeps LongFast on the relay: history merges with the saved copy, and deleted history stays away ----
+// ---- SM.24-SM.28: LongFast's history is approved: it merges with the saved copy, and deleted history stays away ----
+/** Approves the channel's history (the admin's own request) and waits until the server has taken the open app in: what is stored from then on is its to load. */
+const approve = async (p, name, psk) => {
+  await openConversation(p, name);
+  const asked = askApproval('history', channelSpec(name, psk));
+  return asked.code === 0 && await p.waitFor(`!!document.querySelector('.conv-thread .channel-history-cloud.stored')`, 20000);
+};
 let A = await open(A_URL);
+const approved = await approve(A, 'LongFast', 'AQ==');
+await sleep(1500); await A.close(); // A is away: what the radio says now reaches it from the server
+radio('text', 'canon', 'R1', 'relay one'); await sleep(800);
+radio('text', 'canon', 'R1', 'relay two'); await sleep(800);
+A = await open(A_URL);
+await waitSynced(A, 60000);
 await openConversation(A, 'LongFast');
 const before = await bubbles(A);
-ok('SM.24 setup: LongFast has history', before.length > 0, String(before.length));
+ok('SM.24 setup: LongFast has history, the texts said while A was away among it', approved && before.includes('relay one') && before.includes('relay two'), before.slice(-4).join('|'));
 A = await reload(A, A_URL);
 await listTab(A);
 const preview = (await cards(A)).split('\n').find(l => l.startsWith('LongFast |')) ?? '';
-ok('SM.25 after a reload the LongFast card shows its last message before the relay answered', / \| .+ \| /.test(preview) && !/\|  \|/.test(preview), preview);
+ok('SM.25 after a reload the LongFast card shows its last message before the server answered', / \| .+ \| /.test(preview) && !/\|  \|/.test(preview), preview);
 await openConversation(A, 'LongFast');
 const merged = await bubbles(A);
-ok('SM.26 relay history for the same thread adds no duplicates', merged.length === before.length && merged.join('|') === before.join('|'), `${before.length} -> ${merged.length}`);
+ok('SM.26 the server\'s history for the same thread adds no duplicates', merged.length === before.length && merged.join('|') === before.join('|'), `${before.length} -> ${merged.length}`);
 await listTab(A);
 await rightClick(A, byTitle('LongFast')); await sleep(300);
 await A.ev(`document.querySelector('[data-testid=conv-delete]')?.click()`); await sleep(400);
@@ -164,7 +177,7 @@ await openConversation(A, 'LongFast');
 b = await bubbles(A);
 ok('SM.28 after a reload only what arrived after the deletion is there', b.join('|') === 'after delete', b.join('|'));
 
-// ---- SM.29-SM.38: a busy kept conversation (A): a burst while away, then scrolling back past what the device kept streams the rest ----
+// ---- SM.29-SM.38: a busy conversation with history (A): a burst while away, then scrolling back past what the device kept streams the rest ----
 // Reaching the real limit (5,000) would take thousands of texts and bubbles, so trimBusy() leaves the saved copy as the archive
 // does when it trims: the oldest rows by relay time gone and the conversation noted in mesh_messages_meta. The trim itself is
 // SM.23 and the unit tests.
@@ -221,7 +234,7 @@ async function addReactions(n) {
     const db = await new Promise((r, j) => { const q = indexedDB.open('relay-messenger-messages', 1); q.onsuccess = () => r(q.result); q.onerror = () => j(q.error); });
     const t = db.transaction('messages', 'readwrite'), s = t.objectStore('messages');
     const texts = (await new Promise(r => { const q = s.getAll(); q.onsuccess = () => r(q.result); })).filter(r => r.channel === ${JSON.stringify(BUSY)} && !r.reaction).sort((a, b) => b.relayMs - a.relayMs).slice(0, ${n});
-    texts.forEach((m, i) => s.put({ from: 0x0bad1d12, id: 0x51000000 + i, to: 4294967295, fromName: 'Reactor', text: '👍', channel: m.channel, direct: false, out: false,
+    texts.forEach((m, i) => s.put({ from: 0x0bad1d12, id: 0x51000000 + i, to: 4294967295, fromName: 'Reactor', text: '👍', channel: m.channel, isMessage: false, out: false,
       ts: m.ts + 1, pending: false, relayMs: m.relayMs + 1, replyId: m.id, reaction: true }));
     await new Promise((r, j) => { t.oncomplete = r; t.onerror = () => j(t.error); }); db.close();
     return texts.length; })()`);
@@ -233,13 +246,12 @@ const card = async (p, name) => (await cards(p)).split('\n').find(l => l.startsW
 
 await sleep(1500); await A.close(); // one tab per origin runs the app
 let A2 = await openA();
-await A2.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify([...JSON.parse(await A2.ev(`localStorage.getItem('mesh_channels') || '[]'`)), { Name: BUSY, Psk: BKEY, PositionPrecision: 13, BroadcastPosition: false, PositionRequests: false }]))}); true`);
+await A2.ev(`localStorage.setItem('mesh_channels', ${JSON.stringify(JSON.stringify([...JSON.parse(await A2.ev(`localStorage.getItem('mesh_channels') || '[]'`)), broadcastChannel(BUSY, BKEY, 2)]))}); true`);
 A2 = await reopenA(A2);
-await openConversation(A2, BUSY);
-const kept = await keepHistory(A2, 'Keep history');
-ok('SM.29 setup: A is Admin and keeps a new private channel on the relay', (await access(A2)) === 'Admin' && kept);
+const busyApproved = await approve(A2, BUSY, BKEY);
+ok('SM.29 setup: A is Admin and has a new private channel\'s history approved', (await access(A2)) === 'Admin' && busyApproved);
 
-await sleep(1500); await A2.close(); // A is away: the relay stores what the radio says meanwhile
+await sleep(1500); await A2.close(); // A is away: the server stores what the radio says meanwhile
 const sendStart = Date.now();
 // No pause where trimBusy(500) cuts: the oldest kept texts then share their second with dropped ones, which must come back above
 // them (the thread orders one second by relay time). Filed by arrival they land between the bubbles on the screen, which pushes
@@ -335,10 +347,9 @@ const closed40 = await savesOnHide();
 ok('SM.40 once Reinstall has closed the storage, a save on pagehide no longer reaches it', open40 && !closed40, JSON.stringify({ open40, closed40 }));
 
 // ---- SM.39: Reinstall wipes the saved messages ----
-// A marker message that exists only on this device (no relay holds it) must be gone after the reinstall. The reinstalled app is a
-// new identity that joins LongFast as a first run, and the relay still keeps that history, so LongFast texts may stream back in:
-// the check no longer asks for an empty store.
-await A.ev(`relayMessenger.messageStore.write([{ from: 4660, id: 99001, to: 4294967295, fromName: 'Old', text: 'only here', channel: 'Local12', direct: false, out: false, ts: Date.now() - 3600000, pending: false }], []).then(() => true)`);
+// A marker message that exists only on this device (no server holds it) must be gone after the reinstall. The check does not ask for an
+// empty store: the reinstalled app may hold new traffic by the time it is read.
+await A.ev(`relayMessenger.messageStore.write([{ from: 4660, id: 99001, to: 4294967295, fromName: 'Old', text: 'only here', channel: 'Local12', isMessage: false, out: false, ts: Date.now() - 3600000, pending: false }], []).then(() => true)`);
 const meta39 = await A.ev(`localStorage.getItem('mesh_messages_meta')`); // holds the deletion of LongFast made in SM.27
 await A.ev(`relayMessenger.ui.reinstall(); true`);
 await sleep(8000);

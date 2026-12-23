@@ -1,13 +1,13 @@
+using RelayMessenger.Client.Services.Approvals;
+
 namespace RelayMessenger.Client.Services.Notifications;
 
 /// <summary>
 /// One chat's notifications (conversation id, text form, as <c>KeyedConversationId</c>).
 /// <paramref name="Mine"/>: my own switch (a DM: not muted; a channel: <c>ChannelConfig.Notify</c>), meaningful when enabled.
-/// <paramref name="TrustedOnly"/>: a channel on a public default key (only approved users get its notifications; the row says why).
-/// <paramref name="Request"/>: my access request for this chat (<c>AccessRequestStates</c>) or null.
+/// <paramref name="Approval"/>: how far notifications are approved for the chat.
 /// </summary>
 public sealed record ChatNotificationState(
     ChatNotificationAvailability Availability,
     bool Mine,
-    bool TrustedOnly,
-    string? Request);
+    ApprovalState Approval);

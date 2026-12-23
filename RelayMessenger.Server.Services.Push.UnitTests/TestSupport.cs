@@ -121,21 +121,25 @@ internal sealed class TestBrowser
     }
 }
 
-/// <summary>A channel as the tests use it: a name and the expanded PSK the web app derives its signing key from (empty: keyless).</summary>
+/// <summary>A channel as the tests use it: a name and the expanded PSK the web app makes its <c>web/</c> keys from (empty: keyless).</summary>
 internal sealed record TestChannel(string Name, byte[] Expanded)
 {
-    public static readonly TestChannel MediumFast = new("MediumFast", Convert.FromHexString("d4f1bb3a20290759f0bcffabcf4e6901")); // the default key: trusted-only
+    public static readonly TestChannel MediumFast = new("MediumFast", Convert.FromHexString("d4f1bb3a20290759f0bcffabcf4e6901")); // the default key: public
     public static readonly TestChannel Hiking = new("Hiking", Convert.FromHexString("000102030405060708090a0b0c0d0e0f"));
     public static readonly TestChannel Other = new("Other", Convert.FromHexString("0f0e0d0c0b0a09080706050403020100"));
     public static readonly TestChannel Open = new("Open", []);                                                                       // no encryption
 
-    public ChannelSigningKey? Signing => ChannelSigner.Derive(Expanded);
-    public KeyedConversationId Id => ChannelSigner.ConversationId(Name, Expanded);
+    public DirectChannelKey Keys => DirectChannelKeys.Derive(Name, Expanded);
+    public string ChannelId => Keys.ChannelId;
+    public KeyedConversationId Id => KeyedConversationId.DirectChannel(ChannelId);
     public string IdText => Id.ToString();
+
+    /// <summary>The firmware's channel hash, as it stands in a mesh packet.</summary>
+    public byte Hash => (byte)Encoding.UTF8.GetBytes(Name).Concat(Expanded).Aggregate(0, (hash, b) => hash ^ b);
 
     /// <summary>The member certificate a web app shows for <paramref name="who"/>, as a request entry.</summary>
     public ConversationProof Proof(TestBrowser who)
-        => new(IdText, Convert.ToBase64String(ChannelSigner.SignMember(Signing!, who.PublicKey, Name)));
+        => new(IdText, Convert.ToBase64String(DirectChannelKeys.SignMember(Keys, who.PublicKey)));
 }
 
 /// <summary>What a web app uploads, and what a radio uploads.</summary>
@@ -147,13 +151,21 @@ internal static class Mesh
         return new ServiceEnvelope { Packet = packet, ChannelId = channelName, GatewayId = "!0000aaaa" }.ToByteArray();
     }
 
-    /// <summary>A Direct message: sealed bytes Push never reads (only the id, in the clear), on its <c>web/</c> topic.</summary>
+    /// <summary>A message between two people: sealed bytes Push never reads (only the id, in the clear), on its <c>web/</c> topic.</summary>
     public static RelayPacket Web(string kind, TestBrowser to, TestBrowser from, uint id = 1, string? source = RelayProperties.SourceWebProven, string? key = "from")
+        => Sealed(WebTopic.ForMessage(kind, to.PublicKey, from.PublicKey), id, source, key == "from" ? from.Key : key);
+
+    /// <summary>The same in a Direct channel.</summary>
+    public static RelayPacket ChannelWeb(string kind, TestChannel channel, TestBrowser from, uint id = 1, string? source = RelayProperties.SourceWebProven,
+        string? key = "from")
+        => Sealed(WebTopic.ForChannel(kind, channel.ChannelId, from.PublicKey), id, source, key == "from" ? from.Key : key);
+
+    private static RelayPacket Sealed(WebTopic topic, uint id, string? source, string? key)
     {
         var payload = new byte[60];
         payload[0] = WebMessage.Version;
         BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(1), id);
-        return Packet(WebTopic.Build(kind, to.PublicKey, from.PublicKey).Topic, payload, source, key == "from" ? from.Key : key);
+        return Packet(topic.Topic, payload, source, key);
     }
 
     public static string Topic(string channel) => $"msh/US/2/e/{channel}/!0000aaaa";
@@ -167,21 +179,20 @@ internal static class Mesh
         return new RelayPacket(topic, payload, properties);
     }
 
-    /// <summary>The headers of a signed channel text: kind, the channel's key id and the signature for (sender, id, name).</summary>
+    /// <summary>The headers of a signed channel text: kind, the channel id and the signature for (sender, id, name).</summary>
     public static Dictionary<string, string> TextHeaders(TestChannel channel, TestBrowser sender, uint id)
         => new()
         {
             [AppHeaders.Kind] = AppHeaders.KindText,
-            [AppHeaders.Channel] = channel.Signing!.KeyId,
-            [AppHeaders.Signature] = Convert.ToBase64String(ChannelSigner.SignText(channel.Signing, sender.PublicKey, id, channel.Name)),
+            [AppHeaders.Channel] = channel.ChannelId,
+            [AppHeaders.Signature] = Convert.ToBase64String(DirectChannelKeys.SignText(channel.Keys, sender.PublicKey, id, channel.Name)),
         };
 
     /// <summary>A channel text as a proven web app sends it: the packet's <c>from</c> is its node, with the app headers.</summary>
     public static RelayPacket Text(TestChannel channel, TestBrowser sender, uint id = 1, string? topic = null, uint to = MeshNodeNumber.Broadcast,
         string? source = RelayProperties.SourceWebProven, Dictionary<string, string>? headers = null)
-        => Packet(topic ?? Topic(channel.Name), Envelope(channel.Name, channel.Id.ChannelHash, sender.Node, to, id), source, sender.Key,
+        => Packet(topic ?? Topic(channel.Name), Envelope(channel.Name, channel.Hash, sender.Node, to, id), source, sender.Key,
             headers ?? TextHeaders(channel, sender, id));
-
     /// <summary>A PKI text as a proven web app sends it, with <c>app-kind</c> and <c>app-to</c>.</summary>
     public static RelayPacket Dm(TestBrowser from, TestBrowser to, uint id = 1, string? source = RelayProperties.SourceWebProven, bool kindText = true, bool addressed = true,
         uint? packetTo = null)

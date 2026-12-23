@@ -1,13 +1,16 @@
-// PW: when our position is broadcast. The last broadcast per channel is remembered, so a reload or a return to the app sends only
-// what the interval and smart position call for; a changed precision or broadcast channel goes out right after the save.
-// Browser A shares its location; browser B, on the same channels, is who receives it.
+// PW: when our position goes out. What went out last is remembered per channel, so a reload or a return to the app sends only
+// what the interval and smart position call for; a changed precision or sharing channel goes out right after the save.
+// Browser A shares its location; browser B, on the same channels, is who receives it. Two channels are on Broadcast; in the
+// third one A sends Direct, so there the position reaches its web members and no radio (a fake radio listens as a gateway).
 import crypto from 'node:crypto';
-import { open, sleep, ok, done, closeAll, identity, openConversation, A_URL, B_URL } from './lib.mjs';
+import { open, sleep, ok, done, closeAll, identity, openConversation, broadcastChannel, directChannel, A_URL, B_URL } from './lib.mjs';
+import { listen } from './keyless-radio.mjs';
 
 const KEY = () => crypto.randomBytes(32).toString('base64');
-const ONE = { Name: 'When36', Psk: KEY(), PositionPrecision: 13, BroadcastPosition: true, PositionRequests: true };
-const TWO = { Name: 'Other36', Psk: KEY(), PositionPrecision: 15, BroadcastPosition: false, PositionRequests: false };
-const channels = JSON.stringify(JSON.stringify([ONE, TWO]));
+const ONE = broadcastChannel('When36', KEY(), 0, { BroadcastPosition: true, PositionRequests: true });
+const TWO = broadcastChannel('Other36', KEY(), 1, { PositionPrecision: 15, BroadcastPosition: false, PositionRequests: false });
+const DIRECT = directChannel('Direct36', KEY(), { PositionPrecision: 15, BroadcastPosition: false, PositionRequests: false });
+const channels = JSON.stringify(JSON.stringify([ONE, TWO, DIRECT]));
 const geo = { latitude: 40.0050, longitude: -105.2500 };
 const opts = { seed: false, geo, init: `try { if (!sessionStorage.getItem('pw36')) { sessionStorage.setItem('pw36', '1'); localStorage.setItem('mesh_channels', ${channels}); localStorage.removeItem('position_sent'); localStorage.setItem('location_sharing', JSON.stringify({ Enabled: true, EverEnabled: true, IntervalMinutes: 5, SmartEnabled: true, SmartMinDistanceMeters: 100, SmartMinIntervalSeconds: 5 })); } } catch {}` };
 
@@ -59,6 +62,27 @@ await A.ev(`(() => { const c = JSON.parse(localStorage.getItem('mesh_channels'))
 await sleep(6000);
 await A.send('Page.reload'); await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
 ok('PW.7 closed before a saved precision went out: the next open sends it, within the interval', await until(async () => (await got(TWO.Name))?.bits === 32, 30000), JSON.stringify(await got(TWO.Name)));
+
+// Moving it to the channel A sends Direct in: the web members get it, the air stays silent.
+await ready();
+await sleep(6000);
+const gateway = '!' + me.toString(16).padStart(8, '0');
+const radio = await listen();
+const fromA = () => radio.heard().filter(h => h.gateway === gateway || h.from === me).map(h => h.topic);
+await openEditor(DIRECT.Name);
+await click('[data-testid=position-enabled]'); await sleep(400);
+const note = await A.ev(`document.querySelector('[data-testid=position-sends-direct]')?.innerText.trim() ?? ''`);
+const requests = await A.ev(`!!document.querySelector('[data-testid=position-requests]')`);
+t0 = Date.now(); await click('[data-testid=channel-save]');
+const direct = await until(async () => (await got(DIRECT.Name))?.bits === 15, 15000);
+await sleep(2000);
+ok('PW.8 sharing in a channel on Direct: its web members have the position at once, no radio hears anything; the page says so and offers no switch for position requests',
+  direct && fromA().length === 0 && /radios/.test(note) && !requests, `after ${((Date.now() - t0) / 1000).toFixed(1)} s, ${JSON.stringify({ got: await got(DIRECT.Name), heard: fromA(), note, requests })}`);
+await sleep(6000);
+await move(40.0300); // 2.5 km on: into another cell of this channel's precision (15 bits, 0.0131 degrees)
+ok('PW.9 moving on: the web members get the new position, and still nothing goes on the air',
+  await until(async () => Math.abs(((await got(DIRECT.Name))?.lat ?? 0) - 40.0300) < 0.0066, 20000) && fromA().length === 0, JSON.stringify({ got: await got(DIRECT.Name), heard: fromA() }));
+radio.close();
 
 for (const p of [A, B]) await p.ev(`['mesh_channels', 'location_sharing', 'position_sent'].forEach(k => localStorage.removeItem(k)); true`);
 await A.send('Browser.resetPermissions'); await A.send('Emulation.clearGeolocationOverride');

@@ -44,6 +44,20 @@
 .conv-send:disabled, ::deep .conv-send:disabled { color: var(--text-2); }
 .conv-counter, ::deep .conv-counter { font-size: .72rem; color: var(--text-2); text-align: right; padding: 2px 16px 0; }
 .conv-note, ::deep .conv-note { font-size: .8rem; color: #e6b84d; padding: 0 10px 4px; }
+/* What stands in the way, above the field, with the button that does something about it. */
+.conv-notice, ::deep .conv-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; padding: 8px 12px; border: 1px solid #5c4b1c; border-radius: 12px; background: #2e2715; color: #e6b84d; font-size: .9rem; }
+.conv-notice-text, ::deep .conv-notice-text { flex: 1 1 150px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.conv-notice .btn, ::deep .conv-notice .btn { border-radius: 999px; border-color: var(--accent); color: var(--text); }
+.conv-hint, ::deep .conv-hint { font-size: .8rem; color: var(--text-2); text-align: center; padding: 0 10px 6px; }
+/* The way a received message came. */
+.conv-mode, ::deep .conv-mode { display: flex; align-items: center; gap: 4px; font-size: .75rem; line-height: 1.2; padding-top: 2px; }
+.msg-status-warn, ::deep .msg-status-warn { color: #e6a23c; }
+.msg-details, ::deep .msg-details { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 10px; }
+.msg-details > div, ::deep .msg-details > div { display: flex; gap: 8px; padding: 8px 12px; }
+.msg-details > div + div, ::deep .msg-details > div + div { border-top: 1px solid var(--line); }
+.msg-details dt, ::deep .msg-details dt { flex: 0 0 40%; font-weight: 400; color: var(--text-2); }
+.msg-details dd, ::deep .msg-details dd { margin: 0; }
+.msg-details dd i, ::deep .msg-details dd i { margin-right: 6px; }
 /* A request waits: one line in the composer's place. */
 .conv-request-note, ::deep .conv-request-note { padding: 14px 16px; border-top: 1px solid var(--line); color: var(--text-2); font-size: .9rem; text-align: center; }
 .conv-error, ::deep .conv-error { font-size: .8rem; color: #ff6b6b; padding: 0 10px 4px; }
@@ -56,27 +70,27 @@
 /* The list pane scrolls itself below its top row of actions (.conv-toolbar) or the selection bar, which stay in place. */
 .conv-list, ::deep .conv-list { position: relative; height: 100%; display: flex; flex-direction: column; min-height: 0; }
 .conv-list-scroll, ::deep .conv-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 16px; }
-/* Section header: "Channels (2)" with a collapse chevron. */
-.conv-section, ::deep .conv-section { width: 100%; display: flex; align-items: center; justify-content: space-between; border: 0; background: none; color: var(--accent); font-size: .95rem; font-weight: 600; padding: 16px 20px 8px; cursor: pointer; }
-.conv-section i, ::deep .conv-section i { font-size: 1rem; }
-.conv-section:focus-visible, ::deep .conv-section:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; }
-/* Cards (Meshtastic-style): outlined and rounded; slot box, lock, name and time on top, the last message below. */
-.conv-cards, ::deep .conv-cards { display: flex; flex-direction: column; gap: 10px; padding: 0 12px 8px; }
-.conv-card, ::deep .conv-card { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px 12px; border: 1px solid #505050; border-radius: 14px; background: transparent; }
-.conv-card:hover, ::deep .conv-card:hover { background: var(--hover); border-color: #646464; }
-.conv-card.conv-active, ::deep .conv-card.conv-active { box-shadow: none; border-color: var(--accent); background: #262c26; }
-.conv-card-top, ::deep .conv-card-top { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.conv-card .conv-title, ::deep .conv-card .conv-title { flex: 1 1 auto; min-width: 0; font-size: 1.05rem; }
-.conv-card.unread .conv-title, ::deep .conv-card.unread .conv-title { color: var(--accent); }
-.conv-card .conv-preview, ::deep .conv-card .conv-preview { min-height: 1.3em; padding-left: 2px; color: var(--text); opacity: .85; font-size: .95rem; }
-.conv-slot, ::deep .conv-slot { flex: 0 0 auto; min-width: 44px; height: 30px; padding: 0 8px; border: 1px solid #5a5a5a; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: .95rem; }
-/* DM: filled with the node's map colour (NodeColors.Style sets --node-bg/--node-fg; fg is picked for contrast, so
-   dark colours stay readable), as in the Nodes list; unread adds a green ring. Grey without NodeInfo. */
-.conv-slot-node, ::deep .conv-slot-node { background: var(--node-bg); border-color: var(--node-bg); color: var(--node-fg); font-size: .85rem; font-weight: 700; }
-.conv-slot-node.solid, ::deep .conv-slot-node.solid { box-shadow: 0 0 0 2px var(--app-bg), 0 0 0 4px var(--accent); }
-.conv-slot-node.anon, ::deep .conv-slot-node.anon { background: #4a4a4a; border-color: #4a4a4a; color: var(--text); }
-.conv-key, ::deep .conv-key { flex: 0 0 auto; font-size: 1.15rem; }
-.conv-key-private, ::deep .conv-key-private { color: var(--accent); }
+/* The one list: a row per conversation, a tile on the left and two lines, a line between rows from where the text starts. */
+.conv-cards, ::deep .conv-cards { display: flex; flex-direction: column; }
+.conv-card, ::deep .conv-card { align-items: center; gap: 12px; padding: 0 0 0 16px; }
+.conv-card:hover, ::deep .conv-card:hover { background: var(--hover); }
+.conv-card-body, ::deep .conv-card-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); }
+.conv-card-top, ::deep .conv-card-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.conv-card .conv-title, ::deep .conv-card .conv-title { flex: 0 1 auto; min-width: 0; font-size: 1.02rem; font-weight: 400; }
+.conv-card.unread .conv-title, ::deep .conv-card.unread .conv-title { font-weight: 700; }
+.conv-card-mode, ::deep .conv-card-mode { flex: 0 0 auto; font-size: .8rem; font-weight: 600; }
+.conv-card .conv-time, ::deep .conv-card .conv-time { margin-left: auto; padding-left: 4px; }
+.conv-card-bottom, ::deep .conv-card-bottom { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.conv-card .conv-preview, ::deep .conv-card .conv-preview { flex: 1 1 auto; min-width: 0; font-size: .92rem; }
+.conv-card.unread .conv-preview, ::deep .conv-card.unread .conv-preview { color: var(--text); }
+.conv-mark, ::deep .conv-mark { flex: 0 0 auto; color: var(--text-2); font-size: .95rem; }
+.conv-tile, ::deep .conv-tile { flex: 0 0 46px; height: 46px; border-radius: 12px; background: #333; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; font-size: 1.3rem; line-height: 1; }
+.conv-tile-number, ::deep .conv-tile-number { font-size: 1.15rem; }
+.conv-tile-number small, ::deep .conv-tile-number small { font-size: .65rem; color: var(--text-2); margin-bottom: 2px; }
+/* A person: filled with the node's map colour (NodeColors.Style sets --node-bg/--node-fg; fg is picked for contrast), as in the Nodes
+   list. Grey without NodeInfo. */
+.conv-tile-node, ::deep .conv-tile-node { background: var(--node-bg); color: var(--node-fg); font-size: .85rem; font-weight: 700; }
+.conv-tile-node.anon, ::deep .conv-tile-node.anon { background: #4a4a4a; color: var(--text); }
 .conv-icon-btn, ::deep .conv-icon-btn { flex: 0 0 auto; width: 36px; height: 36px; border: 0; border-radius: 50%; background: transparent; color: var(--text-2); font-size: 1.05rem; display: flex; align-items: center; justify-content: center; }
 .conv-icon-btn:hover, ::deep .conv-icon-btn:hover { background: var(--hover); color: var(--accent); }
 .conv-icon-btn:focus-visible, ::deep .conv-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -127,7 +141,7 @@
 .conv-selbar ::deep .copy-btn.btn-outline-secondary { background: transparent; color: var(--text-2); }
 .conv-selbar ::deep .copy-btn.btn-outline-secondary:hover { background: var(--hover); color: var(--accent); }
 .conv-check, ::deep .conv-check { flex: 0 0 auto; font-size: 1.25rem; color: var(--text-2); }
-.conv-card.selected, ::deep .conv-card.selected { border-color: var(--accent); background: #262c26; }
+.conv-card.selected, ::deep .conv-card.selected { background: #262c26; }
 .conv-card.selected .conv-check, ::deep .conv-card.selected .conv-check { color: var(--accent); }
 .conv-bubble.selected, ::deep .conv-bubble.selected { box-shadow: 0 0 0 3px var(--accent); }
 
@@ -135,6 +149,7 @@
 .conv-pill, ::deep .conv-pill { width: auto; min-width: 56px; padding: 0 12px; border-radius: 18px; gap: 8px; border: 1px solid var(--line); background: var(--surface); }
 .conv-pill .bi, ::deep .conv-pill .bi { font-size: 1rem; }
 .conv-pill .mode-icon, ::deep .conv-pill .mode-icon { color: var(--accent); }
+.conv-pill[data-mode=broadcast] .mode-icon, ::deep .conv-pill[data-mode=broadcast] .mode-icon { color: var(--broadcast); }
 /* The notification bell: filled green = on, outline amber = something needed, crossed out grey = off or blocked. */
 .conv-bell.bell-on { color: var(--accent); }
 .conv-bell.bell-pending, .conv-bell.bell-ask { color: #e0b341; }
@@ -143,8 +158,9 @@
 .channel-history-cloud, ::deep .channel-history-cloud { color: var(--text-2); }
 .channel-history-cloud.stored, ::deep .channel-history-cloud.stored { color: var(--accent); }
 
-/* The list's action row (Join link, Add) at the top, on the right; the selection bar replaces it while selecting. */
-.conv-toolbar, ::deep .conv-toolbar { flex: 0 0 auto; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px 4px; }
+/* The frame above the list (how many, Join link, Add); the selection bar replaces it while selecting. */
+.conv-toolbar, ::deep .conv-toolbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--line); background: var(--surface-2); min-height: 53px; }
+.conv-count, ::deep .conv-count { flex: 1 1 auto; min-width: 0; color: var(--text-2); font-size: .9rem; }
 
 /* Reactions (docs/reactions-plan.md): chips under a message, one per emoji with its count; yours have a green outline. */
 .conv-reactions, ::deep .conv-reactions { display: flex; flex-wrap: wrap; gap: 4px; max-width: 80%; margin-top: -2px; align-self: flex-start; }

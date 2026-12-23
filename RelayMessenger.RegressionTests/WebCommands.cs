@@ -58,50 +58,117 @@ internal static class WebCommands
         return (text[..colon], key);
     }
 
-    /// <summary>A channel's conversation id and, with <paramref name="withProof"/> and a key, the member certificate of <paramref name="memberKey"/> (base64).</summary>
-    public static (string Id, string? Proof) ChannelEntry((string Name, byte[] Key) channel, byte[] memberKey, bool withProof)
+    /// <summary>A channel's Direct side (<c>dc:</c>) with the member certificate of <paramref name="memberKey"/>, none without <paramref name="withProof"/>.</summary>
+    public static ConversationProof DirectSide((string Name, byte[] Key) channel, byte[] memberKey, bool withProof = true)
     {
-        var signing = ChannelSigner.Derive(channel.Key);
-        var id = ChannelSigner.ConversationId(channel.Name, channel.Key).ToString();
-        return (id, withProof && signing is not null ? Convert.ToBase64String(ChannelSigner.SignMember(signing, memberKey, channel.Name)) : null);
+        var keys = DirectChannelKeys.Derive(channel.Name, channel.Key);
+        return new ConversationProof(KeyedConversationId.DirectChannel(keys.ChannelId).ToString(),
+            withProof ? Convert.ToBase64String(DirectChannelKeys.SignMember(keys, memberKey)) : null);
     }
 
-    /// <summary><c>convid &lt;name&gt;:&lt;pskBase64&gt;</c>: prints the channel's conversation id.</summary>
+    /// <summary>A channel's Broadcast side (<c>ch:</c>) with that side's certificate; a channel with no key has none to show.</summary>
+    public static ConversationProof BroadcastSide((string Name, byte[] Key) channel, byte[] memberKey, bool withProof = true)
+    {
+        var signing = ChannelSigner.Derive(channel.Key);
+        return new ConversationProof(ChannelSigner.ConversationId(channel.Name, channel.Key).ToString(),
+            withProof && signing is not null ? Convert.ToBase64String(ChannelSigner.SignMember(signing, memberKey, channel.Name)) : null);
+    }
+
+    /// <summary><c>convid &lt;name&gt;:&lt;pskBase64&gt;</c>: prints the channel's two conversation ids, <c>dc:... ch:...</c> (the name, which may hold spaces, ends the line).</summary>
     public static int PrintConversationId(string channel)
     {
-        var (name, key) = ParseChannel(channel, allowKeyless: true);
-        Console.WriteLine(ChannelSigner.ConversationId(name, key));
+        var parsed = ParseChannel(channel, allowKeyless: true);
+        var anyone = new byte[WebMessage.KeyLength]; // the ids are the same for every member
+        Console.WriteLine($"{DirectSide(parsed, anyone, withProof: false).Id} {BroadcastSide(parsed, anyone, withProof: false).Id}");
         return 0;
     }
 
     /// <summary>
-    /// <c>weblease</c>: leases conversations (<c>POST /history/leases</c>) as the identity of <paramref name="key"/>, which must be
-    /// approved or admin. A direct-message conversation (<c>dm:keyLo:keyHi</c>) is only stored once somebody leases it, so this is how a
-    /// test makes History keep a DM the browser has no thread for. A channel is written <c>channel:name:pskBase64</c> and goes with the
-    /// identity's member certificate unless <paramref name="withProof"/> is false (an identity that only knows the id). Prints <c>leased N</c>; exit 3 when any lease was refused.
+    /// What an approval command names, as the identity <paramref name="memberKey"/> would: <c>channel:name:pskBase64</c> is every side of the
+    /// channel with its certificate, Direct first; <c>dm:keyA:keyB</c> (public keys, base64) is that message conversation; a conversation id
+    /// is taken as written.
     /// </summary>
-    public static async Task<int> LeaseAsync(byte[] key, string[] conversations, bool withProof)
+    private static ConversationProof[] Target(string target, byte[] memberKey)
     {
-        using var services = await ServicesClient.ConnectAsync(key);
-        var (_, me) = await services.GetAsync<AccessMeResponse>(ServicesRoutes.AccessMe);
-        if (me?.Access is not (ServicesAccess.Admin or ServicesAccess.Approved))
+        if (target.StartsWith("channel:", StringComparison.Ordinal))
         {
-            Console.WriteLine($"not allowed to lease (access {me?.Access})");
-            return 3;
+            var channel = ParseChannel(target["channel:".Length..], allowKeyless: true);
+            return [DirectSide(channel, memberKey), BroadcastSide(channel, memberKey)];
         }
-        var failed = 0;
-        foreach (var spec in conversations)
-        {
-            var (conversation, proof) = ConversationOf(spec, services.PublicKeyBytes, withProof);
-            var (_, status) = await services.PostAsync<HistoryStatus>(ServicesRoutes.HistoryLeases, new LeaseBody(conversation, proof));
-            if (status is not { Mine: true }) failed++;
-        }
-        Console.WriteLine(failed == 0 ? $"leased {conversations.Length}" : $"{failed} lease(s) refused (identity {services.Token.Node}; a DM must include it)");
-        return failed == 0 ? 0 : 3;
+        if (KeyedConversationId.TryParse(target, out var id)) return [new ConversationProof(id.ToString())];
+        var parts = target.Split(':');
+        if (parts is not ["dm", var a, var b]) throw new ArgumentException("A conversation is channel:<name>:<pskBase64>, dm:<publicKeyBase64>:<publicKeyBase64> or a conversation id.");
+        return [new ConversationProof(KeyedConversationId.Direct(Convert.FromBase64String(a), Convert.FromBase64String(b)).ToString())];
     }
 
-    private static (string Id, string? Proof) ConversationOf(string spec, byte[] memberKey, bool withProof)
-        => spec.StartsWith("channel:", StringComparison.Ordinal) ? ChannelEntry(ParseChannel(spec["channel:".Length..], allowKeyless: true), memberKey, withProof) : (spec, null);
+    private static string Kind(string what)
+        => ApprovalKinds.IsKnown(what) ? what : throw new ArgumentException($"What is approved is one of: {string.Join(", ", ApprovalKinds.All)}.");
+
+    private static string Describe(string state, int? number) => number is { } n ? $"{state} number {n}" : state;
+
+    private static int Refused(ServicesClient services)
+    {
+        Console.WriteLine($"refused: {services.Refusal}");
+        return 3;
+    }
+
+    /// <summary>
+    /// <c>webask</c>: asks for one service for one conversation (<c>POST /approvals/requests</c>) as the identity of <paramref name="key"/>; an
+    /// admin's own request is approved at once, which is how a channel is approved in advance. Prints the state (<c>pending</c>,
+    /// <c>approved number 2</c>, ...), or the refusal (exit 3).
+    /// </summary>
+    public static async Task<int> AskAsync(byte[] key, string what, string target, int? number)
+    {
+        using var services = await ServicesClient.ConnectAsync(key);
+        var body = new ApprovalRequestBody(Kind(what), Target(target, services.PublicKeyBytes), "Regression tool", number);
+        var (_, status) = await services.PostAsync<ApprovalStatus>(ServicesRoutes.ApprovalRequests, body);
+        if (status is null) return Refused(services);
+        Console.WriteLine(Describe(status.State, status.Number));
+        return 0;
+    }
+
+    /// <summary>
+    /// <c>webstatus</c>: how far one service is approved for one conversation (<c>POST /approvals/status</c>). Prints the state, the channel's
+    /// number with an approved Broadcast and <c>mine</c> when the open request is this identity's; <c>not a member</c> (exit 3) when the server
+    /// tells it nothing.
+    /// </summary>
+    public static async Task<int> StatusAsync(byte[] key, string what, string target)
+    {
+        using var services = await ServicesClient.ConnectAsync(key);
+        var body = new ApprovalStatusRequest(Kind(what), Target(target, services.PublicKeyBytes));
+        var (_, answer) = await services.PostAsync<ApprovalStatusResponse>(ServicesRoutes.ApprovalStatus, body);
+        if (answer is null) return Refused(services);
+        if (answer.Statuses is not [var status, ..]) { Console.WriteLine("not a member"); return 3; }
+        Console.WriteLine(Describe(status.State, status.Number) + (status.ByMe ? " mine" : ""));
+        return 0;
+    }
+
+    /// <summary>
+    /// <c>webanswer</c>: the admin of <paramref name="adminKey"/> answers: <c>approve</c> (an open request, or an earlier no), <c>deny</c> (an open
+    /// request) or <c>withdraw</c> (takes an approval back). Prints what is saved now, <c>approved [number N]</c> or <c>denied</c>, or the refusal
+    /// (exit 3).
+    /// </summary>
+    public static async Task<int> AnswerAsync(byte[] adminKey, string action, string what, string target)
+    {
+        var route = action switch
+        {
+            "approve" => ServicesRoutes.ApprovalsAdminApprove,
+            "deny" => ServicesRoutes.ApprovalsAdminDeny,
+            "withdraw" => ServicesRoutes.ApprovalsAdminWithdraw,
+            _ => throw new ArgumentException("An answer is approve, deny or withdraw."),
+        };
+        using var services = await ServicesClient.ConnectAsync(adminKey);
+        var id = Target(target, services.PublicKeyBytes)[0].Id; // any id a channel has stands for all of its sides
+        // As the admin's page: an answer names what it was shown, the open request or else the earlier no.
+        var (_, shown) = await services.GetAsync<ApprovalsOverview>(ServicesRoutes.ApprovalsAdmin);
+        var seen = shown?.Requests.FirstOrDefault(r => r.What == what && r.Conversations.Contains(id))?.AtMs
+            ?? shown?.Decisions.FirstOrDefault(d => d.What == what && !d.Approved && d.Conversations.Contains(id))?.AtMs;
+        var (_, overview) = await services.PostAsync<ApprovalsOverview>(route, new ApprovalBody(Kind(what), id, action == "withdraw" ? null : seen));
+        if (overview is null) return Refused(services);
+        var saved = overview.Decisions.FirstOrDefault(d => d.What == what && d.Conversations.Contains(id));
+        Console.WriteLine(saved is null ? "none" : Describe(saved.Approved ? ApprovalStates.Approved : ApprovalStates.Denied, saved.Number));
+        return 0;
+    }
 
     /// <summary>
     /// <c>webusage</c>: the History storage numbers of the DM of two web identities (<c>GET /history/admin</c> as the admin in
@@ -134,23 +201,10 @@ internal static class WebCommands
     }
 
     /// <summary>
-    /// <c>webkeep</c>: the admin keeps a channel (<c>POST /history/admin/keep</c>) with the member certificate of <paramref name="memberKeyBase64"/>
-    /// (made here from the PSK, as the member's app would). Prints <c>kept</c> (exit 0) or <c>refused: HTTP N</c> (exit 3).
-    /// </summary>
-    public static async Task<int> AdminKeepAsync(byte[] key, string channelSpec, string memberKeyBase64, bool withProof)
-    {
-        using var services = await ServicesClient.ConnectAsync(key);
-        var (id, proof) = ConversationOf(channelSpec, Convert.FromBase64String(memberKeyBase64), withProof);
-        var (status, kept) = await services.PostAsync<HistoryStatus>(ServicesRoutes.HistoryAdminKeep, new AdminKeepBody(id, memberKeyBase64, proof ?? ""));
-        Console.WriteLine(kept is { Kept: true } ? "kept" : $"refused: HTTP {(int)status}");
-        return kept is { Kept: true } ? 0 : 3;
-    }
-
-    /// <summary>
     /// <c>pushsub</c>: registers a stubbed Web Push subscription (headless Chromium cannot subscribe) for the identity of
     /// <paramref name="key"/> over <c>POST /push/subscribe</c>: an endpoint on the fake push origin, a valid P-256 <c>p256dh</c>
-    /// and a 16-byte <c>auth</c>. Optional channels (name and expanded PSK) go with the identity's member certificate; a muted peer is
-    /// a public key in hex. Prints <c>subscribed &lt;endpoint&gt;</c> and one <c>channel CONVERSATION enabled B trusted-only B</c> line each.
+    /// and a 16-byte <c>auth</c>. Optional channels (name and expanded PSK) go by their Direct side with the identity's member certificate;
+    /// a muted peer is a public key in hex. Prints <c>subscribed &lt;endpoint&gt;</c> and one <c>channel CONVERSATION enabled B</c> line each.
     /// </summary>
     public static async Task<int> PushSubscribeAsync(byte[] key, string endpointName, bool allDirects, (string Name, byte[] Key)[] channels, string? mutedPeer = null)
     {
@@ -162,12 +216,12 @@ internal static class WebCommands
         p.Q.X!.CopyTo(point, 1);
         p.Q.Y!.CopyTo(point, 33);
         var endpoint = $"http://127.0.0.1:{FakePushPort()}/push/{endpointName}";
-        var entries = channels.Select(c => ChannelEntry(c, services.PublicKeyBytes, withProof: true)).Select(e => new ConversationProof(e.Id, e.Proof)).ToArray();
+        var entries = channels.Select(c => DirectSide(c, services.PublicKeyBytes)).ToArray();
         var registration = new PushRegistration(endpoint, B64Url(point), B64Url(RandomNumberGenerator.GetBytes(16)), entries, allDirects, mutedPeer is null ? null : [mutedPeer]);
         var (status, states) = await services.PostAsync<PushStatesResponse>(ServicesRoutes.PushSubscribe, registration);
         if (states is null) { Console.WriteLine($"refused: HTTP {(int)status}"); return 4; }
         Console.WriteLine($"subscribed {endpoint}");
-        foreach (var c in states.Channels) Console.WriteLine($"channel {c.Conversation} enabled {c.Enabled} trusted-only {c.TrustedOnly}");
+        foreach (var c in states.Channels) Console.WriteLine($"channel {c.Conversation} enabled {c.Enabled}");
         return 0;
     }
 
@@ -238,12 +292,39 @@ internal static class WebCommands
         return 0;
     }
 
-    /// <summary><c>weblisten --seconds N</c>: a web session on the relay's WebSocket; prints how many live mesh packets it saw in that time.</summary>
-    public static async Task<int> ListenAsync(byte[] key, int seconds)
+    /// <summary>
+    /// <c>weblisten</c>: a web session on the relay's WebSocket for <paramref name="seconds"/>; prints how many live mesh packets it saw
+    /// (<c>N packets</c>). With a channel it also holds that Direct channel, with the identity's member certificate: it prints <c>listening</c>
+    /// once the subscription is in, one <c>got ...</c> line for each message and at the end <c>N messages, N packets</c>. A refused
+    /// subscription prints <c>refused: ...</c> (exit 3).
+    /// </summary>
+    public static async Task<int> ListenAsync(byte[] key, (string Name, byte[] Key)? channel, int seconds)
     {
         using var session = await WebSession.ConnectAsync(key);
+        if (channel is { } held)
+        {
+            if (await session.HoldAsync(held.Name, held.Key) is { } refusal) { Console.WriteLine($"refused: {refusal}"); return 3; }
+            Console.WriteLine("listening");
+            Console.Out.Flush();
+        }
         await Task.Delay(TimeSpan.FromSeconds(seconds));
-        Console.WriteLine($"{session.Packets} packets");
+        if (channel is null) { Console.WriteLine($"{session.Packets} packets"); return 0; }
+        var messages = session.Messages;
+        foreach (var line in messages) Console.WriteLine(line);
+        Console.WriteLine($"{messages.Length} messages, {session.Packets} packets");
         return 0;
+    }
+
+    /// <summary>
+    /// <c>websay</c>: a web session that holds a Direct channel and publishes one text in it, sealed as a member's app seals it, on
+    /// <c>web/1/ch/text/…</c>. Prints <c>sent id N</c>, or <c>refused: ...</c> (exit 3).
+    /// </summary>
+    public static async Task<int> SayAsync(byte[] key, (string Name, byte[] Key) channel, string text)
+    {
+        using var session = await WebSession.ConnectAsync(key);
+        if (await session.HoldAsync(channel.Name, channel.Key) is { } refusal) { Console.WriteLine($"refused: {refusal}"); return 3; }
+        var (id, refused) = await session.SayAsync(text);
+        Console.WriteLine(refused is null ? $"sent id {id}" : $"refused: {refused}");
+        return refused is null ? 0 : 3;
     }
 }

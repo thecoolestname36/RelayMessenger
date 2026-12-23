@@ -7,9 +7,6 @@ using RelayMessenger.Shared;
 
 namespace RelayMessenger.Client.Services;
 
-/// <summary>Our names as the relay has them on a channel, and that relay's start (History's <c>epochMs</c> from Relay Services; null when unknown).</summary>
-public sealed record ChannelNames(string Names, long? Epoch);
-
 /// <summary>
 /// Loads/creates/persists this browser's Meshtastic node identity. The node number is never chosen: it is the CRC-32 of
 /// the public key (<see cref="MeshNodeNumber.FromPublicKey"/>), as Meshtastic firmware 2.8 numbers nodes. So a new key
@@ -43,18 +40,15 @@ public sealed class MeshIdentityService
     private const string ParticipatingKey = "mesh_participating";
     // null result = the read failed: not cached, so the next call reads again.
     private Task<bool?>? _participatingRead;
-    // Serializes MarkParticipatingAsync so that only one caller sees the change from false to true (and announces).
-    private readonly SemaphoreSlim _markGate = new(1, 1);
 
-    /// <summary>True once it is known that this browser has not announced itself yet (false while still unknown): the header shows a warning then.</summary>
+    /// <summary>True once it is known that this identity has not been announced on the mesh yet (false while still unknown): the header shows a mark then.</summary>
     public bool NotAnnounced { get; private set; }
 
     public event Action? OnParticipatingChanged;
 
     /// <summary>
-    /// Whether this browser has taken part in the mesh yet: sent a message, a position or announced itself on purpose. Until
-    /// then it only listens (no NodeInfo), so a browser that is just looking adds no noise to the network. Saved, so a
-    /// reload keeps it; a new key or new names do not reset it.
+    /// Whether this identity takes part in the mesh: a NodeInfo of ours went out on <c>msh/</c>, so the mesh knows our name and key. Until
+    /// then the app only listens there and tells nobody who we are. Saved, so a reload keeps it; new names do not reset it, a new key does.
     /// </summary>
     public async Task<bool> IsParticipatingAsync()
     {
@@ -81,70 +75,43 @@ public sealed class MeshIdentityService
         return participating;
     }
 
-    private const string LastAnnounceKey = "mesh_last_announce";
-
-    /// <summary>When this browser last announced its NodeInfo (saved, so a reload knows); null when never, or unreadable.</summary>
-    public async Task<DateTime?> GetLastAnnouncedAsync()
-    {
-        try
-        {
-            return long.TryParse(await _storage.GetItemAsync(LastAnnounceKey).ConfigureAwait(false), out var ms)
-                ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime
-                : null;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogDebug(ex, "Reading the last announce time failed");
-            return null;
-        }
-    }
-
-    /// <summary>Saves when a NodeInfo announce was queued. Never throws.</summary>
-    public async Task SetLastAnnouncedAsync(DateTime utc)
-    {
-        try { await _storage.SetItemAsync(LastAnnounceKey, new DateTimeOffset(utc, TimeSpan.Zero).ToUnixTimeMilliseconds().ToString()).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the last announce time failed"); }
-    }
-
     private const string ChannelNamesKey = "mesh_channel_names";
 
     /// <summary>
-    /// The names last announced on each channel (saved once the relay had them), by the channel's id. A NodeInfo reaches only
-    /// the channel it is sent on, so this tells where our current names are still unknown. Empty when never, or unreadable.
+    /// The node and names last announced on each channel (saved once the relay had them), by the channel's id. A NodeInfo reaches only
+    /// the channel it is sent on, so this tells where our current names, or our key, are still unknown. Empty when never, or unreadable.
     /// </summary>
-    public async Task<Dictionary<string, ChannelNames>> GetChannelNamesAsync()
+    public async Task<Dictionary<string, string>> GetChannelNamesAsync()
     {
         try
         {
             if (await _storage.GetItemAsync(ChannelNamesKey).ConfigureAwait(false) is { Length: > 0 } json
-                && JsonSerializer.Deserialize<Dictionary<string, ChannelNames>>(json) is { } saved) return saved;
+                && JsonSerializer.Deserialize<Dictionary<string, string>>(json) is { } saved) return saved;
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Reading the names announced per channel failed"); }
         return [];
     }
 
     /// <summary>Saves what <see cref="GetChannelNamesAsync"/> reads. Never throws.</summary>
-    public async Task SetChannelNamesAsync(IReadOnlyDictionary<string, ChannelNames> names)
+    public async Task SetChannelNamesAsync(IReadOnlyDictionary<string, string> names)
     {
         try { await _storage.SetItemAsync(ChannelNamesKey, JsonSerializer.Serialize(names)).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the names announced per channel failed"); }
     }
 
-    /// <summary>Records that this browser now takes part in the mesh. True only for the first caller (it announces itself then), also when several send at once.</summary>
-    public async Task<bool> MarkParticipatingAsync()
+    /// <summary>Records that a NodeInfo of ours went out on the mesh.</summary>
+    public async Task MarkParticipatingAsync()
     {
-        await _markGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (await IsParticipatingAsync().ConfigureAwait(false)) return false;
-            lock (_gate) { _participatingRead = Task.FromResult<bool?>(true); }
-        }
-        finally { _markGate.Release(); }
-        NotAnnounced = false;
+        if (!await IsParticipatingAsync().ConfigureAwait(false)) await SetParticipatingAsync(true).ConfigureAwait(false);
+    }
+
+    private async Task SetParticipatingAsync(bool participating)
+    {
+        lock (_gate) { _participatingRead = Task.FromResult<bool?>(participating); }
+        NotAnnounced = !participating;
         OnParticipatingChanged?.Invoke();
-        try { await _storage.SetItemAsync(ParticipatingKey, "1").ConfigureAwait(false); }
+        try { await _storage.SetItemAsync(ParticipatingKey, participating ? "1" : "0").ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the participation flag failed"); }
-        return true;
     }
 
     public event Action? OnIdentityChanged;
@@ -219,6 +186,7 @@ public sealed class MeshIdentityService
         var identity = Generate();
         await PersistAsync(identity);
         await NewContactTokenAsync().ConfigureAwait(false);
+        await SetParticipatingAsync(false).ConfigureAwait(false); // nobody on the mesh knows the new key
         SetCurrent(identity);
         return identity;
     }
@@ -257,6 +225,7 @@ public sealed class MeshIdentityService
         if (!MeshNodeNumber.IsUsable(updated.NodeNum)) throw new ArgumentException("This key can't be used: its node number is reserved.", nameof(base64PrivateKey));
         await PersistAsync(updated).ConfigureAwait(false);
         await NewContactTokenAsync().ConfigureAwait(false);
+        if (updated.NodeNum != current.NodeNum) await SetParticipatingAsync(false).ConfigureAwait(false); // as far as this device knows
         SetCurrent(updated);
         return updated;
     }

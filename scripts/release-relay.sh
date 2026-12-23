@@ -8,10 +8,12 @@
 #   scripts/release-relay.sh --list       # show the releases
 #
 # First run also: creates the service account (unless RUN_AS is you), the folders and the systemd unit. The relay keeps no
-# state (kept channels, approvals and leases live in Relay Services: release-services.sh).
+# state (what an admin approved lives in Relay Services: release-services.sh).
 #
 # The relay's settings come from RelayMessenger.Server.Relay/appsettings.Production.json in the clone (git-ignored);
-# dotnet publish copies it into every release. It holds the device login and the service accounts Relay Services connects with.
+# dotnet publish copies it into every release. It holds the device login, the service accounts Relay Services connects with, and, to have
+# an admin approve what web apps broadcast, Approval:Url (the address of Relay Services) and Approval:Key (its Access:RelayKey). With
+# Approval:Url set, no web app broadcasts while Relay Services does not answer; radios always pass.
 set -euo pipefail
 
 NAME=release-relay

@@ -56,7 +56,6 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
     private CancellationTokenSource? _wake; // cuts the retry wait short (ReconnectAsync)
     private bool _wasUnreachable;
     private string _access = ServicesAccess.Anonymous;
-    private long? _epochMs;
     private bool _disposed;
 
     /// <summary>The wait before the n-th retry while Services is unreachable, or while every hub closes at once. Tests shorten it.</summary>
@@ -91,10 +90,9 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
             : _failed ? ServicesState.Offline
             : ServicesState.Connecting;
     public string Access { get { lock (_lock) return _access; } }
-    public long? EpochMs { get { lock (_lock) return _epochMs; } }
 
     public event Action? OnChanged;
-    public event Action? AccessChanged;
+    public event Action<ApprovalNews>? ApprovalChanged;
     public event Action<int>? AdminChanged;
     public event Action<string>? StatusChanged;
     public event Action? Reconnected;
@@ -196,7 +194,7 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
             hub = _hub = _hubFactory(() => GetTokenAsync(_cts.Token));
         }
         // A hub that was replaced says nothing any more.
-        hub.AccessChanged += () => { if (IsCurrent(hub)) _ = OnHubAccessChangedAsync(); };
+        hub.ApprovalChanged += n => { if (IsCurrent(hub)) ApprovalChanged?.Invoke(n); };
         hub.AdminChanged += n => { if (IsCurrent(hub)) AdminChanged?.Invoke(n); };
         hub.StatusChanged += c => { if (IsCurrent(hub)) StatusChanged?.Invoke(c); };
         hub.Reconnected += () => { if (IsCurrent(hub)) _ = OnHubReconnectedAsync(); };
@@ -239,12 +237,6 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
         }
         _ = hub.DisposeAsync().AsTask();
         ConnectAgain();
-    }
-
-    private async Task OnHubAccessChangedAsync()
-    {
-        await RefreshAccessAsync().ConfigureAwait(false);
-        AccessChanged?.Invoke();
     }
 
     private async Task OnHubReconnectedAsync()
@@ -361,7 +353,6 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
                 lock (_lock) { if (_token == token) _token = null; } // prove again, once (another call may have done so already)
                 continue;
             }
-            if (r.Value is HistorySyncResponse sync) { lock (_lock) { _epochMs = sync.EpochMs; } OnChanged?.Invoke(); }
             return r;
         }
     }
@@ -369,7 +360,7 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
     public async Task<ServicesResult> SendAsync(HttpMethod method, string route, object? body = null, CancellationToken ct = default)
     {
         var r = await SendAsync<EmptyBody>(method, route, body, ct).ConfigureAwait(false);
-        return new ServicesResult(r.Status, r.Code);
+        return new ServicesResult(r.Status, r.Code, r.Side);
     }
 
     // The status to report when no token could be had: unreachable unless Services answered something.
@@ -401,7 +392,7 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
                 var value = ServicesJson.Deserialize<T>(bytes);
                 return value is null ? new ServicesResult<T>(null, 502) : new ServicesResult<T>(value, status);
             }
-            return new ServicesResult<T>(null, status, ReadCode(bytes));
+            return new ServicesResult<T>(null, status, ReadString(bytes, ServicesErrors.CodeExtension), ReadString(bytes, ServicesErrors.SideExtension));
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException or IOException)
         {
@@ -429,13 +420,14 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
         return body.ToArray();
     }
 
-    private static string? ReadCode(byte[] bytes)
+    // An extension member of a ProblemDetails.
+    private static string? ReadString(byte[] bytes, string member)
     {
         try
         {
             using var doc = JsonDocument.Parse(bytes);
-            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(ServicesErrors.CodeExtension, out var code)
-                   && code.ValueKind == JsonValueKind.String ? code.GetString() : null;
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(member, out var value)
+                   && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         }
         catch (JsonException) { return null; }
     }

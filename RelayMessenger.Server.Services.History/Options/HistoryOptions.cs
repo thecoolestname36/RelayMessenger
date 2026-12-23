@@ -2,20 +2,16 @@ using RelayMessenger.Server.Services.Common.Relay;
 
 namespace RelayMessenger.Server.Services.History.Options;
 
-/// <summary>The <c>History</c> configuration section.</summary>
+/// <summary>The <c>History</c> configuration section. How much is stored is the store's own setting.</summary>
 public sealed class HistoryOptions
 {
-    public const int DefaultMaxPackets = 50_000;
     public const int DefaultPingIntervalSeconds = 5;
 
     /// <summary>
-    /// False: no relay connection is made, the module's routes are 404, and <c>IKeptConversations.IsEnabled</c> is false
-    /// (Push then offers and alerts nothing).
+    /// False: no relay connection is made, the module's routes are 404, nothing is stored and no history is approved. The same without a
+    /// store (<c>Store:Url</c>), whatever this says.
     /// </summary>
     public bool Enabled { get; set; } = true;
-
-    /// <summary>Safety net on stored packets; when reached, untrusted packets go first. With a store (<c>Store:Url</c>), its own <c>History:MaxPackets</c> counts instead.</summary>
-    public int MaxPackets { get; set; } = DefaultMaxPackets;
 
     /// <summary>How often History pings the relay, seconds. A half-open connection goes unnoticed for some 40 s, so <c>asOfMs</c> advances only on a real answer.</summary>
     public int PingIntervalSeconds { get; set; } = DefaultPingIntervalSeconds;
