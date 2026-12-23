@@ -170,7 +170,7 @@ ok('HS.7 "Take back" asks first, saying the stored history is deleted at once fo
 await takeBack(A, true);
 await approval(A, 'denied');
 h = await historyState(A);
-ok('HS.8 taken back: "Not approved by the admin.", the load switch is gone, and the admin can approve again', h.status === 'Not approved by the admin.' && h.loadChecked === null && await A.ev(`!!document.querySelector('[data-testid=settings-approve][data-what=history]')`), JSON.stringify(h));
+ok('HS.8 taken back: "Not approved by the admin.", the load switch is gone, and the admin can approve again', h.status === 'Not approved by the admin.' && h.loadChecked === null && h.ask === 'Approve', JSON.stringify(h));
 await closeHistory(A);
 const after = await storedRows(A);
 ok('HS.8b what was stored of the channel is deleted: the admin\'s storage list held it before and holds it no more', before.includes(NAME) && !after.includes(NAME), JSON.stringify({ before, after }));
@@ -180,8 +180,8 @@ ok('HS.9 B\'s open settings page follows with no reload: no load switch, "Not ap
 ok('HS.9b and B\'s own choice is kept (nothing wrote "off")', (await saved(B, NAME)).LoadHistory !== false, JSON.stringify(await saved(B, NAME)));
 await openConversation(A, NAME);
 await openHistory(A);
-await A.waitFor(`!!document.querySelector('[data-testid=settings-approve][data-what=history]')`, 10000);
-await A.ev(`document.querySelector('[data-testid=settings-approve][data-what=history]')?.click()`);
+await A.waitFor(`document.querySelector('[data-testid=history-ask]')?.disabled === false`, 10000);
+await askHere(A); // as for a first approval: it names what the channel is now
 const back = await loadShown(B);
 ok('HS.9c A approves again: B\'s switch comes back on and enabled, live', back && await B.waitFor(`document.querySelector('[data-testid=history-load]')?.disabled === false && document.querySelector('[data-testid=history-load]').checked`, 20000));
 await closeHistory(B);

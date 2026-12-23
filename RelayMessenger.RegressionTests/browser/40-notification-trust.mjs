@@ -89,8 +89,11 @@ const ready = await rowIs(B, 'muted');
 let r = await row(B);
 ok('NR.5 on B the chat is now approved but stays off for B, as skipped: "Off for me" with its own switch off, still no popup', ready && r.status === 'Off for me' && r.switchOn === false && r.switchDisabled === false && !(await q(B, 'notification-ask')), JSON.stringify(r));
 await B.ev(`document.querySelector('[data-testid=notify-switch]').click()`);
-ok('NR.6 B turns it on in the chat\'s settings: on, saved on, and still no popup',
-  await rowIs(B, 'on') && (await saved(B, SK))?.Notify === true && !(await q(B, 'notification-ask')), JSON.stringify([await row(B), (await saved(B, SK))?.Notify]));
+const unasked = await rowIs(B, 'allow');
+r = await row(B);
+ok('NR.6 B turns it on in the chat\'s settings: the switch is on and saved on, the row says that this browser was never asked and offers it, and still no popup',
+  unasked && r.status === 'Not allowed in this browser yet' && r.switchOn === true && !!(await q(B, 'notify-allow')) && (await saved(B, SK))?.Notify === true && !(await q(B, 'notification-ask')),
+  JSON.stringify([r, await q(B, 'notify-allow'), (await saved(B, SK))?.Notify]));
 await closeHistory(B);
 
 // ---- History refuses a second key on one name; notifications are asked for on their own ----

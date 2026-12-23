@@ -66,6 +66,17 @@ public class NotificationTextTests
     }
 
     [Fact]
+    public void SwitchedOn_ButTheBrowserWasNeverAsked_IsNotOn()
+    {
+        var row = NotificationText.Row(S(ChatNotificationAvailability.Enabled, mine: true) with { NeedsPermission = true });
+        Assert.Equal("allow", row.StateName);
+        Assert.Equal("Not allowed in this browser yet", row.Status);
+        Assert.NotEqual("green", row.Color);
+        Assert.True(row.ShowSwitch);
+        Assert.True(row.SwitchOn); // the switch is mine, and it is on
+    }
+
+    [Fact]
     public void ARefusal_IsWordedByItsCode()
     {
         string Words(int status, string? code, string? other = null) => ApprovalText.Refusal(new ServicesResult(status, code), other);

@@ -24,4 +24,7 @@ internal interface IApprovalService
     Task<Outcome<ApprovalsOverview>> DenyAsync(string adminKey, ApprovalBody body, CancellationToken ct = default);
 
     Task<Outcome<ApprovalsOverview>> TakeBackAsync(string adminKey, ApprovalBody body, CancellationToken ct = default);
+
+    /// <summary>Forgets a saved no. Who the admin is does not matter: nothing is kept.</summary>
+    Task<Outcome<ApprovalsOverview>> ForgetAsync(ApprovalBody body, CancellationToken ct = default);
 }

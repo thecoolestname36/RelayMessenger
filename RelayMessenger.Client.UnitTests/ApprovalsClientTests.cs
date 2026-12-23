@@ -300,11 +300,13 @@ public class ApprovalsClientTests
         await client.DenyAsync(request);
         await client.ApproveAsync(no);
         await client.TakeBackAsync(no with { Approved = true });
+        await client.ForgetAsync(no);
 
         long?[] Sent(string route) => _services.To(route).Select(c => ((ApprovalBody)c.Body!).AtMs).ToArray();
         Assert.Equal([11L, 22L], Sent(ServicesRoutes.ApprovalsAdminApprove));
         Assert.Equal([11L], Sent(ServicesRoutes.ApprovalsAdminDeny));
         Assert.Equal([null], Sent(ServicesRoutes.ApprovalsAdminWithdraw));
+        Assert.Equal([22L], Sent(ServicesRoutes.ApprovalsAdminForget));
     }
 
     [Fact]

@@ -84,7 +84,7 @@ public static class SendStatusText
                 lines.Add("The relay did not confirm this message. You can send it again.");
                 break;
             case SendStatus.NotReceived:
-                lines.Add(message.Receipt == Receipt.NeedsKey ? $"{peerName} does not have your key yet." : $"{peerName} could not read this message.");
+                lines.Add(NotReceivedReason(message.Receipt, peerName));
                 break;
             case SendStatus.Delivered:
                 lines.Add(message.IsMessage ? "The relay has this message. Whether the recipient got it is not known." : "The relay has this message and passed it on.");
@@ -94,6 +94,10 @@ public static class SendStatusText
         if (message.Refused != BroadcastRefusal.None) lines.Add(Reason(message.Refused, message.IsMessage));
         return lines;
     }
+
+    /// <summary>Why their radio did not take it, in one sentence.</summary>
+    public static string NotReceivedReason(Receipt receipt, string peerName)
+        => receipt == Receipt.NeedsKey ? $"{peerName} does not have your key yet." : $"{peerName} could not read this message.";
 
     /// <summary>Why Broadcast was refused, in one sentence.</summary>
     public static string Reason(BroadcastRefusal refusal, bool inMessage) => refusal == BroadcastRefusal.Unchecked

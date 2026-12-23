@@ -195,6 +195,22 @@ public sealed class HistorySync : IDisposable
         return known.FirstOrDefault(s => s.Stored) ?? known.FirstOrDefault();
     }
 
+    /// <summary>
+    /// True when a channel's history is stored for what goes Direct and not for what goes over the air: it was approved before the server
+    /// knew that side. False while the server has not said.
+    /// </summary>
+    public bool LeavesOutRadios(ConversationKey key)
+        => _ids.SidesOf(key) is [var direct, var broadcast]
+            && Statuses.GetValueOrDefault(direct.ToString()) is { Stored: true } && Statuses.GetValueOrDefault(broadcast.ToString()) is { Stored: false };
+
+    /// <summary>Asks what is stored of the sides of this conversation that the server has not spoken about: one can come up while the app runs.</summary>
+    public async Task LearnSidesAsync(ConversationKey key)
+    {
+        if (!_services.IsAvailable || !_services.IsReachable) return;
+        var unknown = _ids.SidesOf(key).Select(id => id.ToString()).Where(id => !Statuses.ContainsKey(id)).ToArray();
+        if (unknown.Length > 0) await FetchStatusesAsync(unknown).ConfigureAwait(false);
+    }
+
     /// <summary>True while a hole of this thread is still to be filled (it shows "Loading earlier messages…").</summary>
     public bool HasHole(ConversationKey key) => IdsOf(key).Any(HasHole);
 

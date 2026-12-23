@@ -92,10 +92,16 @@ public class ConversationIdsTests
     [Fact]
     public async Task AChannel_HasItsDirectSide_AndItsBroadcastSideOnlyOnceItWasOnTheAir()
     {
+        var own = Convert.ToBase64String(Enumerable.Repeat((byte)9, 32).ToArray());
         await _channels.EnsureLoadedAsync();
-        var key = ConversationKey.ForChannel("LongFast");
-        var direct = TestIds.DirectSide("LongFast", "AQ==");
-        var broadcast = TestIds.Channel("LongFast", "AQ==");
+        await _channels.SaveAsync([new ChannelConfig("Hikers", own), new ChannelConfig("Open", "AQ=="), new ChannelConfig("Bare", "")]);
+        // A public key, or none: anybody can have the channel, so its name is no secret and what radios write there counts from the start.
+        Assert.Equal([TestIds.DirectSide("Open", "AQ=="), TestIds.Channel("Open", "AQ==")], _ids.SidesOf(ConversationKey.ForChannel("Open")).Select(i => i.ToString()));
+        Assert.Equal(2, _ids.SidesOf(ConversationKey.ForChannel("Bare")).Count);
+
+        var key = ConversationKey.ForChannel("Hikers");
+        var direct = TestIds.DirectSide("Hikers", own);
+        var broadcast = TestIds.Channel("Hikers", own);
         Assert.Equal(direct, _ids.For(key)!.ToString());
         Assert.Equal([direct], _ids.SidesOf(key).Select(i => i.ToString()));
 
@@ -105,7 +111,7 @@ public class ConversationIdsTests
         heard = true; // a Broadcast message was seen
         Assert.Equal([direct, broadcast], listening.SidesOf(key).Select(i => i.ToString()));
 
-        await _channels.SetNumberAsync("LongFast", 2); // a number: it may broadcast
+        await _channels.SetNumberAsync("Hikers", 2); // a number: it may broadcast
         Assert.Equal([direct, broadcast], _ids.SidesOf(key).Select(i => i.ToString()));
         Assert.All(_ids.SidesOf(key), side => Assert.Equal(key, _ids.KeyOf(side)));
     }

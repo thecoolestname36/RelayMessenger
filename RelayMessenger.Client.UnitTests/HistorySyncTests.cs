@@ -139,14 +139,14 @@ public class HistorySyncTests
 
         Assert.Contains(ChanId, Syncs()[0].Conversations.Select(c => c.Id));
         var page = Pages()[0];
-        Assert.Equal(ChanId, page.Conversations.Single().Id);
+        Assert.Equal([ChanId, AirId], page.Conversations.Select(c => c.Id)); // a public key: both sides, so what radios write comes too
         Assert.Null(page.Before); // an open top: History says where it starts (asOfMs)
         Assert.Equal(_epoch - 1, page.After);
         Assert.Equal(ServicesLimits.MaxConversations > 0, page.Limit > 0);
         lock (_handled) Assert.Equal([9_000L, 8_000L], _handled.Select(h => new DateTimeOffset(h.At!.Value).ToUnixTimeMilliseconds()).ToArray()); // newest first
         Assert.NotNull(sync.GetStatus(ChanKey));
         Assert.True(sync.GetStatus(ChanKey)!.Stored);
-        Assert.DoesNotContain(AirId, Syncs()[0].Conversations.Select(c => c.Id)); // never on the air: the server is not told its name
+        Assert.Contains(AirId, Syncs()[0].Conversations.Select(c => c.Id));
     }
 
     private bool Certifies(string id, string? proof)
@@ -188,8 +188,10 @@ public class HistorySyncTests
     }
 
     [Fact]
-    public async Task ABroadcastMessageInAChannel_AddsItsBroadcastSide()
+    public async Task ABroadcastMessageInAChannelWithItsOwnKey_AddsItsBroadcastSide()
     {
+        await _channels.SaveAsync([new ChannelConfig("Hikers", ConvertKey(7))]);
+        var AirId = TestIds.Channel("Hikers", ConvertKey(7));
         await _identity.GetAsync();
         var sync = NewSync();
         Connect();
@@ -204,8 +206,10 @@ public class HistorySyncTests
     }
 
     [Fact]
-    public async Task AnApprovalOfHistory_TellsNoNameOfAChannelThatWasNeverOnTheAir()
+    public async Task AnApprovalOfHistory_TellsNoNameOfAChannelWithItsOwnKeyThatWasNeverOnTheAir()
     {
+        await _channels.SaveAsync([new ChannelConfig("Hikers", ConvertKey(7))]);
+        var (ChanId, AirId) = (TestIds.DirectSide("Hikers", ConvertKey(7)), TestIds.Channel("Hikers", ConvertKey(7)));
         await _identity.GetAsync();
         var sync = NewSync();
         Connect();
@@ -246,7 +250,7 @@ public class HistorySyncTests
         await Until(() => Syncs().Count > 0);
 
         Assert.Null(_ids.For(ConversationKey.ForDirect(stranger)));
-        Assert.All(Syncs()[0].Conversations, c => Assert.StartsWith("dc:", c.Id));
+        Assert.All(Syncs()[0].Conversations, c => Assert.False(c.Id.StartsWith("dm:", StringComparison.Ordinal)));
         Assert.False(sync.HasHole(ConversationKey.ForDirect(stranger)));
     }
 
@@ -403,7 +407,7 @@ public class HistorySyncTests
         long[] handled;
         lock (_handled) handled = _handled.Select(h => new DateTimeOffset(h.At!.Value).ToUnixTimeMilliseconds()).Distinct().Order().ToArray();
         Assert.Equal(stored, handled);
-        Assert.All(Pages().SelectMany(p => p.Conversations), c => Assert.Equal(ChanId, c.Id)); // never an id the server does not know
+        Assert.All(Pages().SelectMany(p => p.Conversations), c => Assert.Contains(c.Id, new[] { ChanId, AirId })); // never an id the server does not know
         await Until(() => { lock (_store) return _store[HistorySync.StorageKey].Contains(ChanId); });
         lock (_store) Assert.DoesNotContain("ch:8:LongFast", _store[HistorySync.StorageKey]); // saved in today's form
     }
@@ -548,6 +552,30 @@ public class HistorySyncTests
     }
 
     [Fact]
+    public async Task HistoryApprovedForTheDirectSideAlone_LeavesOutRadios_UntilTheOtherSideIsStoredToo()
+    {
+        await _identity.GetAsync();
+        var answer = _services.Handle;
+        var radiosToo = false;
+        _services.Handle = (method, route, body) => route switch
+        {
+            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, c.Id == ChanId)).ToArray(), _epoch), null),
+            ServicesRoutes.HistoryStatus => (200, new HistoryStatusResponse(((HistoryStatusRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, radiosToo)).ToArray()), null),
+            _ => answer!(method, route, body),
+        };
+        var sync = NewSync();
+        Assert.False(sync.LeavesOutRadios(ChanKey)); // nobody has said
+        Connect();
+        await Until(() => !sync.IsPending && sync.Statuses.Count > 1);
+        Assert.True(sync.GetStatus(ChanKey)!.Stored);
+        Assert.True(sync.LeavesOutRadios(ChanKey));
+
+        radiosToo = true;
+        _services.RaiseStatusChanged(AirId);
+        await Until(() => !sync.LeavesOutRadios(ChanKey));
+    }
+
+    [Fact]
     public async Task HubStatusChanged_FetchesThatStatus()
     {
         await _identity.GetAsync();
@@ -557,9 +585,10 @@ public class HistorySyncTests
         Assert.True(sync.GetStatus(ChanKey)!.Stored);
 
         _services.RaiseStatusChanged(ChanId); // deleted
+        _services.RaiseStatusChanged(AirId);
 
         await Until(() => !sync.GetStatus(ChanKey)!.Stored);
-        Assert.Equal([ChanId], ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus).Single().Body!).Conversations.Select(c => c.Id));
+        Assert.Equal([ChanId, AirId], _services.To(ServicesRoutes.HistoryStatus).Select(r => ((HistoryStatusRequest)r.Body!).Conversations.Single().Id));
     }
 
     [Fact]

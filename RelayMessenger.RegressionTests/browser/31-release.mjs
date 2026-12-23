@@ -173,7 +173,7 @@ await openConversation(R, 'LongFast');
 ok('RB.8 a reload keeps the identity and the messages', again.node === who.node && await has(R, mine) && await has(R, `to the release ${TAG}`), `${who.node} ${again.node}`);
 const blocked = await R.ev(`window.__csp ?? []`);
 ok('RB.18 the security policy blocks nothing the app needs (map, history, messages, QR code)', Array.isArray(blocked) && blocked.length === 0, JSON.stringify(blocked).slice(0, 400));
-const optional = ['/favicon.ico', '/appsettings.Local.json']; // the app asks for the local settings file; a release has none (release-client.sh removes it)
+const optional = ['/favicon.ico'];
 const lost = missing.filter(m => !optional.includes(m));
 const js = await R.ev(`performance.getEntriesByType('resource').map(e => new URL(e.name).pathname).filter(n => n.includes('/js/'))`);
 const inRelease = n => n.startsWith(`/r/${stamps[0]}/js/`);

@@ -19,7 +19,7 @@
             <label class="pos-radio">
                 <input type="radio" name="position-channel" checked="@ch.BroadcastPosition" data-testid="@($"position-pick-{idx}")" @onchange="() => ChooseAsync(ch.Name)" />
                 <span class="pref-text">
-                    <span class="pref-title">@ch.Name@if (ch.Name == Channels.Primary?.Name) { <span class="pref-primary">Primary</span> }</span>
+                    <span class="pref-title">@(ch.Name == Channels.Primary?.Name ? $"{ch.Name} · Primary" : ch.Name)</span>
                     <span class="pref-summary">@PositionChannelText.PickerRow(ch)</span>
                 </span>
             </label>

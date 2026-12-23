@@ -419,7 +419,7 @@ so a stream that has not finished cannot make a "not there" check pass by accide
 | HS.7 | A taps "Take back" | The question says the stored history is deleted at once, for all members; Cancel keeps it approved |
 | HS.8–HS.8b | A confirms | "Not approved by the admin.", no switch, "Approve" offered; the admin's storage list, which held the channel, holds it no more |
 | HS.9–HS.9b | B's open page | Follows with no reload; B's saved choice is not changed to off |
-| HS.9c–HS.9e | A approves again, then takes back again | B's switch comes back on live; B's open **thread** pill cloud follows both ways without a reload |
+| HS.9c–HS.9e | A approves again (with the same confirmation as the first time), then takes back again | B's switch comes back on live; B's open **thread** pill cloud follows both ways without a reload |
 | HS.10–HS.10b | B turns loading off | Switch off in the muted green, still enabled; the pill cloud is the hollow green `bi-cloud-check`; saved `LoadHistory: false` |
 | HS.11–HS.11d | B's tab was closed while a radio sent a text and a position; B reopens | **Switch off = no history:** up to date with no hole for the conversation (no loading row, no unread badge), no old text or position in the thread or on the map; a live text still arrives; the Layers panel shows the hollow green cloud ("stored, not loading") |
 | HS.12–HS.12d | Loading on again | The starting point (`HistoryFromMs`) is saved; the conversation joins with no hole; the older text and position do not come back, on the thread, after a reload or on the map (what arrived live stays) |
@@ -571,7 +571,7 @@ A channel is Direct until it is put on Broadcast. The page refuses any WebSocket
 | RB.15 | The Release build adds a private channel, puts it on Broadcast (number 1) and sends a text; the tool approves the channel's notifications and subscribes the admin to it (`pushsub`) | One push reaches the subscriber: the text is signed, so Ed25519 and HKDF work in the trimmed build |
 | RB.11–RB.12 | A radio's DM; a DM to that radio | Read and acknowledged; read by the radio and "Delivered to recipient" (a Release build is trimmed, BouncyCastle too) |
 | RB.13 | A Direct message to another web app, which approves it | Read there, "Delivered to recipient" |
-| RB.9–RB.10 | What was loaded | Every script of ours comes from `r/<release>/js/`, the ones .NET imports too; nothing missing, no error |
+| RB.9–RB.10 | What was loaded | Every script of ours comes from `r/<release>/js/`, the ones .NET imports too; nothing missing (also no `appsettings.Local.json`, which is for development), no error |
 
 ## 46-skeleton: while the app loads (`browser/46-skeleton.mjs`)
 
@@ -736,6 +736,7 @@ NodeInfo only. For the last rows a second web app, B, has a message conversation
 | MX.14 | Node details of CH3 (no position) | No mini map, no "Show on map", "No position known" |
 | MX.15 | New waypoint: untick Hike19, tick LongFast and the message with B | Both can be ticked; "Locked" is on and cannot be changed (more than one place) |
 | MX.16 | Send it | A radio listening as a gateway hears it on LongFast (decrypted); B has it from the message; A's map and B's map show one pin each |
+| MX.16b | Its details | LongFast "Delivered to mesh"; the message with B "Delivered to recipient": B's app confirmed it |
 | MX.17 | Edit it, change the name, Send | The editor shows both places, ticked and fixed; B's pin has the new name, and the radio hears it |
 | MX.18 | Delete, "Delete for all?" | The pin is gone from A's map and B's; the radio hears it sent again with `expire = 1` |
 
@@ -1010,7 +1011,7 @@ Same stubbed Web Push as 38. A admin, B a new anonymous identity, never more tha
 | NR.2 | B taps Skip | The popup closes; the saved channel has `Notify: false`; `notify_asked` holds the chat; no browser request (NR.2b: the admin has no request from B) |
 | NR.3 | Reload, reopen the thread | No popup again |
 | NR.4–NR.5 | A approves the chat meanwhile | On B the row is `muted` ("Off for me", own switch off), still no popup: a skipped chat stays off |
-| NR.6 | B turns it on in the chat's settings | `on`, saved on, no popup |
+| NR.6 | B, whose browser was never asked, turns it on in the chat's settings | The switch is on and saved on; "Not allowed in this browser yet" (`allow`) with "Allow notifications in this browser."; no popup |
 | NR.7–NR.8 | Another key has history approved for a channel of the same name and 1-byte hash; A, holding the other key, approves history | Refused: "A channel with this name and another key already has history on this server. For history here, make a new channel with another name and share its link."; still not stored |
 | NR.9 | A approves notifications for the same channel | `on`: each service has an approval of its own |
 | NR.10–NR.11b | B on LongFast (public default key), whose approval was taken back, asks | "Ask again"; the browser permission is requested at once; the row is `pending` with no button |
@@ -1045,7 +1046,7 @@ Bob (A, the relay admin, localhost), Alice (B, 127.0.0.1), a third web client Sa
 | ID | Step | Expect |
 |---|---|---|
 | DD.1 | Bob and Alice have each sent a channel text (so each is heard live from a proven web app); Bob opens a DM with Alice from her node card | The header pill shows two arrows and says Direct (`direct-settings-button`, `data-mode=direct`), the placeholder is only "Type a message or send location", the settings page has Direct chosen and says "To Alice …'s web app". The admin then approves the DM's history |
-| DD.2 | Bob writes; Alice opens the card | A request (Deny and Approve, no composer) holding the text |
+| DD.2 | Bob writes; Alice opens the card | A request (Deny and Approve at the bottom, where the composer will be) holding the text |
 | DD.3 | Alice approves | A DM, Direct on her side too, nobody switched anything |
 | DD.4–DD.4b | Both write | Every own message is a Direct one (`data-mode=direct` on its status line; the line itself says what happened to it, not how it went); Bob's DM card keeps Alice's name as its title |
 | DD.5 | **Window**: all of the above | The fake radio and the third web client received no packet on a `PKI` topic and nothing on `web/` |
@@ -1262,6 +1263,7 @@ as a gateway does.
 | MO.3 | The listening radio | Nothing of either on `msh/` |
 | MO.4 | A radio writes in the Direct channel | A shows it, marked "Broadcast" |
 | MO.5 | A's thread, before and after | No line before; then "Radios do not get what you write." with "Send on Broadcast" |
+| MO.5b | Where it stands; ✕; a reload | Under the header, over the messages. Dismissed, it is gone and stays away on this device, until A has sent on Broadcast there |
 | MO.6 | B chooses Broadcast and number 2 | B's card says "Broadcast" and has the number 2 |
 | MO.7 | B writes | The radio gets the text once |
 | MO.8 | A, still Direct | Gets it once, marked "Broadcast"; B reads "Delivered to mesh" |
@@ -1290,6 +1292,7 @@ The admin's app also has another channel, approved with number 5.
 | RB.8 | B writes | The radio gets it once, the member once, marked "Broadcast"; "Delivered to mesh" |
 | RB.9 | The approval is taken back | The number is gone in both apps |
 | RB.10 | B writes | Direct, the radio nothing |
+| RB.10b | The admin removes that no on the Connection page ("Remove") | It leaves the list, the server says nobody asked, and what B writes still goes Direct, the radio nothing |
 | RB.11 | The admin pre-approves a channel on the Connection page, with number 3 | It is in the approved list with "Number 3" |
 | RB.12 | B | Has number 3 at once, chooses Broadcast without asking, and the radio gets the text |
 | RB.13 | Relay Services stopped, B writes there | "Broadcast failed, sent Direct"; the member has it Direct, the radio nothing |
@@ -1333,3 +1336,14 @@ and carries A's position.
 | RG.7 | The web members of the other two (`weblisten`) | They get it |
 | RG.8 | A shares their location | A position in the channel nobody approved reaches its web apps; the radio hears none |
 | RG.9 | That channel is approved | The position goes on the air by itself |
+
+## 57-history-radios: history of what radios write (`browser/57-history-radios.mjs`)
+
+| ID | Check | Expected |
+|---|---|---|
+| HR2.1 | Public key, all Direct, no radio heard yet: the admin approves the history | Kept, and nothing is said to be left out |
+| HR2.2 | A radio writes while B is away | B gets it from the history |
+| HR2.3 | The same approval for a channel with a key of its own | Kept |
+| HR2.4 | A radio writes there; the admin's settings page | "Messages from radios are not kept yet." with "Keep them too" |
+| HR2.5 | "Keep them too"; a radio writes while B is away | The line goes, and B gets it from the history |
+| HR2.6 | Approved before a radio was heard, taken back, a radio writes, "Approve" on the settings page again | What radios write is included; B gets the next one from the history |

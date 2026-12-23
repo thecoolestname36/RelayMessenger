@@ -456,7 +456,7 @@
         </div>
     };
 
-    // A no blocks until an admin changes it.
+    // A no blocks until an admin changes it, or removes it: then it is as if nobody had asked.
     private RenderFragment RefusedPart => __builder =>
     {
         var refused = _overview!.Decisions.Where(d => !d.Approved).ToArray();
@@ -471,11 +471,15 @@
                     <span class="pref-summary">By @AdminName(d.By) · @FmtMs(d.AtMs)</span>
                     @WhatAYesHolds(d.What, d.Conversations, d.PublicKey, d.PeerNodes ?? [])
                 </span>
-                @if (SidesOf(d.Conversations) != ChannelSides.Different)
-                {
-                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="approve-refused" disabled="@_adminBusy" aria-label="Approve @title"
-                            @onclick="() => RunAdminAsync(() => Approvals.ApproveAsync(d))">Approve</button>
-                }
+                <span class="conn-refused-actions">
+                    @if (SidesOf(d.Conversations) != ChannelSides.Different)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="approve-refused" disabled="@_adminBusy" aria-label="Approve @title"
+                                @onclick="() => RunAdminAsync(() => Approvals.ApproveAsync(d))">Approve</button>
+                    }
+                    <button type="button" class="btn btn-sm btn-outline-danger" data-testid="forget-refused" disabled="@_adminBusy" aria-label="Remove @title from this list"
+                            @onclick="() => RunAdminAsync(() => Approvals.ForgetAsync(d))">Remove</button>
+                </span>
             </div>
         }
     };

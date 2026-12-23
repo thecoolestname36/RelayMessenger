@@ -78,10 +78,13 @@ public class MqttService_ChannelTests : IAsyncDisposable
     public async Task WhetherBroadcastNeedsAnApproval_IsWhatTheLastConnackSaid()
     {
         Assert.False(_service.BroadcastNeedsApproval);
+        Assert.True(_service.RelayUnknown); // nobody has said so yet
         _asks = "1";
         await _service.ConnectAsync();
         Assert.True(_service.BroadcastNeedsApproval);
+        Assert.False(_service.RelayUnknown);
         _connected = false; // the link is gone
+        Assert.False(_service.RelayUnknown);
         Assert.True(_service.BroadcastNeedsApproval); // a relay that asks goes on asking while we are away
         _asks = null;
         await _service.ConnectAsync();

@@ -51,7 +51,8 @@
                 @if (!offline && !notOffered && state != ApprovalState.Unknown && request is null)
                 {
                     <span data-testid="history-approval" data-state="@state.ToString().ToLowerInvariant()">
-                        @if (decision is not null)
+                        @* Not an earlier no: a yes to that approves what it was about, perhaps without the side radios are on. Asking anew names both. *@
+                        @if (decision is { Approved: true })
                         {
                             <AdminAnswerButtons What="@ApprovalKinds.History" Answer="new AdminAnswer(null, decision)" Conversation="@(Name ?? Key.Channel ?? "")" IsMessage="Direct" Answered="Answered" />
                         }
@@ -79,6 +80,16 @@
                 {
                     <span class="svc-sub"><button type="button" class="btn btn-link notify-allow" disabled="@_busy" data-testid="history-cancel"
                             @onclick="() => RunAsync(() => Approvals.WithdrawAsync(ApprovalKinds.History, Key))">Cancel request</button></span>
+                }
+                @if (!offline && approved && Sync.LeavesOutRadios(Key))
+                {
+                    <span class="svc-sub svc-switch" data-testid="history-radios">
+                        <span class="pref-title svc-warn" role="status">@(_radiosAsked ? HistoryNotice.RadiosAsked : HistoryNotice.RadiosLeftOut)</span>
+                        @if (!_radiosAsked)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" data-testid="history-radios-add" @onclick="AddRadiosAsync">@(admin ? "Keep them too" : ApprovalText.Ask)</button>
+                        }
+                    </span>
                 }
                 @if (HistoryNotice.IsStored(status))
                 {
@@ -147,7 +158,10 @@
 
     private Step? _confirm;
     private bool _busy;
+    private bool _radiosAsked;
     private string? _error;
+
+    protected override async Task OnParametersSetAsync() => await Sync.LearnSidesAsync(Key);
 
     protected override void OnInitialized()
     {
@@ -176,6 +190,13 @@
     {
         await Approvals.AskAsync(ApprovalKinds.History, Key);
         await History.SetLoadHistoryAsync(Key, true);
+    });
+
+    // The same request again, now with the side radios are on. An admin's own is approved at once, and the line goes.
+    private Task AddRadiosAsync() => RunAsync(async () =>
+    {
+        await Approvals.AskAsync(ApprovalKinds.History, Key);
+        _radiosAsked = Services.Access != ServicesAccess.Admin;
     });
 
     private Task EndAsync() => RunAsync(() => Approvals.EndHistoryAsync(Key));

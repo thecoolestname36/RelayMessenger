@@ -282,6 +282,10 @@ internal sealed class Who(TestHost host, TestIdentity identity, string token)
 
     public Task<HttpResponseMessage> TryTakeBackAsync(string what, string conversation) => PostAsync(ServicesRoutes.ApprovalsAdminWithdraw, new ApprovalBody(what, conversation));
 
+    public async Task<HttpResponseMessage> TryForgetAsync(string what, string conversation) => await TryForgetAsync(what, conversation, await SeenAsync(what, conversation));
+    public Task<HttpResponseMessage> TryForgetAsync(string what, string conversation, long? atMs) => PostAsync(ServicesRoutes.ApprovalsAdminForget, new ApprovalBody(what, conversation, atMs));
+    public Task<ApprovalsOverview> ForgetAsync(string what, string conversation) => ReadAsync<ApprovalsOverview>(TryForgetAsync(what, conversation));
+
     public Task<ApprovalsOverview> ApproveAsync(string what, string conversation) => ReadAsync<ApprovalsOverview>(TryApproveAsync(what, conversation));
     public Task<ApprovalsOverview> DenyAsync(string what, string conversation) => ReadAsync<ApprovalsOverview>(TryDenyAsync(what, conversation));
     public Task<ApprovalsOverview> TakeBackAsync(string what, string conversation) => ReadAsync<ApprovalsOverview>(TryTakeBackAsync(what, conversation));

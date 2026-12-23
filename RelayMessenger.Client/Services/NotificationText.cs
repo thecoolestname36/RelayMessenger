@@ -19,6 +19,8 @@ public sealed record NotificationRowView(
 public static class NotificationText
 {
     public const string Offline = "Relay Services offline";
+    /// <summary>Approved and switched on, but the browser was never asked: nothing arrives on this device yet.</summary>
+    public const string NotAllowedYet = "Not allowed in this browser yet";
     public const string WaitingForNodeInfo = "Waiting for their node info";
 
     /// <summary>In a DM's History and Notifications sections while the other person's public key is not known: such a DM has no id.</summary>
@@ -60,6 +62,7 @@ public static class NotificationText
                 };
             default: // Enabled: my own switch
                 if (!state.Mine) return V("bi-bell-slash", "grey", "muted", "Off for me", sw: true, on: false);
+                if (state.NeedsPermission) return V("bi-bell", "yellow", "allow", NotAllowedYet, sw: true, on: true);
                 return V("bi-bell-fill", "green", "on", "On", sw: true, on: true);
         }
     }

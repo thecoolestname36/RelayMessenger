@@ -413,7 +413,7 @@
                     }
                     @if (r.DmPositionText is { } pdm)
                     {
-                        <span class="node-metric node-metric-channel" title="Its newest position came in a message" data-testid="node-position-channel"><i class="bi bi-geo-alt"></i><b>@pdm</b></span>
+                        <span class="node-metric node-metric-channel node-metric-wide" title="Its newest position came in a message" data-testid="node-position-channel"><i class="bi bi-geo-alt"></i><b>@pdm</b></span>
                     }
                     else if (r.PositionChannel is { } pch)
                     {
@@ -535,11 +535,7 @@
                 : !string.IsNullOrWhiteSpace(user?.ShortName) ? user!.ShortName
                 : hex[^4..];
 
-            DateTime? heard = null;
-            if (user is not null && user.LastSeenUtc != default) heard = user.LastSeenUtc;
-            if (pos is not null && pos.LastSeen != default && (heard is null || pos.LastSeen > heard)) heard = pos.LastSeen;
-
-            if (!ids.Contains(id)) heard = Nodes.GetLastHeard(id);
+            var heard = Nodes.GetLastHeard(id);
 
             var posOrNull = pos is not null && HasPos(pos) ? pos : null;
             string? dist = null;

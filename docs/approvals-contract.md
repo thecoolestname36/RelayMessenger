@@ -187,6 +187,7 @@ packet by the key its session proved (section 3). The other person is named by t
 | `POST /api/v1/approvals/end` `{ what: "history", conversation }` | proven, one of the two people of a message conversation | ends the approval and deletes what was stored (user, 2026-12-23). It is no denial: either may ask again. For a channel it is refused |
 | `GET /api/v1/approvals/admin` | admin | requests and approvals: what, conversation, who, when, whether a channel's key is a public one |
 | `POST /api/v1/approvals/admin/approve`, `/deny`, `/withdraw` `{ what, conversation, atMs }` | admin | answers an open request changes an earlier no (`atMs` names the one the admin was shown; another one there since is refused with `changed`), or takes an approval back. It approves nothing that nobody has asked for: a channel is approved in advance by the request of an admin who is in it, a message never (user, 2026-12-23) |
+| `POST /api/v1/approvals/admin/forget` `{ what, conversation, atMs }` | admin | removes a saved no from the list, also one that came from taking an approval back: from then on it is as if nobody had asked (`none`, no longer `denied`). It approves nothing, touches no approval and no open request, and `atMs` names the no the admin was shown, else `changed`. One that is gone already is no error (user, 2026-12-23) |
 
 - **`conversation` is any id that a channel has**, and stands for all of its sides.
 - **A channel's approval for Broadcast has a number**, 0 to 7 (the plan, section 4.2). Whoever asks selects it, the request

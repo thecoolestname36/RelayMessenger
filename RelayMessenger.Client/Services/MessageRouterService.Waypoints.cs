@@ -227,7 +227,7 @@ public sealed partial class MessageRouterService
             var (_, key, mode) = await OpenToWriteAsync(peer, ct).ConfigureAwait(false);
             Note(null, mode);
             if (mode == DeliveryMode.Direct) _outbound.EnqueueWeb(SealFor(me, key, WebTopic.Pin, sendId, WebContent(me, id, content)), OutboundKind.WebText);
-            else _outbound.Enqueue(MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, peer, key, MeshPacketCodec.WaypointData(Waypoint(id, content)), sendId), OutboundKind.Waypoint, slot);
+            else _outbound.Enqueue(MeshPacketCodec.BuildPkiPacket(_mqtt.Region, me, peer, key, MeshPacketCodec.WaypointData(Waypoint(id, content)), sendId, wantAck: true), OutboundKind.Waypoint, slot);
             return;
         }
 
@@ -256,7 +256,7 @@ public sealed partial class MessageRouterService
 
     /// <summary>
     /// Sends a pin to one place again, by the user's tap, where our send did not get through: the way the user sends there now, under the
-    /// same id and as it was. After a refused Broadcast it goes on Broadcast after all. False when there is nothing to send there.
+    /// same id and as it was (a radio that could not take it has seen that id, so it gets a new one). After a refused Broadcast it goes on Broadcast after all. False when there is nothing to send there.
     /// Throws <see cref="InvalidOperationException"/> when the place cannot be written to (any more).
     /// </summary>
     public async Task<bool> ResendPinAsync(uint id, ConversationKey to, CancellationToken ct = default)
@@ -276,7 +276,7 @@ public sealed partial class MessageRouterService
             return true;
         }
         _outbound.ForgetFailed(place.SendId);
-        await SendPinToAsync(me, id, content, to, place.SendId, onWeb, ct).ConfigureAwait(false);
+        await SendPinToAsync(me, id, content, to, place.NotReceived ? MeshCrypto.NewPacketId() : place.SendId, onWeb, ct).ConfigureAwait(false);
         return true;
     }
 
@@ -330,21 +330,39 @@ public sealed partial class MessageRouterService
 
     // ---- Receiving ----
 
-    private void HandleWaypoint(DecodedMeshPacket decoded)
+    /// <summary>
+    /// Somebody's waypoint on <c>msh/</c>. One sealed to us that was taken is confirmed as a text is: to a radio that asks for it over the
+    /// mesh (<see cref="AnswerWantAck"/>, live only), to a web app on <c>web/</c>, at no airtime.
+    /// </summary>
+    private async Task HandleWaypointAsync(DecodedMeshPacket decoded, MeshIdentity? me, bool replayed, byte[]? provenKey)
+    {
+        var packet = decoded.Packet;
+        if (!TakeMeshPin(decoded) || me is null || packet.To != me.NodeNum) return;
+        if (provenKey is null)
+        {
+            if (!replayed) AnswerWantAck(decoded, me);
+        }
+        else if (decoded.IsPki && _nodes.GetPublicKey(packet.From) is { } recorded && recorded.AsSpan().SequenceEqual(provenKey)
+            && IsConfirmable(RelayMsOf(decoded.RelayTimeUtc) ?? RelayNowMs))
+            await OweAckAsync(packet.From, packet.Id).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether the waypoint was taken in.</summary>
+    private bool TakeMeshPin(DecodedMeshPacket decoded)
     {
         Waypoint wp;
         try { wp = Meshtastic.Protobufs.Waypoint.Parser.ParseFrom(decoded.Data!.Payload); }
-        catch (InvalidProtocolBufferException) { return; }
+        catch (InvalidProtocolBufferException) { return false; }
 
         var from = decoded.Packet.From;
         var ours = from == _identity.Current?.NodeNum;
         // One sealed to us is a pin in a message: taken only where a shared location is, so a stranger cannot put one on the map.
-        if (decoded.IsPki && !ours && !TakesSharesFrom(from)) return;
+        if (decoded.IsPki && !ours && !TakesSharesFrom(from)) return false;
         PinPlace? place = null;
         if (decoded.IsPki) place = new PinPlace(null, null, ours ? decoded.Packet.To : from, from, RelayNowMs);
         else if (ArrivalChannel(decoded) is { } name) place = new PinPlace(name, ChannelId(ResolveChannel(name)), null, from, RelayNowMs);
         if (place is not null) place = place with { AtMs = RelayMsOf(decoded.RelayTimeUtc) ?? place.AtMs };
-        TakePin(from, wp, SourceChannel(decoded), place, PacketTime(decoded), decoded.RelayTimeUtc);
+        return TakePin(from, wp, SourceChannel(decoded), place, PacketTime(decoded), decoded.RelayTimeUtc);
     }
 
     // An echo of a waypoint packet we sent. One of a version this session has replaced since (still queued when we changed or deleted
@@ -352,7 +370,7 @@ public sealed partial class MessageRouterService
     private void HandleOwnWaypoint(DecodedMeshPacket decoded)
     {
         lock (_gate) { if (_supersededPinSends.Contains(decoded.Packet.Id)) return; }
-        HandleWaypoint(decoded);
+        TakeMeshPin(decoded);
     }
 
     /// <summary>A pin a member sent in a Direct channel, live or from history; ours, from here or another of our devices, too.</summary>
@@ -365,21 +383,22 @@ public sealed partial class MessageRouterService
 
     /// <summary>
     /// A pin in a message. Theirs is taken only where a shared location is (<see cref="TakesSharesFrom"/>) and under the key on record.
+    /// Returns whether it was.
     /// </summary>
-    private void TakeMessagePin(MeshIdentity me, uint peer, byte[] peerKey, bool fromOwn, uint id, WebPin pin, DateTime? relayTimeUtc)
+    private bool TakeMessagePin(MeshIdentity me, uint peer, byte[] peerKey, bool fromOwn, uint id, WebPin pin, DateTime? relayTimeUtc)
     {
         var relayMs = RelayMsOf(relayTimeUtc) ?? RelayNowMs;
         if (fromOwn)
         {
-            if (!TakesOwnEcho(id)) return;
+            if (!TakesOwnEcho(id)) return false;
         }
         else
         {
-            if (!TakesSharesFrom(peer) || (_nodes.GetPublicKey(peer) is { } recorded && !recorded.AsSpan().SequenceEqual(peerKey)) || !MarkSeen(peer, id)) return;
+            if (!TakesSharesFrom(peer) || (_nodes.GetPublicKey(peer) is { } recorded && !recorded.AsSpan().SequenceEqual(peerKey)) || !MarkSeen(peer, id)) return false;
             _nodes.NoteSealedNames(peer, peerKey, pin.Name, pin.ShortName, relayMs);
         }
         var from = fromOwn ? me.NodeNum : peer;
-        TakePin(from, FromWeb(pin), null, new PinPlace(null, null, peer, from, relayMs), NotLaterThanNow(relayTimeUtc), relayTimeUtc);
+        return TakePin(from, FromWeb(pin), null, new PinPlace(null, null, peer, from, relayMs), NotLaterThanNow(relayTimeUtc), relayTimeUtc);
     }
 
     /// <summary>Our own send that comes back shows that the relay has it; one of a replaced version is not taken.</summary>
@@ -392,13 +411,14 @@ public sealed partial class MessageRouterService
 
     private static Waypoint FromWeb(WebPin p) => Waypoint(p.PinId, new PinContent(p.LatitudeI, p.LongitudeI, p.Expire, p.LockedTo, p.Title, p.Message, p.Icon));
 
-    private void TakePin(uint from, Waypoint wp, string? channel, PinPlace? place, DateTime at, DateTime? relayTimeUtc)
+    /// <summary>Whether the waypoint was taken in: not when it is locked by somebody else.</summary>
+    private bool TakePin(uint from, Waypoint wp, string? channel, PinPlace? place, DateTime at, DateTime? relayTimeUtc)
     {
-        if (wp.Id == 0) return;
+        if (wp.Id == 0) return false;
         // Meshtastic lock rules: a waypoint locked to a node can only be created, changed or deleted by that node,
         // so a stranger can neither take one over nor unlock it (locked_to = 0) by reusing its id.
-        if (wp.LockedTo != 0 && wp.LockedTo != from) return;
-        if (_nodes.GetWaypoint(wp.Id) is { } stored && !stored.IsModifiableBy(from)) return;
+        if (wp.LockedTo != 0 && wp.LockedTo != from) return false;
+        if (_nodes.GetWaypoint(wp.Id) is { } stored && !stored.IsModifiableBy(from)) return false;
 
         var now = RelayNowUtc;
         DateTime? expires = ExpiryFromWire(wp.Expire);
@@ -411,6 +431,7 @@ public sealed partial class MessageRouterService
         // The place first: whoever redraws for the waypoint finds it.
         if (place is not null) Pins.Received(wp.Id, place);
         _nodes.UpdateWaypoint(new MeshWaypoint(wp.Id, from, lat, lon, Utf8Text.CutLine(wp.Name, MaxWaypointNameBytes), Utf8Text.Cut(wp.Description, MaxWaypointDescriptionBytes), (int)wp.Icon, expires, at, wp.LockedTo, channel), now, relayTimeUtc);
+        return true;
     }
 
     /// <summary>Waypoint <c>expire</c>: 0 and int.MaxValue mean never (the Android app sends the latter), else epoch seconds.</summary>

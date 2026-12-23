@@ -35,6 +35,7 @@ public enum ChannelMatch
 /// loaded once set). Both are local choices too: invite links never carry them.
 /// <paramref name="Notify"/> is this device's notifications switch (default off; a link's <c>notify=1</c> only has the app ask).
 /// It is not part of <see cref="ChannelMatch"/> or of the conversation id.
+/// <paramref name="RadiosNoteHidden"/>: the user dismissed the line that radios do not get what they write here. A local choice as well.
 /// <para>
 /// <paramref name="Number"/> is the channel's number, 0 to 7, Meshtastic's eight places, or null (docs/conversation-modes-plan.md
 /// §4.2). It is the channel's, not this device's, and two channels may have the same one: it is in no packet. Only a channel with a
@@ -44,7 +45,7 @@ public enum ChannelMatch
 /// </summary>
 public sealed record ChannelConfig(string Name, string Psk, int PositionPrecision = Services.PositionPrecision.DefaultBits,
     bool BroadcastPosition = false, bool PositionRequests = false, bool ShowOnMap = true, bool LoadHistory = true, long? HistoryFromMs = null, bool Notify = false,
-    int? Number = null, [property: JsonRequired] DeliveryMode Mode = DeliveryMode.Direct)
+    int? Number = null, [property: JsonRequired] DeliveryMode Mode = DeliveryMode.Direct, bool RadiosNoteHidden = false)
 {
     /// <summary>Position requests are answered here: switched on, and the member sends on Broadcast. In a Direct channel nobody asks.</summary>
     [JsonIgnore]
@@ -175,7 +176,11 @@ public sealed class ChannelService
     /// The member chooses how they send in a channel, at once: Direct or Broadcast. The choice stays with the channel; without a
     /// number it sends Direct all the same (<see cref="ChannelConfig.SendsAs"/>). An unknown name or no change does nothing.
     /// </summary>
-    public Task SetModeAsync(string name, DeliveryMode mode, CancellationToken ct = default) => ChangeAsync(name, c => c with { Mode = mode }, ct);
+    public Task SetModeAsync(string name, DeliveryMode mode, CancellationToken ct = default) => ChangeAsync(name,
+        c => c with { Mode = mode, RadiosNoteHidden = c.RadiosNoteHidden && mode == DeliveryMode.Direct }, ct); // once on Broadcast, it is news again
+
+    /// <summary>The user dismissed the line that radios do not get what they write in this channel.</summary>
+    public Task HideRadiosNoteAsync(string name, CancellationToken ct = default) => ChangeAsync(name, c => c with { RadiosNoteHidden = true }, ct);
 
     /// <summary>
     /// Gives a channel its number, or takes it away (null). The one place a number changes once the channel is there: it comes with

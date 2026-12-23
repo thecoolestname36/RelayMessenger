@@ -79,6 +79,39 @@ public class NodeServiceWebSinceTests
     }
 
     [Fact]
+    public void WhatTheirWebAppSent_IsWhenTheyWereLastHeard_AndAContactLinkIsNot()
+    {
+        var nodes = New();
+        var key = NewKey();
+        var node = NodeOf(key);
+        nodes.RecordContact(node, key, "Ann", "Ann", 1000);
+        nodes.NoteSeenOnWeb(node, key, 5000); // a contact link the user opened: Ann did nothing
+        Assert.Null(nodes.GetLastHeard(node));
+
+        nodes.NoteHeardOnWeb(node, NewKey(), 7000); // not the key on record
+        Assert.Null(nodes.GetLastHeard(node));
+
+        nodes.NoteHeardOnWeb(node, key, 9000);
+        nodes.NoteHeardOnWeb(node, key, 8000); // history brings the older one later
+        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(9000), nodes.GetLastHeard(node));
+        Assert.Equal(5000, nodes.GetWebSinceMs(node));
+    }
+
+    [Fact]
+    public void HearingThemAgain_RaisesNodesUpdated_OnceAMinuteAtMost()
+    {
+        var (nodes, node, key) = WithKey();
+        var start = new DateTimeOffset(T0).ToUnixTimeMilliseconds();
+        nodes.NoteHeardOnWeb(node, key, start);
+        var raised = 0;
+        nodes.OnNodesUpdated += () => raised++;
+        nodes.NoteHeardOnWeb(node, key, start + 10_000);
+        Assert.Equal(0, raised);
+        nodes.NoteHeardOnWeb(node, key, start + 90_000);
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
     public void AChangeOfTheKeyOnRecord_ClearsWhenTheyWereSeen()
     {
         var (nodes, node, key) = WithKey(keyAtMs: 5000);

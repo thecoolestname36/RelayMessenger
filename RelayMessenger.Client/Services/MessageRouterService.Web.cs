@@ -182,7 +182,9 @@ public sealed partial class MessageRouterService
         }
         if (t.Kind == WebTopic.Ack)
         {
-            if (WebMessage.ReadAck(content) is { } ack && MarkSeen(from, id)) HandleAck(peer, peerKey, fromOwn, ack, relayMs);
+            if (WebMessage.ReadAck(content) is not { } ack || !MarkSeen(from, id)) return;
+            await Pins.LoadAsync().ConfigureAwait(false); // it may be about a pin from before the page was loaded
+            HandleAck(peer, peerKey, fromOwn, ack, relayMs);
             return;
         }
         if (t.Kind == WebTopic.React)
@@ -204,7 +206,9 @@ public sealed partial class MessageRouterService
         }
         if (t.Kind == WebTopic.Pin)
         {
-            if (WebMessage.ReadPin(content) is { } pin) TakeMessagePin(me, peer, peerKey, fromOwn, id, pin, relayTimeUtc);
+            // Taken, it is confirmed as a text is; never one of somebody with no conversation here.
+            if (WebMessage.ReadPin(content) is { } pin && TakeMessagePin(me, peer, peerKey, fromOwn, id, pin, relayTimeUtc) && !fromOwn && IsConfirmable(relayMs))
+                await OweAckAsync(peer, id).ConfigureAwait(false);
             return;
         }
         if (t.Kind != WebTopic.Text || WebMessage.ReadText(content) is not { } text) return;
@@ -240,7 +244,7 @@ public sealed partial class MessageRouterService
     private bool IsConfirmable(long relayMs) => RelayNowMs - relayMs <= ConfirmWindow.TotalMilliseconds;
 
     /// <summary>
-    /// An <c>ack</c>. From the peer it marks our texts "delivered", whichever way they went, only when its key is the one on record; with
+    /// An <c>ack</c>. From the peer it marks our texts and pins "delivered", whichever way they went, only when its key is the one on record; with
     /// none on record (history comes newest first, so it can come before our own text) <see cref="MarkReceipts"/> keeps the key and checks
     /// it when the text arrives. From an own device it marks nothing: its ids are confirmed already. It shows their web app, in a
     /// conversation the user started or approved.
@@ -257,7 +261,7 @@ public sealed partial class MessageRouterService
         else MarkReceipts(peer, ack.Ids, Receipt.Delivered, peerKey);
         if (!TakesSharesFrom(peer)) return;
         if (recorded is null) _nodes.RecordContact(peer, peerKey, null, null, relayMs);
-        _nodes.NoteSeenOnWeb(peer, peerKey, relayMs);
+        _nodes.NoteHeardOnWeb(peer, peerKey, relayMs);
         ReleaseHeldReactions(peer);
     }
 
@@ -327,7 +331,7 @@ public sealed partial class MessageRouterService
         }
 
         // Nothing about the person is learned from a request until the user approves it.
-        if (standing is TextStanding.NoRequest or TextStanding.EndsRequest && a.Web is { } web) _nodes.NoteSeenOnWeb(a.Peer, web.Key, a.RelayMs);
+        if (standing is TextStanding.NoRequest or TextStanding.EndsRequest && a.Web is { } web) _nodes.NoteHeardOnWeb(a.Peer, web.Key, a.RelayMs);
         await _delivery.KeepModeAsync(a.Peer, a.FromRadio ? DeliveryMode.Broadcast : a.Web is not null ? DeliveryMode.Direct : _delivery.ModeOf(a.Peer)).ConfigureAwait(false);
         return true;
     }
@@ -435,7 +439,7 @@ public sealed partial class MessageRouterService
         }
 
         var ofWebApp = provenKey is not null && recorded is not null && recorded.AsSpan().SequenceEqual(provenKey);
-        if (ofWebApp) _nodes.NoteSeenOnWeb(packet.From, provenKey!, relayMs);
+        if (ofWebApp) _nodes.NoteHeardOnWeb(packet.From, provenKey!, relayMs);
         var held = KnownMessage(packet.From, packet.Id);
         if (!await TakesTextAsync(new TextArrival(packet.From, true, relayMs, FromRadio: provenKey is null && decoded.IsPki, null)).ConfigureAwait(false)) return;
         if (decoded.IsPki) await _delivery.NoteKnowsUsAsync(packet.From, true).ConfigureAwait(false); // it was sealed with our key
@@ -469,7 +473,7 @@ public sealed partial class MessageRouterService
     // ---- What goes out on web/ ----
 
     /// <summary>
-    /// An <c>ack</c> is owed to <paramref name="peer"/> for their text <paramref name="id"/>: it joins the <c>ack</c> that still waits, up
+    /// An <c>ack</c> is owed to <paramref name="peer"/> for their text or pin <paramref name="id"/>: it joins the <c>ack</c> that still waits, up
     /// to <see cref="WebMessage.MaxAckIds"/>, else another goes. Not when it was confirmed already (also by an own device). The caller has
     /// checked everything else (no request waits, the text is new and not old). It goes on <c>web/</c> only, also for a text from
     /// history: a radio never gets it.
@@ -594,8 +598,8 @@ public sealed partial class MessageRouterService
         var key = _delivery.WaitingKey(peer);
         var since = _delivery.WaitingSinceMs(peer) ?? RelayNowMs;
         if (key is not null) _nodes.RecordContact(peer, key, RequestName(peer), null, since);
-        if (held.Where(m => m.Mode == DeliveryMode.Direct).Select(m => (long?)ArrivedMs(m)).Min() is { } seenFrom && (key ?? _nodes.GetPublicKey(peer)) is { } seenKey)
-            _nodes.NoteSeenOnWeb(peer, seenKey, seenFrom);
+        if ((key ?? _nodes.GetPublicKey(peer)) is { } seenKey)
+            foreach (var m in held.Where(m => m.Mode == DeliveryMode.Direct)) _nodes.NoteHeardOnWeb(peer, seenKey, ArrivedMs(m));
         await _delivery.ClearWaitingAsync(peer).ConfigureAwait(false);
         // Nothing the request held was confirmed while it waited.
         if (_delivery.IsSeenOnWeb(peer))

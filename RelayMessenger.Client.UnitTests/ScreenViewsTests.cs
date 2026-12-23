@@ -65,6 +65,8 @@ public class ScreenViewsTests
         var (kept, loud) = (SideOf(a, "Kept"), SideOf(a, "Loud"));
         WithServices((what, id) => what == ApprovalKinds.History && id == kept ? ApprovalStates.Approved : ApprovalStates.None);
         _view.Notes.Setup(n => n.GetState(loud)).Returns(new ChatNotificationState(ChatNotificationAvailability.Enabled, true, ApprovalState.Approved));
+        await a.Channels.SaveAsync([.. a.Channels.Configs, new ChannelConfig("Unasked", "")]);
+        _view.Notes.Setup(n => n.GetState(SideOf(a, "Unasked"))).Returns(new ChatNotificationState(ChatNotificationAvailability.Enabled, true, ApprovalState.Approved, NeedsPermission: true));
         // Approved, but this user turned them off: no bell.
         _view.Notes.Setup(n => n.GetState(kept)).Returns(new ChatNotificationState(ChatNotificationAvailability.Enabled, false, ApprovalState.Approved));
 
@@ -73,6 +75,7 @@ public class ScreenViewsTests
         Assert.True(Has(Card(html, "Kept"), "conv-mark-history"));
         Assert.False(Has(Card(html, "Kept"), "conv-mark-bell"));
         Assert.True(Has(Card(html, "Loud"), "conv-mark-bell"));
+        Assert.False(Has(Card(html, "Unasked"), "conv-mark-bell")); // nothing arrives before the browser was asked
         Assert.False(Has(Card(html, "Loud"), "conv-mark-history"));
         Assert.False(Has(Card(html, "LongFast"), "conv-mark-history"));
         Assert.False(Has(Card(html, "LongFast"), "conv-mark-bell"));
@@ -131,8 +134,69 @@ public class ScreenViewsTests
         Assert.Contains("Radios do not get what you write.", html);
         Assert.Contains(ChannelSendingText.Confirm, html); // a relay alone: the switch itself
 
+        a.Mqtt.SetupGet(m => m.RelayUnknown).Returns(true); // before the first connection nobody knows whether an admin has to be asked
+        html = await _view.RenderAsync<ConversationsView>(a);
+        Assert.Contains("Radios do not get what you write.", html);
+        Assert.False(Has(html, "conv-radios-ask"));
+        a.Mqtt.SetupGet(m => m.RelayUnknown).Returns(false);
+
+        // Under the header, over the messages; dismissed, it is gone, also after a reload.
+        html = html[html.IndexOf("conv-header", StringComparison.Ordinal)..];
+        Assert.InRange(html.IndexOf("data-testid=\"conv-radios\"", StringComparison.Ordinal), 0, html.IndexOf("conv-messages", StringComparison.Ordinal));
+        Assert.True(Has(html, "conv-radios-dismiss"));
+        await a.Channels.HideRadiosNoteAsync("LongFast");
+        Assert.False(Has(await _view.RenderAsync<ConversationsView>(a), "conv-radios"));
+
         await a.Channels.SetModeAsync("LongFast", DeliveryMode.Broadcast);
         Assert.False(Has(await _view.RenderAsync<ConversationsView>(a), "conv-radios")); // they get it now
+        await a.Channels.SetModeAsync("LongFast", DeliveryMode.Direct);
+        Assert.True(Has(await _view.RenderAsync<ConversationsView>(a), "conv-radios")); // back on Direct it is news again
+    }
+
+    [Fact]
+    public async Task ARequest_IsAnsweredBelowItsTexts_WhereTheTextFieldWillBe()
+    {
+        var a = await StartAsync();
+        var stranger = MeshPacketCodecTests.NewIdentity();
+        var text = a.Seal(stranger, WebTopic.Text, DirectTexts.Text("hello there"));
+        a.DeliverWeb(text.Topic, text.Payload);
+        await EverythingTheAppSends.SettledAsync(a);
+        _view.Nav.OpenConversation(ConversationKey.ForDirect(stranger.NodeNum));
+
+        var html = await _view.RenderAsync<ConversationsView>(a);
+
+        html = html[html.IndexOf("conv-thread", StringComparison.Ordinal)..]; // the list beside it shows the text too
+        int At(string part) => html.IndexOf(part, StringComparison.Ordinal);
+        int[] order = [At("conv-header"), At("hello there"), At("data-testid=\"request-note\""), At("data-testid=\"request-deny\""), At("data-testid=\"request-approve\"")];
+        Assert.DoesNotContain(-1, order);
+        Assert.Equal(order.Order(), order);
+        Assert.False(Has(html, "direct-settings-button")); // nothing to set before it is approved
+        Assert.DoesNotContain("<textarea", html);
+    }
+
+    [Fact]
+    public async Task SomebodyWhoWritesDirect_IsOnlineInTheNodeList()
+    {
+        var a = await StartAsync();
+        var b = await DirectPeer.StartAsync(_relay, "Bob");
+        await a.Channels.SetModeAsync("LongFast", DeliveryMode.Direct);
+        await b.Channels.SetModeAsync("LongFast", DeliveryMode.Direct);
+        await b.Router.SendTextAsync("from the web", "LongFast");
+        await EverythingTheAppSends.SettledAsync(b);
+        await EverythingTheAppSends.SettledAsync(a);
+
+        var html = await _view.RenderAsync<NodesView>(a);
+
+        Assert.Contains("Bob", html);
+        Assert.Matches("<b[^>]*>1</b> online", html);
+        Assert.DoesNotContain("never", html);
+    }
+
+    [Fact]
+    public async Task ThePositionPicker_MarksThePrimaryChannel()
+    {
+        var a = await StartAsync();
+        Assert.Contains("LongFast · Primary<", await _view.RenderAsync<PositionChannelPicker>(a));
     }
 
     [Fact]

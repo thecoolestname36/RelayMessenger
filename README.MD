@@ -181,8 +181,8 @@ with fake radios; see `RelayMessenger.RegressionTests/AGENTS.md`.
 ## Configuration (for operators)
 
 All four parts are configured with `appsettings` JSON. Nothing is needed to try it locally (the Development files are
-committed); a deployment adds its own values in a git-ignored `appsettings.Local.json`, so secrets and hostnames stay out
-of the repository.
+committed); a deployment adds its own values in a git-ignored `appsettings.Production.json` (the servers also read an
+`appsettings.Local.json`), so secrets and hostnames stay out of the repository.
 
 ### Relay (`RelayMessenger.Server.Relay`)
 
@@ -311,9 +311,10 @@ sources apply as for the relay. The design is in [docs/store-plan.md](docs/store
 
 ### Client (`RelayMessenger.Client`)
 
-A static site (Blazor WebAssembly). Settings are `wwwroot/appsettings.json`, then `appsettings.{Environment}.json`, then an
-optional `appsettings.Local.json` served next to them (git-ignored; a deployment can write it, or a real `appsettings.json`,
-at publish time). The file is read by the browser, so **it is public: never put secrets in it.** Serve `index.html`,
+A static site (Blazor WebAssembly). Settings are `wwwroot/appsettings.json`, then `appsettings.{Environment}.json`: a
+deployment puts its own in `appsettings.Production.json` (git-ignored). On a development machine an optional
+`appsettings.Local.json` (git-ignored) comes last; in Production the app does not ask for it. The files are read by the browser,
+so **they are public: never put secrets in them.** Serve `index.html`,
 `appsettings*.json` and `service-worker.js` with `Cache-Control: no-cache` (`wwwroot/_headers` does this on Cloudflare
 Pages) so a new release is picked up on the next visit.
 
@@ -348,10 +349,10 @@ The `LocationSharing` values are only defaults: they apply until a user changes 
 user's saved values then win. Out-of-range values are clamped.
 
 The schema for these settings is [`RelayMessenger.Client/appsettings.schema.json`](RelayMessenger.Client/appsettings.schema.json)
-(types, defaults, limits and descriptions for editors). The committed files point at it with `$schema`; in
-`wwwroot/appsettings.Local.json` add `"$schema": "../appsettings.schema.json"`.
+(types, defaults, limits and descriptions for editors). The committed files point at it with `$schema`; in your own
+file add `"$schema": "../appsettings.schema.json"`.
 
-Example `wwwroot/appsettings.Local.json`:
+Example `wwwroot/appsettings.Production.json`:
 
 ```json
 {

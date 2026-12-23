@@ -47,6 +47,19 @@ public class ApprovalNewsTests
     }
 
     [Fact]
+    public async Task AForgottenNo_IsToldForEachSide_AsNeverAsked()
+    {
+        await using var host = await TestHost.StartAsync([Admin]);
+        var boss = await host.AsAsync(Admin);
+        await boss.AskBroadcastAsync(_hikers, 3);
+        await boss.TakeBackAsync(Broadcast, _hikers.Direct);
+        host.Notifier.Clear();
+        await boss.ForgetAsync(Broadcast, _hikers.Direct);
+        Assert.Equal([(new ApprovalNews(Broadcast, _hikers.Direct, ApprovalStates.None), null), (new(Broadcast, _hikers.Broadcast, ApprovalStates.None), null)], host.Notifier.ApprovalChanged);
+        Assert.Empty(host.Notifier.AdminChanged); // no request came or went
+    }
+
+    [Fact]
     public async Task AnEndedHistory_IsToldToTheOther()
     {
         await using var host = await TestHost.StartAsync([Admin]);

@@ -188,7 +188,7 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
 
     /// <summary>
     /// An admin approves a channel without being asked (plan §6), by its name and key: the key stays here and only makes the proofs.
-    /// The Broadcast side is named for Broadcast, and for a channel this device knows to be on the air.
+    /// The Broadcast side is named for Broadcast, and where the server may know it (<see cref="ConversationIds.TellsBothSides"/>).
     /// </summary>
     public async Task PreApproveAsync(string channelName, string psk, IReadOnlyCollection<string> kinds, int? number, CancellationToken ct = default)
     {
@@ -196,11 +196,11 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
         if (!ChannelService.TryValidate(offered, out var error)) throw new InvalidOperationException(error);
         await _identity.GetAsync(ct).ConfigureAwait(false);
         await _channels.EnsureLoadedAsync().ConfigureAwait(false);
-        var onAir = _channels.Match(offered) == ChannelMatch.Joined && _ids.IsOnAir(_channels.Find(offered.Name)!);
+        var both = _channels.Match(offered) == ChannelMatch.Joined ? _ids.TellsBothSides(_channels.Find(offered.Name)!) : ConversationIds.HasOpenKey(offered);
         foreach (var what in ApprovalKinds.All.Where(kinds.Contains))
         {
             var broadcast = what == ApprovalKinds.Broadcast;
-            var sides = new[] { _ids.DirectSide(offered), broadcast || onAir ? _ids.Channel(offered) : null };
+            var sides = new[] { _ids.DirectSide(offered), broadcast || both ? _ids.Channel(offered) : null };
             var proofs = sides.OfType<KeyedConversationId>().Select(s => _ids.ProofFor(offered, s)).OfType<ConversationProof>().ToArray();
             await PostRequestAsync(what, proofs, broadcast ? number : null, null, ct).ConfigureAwait(false);
         }
@@ -253,6 +253,10 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
 
     public Task<ServicesResult> TakeBackAsync(ApprovalDecision approval)
         => AnswerAsync(ServicesRoutes.ApprovalsAdminWithdraw, approval.What, approval.Conversations[0], null);
+
+    /// <summary>Forgets a no, as if nobody had asked: it leaves the admins' list, and approves nothing.</summary>
+    public Task<ServicesResult> ForgetAsync(ApprovalDecision refused)
+        => AnswerAsync(ServicesRoutes.ApprovalsAdminForget, refused.What, refused.Conversations[0], refused.AtMs);
 
     private Task<ServicesResult> AnswerAsync(string route, string what, string conversation, long? atMs)
         => _services.SendAsync(HttpMethod.Post, route, new ApprovalBody(what, conversation, atMs));

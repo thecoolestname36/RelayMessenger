@@ -84,7 +84,7 @@ public sealed class NodeService
     private readonly ConcurrentDictionary<uint, MeshWaypoint> _waypoints = new();
     private readonly ConcurrentDictionary<uint, NodeTelemetry> _telemetry = new();
     private readonly ConcurrentDictionary<uint, NodeHops> _hops = new();
-    private readonly ConcurrentDictionary<uint, DateTime> _heard = new(); // newest packet of any kind per node
+    private readonly ConcurrentDictionary<uint, DateTime> _heard = new(); // newest packet of any kind per node, on the mesh or Direct
     // Newest position per node and channel. The map shows the primary channel only, and a newer report on another channel
     // must not hide the node's primary one (the single _nodes entry is the newest across all channels).
     private readonly ConcurrentDictionary<(uint Node, string Channel), NodeStateModel> _channelNodes = new();
@@ -257,7 +257,8 @@ public sealed class NodeService
         return old.Count > 0;
     }
 
-    private void Heard(uint node, DateTime when)
+    /// <summary>Notes that the node was heard. True when that is news worth saving and showing (<see cref="HeardDirtyStep"/>).</summary>
+    private bool Heard(uint node, DateTime when)
     {
         var advanced = true;
         _heard.AddOrUpdate(node, when, (_, cur) =>
@@ -266,6 +267,7 @@ public sealed class NodeService
             return when > cur ? when : cur;
         });
         if (advanced) MarkDirty();
+        return advanced;
     }
 
     /// <param name="channel">The channel the position came from; null for a direct message or an unknown source (never on the map's primary channel).</param>
@@ -679,10 +681,22 @@ public sealed class NodeService
     public bool NoteLiveWebProven(uint node, ReadOnlySpan<byte> relayKey, long relayMs) => NoteWeb(node, relayKey, relayMs);
 
     /// <summary>
-    /// A Direct message or a contact link shows the person on the web app, with <paramref name="key"/>: the same check and
-    /// result as <see cref="NoteLiveWebProven"/>.
+    /// A contact link shows the person on the web app, with <paramref name="key"/>: the same check and result as
+    /// <see cref="NoteLiveWebProven"/>. It says nothing about when they were heard: that is <see cref="NoteHeardOnWeb"/>.
     /// </summary>
     public bool NoteSeenOnWeb(uint node, ReadOnlySpan<byte> key, long relayMs) => NoteWeb(node, key, relayMs);
+
+    /// <summary>
+    /// Something the person's web app sent arrived, live or from history: they are seen on the web app (<see cref="NoteSeenOnWeb"/>)
+    /// and were heard then, as with a packet on the mesh. Another key than the one on record counts for nothing.
+    /// </summary>
+    public void NoteHeardOnWeb(uint node, ReadOnlySpan<byte> key, long relayMs)
+    {
+        lock (_db)
+            if (!_keys.TryGetValue(node, out var s) || s.Key is not { } recorded || !key.SequenceEqual(recorded)) return;
+        var news = Heard(node, FromMs(relayMs));
+        if (!NoteWeb(node, key, relayMs) && news) OnNodesUpdated?.Invoke(); // (the first time raises it already)
+    }
 
     private bool NoteWeb(uint node, ReadOnlySpan<byte> key, long relayMs)
     {
@@ -781,7 +795,7 @@ public sealed class NodeService
         if (Suppressed(node, FromMs(relayMs))) return true;
         if (!RecordContact(node, key, null, null, relayMs)) return false;
         NoteSealedNames(node, key, longName, shortName, relayMs);
-        NoteSeenOnWeb(node, key, relayMs);
+        NoteHeardOnWeb(node, key, relayMs);
         return true;
     }
 
@@ -882,7 +896,7 @@ public sealed class NodeService
             ? u.LongName
             : MeshPacketCodec.FormatNodeId(nodeNum);
 
-    /// <summary>When a packet of any kind was last heard from the node (rx time as the router sees it), or null.</summary>
+    /// <summary>When anything was last heard from the node, on the mesh or Direct from its web app (rx time as the router sees it), or null.</summary>
     public DateTime? GetLastHeard(uint nodeNum)
     {
         DateTime? best = _heard.TryGetValue(nodeNum, out var h) ? h : null;

@@ -10,7 +10,7 @@ public sealed class MqttOptions
 {
     public const string SectionName = "MqttSettings";
 
-    /// <summary>The relay's MQTT-over-WebSocket address. No default in code: set it in appsettings (<c>wwwroot/appsettings.Local.json</c> for a deployment).</summary>
+    /// <summary>The relay's MQTT-over-WebSocket address. No default in code: set it in appsettings (<c>wwwroot/appsettings.Production.json</c> for a deployment).</summary>
     public string BrokerUrl { get; set; } = "";
 
     /// <summary>Meshtastic root-topic region (the client subscribes to <c>msh/{Region}/2/e/#</c>).</summary>

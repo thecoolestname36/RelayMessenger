@@ -54,7 +54,7 @@ using RelayMessenger.Shared.Services;
 //                                                       approved in advance. <conversation>: channel:<name>:<pskBase64> (empty psk = no key; both sides, each
 //                                                       with its certificate), dm:<publicKeyBase64>:<publicKeyBase64>, or a conversation id. --number: the
 //                                                       channel's number (0 to 7), for a channel's Broadcast. Prints "pending", "approved [number N]", ...
-//   webanswer <approve|deny|withdraw> <what> <conversation> --keyfile <adminFile>
+//   webanswer <approve|deny|withdraw|forget> <what> <conversation> --keyfile <adminFile>
 //                                                       the admin's answer; withdraw takes an approval back. Prints "approved [number N]" or "denied"
 //   webstatus <what> <conversation> --keyfile <file>    prints "none", "pending [mine]", "approved [number N]", "denied" or "not a member"
 //                                                       (webask, webanswer and webstatus exit 3 when refused: "refused: HTTP N <code>")

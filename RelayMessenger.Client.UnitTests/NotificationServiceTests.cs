@@ -169,6 +169,24 @@ public class NotificationServiceTests
     }
 
     [Fact]
+    public async Task AChatThatIsOn_NeedsThePermission_UntilTheBrowserWasAsked()
+    {
+        var channel = PrivateChannel(notify: true);
+        var service = await Started(channel);
+        Assert.False(service.GetState(Conv(channel)).NeedsPermission); // not approved yet: that comes first
+        await Answer(service, ApprovalKinds.Notifications, Conv(channel), ApprovalStates.Approved);
+        Assert.True(service.GetState(Conv(channel)).NeedsPermission);
+
+        await service.SetMineAsync(Conv(channel), false);
+        Assert.False(service.GetState(Conv(channel)).NeedsPermission);
+        await service.SetMineAsync(Conv(channel), true);
+
+        _browser.Answer = "granted";
+        await service.RequestPermissionAsync();
+        Assert.False(service.GetState(Conv(channel)).NeedsPermission);
+    }
+
+    [Fact]
     public async Task ADm_IsMutedPerPeer()
     {
         var service = await Started();

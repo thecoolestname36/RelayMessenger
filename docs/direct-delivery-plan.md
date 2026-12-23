@@ -386,7 +386,7 @@ text: "Whoever opens this link or scans this code can write to you without a req
 **Requests.** The conversation list does not change: a request is a card under "Direct messages", unread as any new DM,
 and its unread texts count in the Conversations badge as any DM's do. The user decides after opening it. The thread shows its texts; in the
 composer's place a line says "{name} is not in your conversations yet." The thread header has two pills on the right,
-"Deny" and "Approve" (green), in place of the settings pill.
+"Deny" and "Approve" (green), at the bottom where the text field will be (until 2026-12-23 in place of the settings pill).
 
 **DM header**: the lock ("Encrypted (PKI)") goes; the key mismatch warning that shares its place stays. The settings pill's
 label gains the mode. The conversation list's cards do not change.

@@ -15,9 +15,9 @@ builder.RootComponents.Add<HeadOutlet>("head::after");
 // Add services to the container.
 
 builder.Services.AddScoped<IStorageInterop, StorageInterop>();
-// Optional, git-ignored local overrides (wwwroot/appsettings.Local.json), e.g. a custom map style URL.
-// Deployments write the same file (or a real appsettings.json) at publish time. Missing is fine.
-await LoadOptionalLocalSettingsAsync(builder);
+// Optional, git-ignored overrides on a development machine (wwwroot/appsettings.Local.json), e.g. a custom map style URL. Missing is fine.
+// A deployment has appsettings.Production.json, so there nobody waits for a file that is not there.
+if (!builder.HostEnvironment.IsProduction()) await LoadOptionalLocalSettingsAsync(builder);
 
 // Settings come from wwwroot/appsettings*.json via the options pattern (see Options/).
 builder.Services.AddOptions<MqttOptions>().Bind(builder.Configuration.GetSection(MqttOptions.SectionName));

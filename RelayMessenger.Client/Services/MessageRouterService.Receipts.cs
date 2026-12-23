@@ -2,8 +2,8 @@ using RelayMessenger.Client.Services.Direct;
 
 namespace RelayMessenger.Client.Services;
 
-// What the other person's device said about our direct messages (docs/dm-confirmation-plan.md): one place marks them, for an
-// answer from the mesh and from web/ alike. Nothing here publishes.
+// What the other person's device said about our direct messages, and the pins in them (docs/dm-confirmation-plan.md): one place marks
+// them, for an answer from the mesh and from web/ alike. Nothing here publishes.
 public sealed partial class MessageRouterService
 {
     /// <summary>
@@ -13,7 +13,7 @@ public sealed partial class MessageRouterService
     private readonly Remembered<(uint Peer, uint Id, string Key)> _earlyReceipts = new();
 
     /// <summary>
-    /// Marks our texts to <paramref name="peer"/> that have one of these ids, by <see cref="Receipts.Replaces"/>, and saves them. A web
+    /// Marks our texts and pins to <paramref name="peer"/> that have one of these ids, by <see cref="Receipts.Replaces"/>, and saves them. A web
     /// app confirms what it got either way on <c>web/</c>; an answer from the mesh is only ever about a Broadcast text. An answer also
     /// shows that the relay had the message, so one that still waits for the relay's confirmation, or was given up, no longer does.
     /// Sends nothing.
@@ -21,8 +21,8 @@ public sealed partial class MessageRouterService
     /// <param name="key">The key a <c>web/</c> answer came from (the caller checked it against the one on record, when there is one); null on the mesh.</param>
     private void MarkReceipts(uint peer, IReadOnlyCollection<uint> ids, Receipt receipt, byte[]? key = null)
     {
-        if (ids.Count == 0) return;
-        var wanted = ids.ToHashSet();
+        var wanted = ids.Where(id => !MarkPin(peer, id, receipt, onMesh: key is null)).ToHashSet();
+        if (wanted.Count == 0) return;
         var changed = new List<(ChatMessage Message, bool Pending)>();
         lock (_gate)
         {
@@ -44,6 +44,18 @@ public sealed partial class MessageRouterService
         }
         foreach (var (m, pending) in changed) _archive?.Save(m, pending);
         if (changed.Count > 0) OnSendQueueChanged?.Invoke(); // the status line changes
+    }
+
+    /// <summary>The same for a pin of ours in the message with <paramref name="peer"/>. False when <paramref name="sendId"/> is no send of one (any more).</summary>
+    private bool MarkPin(uint peer, uint sendId, Receipt receipt, bool onMesh)
+    {
+        if (Pins.Sent(sendId) is not var (pin, place) || place.Peer != peer) return false;
+        if ((onMesh && place.Mode != DeliveryMode.Broadcast) || !receipt.Replaces(place.Receipt)) return true;
+        _outbound.MarkArrived(sendId);
+        PinSent(sendId); // it still waited for the relay, or was given up
+        Pins.Update(pin.Id, place.Conversation, p => p.SendId == sendId ? p with { Receipt = receipt, Noticed = false } : p);
+        OnSendQueueChanged?.Invoke();
+        return true;
     }
 
     /// <summary>The message as it is to be added: marked when its confirmation came first.</summary>

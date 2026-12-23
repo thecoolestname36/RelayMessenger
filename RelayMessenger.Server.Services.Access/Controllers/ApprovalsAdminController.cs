@@ -6,7 +6,7 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Access.Controllers;
 
-/// <summary>The admin's inbox and what was answered: approve, deny, take back.</summary>
+/// <summary>The admin's inbox and what was answered: approve, deny, take back, forget a no.</summary>
 [ApiController]
 [Authorize(Policy = ServicesAuth.Admin)]
 internal sealed class ApprovalsAdminController(IApprovalService approvals) : ControllerBase
@@ -25,4 +25,8 @@ internal sealed class ApprovalsAdminController(IApprovalService approvals) : Con
     [HttpPost(ServicesRoutes.ApprovalsAdminWithdraw)]
     public async Task<ActionResult<ApprovalsOverview>> Withdraw(ApprovalBody body, CancellationToken ct)
         => (await approvals.TakeBackAsync(User.GetIdentityKey()!, body, ct)).ToActionResult();
+
+    [HttpPost(ServicesRoutes.ApprovalsAdminForget)]
+    public async Task<ActionResult<ApprovalsOverview>> Forget(ApprovalBody body, CancellationToken ct)
+        => (await approvals.ForgetAsync(body, ct)).ToActionResult();
 }

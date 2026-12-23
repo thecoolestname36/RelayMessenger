@@ -201,6 +201,16 @@ internal sealed class ApprovalService(ApprovalBook book, IEnumerable<IApprovalRu
             return null;
         }, ct);
 
+    public Task<Outcome<ApprovalsOverview>> ForgetAsync(ApprovalBody body, CancellationToken ct = default)
+        => AnswerAsync(body, async (answers, id) =>
+        {
+            // Another admin may have been first: nothing is left to forget, and the list says so.
+            if (answers.AnswerFor(body.What, id, approved: false) is not { } no) return null;
+            if (no.AtMs != body.AtMs) return Changed();
+            await ChangeAsync(answers, no.Sides, () => book.SaveAsync(answers.Without(no.What, no.Sides), ct));
+            return null;
+        }, ct);
+
     /// <summary>One answer of an admin, under the gate: null from <paramref name="answer"/> means done, and the admin gets the new overview.</summary>
     private async Task<Outcome<ApprovalsOverview>> AnswerAsync(ApprovalBody body, Func<SavedAnswers, KeyedConversationId, Task<Outcome<ApprovalsOverview>?>> answer, CancellationToken ct)
     {

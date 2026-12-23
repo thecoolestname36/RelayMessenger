@@ -55,8 +55,15 @@ radio('text', 'canon', seed, radioText, '--channel', 'Default:AQ==');
 const gr = await has(A, radioText);
 const rb = await bubble(A, radioText), line = await radiosLine(A);
 ok('MO.4 a radio writes in the Direct channel: it is shown, marked "Broadcast"', gr && rb?.mode === 'broadcast' && rb.words === 'Broadcast', J(rb));
-ok('MO.5 then a line over the field says that radios do not get what is written, and offers Broadcast (a relay alone asks nobody)',
+ok('MO.5 then a line under the header says that radios do not get what is written, and offers Broadcast (a relay alone asks nobody)',
   before === null && line?.words === 'Radios do not get what you write.' && line.ask === 'Send on Broadcast', J([before, line]));
+const places = await A.ev(`(() => { const y = s => document.querySelector(s)?.getBoundingClientRect(); const n = y('[data-testid=conv-radios]'); return n ? { under: n.top >= y('.conv-header').bottom - 1, over: n.bottom <= y('.conv-messages').top + 1 } : null; })()`);
+await A.ev(`document.querySelector('[data-testid=conv-radios-dismiss]')?.click(); true`); await sleep(800);
+const dismissed = await radiosLine(A);
+await A.send('Page.reload'); await A.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(4000);
+await openCard(A, 'Default');
+const later = [await has(A, radioText), await radiosLine(A)];
+ok('MO.5b it stands between the header and the messages; dismissed, it is gone, also after a reload', J(places) === J({ under: true, over: true }) && dismissed === null && later[0] && later[1] === null, J([places, dismissed, later]));
 
 const chose = await setSending(B, 'Default', 'broadcast', { number: 2 });
 await B.tab('Conversations');

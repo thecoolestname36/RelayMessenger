@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { named, identity, sleep, ok, done, closeAll, say, openCard, setSending, openAdmin, pendingRequests, answerRequest, askApproval, answerAsAdmin,
+import { named, identity, sleep, ok, done, closeAll, say, openCard, setSending, openAdmin, pendingRequests, answerRequest, askApproval, approvalStatus, answerAsAdmin,
   closeHistory, channelSpec, channelsInit, broadcastChannel, directChannel, ADMIN_KEYFILE, REGISTERED, PROJECT, A_URL, B_URL } from './lib.mjs';
 import { listen, openDefaultKey } from './keyless-radio.mjs';
 
@@ -111,6 +111,17 @@ const gb = await settings(B, hikers, numberIs('None')), ga = await settings(A, h
 ok('RB.9 taken back: the number is gone in both apps', withdrawn.code === 0 && gb.number === 'None' && ga.number === 'None', J([withdrawn, gb, ga]));
 w = await write(hikers, `rb four ${TAG}`);
 ok('RB.10 and the next text does not reach the radio; the member gets it Direct', direct(w), J(w));
+
+// The no that is left stays in the admin's list until it is removed there.
+await openAdmin(A);
+const refusedRow = `[...document.querySelectorAll('[data-testid=refused-row]')].find(r => r.dataset.what === 'broadcast' && r.innerText.includes(${J(hikers)}))`;
+const stood = await A.waitFor(`!!(${refusedRow})`, 15000);
+await A.ev(`(${refusedRow})?.querySelector('[data-testid=forget-refused]')?.click(); true`);
+const removed = await A.waitFor(`!(${refusedRow})`, 15000);
+const state = approvalStatus('broadcast', channelSpec(hikers, 'AQ==')).out;
+w = await write(hikers, `rb five ${TAG}`);
+ok('RB.10b the admin removes the no: it leaves the list, the channel is as if nobody had asked, and still nothing reaches the radio',
+  stood && removed && state === 'none' && direct(w), J([stood, removed, state, w]));
 
 // ---- approved in advance, on the Connection page ----
 await openAdmin(A);

@@ -23,8 +23,9 @@ public enum ChannelSides
 /// teaches the app a node's key. Certificates are made once per channel (<see cref="ChannelKeyring"/>).
 /// <para>
 /// A channel has two sides (docs/conversation-modes-plan.md §6): its Direct side, which tells no name, and its Broadcast side, which
-/// does. The server is told the second only once anything of the channel was on <c>msh/</c>: the channel has a number, or
-/// <paramref name="heardOnAir"/> (by channel name) says that a Broadcast message was seen in it.
+/// does. The server is told the second only where that gives nothing away (<see cref="TellsBothSides"/>): the channel has a public key or
+/// none, or something of it was on <c>msh/</c> already: it has a number, or <paramref name="heardOnAir"/> (by channel name) says that a
+/// Broadcast message was seen in it.
 /// </para>
 /// </summary>
 public sealed class ConversationIds(ChannelService channels, MeshIdentityService identity, NodeService nodes, ChannelKeyring keyring,
@@ -44,22 +45,28 @@ public sealed class ConversationIds(ChannelService channels, MeshIdentityService
 
     /// <summary>
     /// Every id the server is told a thread by, the one of <see cref="For"/> first: a channel's Direct side, and its Broadcast side
-    /// once it was on the air. A DM has one. Empty when it has none.
+    /// where the server may know it (<see cref="TellsBothSides"/>). A DM has one. Empty when it has none.
     /// </summary>
     public IReadOnlyList<KeyedConversationId> SidesOf(ConversationKey key)
     {
         if (For(key) is not { } first) return [];
-        return key.Channel is { } name && channels.Find(name) is { } channel && IsOnAir(channel) && Channel(channel) is { } broadcast
+        return key.Channel is { } name && channels.Find(name) is { } channel && TellsBothSides(channel) && Channel(channel) is { } broadcast
             ? [first, broadcast]
             : [first];
     }
 
-    /// <summary>Anything of the channel was on <c>msh/</c>, as far as this device knows.</summary>
-    public bool IsOnAir(ChannelConfig channel)
+    /// <summary>
+    /// The server may be told the Broadcast side, which carries the channel's name: anybody can have a channel with a public key or none, or
+    /// something of this one was on <c>msh/</c> already, as far as this device knows. Without that side what radios write is not stored.
+    /// </summary>
+    public bool TellsBothSides(ChannelConfig channel)
     {
         ArgumentNullException.ThrowIfNull(channel);
-        return channel.Number is not null || heardOnAir?.Invoke(channel.Name) == true;
+        return HasOpenKey(channel) || channel.Number is not null || heardOnAir?.Invoke(channel.Name) == true;
     }
+
+    /// <summary>A key everybody knows, or none: the channel's name is no secret either.</summary>
+    public static bool HasOpenKey(ChannelConfig channel) => ChannelKey.KindOf(channel.Psk) is ChannelKeyKind.Public or ChannelKeyKind.None;
 
     /// <summary>A channel's Direct side; null for a name or key that is not valid.</summary>
     public KeyedConversationId? DirectSide(ChannelConfig config)

@@ -102,6 +102,9 @@ public interface IMqttService
     /// </summary>
     bool BroadcastNeedsApproval { get; }
 
+    /// <summary>No connection was made since the page loaded, so <see cref="BroadcastNeedsApproval"/> is not known yet: false then means nothing.</summary>
+    bool RelayUnknown { get; }
+
     /// <summary>Raised when <see cref="ChannelStatus"/> may have changed while connected (a channel came or went).</summary>
     event Action? OnChannelStatusChanged;
 
@@ -418,6 +421,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         var props = result?.UserProperties;
         _webDmAnswer = ReadLong(props, RelayProtocol.WebDmProperty) is { } dm ? dm == 1 : null;
         BroadcastNeedsApproval = ReadLong(props, RelayProtocol.BroadcastApprovalProperty) == 1;
+        RelayUnknown = false;
         _maxWebChannels = (int)Math.Clamp(ReadLong(props, RelayProtocol.WebChannelsProperty) ?? 0, 0, int.MaxValue);
         var intervalMs = ReadLong(props, RelayProtocol.WebRateIntervalProperty);
         MinWebPublishInterval = intervalMs is > 0 ? TimeSpan.FromMilliseconds(intervalMs.Value) : TimeSpan.Zero;
@@ -567,6 +571,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     }
 
     public bool BroadcastNeedsApproval { get; private set; }
+    public bool RelayUnknown { get; private set; } = true;
 
     // ---- Direct channels (docs/conversation-modes-plan.md §5.1, §5.4) ----
 

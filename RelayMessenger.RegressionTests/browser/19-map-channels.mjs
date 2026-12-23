@@ -259,6 +259,15 @@ await A.waitFor(`!!${marker('Camp Two')}`, 10000);
 await sleep(2000);
 ok('MX.16 it reaches both: the radio hears it on LongFast, B has it from the message, and each map shows one pin',
   reached && await count(A, 'Camp Two') === 1 && await count(B, 'Camp Two') === 1 && overAir().some(p => p.includes(Buffer.from('Camp Two'))), JSON.stringify({ reached, a: await count(A, 'Camp Two'), b: await count(B, 'Camp Two'), air: overAir().length }));
+const detailsButton = `[...document.querySelectorAll('.maplibregl-popup button')].some(b => b.textContent.includes('Details'))`;
+for (let i = 0; i < 5 && !(await A.ev(detailsButton)); i++) { await A.ev(`${marker('Camp Two')}?.click()`); await A.waitFor(detailsButton, 2000); }
+await A.clickText('.maplibregl-popup button', 'Details');
+const statuses = () => A.ev(`[...document.querySelectorAll('[data-testid=pin-place]')].map(e => [e.dataset.place, e.querySelector('[data-testid=pin-status]')?.textContent.trim()])`);
+await A.waitFor(`[...document.querySelectorAll('[data-testid=pin-status]')].some(e => e.dataset.status === 'Confirmed')`, 15000);
+const told = await statuses();
+ok('MX.16b the pin\'s details: "Delivered to mesh" in the channel, and the message says that the other person\'s device has it',
+  told.length === 2 && told.some(([p, s]) => p === 'LongFast' && s === 'Delivered to mesh') && told.some(([p, s]) => p !== 'LongFast' && s === 'Delivered to recipient'), JSON.stringify(told));
+await A.ev(`[...document.querySelectorAll('dialog button, [role=dialog] button')].find(b => b.textContent.trim() === 'Close')?.click(); true`); await sleep(500);
 
 await editWaypoint('Camp Two');
 const both = await places();

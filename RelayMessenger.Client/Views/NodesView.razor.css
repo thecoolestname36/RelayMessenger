@@ -29,7 +29,9 @@
 .node-heard i, ::deep .node-heard i { margin-right: 2px; }
 .node-metrics, ::deep .node-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; font-size: .85rem; color: var(--text-2); }
 .node-metric, ::deep .node-metric { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.node-metric b, ::deep .node-metric b { color: var(--text); font-weight: 600; }
+.node-metric b, ::deep .node-metric b { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+/* A sentence where the others have a word: it takes the whole row. */
+.node-metric-wide, ::deep .node-metric-wide { grid-column: 1 / -1; }
 .node-metric i, ::deep .node-metric i { flex: 0 0 auto; font-size: .95rem; }
 .node-metric-dist b, ::deep .node-metric-dist b { color: var(--accent); }
 .node-low, ::deep .node-low { color: #ff6b6b; }

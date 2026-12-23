@@ -366,6 +366,8 @@ lock. A person's position is the other kind of marker (section 5.3).
 - **Changing and deleting** goes to every place it was sent to. A pin that was sent to more than one is locked to its maker
   (Meshtastic's `locked_to`): whoever is in only one of the places could not change it in the others.
 - **What happened** shows as it does for a text (section 4.5): the pin's details say where it was sent and where not, with Resend.
+  In a message the other person's device confirms it as it does a text ("Delivered to recipient"): a web app on `web/`, a radio with
+  its acknowledgment (Q63).
 - **In a message** it also stands as a line in the thread, or the other person would not notice it. A tap opens it on the map.
 - **Fields and sizes are Meshtastic's**: a name of 29 bytes and a message of 99, as today.
 
@@ -553,8 +555,11 @@ was approved for it in advance. Only a channel can be approved in advance.
   conversation, so the one for history holds for what web apps write and for what radios write.
 - **At Relay Services a channel has two ids, one for each side.** A request names every side the channel has, each with its
   certificate, so the server knows that they are one channel. A channel with no key names its Broadcast side without a
-  certificate: there is none. While a channel was only used Direct, a request names its Direct side alone. Once anything of it was
-  on `msh/`, the server has seen the name there, and every request names both. If its history was approved before that, the
+  certificate: there is none. A channel with a public key or none names both from the start: anybody can have it, so its name is no
+  secret, and what radios write there is kept (user, 2026-12-23: it was not). While a channel with a key of its own was only used
+  Direct, a request names its Direct side alone. Once anything of it was
+  on `msh/`, the server has seen the name there, and every request names both. If only the Direct side is approved for history then, its
+  settings page says that messages from radios are not kept, and offers to keep them too. If its history was approved before that, the
   request for Broadcast adds the second side. The admin's yes then approves Broadcast and nothing else: a channel whose history
   nobody approved still has none, and where it was approved before, that approval holds for what goes on the air, too, because it
   is the channel's. A Direct side has one Broadcast side: a request that pairs it with a second one is refused (`side-taken`). A
@@ -668,9 +673,9 @@ threads are on its second page.
   "Relayed", not "Delivered to mesh".
 - **A Broadcast text that radios did not get** says "Broadcast failed, sent Direct" on its status line. A tap shows what was intended,
   what happened on each way and why, and offers Resend (section 4.5).
-- **A radio's text in a Direct channel** is marked "Broadcast". Once a radio has written there, a line above the text field says
+- **A radio's text in a Direct channel** is marked "Broadcast". Once a radio has written there, a line under the header says
   "Radios do not get what you write" and offers "Ask the admin for Broadcast", or on a relay alone the switch itself (user,
-  2026-12-22).
+  2026-12-22). It can be dismissed for the channel, and comes back once the user has been on Broadcast there (user, 2026-12-23).
 - **Settings of a channel:** its name and key, which cannot be changed, its number once it has one, "How you send", where choosing
   Broadcast asks for the number, share (for web apps, for a radio), then Broadcast, Notifications and History, each in one of its
   states (section 6), position and map, and Remove. On a Direct channel Broadcast's row shows while a request waits or was denied,
@@ -994,6 +999,8 @@ threads are on its second page.
 | 60 | May two channels on a device have the same number, and the app tries the key of each? | yes. The app tries every channel whose hash of name and key matches, as it does today. Joining adds the channel and overwrites nothing; only a name that is there with another key asks |
 | 61 | A first message to a radio needs the user's NodeInfo on a channel's topic. May it go on a channel that is not approved and has no number, under the conversation's approval? | no: nothing of a web user goes on a channel that is not approved. A web user needs approval, through a channel or a private message, for whatever they broadcast |
 | 62 | A radio before firmware 2.8 has a node number that does not follow from its key, so an approval by keys can never match it at the relay. May a web user write to such a radio where there is Relay Services? | yes, both are supported: the request names the radio's number too, the admin sees it, and the approval covers it beside the number of the key. First answered with "only to radios on 2.8 or later" |
+| 63 | A pin sent by message arrives, but its sender reads "Relayed, not confirmed by recipient" for ever, because only texts are confirmed. Confirm pins too, or leave the words about the recipient out? | confirm them like texts, both ways (user, 2026-12-23, after the test on production) |
+| 64 | Approvals that were taken back or denied stay in the admin's list for ever, with nothing to delete them. A button for it? | yes: "Remove" beside "Approve". The members then read "Not asked for yet", and nothing is approved by it (user, 2026-12-23, after the test on production) |
 
 ### 11.3 Open questions
 

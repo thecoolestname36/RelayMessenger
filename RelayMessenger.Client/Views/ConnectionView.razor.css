@@ -32,6 +32,7 @@
 .conn-admin .btn-outline-secondary:hover { background: var(--hover); }
 .conn-admin-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .conn-admin-row .pref-text { flex: 1 1 auto; min-width: 0; }
+.conn-refused-actions { display: flex; flex-direction: column; gap: 6px; flex: none; }
 /* What is approved: a small table. A bordered box; each group starts with a tinted header (icon, name,
    count); rows inside a group are split by faint lines, so only the group headers read as breaks. */
 .conn-keep-table { margin: 2px 0 4px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--app-bg); }

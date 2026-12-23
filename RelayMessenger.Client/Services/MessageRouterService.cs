@@ -365,7 +365,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             // straight from the sender (NextHopRouter::shouldFilterReceived), not for a copy that was relayed.
             // The same for a routing packet that asks for an acknowledgment (an answer repeated by a radio that missed ours).
             if (!replayed && provenKey is null && packet.HopStart > 0 && packet.HopStart == packet.HopLimit &&
-                decoded.Data?.Portnum is PortNum.RoutingApp or PortNum.TextMessageApp)
+                (decoded.Data?.Portnum is PortNum.RoutingApp or PortNum.TextMessageApp || (decoded.Data?.Portnum == PortNum.WaypointApp && TakesSharesFrom(packet.From))))
                 AnswerWantAck(decoded, me);
             return;
         }
@@ -413,7 +413,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
                 HandleNeighborInfo(decoded);
                 break;
             case PortNum.WaypointApp:
-                HandleWaypoint(decoded);
+                await HandleWaypointAsync(decoded, me, replayed, provenKey).ConfigureAwait(false);
                 break;
             case PortNum.TelemetryApp:
                 HandleTelemetry(decoded);
@@ -438,7 +438,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     /// <summary>
     /// Acknowledges a live packet to us whose sender asked for it (<c>want_ack</c>), as a radio does
     /// (<c>ReliableRouter::sniffReceived</c>): without it the sender's radio transmits the packet again and again and reports
-    /// it as undelivered. That is a direct message, or a radio's answer to one of ours (its acknowledgment or error asks too).
+    /// it as undelivered. That is a direct message (a text, or a pin that was taken), or a radio's answer to one of ours (its acknowledgment or error asks too).
     /// It goes back the way the packet came: sealed to the sender for a PKI packet (the firmware's own form when the two share
     /// no channel), else on the packet's channel. Once, and again when the sender repeats the packet.
     /// An answer is acknowledged only when it came straight from its sender (hop limit 0, so it reaches no further) and
@@ -486,8 +486,8 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     }
 
     /// <summary>
-    /// A routing packet to us. An error or acknowledgment for one of our direct texts (matched by its request id, and only
-    /// when it comes from the node the text went to) marks the text, live or from history alike
+    /// A routing packet to us. An error or acknowledgment for one of our direct texts or pins (matched by its request id, and only
+    /// when it comes from the node it went to) marks it, live or from history alike
     /// (<see cref="MarkReceipts"/>); "no response" ends one of our position requests; an answer that asks for an acknowledgment
     /// gets one.
     /// <para>
@@ -506,6 +506,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         var requestId = decoded.Data.RequestId;
         if (routing.VariantCase == Routing.VariantOneofCase.ErrorReason && requestId != 0)
         {
+            await Pins.LoadAsync().ConfigureAwait(false); // it may be about a pin from before the page was loaded
             switch (routing.ErrorReason)
             {
                 case Routing.Types.Error.NoResponse:
@@ -541,9 +542,10 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         OnPositionRequestChanged?.Invoke();
     }
 
-    /// <summary>True when <paramref name="id"/> is a Broadcast text of ours to <paramref name="peer"/> that is not confirmed yet.</summary>
+    /// <summary>True when <paramref name="id"/> is a Broadcast text or pin of ours to <paramref name="peer"/> that is not confirmed yet.</summary>
     private bool AwaitsConfirmation(uint peer, uint id)
     {
+        if (Pins.Sent(id) is var (_, place)) return place.Peer == peer && place is { Mode: DeliveryMode.Broadcast, Receipt: not Receipt.Delivered };
         lock (_gate)
         {
             return _identity.Current is { } me

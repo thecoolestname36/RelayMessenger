@@ -1,6 +1,7 @@
 # Delivery confirmation for direct messages
 
 > **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md) §4.3** (built 2026-12-23): no text is dropped for arriving the other way, so there is no `mode` notice and no "Not received" for that reason.
+> Since 2026-12-23 a pin sent by message is confirmed by the same rules as a text (§4.8 there, Q63).
 
 Status: **built**. Written 2026-12-17 after the first test of Direct messages with real radios; extended the same day to
 Direct messages.

@@ -62,6 +62,13 @@ public static class ServicesRoutes
     /// <summary>POST <see cref="ApprovalBody"/> (<c>Admin</c>) → <see cref="ApprovalsOverview"/>: takes an approval back, which is a no from then on.</summary>
     public const string ApprovalsAdminWithdraw = Base + "/approvals/admin/withdraw";
 
+    /// <summary>
+    /// POST <see cref="ApprovalBody"/> (<c>Admin</c>) → <see cref="ApprovalsOverview"/>: forgets a saved no, as if nobody had ever asked. It
+    /// approves nothing. 409 <see cref="ServicesErrors.Changed"/> when the no is not the one the admin saw (<see cref="ApprovalBody.AtMs"/>);
+    /// one that is gone already is no error.
+    /// </summary>
+    public const string ApprovalsAdminForget = Base + "/approvals/admin/forget";
+
     // ---- History ----
 
     /// <summary>

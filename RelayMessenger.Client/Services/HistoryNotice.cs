@@ -88,6 +88,10 @@ public static class HistoryNotice
         _ => "Unknown (offline)",
     };
 
+    /// <summary>A channel's history was approved before the server knew that radios use the channel, so theirs is left out.</summary>
+    public const string RadiosLeftOut = "Messages from radios are not kept yet.";
+    public const string RadiosAsked = "Messages from radios: waiting for the admin's approval.";
+
     /// <summary>The cloud icon (thread header pills and the map). It follows the load switch.</summary>
     public static string CloudIcon(ConversationStatus? status, bool loading) => IsStored(status)
         ? (loading ? "bi-cloud-check-fill" : "bi-cloud-check")

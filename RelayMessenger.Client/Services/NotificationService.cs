@@ -162,7 +162,8 @@ public sealed class NotificationService : IChatNotifications, IDisposable
             : Permission == "denied" ? ChatNotificationAvailability.Blocked
             : approval == ApprovalState.Approved ? ChatNotificationAvailability.Enabled
             : ChatNotificationAvailability.NeedsApproval;
-        return new ChatNotificationState(availability, mine, approval);
+        return new ChatNotificationState(availability, mine, approval,
+            NeedsPermission: mine && availability == ChatNotificationAvailability.Enabled && Permission == "default");
     }
 
     public async Task<bool> UpdateStateAsync(string conversation)

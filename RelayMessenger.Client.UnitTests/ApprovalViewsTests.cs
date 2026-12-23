@@ -191,6 +191,7 @@ public class ApprovalViewsTests : IDisposable
         Assert.Equal(2, html.Split("Do not approve this").Length - 1);
         Assert.DoesNotContain("data-testid=\"approval-approve\"", html);
         Assert.DoesNotContain("data-testid=\"approve-refused\"", html);
+        Assert.Contains("data-testid=\"forget-refused\"", html); // it can be removed all the same
         Assert.Contains("data-testid=\"approval-deny\"", html);
 
         // Two that nobody here has: said, and left to the admin.

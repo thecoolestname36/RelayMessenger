@@ -55,6 +55,7 @@ internal sealed class ViewHost
             .AddSingleton(Invites).AddSingleton(new ContactInvites(a.Router, a.Conversations, Nav, a.Nodes))
             .AddSingleton(new LocationSharingService(new GeolocationInterop(js), a.Router, storage, NullLogger<LocationSharingService>.Instance))
             .AddSingleton(sync).AddSingleton(approvals).AddSingleton(new RelayHistoryService(choices)).AddSingleton<NavigationManager>(new FixedAddress())
+            .AddSingleton(new OwnLocation()).AddSingleton<Microsoft.Extensions.Logging.ILogger<Views.NodesView>>(NullLogger<Views.NodesView>.Instance)
             .BuildServiceProvider();
         await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
         try

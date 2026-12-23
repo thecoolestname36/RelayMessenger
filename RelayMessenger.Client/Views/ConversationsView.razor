@@ -84,8 +84,13 @@
                         <div class="conv-card-bottom">
                             <span class="conv-preview">@c.Subtitle</span>
                             @* Only what is on is marked: no mark means off. *@
-                            @if (HistoryStored(c.Key)) { <i class="bi bi-cloud-check conv-mark" role="img" aria-label="History is stored" title="History is stored" data-testid="conv-mark-history"></i> }
-                            @if (NotificationsOn(c.Key)) { <i class="bi bi-bell conv-mark" role="img" aria-label="Notifications are on" title="Notifications are on" data-testid="conv-mark-bell"></i> }
+                            @* The same icons as in the thread's settings pill, so that they mean the same: a hollow cloud is stored and not loaded here. *@
+                            @if (HistoryStored(c.Key))
+                            {
+                                var stored = new ConversationStatus(string.Empty, true);
+                                <i class="bi @HistoryNotice.CloudIcon(stored, Choices.Loads(c.Key)) conv-mark" role="img" aria-label="@HistoryNotice.CloudLabel(stored, Choices.Loads(c.Key))" title="@HistoryNotice.CloudLabel(stored, Choices.Loads(c.Key))" data-testid="conv-mark-history"></i>
+                            }
+                            @if (NotificationsOn(c.Key)) { <i class="bi bi-bell-fill conv-mark" role="img" aria-label="Notifications are on" title="Notifications are on" data-testid="conv-mark-bell"></i> }
                             @if (c.UnreadCount > 0) { <span class="conv-badge" aria-label="@c.UnreadCount unread">@c.UnreadCount</span> }
                         </div>
                     </div>
@@ -154,13 +159,8 @@
                 var bellShown = services && bell.Visible && ServicesId(key) is not null;
                 var extra = (services ? $" · {cloudLabel}" : "") + (bellShown ? $" · Notifications: {bell.Status}" : "");
             }
-            @if (key.DirectNode is { } requestFrom && Conversations.IsRequest(requestFrom))
-            {
-                @* A request has no settings yet: the user decides first. Both act at once; Deny closes the thread, which is gone with it. *@
-                <button type="button" class="pref-page-btn" data-testid="request-deny" @onclick="() => DenyAsync(requestFrom)">Deny</button>
-                <button type="button" class="pref-page-btn pref-page-btn-save" data-testid="request-approve" @onclick="() => ApproveAsync(key, requestFrom)">Approve</button>
-            }
-            else if (key.DirectNode is { } peer)
+            @* A request has no settings yet: the user decides first, below the messages. *@
+            @if (key.DirectNode is { } peer && !Conversations.IsRequest(peer))
             {
                 @* The settings pill: history cloud, how the next message goes (two arrows = Direct, radio waves = Broadcast), bell, gear. The whole pill opens the DM's settings. *@
                 var mode = Router.SendsAs(key);
@@ -174,6 +174,26 @@
                 <button type="button" class="conv-icon-btn conv-pill" aria-label="@label" title="@label" data-testid="channel-settings-button" data-mode="@SendStatusText.DataMode(Router.SendsAs(key))" @onclick="() => Nav.OpenChannelEditor(cfg.Name)">@if (services) { <i class="@historyCloud" aria-hidden="true"></i> }<ModeIcon Mode="Router.SendsAs(key)" /><i class="bi @PositionChannelText.HeaderPinClass(cfg)" data-testid="@(cfg.BroadcastPosition ? "channel-position-pin" : cfg.PositionRequests ? "channel-requests-pin" : "channel-off-pin")" aria-hidden="true"></i>@if (bellShown) { <i class="bi @bell.Icon conv-bell bell-@bell.StateName" data-testid="conv-bell" aria-hidden="true"></i> }<i class="bi bi-gear" aria-hidden="true"></i></button>
             }
         </div>
+
+        @if (openChannel is { RadiosNoteHidden: false } silent && Router.SendsAs(key) == DeliveryMode.Direct && RadioWrote(key))
+        {
+            var approval = Router.BroadcastApproval(key);
+            @* A radio writes here and does not get what is sent Direct. Dismissed, it stays away until the user has sent on Broadcast here. *@
+            <div class="conv-notice conv-notice-top" role="note" data-testid="conv-radios">
+                <span class="conv-notice-text">
+                    <span>Radios do not get what you write.</span>
+                    @if (approval is ApprovalState.Pending) { <span role="status">@BroadcastApprovalText.State(approval.Value)</span> }
+                </span>
+                @* Which button it is, the relay says when it connects: until then there is none. *@
+                @if (!Mqtt.RelayUnknown && !Router.CannotAskForBroadcast && approval != ApprovalState.Pending)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-success" data-testid="conv-radios-ask" @onclick="() => _broadcastFor = silent.Name">
+                        @(approval is null or ApprovalState.Approved ? ChannelSendingText.Confirm : IsAdmin ? ChannelSendingText.ApproveTitle : "Ask the admin for Broadcast")
+                    </button>
+                }
+                <button type="button" class="conv-icon-btn conv-notice-x" aria-label="Dismiss" title="Dismiss" data-testid="conv-radios-dismiss" @onclick="() => Channels.HideRadiosNoteAsync(silent.Name)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+            </div>
+        }
 
         @* A tap on empty space in the thread ends a selection of messages (and its quick row and emoji slot); taps on a message,
            its chips, its quick row or its sender line stop here and keep their own meaning. *@
@@ -315,7 +335,14 @@
 
         @if (key.DirectNode is { } requestPeer && Conversations.IsRequest(requestPeer))
         {
-            <div class="conv-composer conv-request-note" role="status" data-testid="request-note">@ThreadText.RequestNote(Conversations.TitleFor(key))</div>
+            @* The answer to a request stands where the text field will be. Both act at once; Deny closes the thread, which is gone with it. *@
+            <div class="conv-composer conv-request">
+                <div class="conv-request-note" role="status" data-testid="request-note">@ThreadText.RequestNote(Conversations.TitleFor(key))</div>
+                <div class="conv-request-actions">
+                    <button type="button" class="pref-page-btn" data-testid="request-deny" @onclick="() => DenyAsync(requestPeer)">Deny</button>
+                    <button type="button" class="pref-page-btn pref-page-btn-save" data-testid="request-approve" @onclick="() => ApproveAsync(key, requestPeer)">Approve</button>
+                </div>
+            </div>
         }
         else
         {
@@ -344,23 +371,6 @@
                     @if (block != SendBlock.NoKey && Delivery.IsSeenOnWeb(peerNode))
                     {
                         <button type="button" class="btn btn-sm btn-outline-success" data-testid="conv-switch-direct" @onclick="() => Router.ChooseDirectAsync(key)">Switch to Direct</button>
-                    }
-                </div>
-            }
-            @if (openChannel is { } silent && Router.SendsAs(key) == DeliveryMode.Direct && RadioWrote(key))
-            {
-                var approval = Router.BroadcastApproval(key);
-                @* A radio writes here and does not get what is sent Direct. *@
-                <div class="conv-notice" role="note" data-testid="conv-radios">
-                    <span class="conv-notice-text">
-                        <span>Radios do not get what you write.</span>
-                        @if (approval is ApprovalState.Pending) { <span role="status">@BroadcastApprovalText.State(approval.Value)</span> }
-                    </span>
-                    @if (!Router.CannotAskForBroadcast && approval != ApprovalState.Pending)
-                    {
-                        <button type="button" class="btn btn-sm btn-outline-success" data-testid="conv-radios-ask" @onclick="() => _broadcastFor = silent.Name">
-                            @(approval is null or ApprovalState.Approved ? ChannelSendingText.Confirm : IsAdmin ? ChannelSendingText.ApproveTitle : "Ask the admin for Broadcast")
-                        </button>
                     }
                 </div>
             }
@@ -854,7 +864,7 @@
 
     private bool NotificationsOn(ConversationKey key)
         => RelayServices.IsAvailable && ServicesId(key) is { } id
-           && ChatNotes.GetState(id) is { Availability: RelayMessenger.Client.Services.Notifications.ChatNotificationAvailability.Enabled, Mine: true };
+           && ChatNotes.GetState(id) is { Availability: RelayMessenger.Client.Services.Notifications.ChatNotificationAvailability.Enabled, Mine: true, NeedsPermission: false };
 
     // A radio has written here: a Broadcast text from somebody who was never seen on the web app.
     private bool RadioWrote(ConversationKey key)

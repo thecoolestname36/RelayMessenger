@@ -144,7 +144,7 @@ public static class MeshPacketCodec
 
     /// <summary>
     /// Builds a PKI (X25519/AES-CCM) direct message to <paramref name="to"/>.
-    /// <paramref name="wantAck"/> asks the recipient's radio for an acknowledgment: set on our texts only, never on an answer.
+    /// <paramref name="wantAck"/> asks the recipient's radio for an acknowledgment: set on our texts and pins only, never on an answer.
     /// <paramref name="text"/>: it is a text, so it also carries <c>app-kind</c> (<see cref="PkiHeaders"/>).
     /// </summary>
     public static MeshPublish BuildPkiPacket(string region, MeshIdentity me, uint to, byte[] recipientPublicKey, Data data, uint? packetId = null, uint hopLimit = DefaultHopLimit, bool wantAck = false,

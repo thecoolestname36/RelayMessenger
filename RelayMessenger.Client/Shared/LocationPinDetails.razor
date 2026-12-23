@@ -28,6 +28,7 @@
                 {
                     <dl>@foreach (var d in details) { <div><dt>@d.Label</dt><dd>@d.Value</dd></div> }</dl>
                 }
+                @if (status == SendStatus.NotReceived) { <p>@SendStatusText.NotReceivedReason(place.Receipt, where)</p> }
                 @if (place.Refused != BroadcastRefusal.None) { <p>@SendStatusText.Reason(place.Refused, place.Peer is not null)</p> }
                 @if (SendStatusText.OfferLabel(offer, Services.IsAvailable && Services.Access == ServicesAccess.Admin) is { } word)
                 {

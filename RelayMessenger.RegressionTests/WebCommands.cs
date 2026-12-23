@@ -145,7 +145,7 @@ internal static class WebCommands
 
     /// <summary>
     /// <c>webanswer</c>: the admin of <paramref name="adminKey"/> answers: <c>approve</c> (an open request, or an earlier no), <c>deny</c> (an open
-    /// request) or <c>withdraw</c> (takes an approval back). Prints what is saved now, <c>approved [number N]</c> or <c>denied</c>, or the refusal
+    /// request), <c>withdraw</c> (takes an approval back) or <c>forget</c> (an earlier no, as if nobody had asked). Prints what is saved now, <c>approved [number N]</c> or <c>denied</c>, or the refusal
     /// (exit 3).
     /// </summary>
     public static async Task<int> AnswerAsync(byte[] adminKey, string action, string what, string target)
@@ -155,7 +155,8 @@ internal static class WebCommands
             "approve" => ServicesRoutes.ApprovalsAdminApprove,
             "deny" => ServicesRoutes.ApprovalsAdminDeny,
             "withdraw" => ServicesRoutes.ApprovalsAdminWithdraw,
-            _ => throw new ArgumentException("An answer is approve, deny or withdraw."),
+            "forget" => ServicesRoutes.ApprovalsAdminForget,
+            _ => throw new ArgumentException("An answer is approve, deny, withdraw or forget."),
         };
         using var services = await ServicesClient.ConnectAsync(adminKey);
         var id = Target(target, services.PublicKeyBytes)[0].Id; // any id a channel has stands for all of its sides

@@ -26,20 +26,25 @@ public enum PinSend
 /// of the same name) or the conversation with <paramref name="Peer"/>. <paramref name="From"/> put it there first,
 /// <paramref name="AtMs"/> is when (relay time). <paramref name="SendId"/>, <paramref name="Mode"/>, <paramref name="State"/>,
 /// <paramref name="Refused"/>: our latest send there. <paramref name="OnWeb"/>: the web apps have it since a refusal.
-/// <paramref name="Noticed"/>: the user dismissed what the map said about it.
+/// <paramref name="Noticed"/>: the user dismissed what the map said about it. <paramref name="Receipt"/>: what the other person's
+/// device said about that send, in a message; a channel has none.
 /// </summary>
 public sealed record PinPlace(string? Channel, string? ChannelHash, uint? Peer, uint From, long AtMs, uint SendId = 0,
     DeliveryMode Mode = DeliveryMode.Direct, PinSend State = PinSend.None, BroadcastRefusal Refused = BroadcastRefusal.None,
-    bool OnWeb = false, bool Noticed = false)
+    bool OnWeb = false, bool Noticed = false, Receipt Receipt = Receipt.None)
 {
     [JsonIgnore]
     public ConversationKey Conversation => Peer is { } peer ? ConversationKey.ForDirect(peer) : ConversationKey.ForChannel(Channel!);
 
     public bool Is(ConversationKey conversation) => Peer == conversation.DirectNode && (Peer is not null || Channel == conversation.Channel);
 
-    /// <summary>Our send did not reach everybody it was meant for.</summary>
+    /// <summary>Their radio said that it could not take our send.</summary>
     [JsonIgnore]
-    public bool IsProblem => State is PinSend.FellBack or PinSend.Failed or PinSend.NotSent;
+    public bool NotReceived => Receipt.IsRefusal();
+
+    /// <summary>Our send did not reach everybody it was meant for. The other person's device having it beats whatever the relay said.</summary>
+    [JsonIgnore]
+    public bool IsProblem => Receipt != Receipt.Delivered && (NotReceived || State is PinSend.FellBack or PinSend.Failed or PinSend.NotSent);
 }
 
 /// <summary>Meshtastic's waypoint as we last sent it, for sending it again once it is gone from the map (a delete).</summary>

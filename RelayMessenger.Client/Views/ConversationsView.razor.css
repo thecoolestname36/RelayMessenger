@@ -46,6 +46,9 @@
 .conv-note, ::deep .conv-note { font-size: .8rem; color: #e6b84d; padding: 0 10px 4px; }
 /* What stands in the way, above the field, with the button that does something about it. */
 .conv-notice, ::deep .conv-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; padding: 8px 12px; border: 1px solid #5c4b1c; border-radius: 12px; background: #2e2715; color: #e6b84d; font-size: .9rem; }
+/* Under the header: it stays there while the messages scroll. */
+.conv-notice-top, ::deep .conv-notice-top { flex: 0 0 auto; margin: 8px 8px 0; padding-right: 6px; }
+.conv-notice-x, ::deep .conv-notice-x { flex: none; color: inherit; }
 .conv-notice-text, ::deep .conv-notice-text { flex: 1 1 150px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .conv-notice .btn, ::deep .conv-notice .btn { border-radius: 999px; border-color: var(--accent); color: var(--text); }
 .conv-hint, ::deep .conv-hint { font-size: .8rem; color: var(--text-2); text-align: center; padding: 0 10px 6px; }
@@ -59,7 +62,10 @@
 .msg-details dd, ::deep .msg-details dd { margin: 0; }
 .msg-details dd i, ::deep .msg-details dd i { margin-right: 6px; }
 /* A request waits: one line in the composer's place. */
-.conv-request-note, ::deep .conv-request-note { padding: 14px 16px; border-top: 1px solid var(--line); color: var(--text-2); font-size: .9rem; text-align: center; }
+.conv-request, ::deep .conv-request { padding: 12px 16px; border-top: 1px solid var(--line); }
+.conv-request-note, ::deep .conv-request-note { margin-bottom: 10px; color: var(--text-2); font-size: .9rem; text-align: center; }
+.conv-request-actions, ::deep .conv-request-actions { display: flex; gap: 10px; max-width: 420px; margin: 0 auto; }
+.conv-request-actions .pref-page-btn, ::deep .conv-request-actions .pref-page-btn { flex: 1 1 0; justify-content: center; min-height: 44px; }
 .conv-error, ::deep .conv-error { font-size: .8rem; color: #ff6b6b; padding: 0 10px 4px; }
 .conv-bubble.out, ::deep .conv-bubble.out { align-self: flex-end; background: var(--mesh-green); border-color: var(--mesh-green); color: #000; }
 /* Queued (not yet handed to the relay): a dark clock and a faded bubble until it goes out. */
@@ -83,7 +89,7 @@
 .conv-card-bottom, ::deep .conv-card-bottom { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .conv-card .conv-preview, ::deep .conv-card .conv-preview { flex: 1 1 auto; min-width: 0; font-size: .92rem; }
 .conv-card.unread .conv-preview, ::deep .conv-card.unread .conv-preview { color: var(--text); }
-.conv-mark, ::deep .conv-mark { flex: 0 0 auto; color: var(--text-2); font-size: .95rem; }
+.conv-mark, ::deep .conv-mark { flex: 0 0 auto; color: var(--accent); font-size: .95rem; }
 .conv-tile, ::deep .conv-tile { flex: 0 0 46px; height: 46px; border-radius: 12px; background: #333; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; font-size: 1.3rem; line-height: 1; }
 .conv-tile-number, ::deep .conv-tile-number { font-size: 1.15rem; }
 .conv-tile-number small, ::deep .conv-tile-number small { font-size: .65rem; color: var(--text-2); margin-bottom: 2px; }
