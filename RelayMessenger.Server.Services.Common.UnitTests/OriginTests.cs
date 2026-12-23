@@ -35,24 +35,6 @@ public class OriginTests
         }
     }
 
-    /// <summary>One server asks another there (docs/approvals-contract.md §3): no browser has any business on it.</summary>
-    [Fact]
-    public async Task OnInternalPaths_EveryOriginIsRefused_AnAllowedOneAndItsPreflightToo()
-    {
-        await using var app = await TestApp.StartAsync([WebApp]);
-        foreach (var path in new[] { "/internal/test", "/INTERNAL/test", RelayMessenger.Shared.BroadcastCheck.Route })
-        {
-            Assert.Equal(HttpStatusCode.Forbidden, (await app.Client.SendAsync(From(path, WebApp))).StatusCode);
-            var preflight = From(path, WebApp, HttpMethod.Options);
-            preflight.Headers.Add("Access-Control-Request-Method", "POST");
-            var refused = await app.Client.SendAsync(preflight);
-            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
-            Assert.False(refused.Headers.Contains("Access-Control-Allow-Origin"));
-        }
-        Assert.Equal(HttpStatusCode.OK, (await app.Client.SendAsync(From("/internal/test", null))).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await app.Client.SendAsync(From("/internalish", WebApp))).StatusCode); // only that folder
-    }
-
     [Fact]
     public async Task AnEmptyList_RefusesEveryBrowser_ButNotARequestWithoutAnOrigin()
     {

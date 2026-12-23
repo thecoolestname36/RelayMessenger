@@ -17,8 +17,8 @@ public enum ClientKind
     Device = 1,
 
     /// <summary>
-    /// A read-only service account (<c>RelayAuth:Services</c>), e.g. a module of the Services host. It subscribes to
-    /// <c>msh/</c> and the <c>web/</c> service filters and never publishes: a publishing account would reach radios.
+    /// A module of Relay Services, on the endpoint for them alone, with their key proven. It subscribes to
+    /// <c>msh/</c> and the <c>web/</c> service filters and never publishes: a publishing module would reach radios.
     /// </summary>
     Service = 2,
 }
@@ -33,9 +33,12 @@ public static class ClientKinds
     /// <paramref name="devicePort"/> to make it the radio port, or -1 to make it stand in for the WebSocket endpoint.
     /// </summary>
     public static bool IsDevicePort(IMqttChannelAdapter adapter, int devicePort)
-        => adapter.LocalEndPoint is IPEndPoint { Port: var p } && p == devicePort;
+        => IsPort(adapter, devicePort);
 
-    /// <summary>Key under which the login name of the connection that made the session is kept ("" for a web session).</summary>
+    /// <summary>True when the connection arrived on that TCP port. It is the port the connection is on, nothing a client says.</summary>
+    public static bool IsPort(IMqttChannelAdapter adapter, int port) => adapter.LocalEndPoint is IPEndPoint { Port: var p } && p == port;
+
+    /// <summary>Key under which the login name of the connection that made the session is kept ("" for a web session and for Relay Services).</summary>
     public const string LoginKey = "relay-login";
 
     /// <summary>The login name the session was made with; "" for a web session and for unknown sessions.</summary>

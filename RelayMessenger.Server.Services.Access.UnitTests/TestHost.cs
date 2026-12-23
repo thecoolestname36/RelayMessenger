@@ -8,9 +8,11 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using RelayMessenger.Server.Services.Access.Services;
 using RelayMessenger.Server.Services.Common;
 using RelayMessenger.Server.Services.Common.Approvals;
 using RelayMessenger.Server.Services.Common.Hub;
+using RelayMessenger.Server.Services.Common.Relay;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
@@ -82,7 +84,6 @@ internal sealed class RecordingRule : IApprovalRule
 /// <summary>Common and Access on an in-memory test server, as the host composes them, with a module's rule before and after <see cref="Rule"/>.</summary>
 internal sealed class TestHost : IAsyncDisposable
 {
-    public const string RelayKey = "relay-test-key";
     public const string WebApp = "https://app.example.com";
 
     private readonly WebApplication _app;
@@ -105,7 +106,7 @@ internal sealed class TestHost : IAsyncDisposable
     public IApprovals Approvals => Services.GetRequiredService<IApprovals>();
     public string StateFile => Path.Combine(Dir, "approvals.json");
 
-    public static async Task<TestHost> StartAsync(TestIdentity[]? admins = null, int? maxRequests = null, string? dir = null, string relayKey = RelayKey,
+    public static async Task<TestHost> StartAsync(TestIdentity[]? admins = null, int? maxRequests = null, string? dir = null,
         Dictionary<string, string?>? settings = null, Action<WebApplicationBuilder>? configure = null)
     {
         var ownsDir = dir is null;
@@ -119,7 +120,6 @@ internal sealed class TestHost : IAsyncDisposable
             ["Services:Region"] = "US",
             ["Services:StateDirectory"] = ".",
             ["Services:AllowedOrigins:0"] = WebApp,
-            ["Access:RelayKey"] = relayKey,
         };
         for (var i = 0; i < (admins?.Length ?? 0); i++) all[$"Access:AdminKeys:{i}"] = admins![i].Key;
         if (maxRequests is { } max) all["Access:MaxApprovalRequests"] = max.ToString();
@@ -156,20 +156,14 @@ internal sealed class TestHost : IAsyncDisposable
 
     // ---- The relay ----
 
-    /// <summary>Asks as the relay does, or with another key (null: none) and headers.</summary>
-    public Task<HttpResponseMessage> QuestionAsync(object question, string? key = RelayKey, string? origin = null)
-    {
-        var request = new HttpRequestMessage(HttpMethod.Post, BroadcastCheck.Route) { Content = JsonContent.Create(question, question.GetType()) };
-        if (key is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        if (origin is not null) request.Headers.Add("Origin", origin);
-        return Client.SendAsync(request);
-    }
+    /// <summary>The answer to the relay's question, as the connection to the relay gets it (<see cref="IBroadcastAnswers"/>); null for none.</summary>
+    public Task<bool?> QuestionAsync(BroadcastQuestion question) => Services.GetRequiredService<ApprovalBook>().MayBroadcastAsync(question);
 
     private async Task<bool> IsAllowedAsync(BroadcastQuestion question)
     {
-        var response = await QuestionAsync(question);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        return (await response.Content.ReadFromJsonAsync<BroadcastAnswer>())!.Allowed!.Value;
+        var allowed = await QuestionAsync(question);
+        Assert.NotNull(allowed);
+        return allowed.Value;
     }
 
     /// <summary>May a packet of this channel pass?</summary>

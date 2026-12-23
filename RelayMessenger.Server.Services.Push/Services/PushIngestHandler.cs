@@ -7,7 +7,7 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.Push.Services;
 
 /// <summary>
-/// Push's relay ingest (<c>AddRelayConnection&lt;PushIngestHandler&gt;("push", "Push:Relay")</c>): subscribes the channel and PKI
+/// Push's relay ingest (<c>AddRelayConnection&lt;PushIngestHandler&gt;("push")</c>): subscribes the channel and PKI
 /// topics of the region and the texts on <c>web/</c> of every scope, and hands each packet to <see cref="Alerts"/>. It only reads: a service account cannot publish.
 /// </summary>
 public sealed class PushIngestHandler(IOptions<ServicesOptions> services, Alerts alerts, ILogger<PushIngestHandler> log) : IRelayPacketHandler

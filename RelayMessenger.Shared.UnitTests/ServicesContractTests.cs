@@ -77,11 +77,11 @@ public class ServicesWireTests
     public void TheRelaysQuestion_AsJson()
     {
         var web = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
-        Assert.Equal("{\"channel\":\"Hikers\",\"hash\":113}", System.Text.Json.JsonSerializer.Serialize(new BroadcastQuestion("Hikers", 113), web));
-        Assert.Equal("{\"from\":\"07a3\",\"to\":\"!00002601\"}", System.Text.Json.JsonSerializer.Serialize(new BroadcastQuestion(From: "07a3", To: "!00002601"), web));
-        Assert.True(System.Text.Json.JsonSerializer.Deserialize<BroadcastAnswer>("{\"allowed\":true}", web)!.Allowed);
+        Assert.Equal("{\"channel\":\"Hikers\",\"hash\":113,\"id\":5}", System.Text.Json.JsonSerializer.Serialize(new BroadcastQuestion("Hikers", 113, Id: 5), web));
+        Assert.Equal("{\"from\":\"07a3\",\"to\":\"!00002601\",\"id\":6}", System.Text.Json.JsonSerializer.Serialize(new BroadcastQuestion(From: "07a3", To: "!00002601", Id: 6), web));
+        Assert.Equal(new BroadcastAnswer(true, 6), System.Text.Json.JsonSerializer.Deserialize<BroadcastAnswer>("{\"allowed\":true,\"id\":6}", web));
         Assert.Null(System.Text.Json.JsonSerializer.Deserialize<BroadcastAnswer>("{}", web)!.Allowed); // says nothing: no answer
-        Assert.StartsWith("/internal/", BroadcastCheck.Route); // apart from what browsers may reach
+        Assert.Equal("/approval", BroadcastCheck.Route); // on the relay, beside /msh: apart from MQTT
     }
 
     [Fact]

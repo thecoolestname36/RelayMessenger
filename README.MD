@@ -22,8 +22,8 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
   - A raw TCP listener on port `1883` for Meshtastic nodes.
   - MQTT-over-WebSocket at `/msh` (served as `wss://`) for web clients.
   - It enforces a topic ACL, stamps each packet with its time and source, and forwards the bytes untouched. It never decrypts, stores or publishes. `msh/` is the Meshtastic mesh; `web/` carries what goes between web apps (messages and Direct channels), for a web session with a proven key only: a radio can neither subscribe nor publish there.
-  - With Relay Services registered (`Approval:Url`), it asks them before it passes on what a web app sends on `msh/`. Radios always pass.
-- **Relay Services (`RelayMessenger.Server.Services`)**: a separate, optional process with a REST API and a SignalR hub. It reads the relay with a read-only account. Without it, chat, map and messages still work. Its modules:
+  - With Relay Services in its settings (`RelayServices`), it asks them before it passes on what a web app sends on `msh/`. Radios always pass.
+- **Relay Services (`RelayMessenger.Server.Services`)**: a separate, optional process with a REST API and a SignalR hub. It connects to the relay on a port of its own ([below](#how-relay-services-talks-to-the-relay)). Without it, chat, map and messages still work. Its modules:
   - **Access**: the admins, and what they approved: Broadcast, notifications and history, each for a channel or a conversation.
   - **History**: with a store, the encrypted packets and sealed messages of the conversations approved for it.
   - **Push**: Web Push notifications for the conversations approved for them, for a message a web app sent.
@@ -40,6 +40,37 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
 - **UI**: a single page in the style of the Meshtastic Android app, with bottom tabs for Conversations (channels and messages in one list, newest first), Nodes, Map, Settings and Connection. Connection has a live packet stream for debugging: decrypted packets in full, and undecryptable ones with their ciphertext truncated.
 
 See `docs/architecture.md` for the full flow and for how to configure physical nodes.
+
+### How Relay Services talks to the relay
+The relay has a port for Relay Services alone, beside the one for web clients and the one for radios. Relay Services opens three WebSockets to it, one for each
+module. The relay never calls Relay Services.
+
+```
+                                    RELAY SERVER
+ Web clients ── tunnel or proxy ──> port 5000   web clients, and radios behind the Meshtastic phone app
+ Radios ──────────────────────────> port 1883   radios
+                          firewall
+ RELAY SERVICES ─────────────╪────> port 5002   Relay Services only
+   History  <── a copy of each packet ───────────  /msh
+   Push     <── a copy of each packet ───────────  /msh
+   Access   <── "may this web app broadcast?" ───  /approval
+            ─── yes / no ───────────────────────>
+```
+
+- **The firewall keeps the port to the Relay Services server**, and no tunnel or proxy leads to it, so nobody on the internet can reach it:
+  `sudo ufw allow from <address of Relay Services> to any port 5002 proto tcp`.
+- **There is no password.** Relay Services has an X25519 key pair. It makes the pair itself (`relay.key` in its state folder), and the relay has only the public half in its
+  settings. At each login the relay sends a random challenge that only the holder of the private key can answer, as web clients prove their identity.
+  Nothing that goes over the network can be used to log in again.
+- **Each login works only on its own port.** The relay takes Relay Services' key on no other port, and neither a web client nor a radio on this one.
+- **History and Push only listen**: the relay refuses everything they publish. **Access only answers**: no MQTT runs on its connection, so it gets no packet and can send
+  none. Nothing stored can get back to a radio on any of the three.
+- **The relay asks for each packet a web app sends on `msh/`** and passes it on only after a yes. No connection, or no answer within 2 seconds, is a no. Radios always
+  pass, and `web/` is never asked about. Without Relay Services in its settings the relay asks nobody, and every web app may broadcast.
+- Each lost connection is opened again by itself, after 1 to 30 seconds. `/health/ready` on Relay Services says which one is down.
+
+The traffic between the two servers is not encrypted unless you put TLS on the port (an `https://` URL with a `Certificate`, and `wss://` in `Services:RelayUrl`). Messages
+are sealed either way.
 
 ## Key Technical Notes
 - **Strict Protocol Compliance**: Everything under `msh/#` is standard Meshtastic binary Protobuf (`ServiceEnvelope` on `msh/{region}/2/e/{channel}/{!gateway}`). JSON is forbidden for mesh data. `web/` is not Meshtastic and no radio sees it; JSON appears only inside its sealed payload.
@@ -164,11 +195,11 @@ renewal): restart it after changing anything else.
 |---|---|---|
 | `Kestrel:Endpoints:Web:Url` | `http://localhost:5000` | Where the web endpoint listens: HTTP plus the `/msh` WebSocket. Put TLS in front of it (a tunnel or proxy) or give it an `https://` URL with a `Certificate` |
 | `Kestrel:Endpoints:Radio:Url` | `http://*:1883` | The raw MQTT listener for radios with their own Wi-Fi or Ethernet. Remove the endpoint for no raw listener (radios then use the phone app). An `https://` URL with a `Certificate` gives MQTT over TLS |
+| `Kestrel:Endpoints:Services:Url` | none | The port for Relay Services alone, e.g. `http://192.168.1.11:5002`. It takes nobody else, and they can log in on no other. Let the firewall take it from their server only, and lead no tunnel or proxy to it |
+| `RelayServices:PublicKey` | none | The public key of Relay Services. They write it to their log at every start, and `scripts/release-services.sh --key` prints it. With this or the port set, the relay asks them before it passes on what a web app sends on `msh/`, and refuses while they are not connected. Without both, nothing needs an approval |
+| `RelayServices:AsksForApproval` | `true` | `false`: the relay never asks, and every web app may broadcast; Relay Services then serves history and notifications only |
 | `RelayAuth:Device:Username` / `Password` | none | The radio login. Both must be set, or no radio can connect (the relay warns at start-up). This is a secret: keep it in `appsettings.Local.json` or an environment variable |
 | `RelayAuth:Web:AllowedOrigins` | `[]` | Browser origins allowed to open the `/msh` WebSocket (`https://relay-app.example.com`, or `*.example.com` for subdomains). **Empty allows every origin**: set it in production |
-| `RelayAuth:Services` | `[]` | Read-only accounts (`Username`, `Password`) for Relay Services: one each for History and Push. They can subscribe but never publish. Secrets; never reuse the radio login |
-| `Approval:Url` | empty | The address of Relay Services as the relay reaches it (`http://host:port`, nothing after it). Set, the relay asks them before it passes on what a web app sends on `msh/`, and refuses while they do not answer. Empty: nothing needs an approval |
-| `Approval:Key` | empty | The secret the relay shows with that question: Relay Services' `Access:RelayKey`. Needed with `Approval:Url` |
 | `RateLimit:Enabled` | `true` | Publish limits for web sessions (both below); a client over the limit is disconnected. Radios are not limited |
 | `RateLimit:Web:PermitsPerSecond` / `Burst` | `1` / `3` | Average publishes per second on `msh/`, and how many may go back to back |
 | `RateLimit:WebDirect:PermitsPerSecond` / `Burst` | `1` / `3` | The same for `web/` (messages and Direct channels), counted apart, so a Direct text and a mesh packet never wait for each other |
@@ -183,14 +214,12 @@ Example `appsettings.Local.json` for a relay behind a tunnel on the same machine
 
 ```json
 {
+  "Kestrel": { "Endpoints": { "Services": { "Url": "http://192.168.1.11:5002" } } },
   "RelayAuth": {
     "Device": { "Username": "radio", "Password": "a-long-random-password" },
-    "Web": { "AllowedOrigins": [ "https://messenger.example.com" ] },
-    "Services": [
-      { "Username": "history", "Password": "another-long-random-password" },
-      { "Username": "push", "Password": "a-third-long-random-password" }
-    ]
-  }
+    "Web": { "AllowedOrigins": [ "https://messenger.example.com" ] }
+  },
+  "RelayServices": { "PublicKey": "<the public key of Relay Services>" }
 }
 ```
 
@@ -199,29 +228,27 @@ Direct HTTPS with Let's Encrypt certificate files, plain-HTTP LAN setups and rad
 
 ### Relay Services (`RelayMessenger.Server.Services`)
 
-Optional: leave it out, and leave the client's `RelayServices:Url` empty, for chat, map and messages only. To have an admin approve what web apps broadcast, register it at the relay (`Approval:Url`, above). The same
-sources apply as for the relay. A value it cannot use (a malformed address, an empty region, a missing relay account) stops it at
+Optional: leave it out, and leave the client's `RelayServices:Url` empty, for chat, map and messages only. To have an admin approve what web apps broadcast, give the relay its public key and a port for it (`RelayServices:PublicKey` and `Kestrel:Endpoints:Services`, above). The same
+sources apply as for the relay. A value it cannot use (a malformed address, an empty region, a key that is none) stops it at
 start-up with a message.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `Kestrel:Endpoints:Web:Url` | `http://localhost:5100` | Where the REST API and the hub listen. Put TLS in front, on its own hostname, without asking browsers for client certificates |
-| `Services:RelayUrl` | `ws://localhost:5000/msh` | The relay: `ws(s)://host/msh` or `mqtt(s)://host:1883`. The default fits a relay on the same machine |
+| `Services:RelayUrl` | `ws://localhost:5002/msh` | The relay's port for Relay Services: `ws(s)://host:5002/msh`. The default fits a relay on the same machine |
+| `Services:PrivateKey` | generated | The private key for the relay (base64 X25519). Leave it empty: it is then made at the first start and kept in `relay.key` in the state folder. A lost or new key means a new `RelayServices:PublicKey` at the relay |
 | `Services:Region` | `US` | The root-topic region. It must match the client's `MqttSettings:Region` |
 | `Services:AllowedOrigins` | `[]` | Web app origins allowed. **Empty refuses every browser** |
-| `Services:StateDirectory` | `.` | Where `approvals.json` (what the admins answered) and `subscriptions.json` are saved. Back them up |
+| `Services:StateDirectory` | `.` | Where `relay.key` (the private key for the relay), `approvals.json` (what the admins answered) and `subscriptions.json` are saved. Back them up |
 | `Access:AdminKeys` | `[]` | Admins: base64 X25519 **public** keys (see below) |
-| `Access:RelayKey` | empty | The secret of the relay's question: the relay's `Approval:Key`. Empty: the route `/internal/v1/broadcast/check` is not there. The route is for the relay alone, on the LAN: no tunnel or proxy may forward it. A relay on another machine needs an endpoint on the LAN (`Kestrel:Endpoints:Lan:Url`) |
 | `Access:MaxApprovalRequests` | `100` | Most approval requests waiting for an admin at once |
 | `History:Enabled` | `true` | Turn history off: its routes answer 404 and nothing is stored |
 | `Store:Url` | empty | The [store](#store-relaymessengerserverstore), e.g. `http://192.168.1.13:5200`. Empty: no history; everything else works |
 | `Store:Key` | empty | The store's shared secret, the same value as in its settings |
 | `History:PingIntervalSeconds` | `5` | How often History pings the relay (1 to 60), so that it knows on a quiet link that nothing was missed |
-| `History:Relay:Username` / `Password` | none | Its account from the relay's `RelayAuth:Services` |
 | `Push:Enabled` | `false` | Turn notifications on |
 | `Push:VapidSubject` | none | Required with Push: a `mailto:` or `https:` contact the push services can reach |
 | `Push:Vapid:PrivateKey` | generated | Made and saved in `appsettings.Local.json` on the first start. Keep it: a new key ends every subscription |
-| `Push:Relay:Username` / `Password` | none | Its account from the relay's `RelayAuth:Services` |
 | `Push:ExtraEndpointOrigins` | `[]` | For the regression run's fake push service only. Leave it empty: it widens where the server may send requests |
 
 The schema is [`RelayMessenger.Server.Services/appsettings.schema.json`](RelayMessenger.Server.Services/appsettings.schema.json).
@@ -231,17 +258,15 @@ Example `appsettings.Local.json`:
 ```json
 {
   "Services": {
-    "RelayUrl": "ws://localhost:5000/msh",
+    "RelayUrl": "ws://192.168.1.11:5002/msh",
     "Region": "US",
     "AllowedOrigins": [ "https://messenger.example.com" ]
   },
-  "Access": { "AdminKeys": [ "<your public key>" ], "RelayKey": "a-fourth-long-random-value" },
-  "Store": { "Url": "http://192.168.1.13:5200", "Key": "a-fifth-long-random-value" },
-  "History": { "Relay": { "Username": "history", "Password": "another-long-random-password" } },
+  "Access": { "AdminKeys": [ "<your public key>" ] },
+  "Store": { "Url": "http://192.168.1.13:5200", "Key": "a-long-random-value" },
   "Push": {
     "Enabled": true,
-    "VapidSubject": "mailto:you@example.com",
-    "Relay": { "Username": "push", "Password": "a-third-long-random-password" }
+    "VapidSubject": "mailto:you@example.com"
   }
 }
 ```
@@ -250,6 +275,17 @@ Example `appsettings.Local.json`:
 service on its server and ask before switching to the new release; `--rollback` goes back. They release tags, never a
 branch: the newest `release/v*` tag on GitHub's `main`, checked out detached (`scripts/release-tag.sh`), so tag a release and push the tag
 before releasing it. A tag that moved after it was released is refused; to go back, use `--rollback`.
+
+**Connecting it to the relay.** Relay Services logs in with a key pair, not with a password ([how](#how-relay-services-talks-to-the-relay)).
+1. On the Relay Services server, run `scripts/release-services.sh --key`. It prints the public key, and makes the key pair first when there is none.
+2. In the relay's settings, put the public key in `RelayServices:PublicKey` and open a port with `Kestrel:Endpoints:Services:Url`. Restart the relay.
+3. On the relay's server, let the firewall take that port from the Relay Services server only.
+4. In Relay Services' settings, point `Services:RelayUrl` at that port and restart it. Its log then says "is connected on" for `admin` and "subscribed on" for
+   `history` and `push`. If the key is not the one the relay has, both logs show the public key that was used.
+
+The release scripts copy the settings into each release, so there "restart" means releasing again: `--no-pull` builds what is checked out.
+
+To replace the key, delete `relay.key` in the state folder, then do steps 1 and 2 again and restart both. The private key never leaves that server.
 
 **Becoming the admin.** The admin is an identity (key pair) in the web app; Relay Services is told its **public** key.
 1. Open the app, Settings → Security, and copy the **public key** (never the private key: only the

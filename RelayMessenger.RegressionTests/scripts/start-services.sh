@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Starts (or with --restart, stops and starts again; --stop stops it alone) Relay Services of a stack: Development settings, the
 # run's admin key as Access:AdminKeys, its own state folder ($REG_RUN/state, so approvals and subscriptions
-# survive a restart), the stack's relay as Services:RelayUrl, the stack's store as Store:Url (history survives the restart there), on a
-# registered stack the relay's shared key as Access:RelayKey, and the fake push service's origin as an allowed push endpoint.
+# survive a restart), the stack's relay as Services:RelayUrl, the stack's store as Store:Url (history survives the restart there),
+# the run's key for the relay (Services:PrivateKey), and the fake push service's origin as an allowed push endpoint.
 #   start-services.sh [--stop|--start|--wait|--restart]
 set -euo pipefail
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,10 +27,9 @@ mkdir -p "$RUN/state"
 # The VAPID key is made here, once per run (and kept over restarts): left to the host it would write appsettings.Local.json into the
 # project folder, and the host's options factory runs twice in one process (see the report), failing on the second run.
 [ -s "$RUN/vapid.key" ] || head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '=' > "$RUN/vapid.key"
-RELAY_KEY=""; [ ! -f "$RUN/approval.key" ] || RELAY_KEY="$(cat "$RUN/approval.key")"
 # Its own session (setsid), so stop-stack.sh can end it with its children.
-ASPNETCORE_ENVIRONMENT=Development Services__StateDirectory="$RUN/state" Services__RelayUrl="ws://127.0.0.1:$RELAY_PORT/msh" \
-  Store__Url="http://127.0.0.1:$STORE_PORT" Access__RelayKey="$RELAY_KEY" \
+ASPNETCORE_ENVIRONMENT=Development Services__StateDirectory="$RUN/state" Services__RelayUrl="ws://127.0.0.1:$((RELAY_PORT + 2))/msh" \
+  Store__Url="http://127.0.0.1:$STORE_PORT" Services__PrivateKey="$(cat "$RUN/services.key")" \
   Access__AdminKeys__0="$(cat "$RUN/admin.pub")" Push__Vapid__PrivateKey="$(cat "$RUN/vapid.key")" Push__ExtraEndpointOrigins__0="http://127.0.0.1:$FAKEPUSH_PORT" \
   Kestrel__Endpoints__Web__Url="http://127.0.0.1:$SERVICES_PORT" \
   setsid dotnet run --no-build --project "$REPO/RelayMessenger.Server.Services/RelayMessenger.Server.Services.csproj" --no-launch-profile >> "$RUN/services.log" 2>&1 < /dev/null &

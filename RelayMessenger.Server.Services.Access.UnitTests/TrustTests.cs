@@ -49,18 +49,18 @@ public class TrustTests
     }
 
     [Fact]
-    public void TheOptions_AreTheAdmins_TheRelaysKey_AndTheRequestCap()
-        => Assert.Equal(["AdminKeys", "MaxApprovalRequests", "RelayKey"], typeof(AccessOptions).GetProperties().Select(p => p.Name).Order());
+    public void TheOptions_AreTheAdmins_AndTheRequestCap()
+        => Assert.Equal(["AdminKeys", "MaxApprovalRequests"], typeof(AccessOptions).GetProperties().Select(p => p.Name).Order());
 
     [Fact]
     public void TheOptionsValidator_RefusesABadKeyAndACapBelowOne_WithoutEchoingTheValue()
     {
         var validator = new AccessOptionsValidator();
         Assert.True(validator.Validate(null, new AccessOptions()).Succeeded);
-        Assert.True(validator.Validate(null, new AccessOptions { AdminKeys = [new TestIdentity().Key], RelayKey = "a-shared-key", MaxApprovalRequests = 1 }).Succeeded);
-        var bad = validator.Validate(null, new AccessOptions { AdminKeys = ["secret-private-key", ""], RelayKey = "secret key", MaxApprovalRequests = 0 });
+        Assert.True(validator.Validate(null, new AccessOptions { AdminKeys = [new TestIdentity().Key], MaxApprovalRequests = 1 }).Succeeded);
+        var bad = validator.Validate(null, new AccessOptions { AdminKeys = ["secret-private-key", ""], MaxApprovalRequests = 0 });
         Assert.True(bad.Failed);
-        Assert.Equal(4, bad.Failures!.Count());
+        Assert.Equal(3, bad.Failures!.Count());
         Assert.DoesNotContain(bad.Failures!, f => f.Contains("secret"));
     }
 
@@ -79,7 +79,6 @@ public class TrustTests
         var options = host.Services.GetRequiredService<IOptions<AccessOptions>>().Value;
         Assert.Equal([admin.Key], options.AdminKeys);
         Assert.Equal(7, options.MaxApprovalRequests);
-        Assert.Equal(TestHost.RelayKey, options.RelayKey);
-        Assert.Equal((100, ""), (new AccessOptions().MaxApprovalRequests, new AccessOptions().RelayKey));
+        Assert.Equal(100, new AccessOptions().MaxApprovalRequests);
     }
 }

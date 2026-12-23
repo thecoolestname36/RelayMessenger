@@ -28,9 +28,6 @@ public static class HistoryModule
 {
     public const string Section = "History";
 
-    /// <summary>Where the relay account is read from (<c>History:Relay</c>).</summary>
-    public const string RelaySection = Section + ":Relay";
-
     /// <summary>The longest one call to the store may take. It is on the LAN and answers from memory.</summary>
     private static readonly TimeSpan StoreTimeout = TimeSpan.FromSeconds(5);
 
@@ -70,7 +67,7 @@ public static class HistoryModule
         services.TryAddSingleton<HistoryRelayState>();
         services.TryAddSingleton<IHistoryService, HistoryService>();
         services.TryAddSingleton<HistoryIngest>();
-        services.AddRelayConnection<HistoryIngest>("history", RelaySection,
+        services.AddRelayConnection<HistoryIngest>("history",
             TimeSpan.FromSeconds(configuration.GetSection(Section).GetValue(nameof(HistoryOptions.PingIntervalSeconds), HistoryOptions.DefaultPingIntervalSeconds)));
         services.AddHostedService<HistoryTidy>();
         return services.AddModuleControllers(typeof(HistoryModule).Assembly);

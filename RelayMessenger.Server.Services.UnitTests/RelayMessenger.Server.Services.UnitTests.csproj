@@ -21,6 +21,7 @@
     <Compile Include="..\RelayMessenger.Client\Services\Mesh\ChannelSigner.cs" Link="Linked\ChannelSigner.cs" />
     <Compile Include="..\RelayMessenger.Client\Services\Mesh\DirectChannelKeys.cs" Link="Linked\DirectChannelKeys.cs" />
     <Compile Include="..\RelayMessenger.Server.Relay.UnitTests\TestRelay.cs" Link="Linked\TestRelay.cs" />
+    <Compile Include="..\RelayMessenger.Server.Relay.UnitTests\TestApprovalEndpoint.cs" Link="Linked\TestApprovalEndpoint.cs" />
     <Compile Include="..\RelayMessenger.Server.Relay.UnitTests\WebDirectSupport.cs" Link="Linked\WebDirectSupport.cs" />
   </ItemGroup>
 

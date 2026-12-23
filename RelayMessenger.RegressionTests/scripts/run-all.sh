@@ -91,7 +91,7 @@ stop_all() { for g in $(seq 1 ${#GROUPS_OF[@]}); do (stack "$g"; "$PROJECT/scrip
 
 if [ "$SERIAL" -eq 1 ] && [ "$START" -eq 0 ]; then
   rm -f "$RUN/results.log"
-  if [ -f "${REG_RUN:-$RUN}/approval.key" ]; then scripts $REGISTERED; else scripts $PLAIN; fi
+  if [ -f "${REG_RUN:-$RUN}/asks-for-approval" ]; then scripts $REGISTERED; else scripts $PLAIN; fi
 elif [ "$SERIAL" -eq 1 ]; then
   "$PROJECT/scripts/start-stack.sh" || exit 1
   rm -f "$RUN/results.log"

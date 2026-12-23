@@ -15,12 +15,12 @@ node RelayMessenger.RegressionTests/browser/01-identity.mjs
 RelayMessenger.RegressionTests/scripts/stop-stack.sh
 ```
 
-There are **two kinds of stack**. A plain one has a relay alone: nothing on `msh/` needs an approval. `start-stack.sh --registered` gives the
-relay `Approval:Url` and a key made for the run (`run/approval.key`), so what a web app broadcasts needs an admin's approval;
+There are **two kinds of stack**. On a plain one the relay never asks (`RelayServices:AsksForApproval` false): nothing on `msh/` needs an approval. `start-stack.sh --registered`
+leaves it on (the file `run/asks-for-approval`), so what a web app broadcasts needs an admin's approval. On both, Relay Services logs in with a key made for the run (`run/services.key`);
 `lib.mjs` exports `REGISTERED`. A script whose name holds `-registered` runs only on such a stack: `run-all.sh` puts those in a group of
 their own (`--serial`: on a second stack at the end), after it approved Broadcast for LongFast there, which 01 to 03 need. Every stack has a store.
 
-`run-all.sh` runs its groups side by side, each on its own stack: relay 5000, 5010, ..., radio port 1883, 1893, ..., Relay Services
+`run-all.sh` runs its groups side by side, each on its own stack: relay 5000, 5010, ... (its port for Relay Services is 2 higher), radio port 1883, 1893, ..., Relay Services
 5100, 5110, ..., store 5200, 5210, ..., fake push service 5199, 5209, ..., DevTools 9333, 9343, ... and run folder `run/g1`, `run/g2`, ...; they share one build
 and the client host on 5001. The variables `RELAY_PORT`, `RADIO_PORT`, `SERVICES_PORT`, `STORE_PORT`, `FAKEPUSH_PORT`, `CDP_PORT`, `REG_RUN`,
 `RADIO_HOST` and `RELAY_WS` tell the stacks apart (`stack()` in `run-all.sh`; `NO_BUILD=1 NO_CLIENT=1` for all but the first). The tool
@@ -63,7 +63,7 @@ build there). A full run takes about 28 minutes, much longer with `--serial` (12
   replies typed as "Bob" (who has the admin key, and turns on notifications for one channel and the DM), "Alice" a second web app on the other origin whose DM with Bob is Direct), takes phone screenshots, and `compose.html` lays them out. The map tiles come from OpenFreeMap over the
   internet (no key; the regression run itself stubs them). Any node that is not part of the demo (a real browser left open on
   `localhost:5001` joins the local relay) is removed before the map is shot. Use made-up names and places only.
-- `run/` (git-ignored): the admin key, the shared key of a registered stack, Services' state (`state/`), logs, the browser profile, `results.log`.
+- `run/` (git-ignored): the admin key, the key of Relay Services, Services' state (`state/`), logs, the browser profile, `results.log`.
 
 To test against the real firmware by hand (`meshtasticd`), see "Testing Against Real Firmware" in the root [AGENTS.md](../AGENTS.md).
 

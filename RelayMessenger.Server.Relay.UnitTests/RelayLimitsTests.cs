@@ -161,8 +161,7 @@ public class RelayLimitsTests
         {
             var probe = new Probe { Client = new MqttClientFactory().CreateMqttClient() };
             probe.Client.ApplicationMessageReceivedAsync += e => { probe.Record(e); return Task.CompletedTask; };
-            await probe.Client.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", relay.Port).WithProtocolVersion(MqttProtocolVersion.V500)
-                .WithClientId("relay-push-1").WithCredentials(TestRelay.ServiceUser, TestRelay.ServicePassword).Build());
+            await probe.Client.ConnectAsync(TestRelay.ServiceOptions(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", relay.Port), clientId: "relay-push-1"));
             await probe.SubscribeAsync();
             return probe;
         }

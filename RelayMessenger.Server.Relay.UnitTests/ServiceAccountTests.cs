@@ -1,15 +1,15 @@
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
+using RelayMessenger.Server.Relay.Broker;
 using RelayMessenger.Server.Relay.Settings;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Relay.UnitTests;
 
-/// <summary>Service accounts (<c>RelayAuth:Services</c>) read <c>msh/</c> and never publish: a publishing account would reach radios.</summary>
+/// <summary>The modules of Relay Services prove their key, read <c>msh/</c> and never publish: a publishing one would reach radios.</summary>
 public class ServiceAccountTests
 {
     private static readonly string Topic = TestRelay.TopicOf();
@@ -56,27 +56,14 @@ public class ServiceAccountTests
         Assert.Contains(watcher.Mesh(), m => m.Topic == Topic);
 
         // A service's Will is refused like any publish of the account.
-        Assert.Equal(0, await relay.ConnectWithWillAndDropAsync(TestRelay.ServiceUser, TestRelay.ServicePassword, Topic, TestEnvelope.Build(7, 101)));
+        var service = new MqttClientFactory().CreateMqttClient();
+        await service.ConnectAsync(TestRelay.ServiceOptions(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", relay.Port).WithWillTopic(Topic).WithWillPayload(TestEnvelope.Build(7, 101))));
+        service.Dispose(); // the socket closes without a DISCONNECT
         for (var i = 0; i < 250 && (await relay.Server.GetClientsAsync()).Count > 2; i++) await Task.Delay(20); // the two probes stay
         await Task.Delay(300); // the broker dispatches a Will just after the connection ends
         await relay.SentinelAsync(sender, watcher);
         Assert.Single(watcher.Mesh(), m => m.Topic == Topic); // only the radio's
         Assert.Contains(relay.Log.Snapshot(), l => l.Level == LogLevel.Warning && l.Text.Contains("unauthorized publish", StringComparison.Ordinal) && l.Text.Contains("Service"));
-    }
-
-    [Fact]
-    public async Task ServiceAccount_WithTheAuthMethod_IsStillAService()
-    {
-        // Like a radio, a username makes a service whatever else the CONNECT carries.
-        await using var relay = await TestRelay.StartAsync();
-        var identity = TestIdentity.Create();
-        var builder = new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", relay.Port).WithProtocolVersion(MqttProtocolVersion.V500)
-            .WithCredentials(TestRelay.ServiceUser, TestRelay.ServicePassword);
-        RelayAuthHandler.Apply(builder, identity.PrivateKey, identity.PublicKey, "svc-with-method");
-        var client = new MqttClientFactory().CreateMqttClient();
-        Assert.Equal(MqttClientConnectResultCode.Success, (await client.ConnectAsync(builder.Build())).ResultCode);
-        var result = await client.PublishBinaryAsync(Topic, TestEnvelope.Build(identity.Node, 1), MqttQualityOfServiceLevel.AtLeastOnce);
-        Assert.Equal(MqttClientPublishReasonCode.NotAuthorized, result.ReasonCode);
     }
 
     [Fact]
@@ -111,61 +98,59 @@ public class ServiceAccountTests
         Assert.True(service.Client.IsConnected);
     }
 
+    /// <summary>A connection on the endpoint for Relay Services that shows <paramref name="publicKey"/> and proves <paramref name="privateKey"/>.</summary>
+    private static Task<MqttClientConnectResultCode> RefusedAsync(TestRelay relay, byte[] privateKey, byte[] publicKey, Func<MqttClientOptionsBuilder, MqttClientOptionsBuilder>? more = null)
+        => TestRelay.RefusedWith(() =>
+        {
+            var builder = new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", relay.Port).WithProtocolVersion(MqttProtocolVersion.V500);
+            RelayAuthHandler.Apply(builder, privateKey, publicKey, "relay-x", asServices: true);
+            return new MqttClientFactory().CreateMqttClient().ConnectAsync((more?.Invoke(builder) ?? builder).Build());
+        });
+
     [Fact]
-    public async Task ServiceAccount_NeedsItsOwnPassword_AndTheDeviceLoginIsNotAService()
+    public async Task OnlyTheHolderOfTheKey_LogsInAsRelayServices()
     {
         await using var relay = await TestRelay.StartAsync();
-        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await TestRelay.RefusedWith(() => relay.ServiceAsync(password: "nope")));
-        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await TestRelay.RefusedWith(() => relay.ServiceAsync(password: TestRelay.DevicePassword)));
-        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await TestRelay.RefusedWith(() => relay.ServiceAsync(user: "unknown")));
-        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await TestRelay.RefusedWith(() => relay.RadioAsync(TestRelay.ServiceUser, "nope")));
+        var (good, other) = (TestRelay.Services, TestIdentity.Create());
 
-        // The device login still publishes, so it is not mistaken for a service.
-        var sub = await relay.ServiceAsync();
-        await sub.SubscribeAsync();
-        var radio = await relay.RadioAsync(version: MqttProtocolVersion.V500);
-        Assert.True((await radio.Client.PublishBinaryAsync(Topic, TestEnvelope.Build(7, 1), MqttQualityOfServiceLevel.AtLeastOnce)).IsSuccess);
-        await sub.WaitForMeshAsync(1);
+        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await RefusedAsync(relay, other.PrivateKey, other.PublicKey));     // another key pair
+        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await RefusedAsync(relay, other.PrivateKey, good.PublicKey));      // the public key alone proves nothing
+        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await RefusedAsync(relay, good.PrivateKey, good.PublicKey, b => b.WithEnhancedAuthentication(RelayProtocol.ServiceAuthMethod, good.PublicKey[..31])));
+        // A name and a password beside it are no part of this login, not even a radio's.
+        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await RefusedAsync(relay, good.PrivateKey, good.PublicKey, b => b.WithCredentials(TestRelay.DeviceUser, TestRelay.DevicePassword)));
+
+        Assert.True((await relay.ServiceAsync()).Client.IsConnected);
+        // The log names the key that was shown: the one to put into the settings, when the operator knows it. Never a private one.
+        Assert.Contains(relay.Log.Snapshot(), l => l.Level == LogLevel.Warning && l.Text.Contains(other.PublicKeyBase64));
+        Assert.DoesNotContain(relay.Log.Snapshot(), l => l.Text.Contains(Convert.ToBase64String(good.PrivateKey)) || l.Text.Contains(Convert.ToBase64String(other.PrivateKey)));
     }
 
     [Fact]
-    public async Task ServiceAccounts_SeveralWork_AndIncompleteOrDuplicateEntriesAreIgnored()
+    public async Task TheKeyOfRelayServices_ProvenAsAWebClient_IsAWebSession()
     {
-        var auth = TestRelay.DefaultAuth();
-        auth.Services =
-        [
-            new ServiceAccountOptions { Username = "history", Password = "h-pw" },
-            new ServiceAccountOptions { Username = "push", Password = "p-pw" },
-            new ServiceAccountOptions { Username = "history", Password = "other-pw" }, // duplicate name: ignored
-            new ServiceAccountOptions { Username = "broken" },                          // no password: ignored
-            new ServiceAccountOptions { Password = "no-name" },
-        ];
-        await using var relay = await TestRelay.StartAsync(auth: auth);
-        Assert.True((await relay.ServiceAsync("history", "h-pw")).Client.IsConnected);
-        Assert.True((await relay.ServiceAsync("push", "p-pw")).Client.IsConnected);
-        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await TestRelay.RefusedWith(() => relay.ServiceAsync("history", "other-pw")));
-        Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await TestRelay.RefusedWith(() => relay.ServiceAsync("broken", "")));
-        // No username at all is not a login: on the web endpoint that is a connection without our auth method.
-        Assert.Equal(MqttClientConnectResultCode.BadAuthenticationMethod, await TestRelay.RefusedWith(() => relay.ServiceAsync("", "no-name")));
-        Assert.Contains(relay.Log.Snapshot(), l => l.Level == LogLevel.Warning && l.Text.Contains("without both Username and Password"));
+        // The proof says which login it is for, and a web client's opens no more with this key than with any other.
+        await using var relay = await TestRelay.StartAsync();
+        var web = await relay.WebAsync(TestRelay.Services);
+        Assert.Equal("1", TestRelay.Property(web.Ack, RelayProtocol.WebDmProperty));
+        Assert.Equal(ClientKind.Web, ClientKinds.Get((await relay.Server.GetSessionAsync(web.Client.Options.ClientId)).Items));
     }
 
     [Fact]
-    public async Task ServiceAccount_WithTheDeviceLoginsUsername_RefusesToStart()
+    public async Task WithoutRelayServices_TheirLoginIsAnUnknownMethod()
     {
-        var auth = TestRelay.DefaultAuth();
-        auth.Services = [new ServiceAccountOptions { Username = TestRelay.DeviceUser, Password = "something-else" }];
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => TestRelay.StartAsync(auth: auth));
-        Assert.Contains("device login", ex.Message);
-        Assert.Contains(TestRelay.DeviceUser, ex.Message);
+        await using var relay = await TestRelay.StartAsync(hasServices: false);
+        Assert.Equal(MqttClientConnectResultCode.BadAuthenticationMethod, await TestRelay.RefusedWith(() => relay.ServiceAsync()));
+    }
 
-        // The same name is fine while no device login is set (nothing to clash with).
-        var noDevice = new RelayAuthOptions { Services = [new ServiceAccountOptions { Username = "relay", Password = "pw" }] };
-        Assert.Single(noDevice.ValidateServices(NullLogger.Instance));
-        // And the check logs why.
-        var log = new CapturingLogger();
-        Assert.Throws<InvalidOperationException>(() => auth.ValidateServices(log));
-        Assert.Contains(log.Snapshot(), l => l.Level == LogLevel.Critical && l.Text.Contains("device login"));
+    [Theory, InlineData(""), InlineData("  "), InlineData(null)]
+    public void NoKeyInTheSettings_IsNone(string? key) => Assert.Null(new RelayServicesOptions { PublicKey = key }.ReadKey());
+
+    [Theory, InlineData("junk"), InlineData("AAAA"), InlineData("not base64!")]
+    public void SomethingElseInTheSettings_StopsTheRelay_WithoutSayingIt(string key)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => new RelayServicesOptions { PublicKey = key }.ReadKey());
+        Assert.Contains("RelayServices:PublicKey", ex.Message);
+        Assert.DoesNotContain(key, ex.Message); // a private key may have been put there
     }
 
     [Fact]
@@ -174,7 +159,9 @@ public class ServiceAccountTests
         // MQTTnet's queue per client is 1000 by default and drops the oldest message silently; the relay raises it to 2000
         // (Program.cs) and logs the overwrite for service accounts. A tiny queue and a service that stops reading shows it.
         await using var relay = await TestRelay.StartAsync(maxPendingMessagesPerClient: 5);
-        using var stalled = await relay.ConnectNonReadingSubscriberAsync(TestRelay.ServiceUser, TestRelay.ServicePassword);
+        using var stalled = await RawMqttClient.ConnectAsync(relay.Port, "relay-stalled", readsSlowly: true, services: TestRelay.Services);
+        Assert.Equal(0, stalled.ConnackReason);
+        await stalled.SubscribeAsync("msh/#"); // and reads nothing after this
         var radio = await relay.RadioAsync();
         var big = new byte[MeshTopic.MaxPayloadLength]; // enough of them fill the socket buffers, so the broker's queue for it builds up
         for (var i = 0; i < 20_000 && !relay.Log.Snapshot().Any(l => l.Text.Contains("overwritten")); i++)

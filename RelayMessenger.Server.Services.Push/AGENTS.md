@@ -5,7 +5,7 @@ Web Push module of Relay Services (`docs/conversation-modes-plan.md` §5.5, §8;
 
 ## Entry point
 `PushModule.AddPushModule(services, configuration)`: with `Push:Enabled` false it registers **nothing** (no options, no controller, no relay connection). Otherwise it registers options, storage,
-services, the sender, `PushIngestHandler` (`AddRelayConnection<PushIngestHandler>("push", "Push:Relay")`) and the controllers (`AddApplicationPart`). It needs neither History nor a store. Tests use the internal `AddPushServices` (no relay
+services, the sender, `PushIngestHandler` (`AddRelayConnection<PushIngestHandler>("push")`) and the controllers (`AddApplicationPart`). It needs neither History nor a store. Tests use the internal `AddPushServices` (no relay
 connection) and `AddModuleControllers`.
 
 ## Layout (one type per file)
@@ -30,8 +30,7 @@ connection) and `AddModuleControllers`.
 - The words on the device ("New message" / "New activity") are the service worker's: the alert knows nothing of history.
 
 ## Config (`Push`)
-`Enabled` (false), `VapidSubject` (mailto: or https:, required), `Vapid:PrivateKey` (generated and saved when empty), `Relay:Username` / `Relay:Password`
-(the read-only relay service account). The relay address and region are `Services:RelayUrl`, `Services:Region`; the file goes in `Services:StateDirectory`.
+`Enabled` (false), `VapidSubject` (mailto: or https:, required), `Vapid:PrivateKey` (generated and saved when empty). The relay address and region are `Services:RelayUrl`, `Services:Region`; the file goes in `Services:StateDirectory`.
 
 ## Tests
 `RelayMessenger.Server.Services.Push.UnitTests`: `PushHost` is a test server with the real module and Moq for `IApprovals`,

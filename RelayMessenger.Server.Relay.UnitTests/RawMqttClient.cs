@@ -19,7 +19,7 @@ internal sealed class RawMqttClient : IDisposable
     /// <summary>The CONNACK's reason code (0 = accepted).</summary>
     public byte ConnackReason => Connack[1];
 
-    public static async Task<RawMqttClient> ConnectAsync(int port, string clientId, string? user = null, string? password = null, bool cleanStart = true, bool readsSlowly = false)
+    public static async Task<RawMqttClient> ConnectAsync(int port, string clientId, string? user = null, string? password = null, bool cleanStart = true, bool readsSlowly = false, TestIdentity? services = null)
     {
         var client = new RawMqttClient();
         if (readsSlowly) client._tcp.ReceiveBufferSize = 4096;
@@ -31,13 +31,32 @@ internal sealed class RawMqttClient : IDisposable
         body.Add((byte)((cleanStart ? 0x02 : 0) | (user is null ? 0 : 0xC0)));
         body.AddRange([0, 60]); // keep alive
         var properties = new List<byte>();
-        if (user is null) { properties.Add(0x15); Text(properties, Encoding.UTF8.GetBytes(RelayProtocol.AuthMethod)); }
+        if (user is null) { properties.Add(0x15); Text(properties, Encoding.UTF8.GetBytes(services is null ? RelayProtocol.AuthMethod : RelayProtocol.ServiceAuthMethod)); }
+        if (services is not null) { properties.Add(0x16); Text(properties, RelayIdentityProof.CreateHello(services.PublicKey)); }
         body.AddRange(VarInt(properties.Count)); body.AddRange(properties);
         Text(body, Encoding.UTF8.GetBytes(clientId));
         if (user is not null) { Text(body, Encoding.UTF8.GetBytes(user)); Text(body, Encoding.UTF8.GetBytes(password!)); }
         await client.SendAsync(0x10, body);
-        (_, client.Connack) = await client.ReadAsync();
+        var (header, answer) = await client.ReadAsync();
+        if (services is not null && header == 0xF0)
+        {
+            // AUTH: the challenge is the last property (0x16, its length in two bytes, its 64 bytes).
+            var proof = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.RelayAsServices, services.PrivateKey, ChallengeIn(answer), clientId)!;
+            var reply = new List<byte> { 0x15 };
+            Text(reply, Encoding.UTF8.GetBytes(RelayProtocol.ServiceAuthMethod));
+            reply.Add(0x16); Text(reply, proof);
+            await client.SendAsync(0xF0, [0x18, .. VarInt(reply.Count), .. reply]);
+            (_, answer) = await client.ReadAsync();
+        }
+        client.Connack = answer;
         return client;
+    }
+
+    private static byte[] ChallengeIn(byte[] auth)
+    {
+        for (var at = 0; at + 3 + RelayIdentityProof.ChallengeLength <= auth.Length; at++)
+            if (auth[at] == 0x16 && auth[at + 1] == 0 && auth[at + 2] == RelayIdentityProof.ChallengeLength) return auth[(at + 3)..(at + 3 + RelayIdentityProof.ChallengeLength)];
+        throw new InvalidOperationException("no challenge in the relay's AUTH");
     }
 
     public Task PublishAsync(string topic, byte[] payload, byte qos = 0, bool dup = false, byte[]? properties = null)

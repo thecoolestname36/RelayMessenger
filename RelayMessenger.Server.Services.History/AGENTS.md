@@ -12,7 +12,7 @@ The History module of Relay Services (`docs/conversation-modes-plan.md` ยง5.5, ย
 - History keeps no list of its own and no file: what is stored is what `IApprovals` says (`ApprovedHistory`, with its index `HistoryIndex`, asked every time).
 
 ## Layout
-- `Options/`: `HistoryOptions` (`Enabled`, `PingIntervalSeconds` 5, `Relay` = the read-only service account), validator.
+- `Options/`: `HistoryOptions` (`Enabled`, `PingIntervalSeconds` 5), validator.
 - Storage is the library `...History.Storage`: the contract `IHistoryRepository`, its records and `Remote/RemoteHistoryRepository` (the store's caller, wire records and routes). **No implementation that holds packets is in any Services assembly** (`NoServicesAssembly_HoldsStoredHistory`); the memory one is in the store's project. No answer = `StoreUnavailableException`: routes answer 503 `not-ready`, `HistoryIngest` skips the packet (history is best effort), and a deletion the store missed is made up when it answers again (`HistoryCleanup.TidyAsync`, `Hosted/HistoryTidy`).
 - `Services/`: `HistoryService` (all rules, transport-free, returns `HistoryResult<T>`), `HistoryApprovalRule`, `HistoryCleanup`, `ApprovedHistory`, `HistoryIndex`, `HistoryRelayState` (the relay's clock and as-of), `HubNudges`.
 - `Hosted/HistoryIngest`: the `IRelayPacketHandler` (subscribes `msh/#` and every service filter of `web/`, from `WebTopic.Scopes` / `KindsOf`).

@@ -1001,8 +1001,8 @@ None. Numbers stay: a new question gets 63.
 
 ### 11.4 My choices, unless the user objects
 
-- **Names:** `member-proof`, `web-channels`, `dc:`, `&number=`, the labels of section 5.2, `Approval:Url` and
-  `Approval:Key`, `/internal/v1/broadcast/check`, `/api/v1/approvals/…`, `approvals.json`, the PUBACK property `broadcast` with
+- **Names:** `member-proof`, `web-channels`, `dc:`, `&number=`, the labels of section 5.2, `RelayServices:PublicKey`,
+  `Kestrel:Endpoints:Services`, `/approval`, `/api/v1/approvals/…`, `approvals.json`, the PUBACK property `broadcast` with
   `not-approved` and `unchecked`, the CONNACK property `broadcast-approval`.
 - **Numbers:** 50 channels per app; 64 filters per session; 256 certificate checks per connection;
   2 s for Relay Services to answer; 64 questions open at once; 100 open requests, 10 of one person.
@@ -1013,8 +1013,8 @@ None. Numbers stay: a new question gets 63.
 - **Asking for a NodeInfo** (section 4.7): a radio after a few random seconds; a web user with the kind `nodeinfo`, answered only
   by users who have broadcast their NodeInfo before.
 - **Position requests stay on `msh/`**: in a Direct channel a member shares their position or does not, and nobody asks for it.
-- **What counts as registered:** `Approval:Url` in the relay's settings. A wrong address or key does not switch the rules off. A login
-  for Relay Services without the address is no registration: the relay warns at its start, and the admin's page says so.
+- **What counts as registered:** `RelayServices:PublicKey` or `Kestrel:Endpoints:Services` in the relay's settings. A wrong key does not switch the rules off.
+  `RelayServices:AsksForApproval` false does: the relay warns at its start, and the admin's page says so.
 - **Channel numbers** (section 4.2): whoever asks for Broadcast selects the number, and the app offers the first free one on their
   device; an admin selects it when approving in advance, and sees it in a request; it stays with the approval and is gone when
   that is taken back; on a relay alone it comes from the link, else the member selects it. The list is not dragged as today. A
@@ -1101,7 +1101,7 @@ Guards that are new or grow: `RadioSafety_ADirectChannel_NeverReachesARadio`, `A
 section 5.2 join what `NothingSent_CarriesAPrivateKeyOrPsk` searches for.
 
 **Release order**, a proposal for the go-ahead. Relay Services' new subscriptions need the new relay first, so the relay goes first,
-with Relay Services registered (`Approval:Url` and its key):
+with Relay Services registered (`RelayServices`):
 
 1. **The relay.** The rules of sections 4.3 and 4.4 hold from its start (user, 2026-12-23): as long as Relay Services cannot answer,
    nothing a web app sends passes on `msh/`. Radios go on.

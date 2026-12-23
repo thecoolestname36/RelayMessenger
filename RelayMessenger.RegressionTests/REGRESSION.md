@@ -9,7 +9,7 @@ check, what an admin approves, history sync after a reload, and radio traffic ar
 ## The stack
 
 Each group of scripts runs on its own stack (`scripts/start-stack.sh`): the MQTT relay (`RelayMessenger.Server.Relay`, Development:
-radio login, web identity proof, service accounts `history` and `push`, no state), the store (`RelayMessenger.Server.Store`, which
+radio login, web identity proof, a port and the run's key for Relay Services, no state), the store (`RelayMessenger.Server.Store`, which
 holds the stored packets), Relay Services (`RelayMessenger.Server.Services`, Development: the run's admin key as `Access:AdminKeys`,
 state in `run/state/`: `approvals.json`, `subscriptions.json`; no key of any message is on a server, so no file holds one), a fake
 push service (`fakepush`, records Web Push POSTs in `run/fakepush.jsonl`; push endpoints are allowed through
@@ -20,7 +20,7 @@ There are two kinds of stack:
 | Kind | Started by | On `msh/`, what a web app sends | Scripts |
 |---|---|---|---|
 | relay alone (the default) | `start-stack.sh` | passes; nobody approves anything | every script without `-registered` in its name |
-| registered: the relay has Relay Services registered (`Approval:Url`, with a key made for the run) | `start-stack.sh --registered` | passes only for a channel or conversation an admin approved for Broadcast | `NN-registered-*.mjs` |
+| registered: the relay asks Relay Services (`RelayServices:AsksForApproval`) | `start-stack.sh --registered` | passes only for a channel or conversation an admin approved for Broadcast | `NN-registered-*.mjs` |
 
 On both, what radios send passes, and history and notifications need an admin's approval, one by one, for a channel or a
 conversation. `run-all.sh` runs the registered scripts as one group on one registered stack, and approves Broadcast in LongFast there
@@ -35,7 +35,7 @@ a channel or a conversation as a member (`--noproof` sends no certificate); `web
 `webusage <keyA> <keyB> --keyfile run/admin.key [--seconds S [--buckets N]]` reads the admin's storage numbers (`GET /history/admin`)
 for the DM of two keys: the packets in its key-pair bucket and in its node-pair bucket, once or as a watch
 (`peak keys K nodes N, last keys K nodes N`).
-Ports per group n (from the seventh on as if one more: browsers refuse port 5060): relay 5000+10(n-1), radio 1883+10(n-1), Services 5100+10(n-1), store 5200+10(n-1), fake push 5199+10(n-1),
+Ports per group n (from the seventh on as if one more: browsers refuse port 5060): relay 5000+10(n-1) and 5002+10(n-1), radio 1883+10(n-1), Services 5100+10(n-1), store 5200+10(n-1), fake push 5199+10(n-1),
 DevTools 9333+10(n-1).
 
 Run it before a commit that touches identity, the relay, approvals, history, the node database or saved preferences, and after

@@ -1,42 +1,48 @@
-using System.Net;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Hosting.Server;
-using Microsoft.AspNetCore.Hosting.Server.Features;
-using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using RelayMessenger.Server.Relay.Approval;
+using System.Collections.Concurrent;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using RelayMessenger.Server.Relay.Settings;
 using RelayMessenger.Shared;
 
 namespace RelayMessenger.Server.Relay.UnitTests;
 
 /// <summary>
-/// Relay Services as the relay sees it: a real HTTP server on a free loopback port that answers the question of
-/// docs/approvals-contract.md §3 from what the test approved. It keeps every question as the bytes that came in.
+/// Relay Services as the relay sees it: a WebSocket that proves its key on the relay's <c>/approval</c> and answers the question of
+/// docs/approvals-contract.md §3 from what the test approved. It keeps every question as the bytes that came in, less the id that numbers it.
 /// </summary>
 internal sealed class FakeRelayServices : IAsyncDisposable
 {
-    public const string Key = "shared-key-of-these-tests";
-
-    private readonly WebApplication _app;
+    private readonly TestApprovalEndpoint _relay;
+    private readonly ClientWebSocket _socket = new();
+    private readonly SemaphoreSlim _sending = new(1, 1);
+    private readonly CancellationTokenSource _down = new();
     private readonly HashSet<string> _approved = new();
     private readonly List<string> _questions = new();
+    private readonly ConcurrentQueue<string> _raw = new();
+    private readonly bool _ownsRelay;
+    private Task _reading = Task.CompletedTask;
+    private bool _isDown;
 
-    private FakeRelayServices(WebApplication app) => _app = app;
+    private FakeRelayServices(TestApprovalEndpoint relay, bool ownsRelay) { _relay = relay; _ownsRelay = ownsRelay; }
 
-    /// <summary>The origin, as <c>Approval:Url</c> has it.</summary>
-    public string Url { get; private set; } = "";
+    /// <summary>The endpoint it is connected to.</summary>
+    public TestApprovalEndpoint Relay => _relay;
 
-    /// <summary>Answers in place of the approvals, when a test sets it. It gets the question's JSON.</summary>
-    public volatile Func<HttpContext, string, Task>? Answer;
+    /// <summary>Answers in place of the approvals, when a test sets it. It gets the question's JSON without its id. Null: an answer that says neither yes nor no.</summary>
+    public volatile Func<string, Task<bool?>>? Answer;
 
-    /// <summary>How many requests came in, those without the key included.</summary>
-    public int Requests => _requests;
-    private int _requests;
+    /// <summary>Sends this in place of an answer, when a test sets it. It gets the question's id. Null: nothing.</summary>
+    public volatile Func<long, string?>? Raw;
 
     public string[] Questions { get { lock (_questions) return [.. _questions]; } }
+
+    /// <summary>The questions as they came in.</summary>
+    public string[] RawQuestions => [.. _raw];
+
+    /// <summary>Done when the connection is over.</summary>
+    public Task Ended => _reading;
 
     /// <summary>The question about a packet on a channel's topic, byte for byte.</summary>
     public static string AboutChannel(string name, byte hash) => $$"""{"channel":"{{name}}","hash":{{hash}}}""";
@@ -47,34 +53,87 @@ internal sealed class FakeRelayServices : IAsyncDisposable
     public void Approve(string question) { lock (_approved) _approved.Add(question); }
     public void Withdraw(string question) { lock (_approved) _approved.Remove(question); }
 
-    public static async Task<FakeRelayServices> StartAsync()
+    /// <summary>Connected and logged in, on an endpoint of its own unless it is given one.</summary>
+    public static async Task<FakeRelayServices> StartAsync(TestApprovalEndpoint? relay = null)
     {
-        // An empty builder reads no settings: the relay's own appsettings.json lies beside the tests, with its fixed ports.
-        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
-        builder.WebHost.UseKestrelCore().ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
-        builder.Services.AddRoutingCore();
-        var app = builder.Build();
-        var fake = new FakeRelayServices(app);
-        app.MapPost(BroadcastCheck.Route, fake.HandleAsync);
-        await app.StartAsync();
-        fake.Url = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+        var fake = new FakeRelayServices(relay ?? await TestApprovalEndpoint.StartAsync(), relay is null);
+        var before = fake._relay.Approval.Connections;
+        await fake._socket.ConnectAsync(fake._relay.ApprovalUrl, default);
+        Assert.True(await LogInAsync(fake._socket, TestRelay.Services));
+        // The handshake is over here a moment before the relay has taken the connection for its questions.
+        for (var i = 0; i < 500 && fake._relay.Approval.Connections == before; i++) await Task.Delay(10);
+        fake._reading = Task.Run(fake.ReadAsync);
         return fake;
     }
 
-    private async Task HandleAsync(HttpContext context)
+    /// <summary>Answers the relay's challenge with <paramref name="key"/>, showing <paramref name="shown"/> as its public half. Whether the relay takes it.</summary>
+    public static async Task<bool> LogInAsync(ClientWebSocket socket, TestIdentity key, byte[]? shown = null, RelayIdentityProof.LoginTo login = RelayIdentityProof.LoginTo.RelayAsServices, string name = BroadcastCheck.LoginName)
     {
-        Interlocked.Increment(ref _requests);
-        if (context.Request.Headers.Authorization != "Bearer " + Key) { context.Response.StatusCode = StatusCodes.Status401Unauthorized; return; }
-        using var reader = new StreamReader(context.Request.Body);
-        var question = await reader.ReadToEndAsync();
-        lock (_questions) _questions.Add(question);
-        if (Answer is { } answer) { await answer(context, question); return; }
-        bool allowed;
-        lock (_approved) allowed = _approved.Contains(question);
-        await Say(context, allowed);
+        var challenge = Convert.FromBase64String(JsonNode.Parse((await ReadTextAsync(socket))!)!["challenge"]!.GetValue<string>());
+        var answer = RelayIdentityProof.Answer(login, key.PrivateKey, challenge, name)!;
+        await SendTextAsync(socket, JsonSerializer.Serialize(new ApprovalLogin(Convert.ToBase64String(shown ?? key.PublicKey), Convert.ToBase64String(answer)), JsonSerializerOptions.Web));
+        return await ReadTextAsync(socket) is { } ready && JsonNode.Parse(ready)!["ready"]!.GetValue<bool>();
     }
 
-    public static Task Say(HttpContext context, bool allowed) => context.Response.WriteAsJsonAsync(new BroadcastAnswer(allowed));
+    public static Task SendTextAsync(ClientWebSocket socket, string text) => socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, default);
+
+    /// <summary>One message; null when the relay closes.</summary>
+    public static async Task<string?> ReadTextAsync(ClientWebSocket socket)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var buffer = new byte[4_096];
+        var part = await socket.ReceiveAsync(buffer.AsMemory(), limit.Token);
+        return part.MessageType == WebSocketMessageType.Close ? null : Encoding.UTF8.GetString(buffer, 0, part.Count);
+    }
+
+    private async Task ReadAsync()
+    {
+        var buffer = new byte[64 * 1024];
+        try
+        {
+            while (true)
+            {
+                var length = 0;
+                ValueWebSocketReceiveResult part;
+                do
+                {
+                    part = await _socket.ReceiveAsync(buffer.AsMemory(length), _down.Token);
+                    if (part.MessageType == WebSocketMessageType.Close) return;
+                    length += part.Count;
+                }
+                while (!part.EndOfMessage);
+                var text = Encoding.UTF8.GetString(buffer, 0, length);
+                _raw.Enqueue(text);
+                _ = AnswerAsync(text); // each by itself, so one that is held up holds up no other
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException) { }
+    }
+
+    private async Task AnswerAsync(string text)
+    {
+        var id = JsonNode.Parse(text)!["id"]!.GetValue<long>();
+        var question = text.Replace($",\"id\":{id}}}", "}");
+        lock (_questions) _questions.Add(question);
+        string? say;
+        if (Raw is { } raw) say = raw(id);
+        else
+        {
+            bool? allowed;
+            if (Answer is { } answer) allowed = await answer(question);
+            else lock (_approved) allowed = _approved.Contains(question);
+            say = JsonSerializer.Serialize(new BroadcastAnswer(allowed, id), JsonSerializerOptions.Web);
+        }
+        if (say is not null) await SayAsync(say);
+    }
+
+    public async Task SayAsync(string text)
+    {
+        await _sending.WaitAsync();
+        try { await _socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, _down.Token); }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or InvalidOperationException) { }
+        finally { _sending.Release(); }
+    }
 
     public async Task WaitForQuestionsAsync(int count)
     {
@@ -82,15 +141,20 @@ internal sealed class FakeRelayServices : IAsyncDisposable
         Assert.True(Questions.Length >= count, $"expected {count} questions, got {Questions.Length}");
     }
 
-    /// <summary>The relay's own caller, pointed at <paramref name="url"/>.</summary>
-    public static HttpBroadcastApproval Caller(string? url, string? key = Key, ILogger? log = null, TimeSpan? timeout = null, TimeProvider? time = null)
-        => new(new ApprovalOptions { Url = url, Key = key }, time ?? TimeProvider.System, log ?? new CapturingLogger(), timeout ?? HttpBroadcastApproval.AnswerTimeout);
-
     /// <summary>A relay that has these Relay Services registered.</summary>
-    public Task<TestRelay> RegisteredRelayAsync(RateLimitOptions? limits = null) => TestRelay.StartAsync(approval: Caller(Url), limits: limits);
+    public Task<TestRelay> RegisteredRelayAsync(RateLimitOptions? limits = null) => TestRelay.StartAsync(approval: _relay.Approval, limits: limits);
 
-    /// <summary>Relay Services goes down: its port is closed.</summary>
-    public async ValueTask DisposeAsync() => await _app.DisposeAsync();
+    /// <summary>Relay Services goes down: its connection ends without a goodbye.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (_isDown) return;
+        _isDown = true;
+        await _down.CancelAsync();
+        _socket.Abort();
+        await _reading;
+        for (var i = 0; i < 250 && _relay.Approval.IsConnected; i++) await Task.Delay(20);
+        if (_ownsRelay) await _relay.DisposeAsync(); // the relay goes on asking, and finds nobody
+    }
 }
 
 /// <summary>Envelopes built field by field, for what no app and no radio would send.</summary>

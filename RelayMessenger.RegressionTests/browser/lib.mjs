@@ -20,7 +20,7 @@ export const B_URL = process.env.B_URL ?? 'http://127.0.0.1:5001/';
 export const RELAY_PORT = process.env.RELAY_PORT ?? '5000';
 export const SERVICES_PORT = process.env.SERVICES_PORT ?? '5100';
 /** Whether this stack's relay has Relay Services registered (start-stack.sh --registered): a web app's Broadcast then needs an admin's approval. */
-export const REGISTERED = fs.existsSync(path.join(RUN, 'approval.key'));
+export const REGISTERED = fs.existsSync(path.join(RUN, 'asks-for-approval'));
 const TO_STACK = `(() => {
   const re = u => String(u).replace(':5000/', ':${RELAY_PORT}/').replace(':5100/', ':${SERVICES_PORT}/');
   const Real = window.WebSocket; window.WebSocket = class extends Real { constructor(url, protocols) { super(re(url), protocols); } };

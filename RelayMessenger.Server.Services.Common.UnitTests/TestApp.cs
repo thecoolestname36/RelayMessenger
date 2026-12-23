@@ -117,9 +117,6 @@ public sealed class TestPolicyController : ControllerBase
     [HttpGet("/test/anonymous"), AllowAnonymous]
     public IActionResult Anonymous() => Ok("anyone");
 
-    [HttpGet("/internal/test"), AllowAnonymous]
-    public IActionResult Internal() => Ok("a server");
-
     [HttpGet("/test/proven"), Authorize(Policy = ServicesAuth.Proven)]
     public IActionResult Proven() => Ok(User.GetIdentityKey() + "|" + User.GetNode());
 

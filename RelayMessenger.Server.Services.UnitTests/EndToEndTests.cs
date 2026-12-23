@@ -64,7 +64,7 @@ public sealed class EndToEndTests
         Assert.True(Assert.Single(sync.Statuses).Stored);
         Assert.True(sync.EpochMs > 0);
 
-        var watcher = await stack.Relay.ServiceAsync("services", TestRelay.ServicePassword); // MQTT 5: sees relay-time-ms
+        var watcher = await stack.Relay.ServiceAsync(); // MQTT 5: sees relay-time-ms
         await watcher.SubscribeAsync();
         var radio = await stack.Relay.RadioAsync();
         stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
@@ -237,7 +237,7 @@ public sealed class EndToEndTests
         await using var stack = await ServicesStack.StartAsync();
         var channel = new TestChannel("Hiking");
         var sender = TestIdentity.Create();
-        var (service, web, radio) = (await stack.Relay.ServiceAsync("services", TestRelay.ServicePassword), await stack.Relay.WebAsync(), await stack.Relay.RadioAsync());
+        var (service, web, radio) = (await stack.Relay.ServiceAsync(), await stack.Relay.WebAsync(), await stack.Relay.RadioAsync());
         foreach (var p in new[] { service, web, radio }) await p.SubscribeAsync();
 
         await WebTextAsync(await stack.Relay.WebAsync(sender), channel, 1);

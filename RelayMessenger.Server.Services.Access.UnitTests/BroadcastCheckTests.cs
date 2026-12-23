@@ -1,6 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using Microsoft.Extensions.DependencyInjection;
 using RelayMessenger.Server.Services.Common.Relay;
 using RelayMessenger.Shared;
@@ -33,8 +31,8 @@ public class BroadcastCheckTests
         await using var host = await TestHost.StartAsync([Admin], configure: b =>
         {
             b.Services.AddSingleton<Listener>();
-            b.Services.AddRelayConnection<Listener>("test", "Test:Relay");
-        }, settings: new() { ["Test:Relay:Username"] = "test", ["Test:Relay:Password"] = "test" });
+            b.Services.AddRelayConnection<Listener>("test");
+        });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Client.GetAsync(ServicesRoutes.HealthReady)).StatusCode); // its own connection is down
 
         Assert.False(await host.MayBroadcastAsync(_hikers));
@@ -88,8 +86,8 @@ public class BroadcastCheckTests
         await boss.ApproveAsync(Broadcast, _hikers.Direct);
         Assert.True(await host.MayBroadcastAsync(_hikers));
 
-        foreach (var other in new object[] { new BroadcastQuestion(_hikers.Name, _hikers.Hash ^ 1), new BroadcastQuestion("hikers", _hikers.Hash), new BroadcastQuestion("Ridge", _hikers.Hash), new BroadcastQuestion("", 0) })
-            Assert.Equal("{\"allowed\":false}", await (await host.QuestionAsync(other)).Content.ReadAsStringAsync());
+        foreach (var other in new[] { new BroadcastQuestion(_hikers.Name, _hikers.Hash ^ 1), new BroadcastQuestion("hikers", _hikers.Hash), new BroadcastQuestion("Ridge", _hikers.Hash), new BroadcastQuestion("", 0) })
+            Assert.False(await host.QuestionAsync(other));
 
         await boss.TakeBackAsync(Broadcast, _hikers.Direct);
         Assert.False(await host.MayBroadcastAsync(_hikers));
@@ -152,8 +150,8 @@ public class BroadcastCheckTests
         Assert.False(await host.MayBroadcastAsync(_hikers));
         var from = Convert.ToHexStringLower(Admin.PublicKey);
         var to = "!" + radio.Node.ToString("x8");
-        Assert.Equal((400, ServicesErrors.BadRequest), await TestHost.ErrorOf(await host.QuestionAsync(new BroadcastQuestion(_hikers.Name, _hikers.Hash, from, to))));
-        Assert.Equal((400, ServicesErrors.BadRequest), await TestHost.ErrorOf(await host.QuestionAsync(new BroadcastQuestion(_hikers.Name, _hikers.Hash, To: to))));
+        Assert.Null(await host.QuestionAsync(new BroadcastQuestion(_hikers.Name, _hikers.Hash, from, to)));
+        Assert.Null(await host.QuestionAsync(new BroadcastQuestion(_hikers.Name, _hikers.Hash, To: to)));
 
         await boss.AskBroadcastAsync(_hikers);
         Assert.True(await host.MayBroadcastAsync(_hikers));
@@ -164,69 +162,32 @@ public class BroadcastCheckTests
     {
         await using var host = await TestHost.StartAsync([Admin]);
         var key = Convert.ToHexStringLower(Admin.PublicKey);
-        object[] malformed =
+        BroadcastQuestion[] malformed =
         [
             new BroadcastQuestion(), new BroadcastQuestion("Hikers"), new BroadcastQuestion(Hash: 1), new BroadcastQuestion("Hikers", 256), new BroadcastQuestion("Hikers", -1),
             new BroadcastQuestion(From: key), new BroadcastQuestion(To: "!00002601"), new BroadcastQuestion(From: key[1..], To: "!00002601"),
             new BroadcastQuestion(From: "z" + key[1..], To: "!00002601"), new BroadcastQuestion(From: key, To: "00002601"), new BroadcastQuestion(From: key, To: "!2601"),
-            new BroadcastQuestion(From: key, To: "!0000260x"), new BroadcastQuestion(From: Admin.Key, To: "!00002601"), new { channel = 5, hash = "x" },
+            new BroadcastQuestion(From: key, To: "!0000260x"), new BroadcastQuestion(From: Admin.Key, To: "!00002601"),
         ];
-        foreach (var question in malformed) Assert.Equal((400, ServicesErrors.BadRequest), await TestHost.ErrorOf(await host.QuestionAsync(question)));
+        foreach (var question in malformed) Assert.Null(await host.QuestionAsync(question));
     }
 
     [Fact]
-    public async Task OnlyTheSharedKey_OpensTheRoute()
+    public async Task TheConnectionToBeAskedOn_IsAlwaysOpened_WithTheKeyInTheStateFolder()
     {
         await using var host = await TestHost.StartAsync([Admin]);
-        var boss = await host.AsAsync(Admin);
-        await boss.AskBroadcastAsync(_hikers);
-        var question = new BroadcastQuestion(_hikers.Name, _hikers.Hash);
-        foreach (var key in new[] { null, "", "wrong", TestHost.RelayKey + "x", TestHost.RelayKey[1..], TestHost.RelayKey.ToUpperInvariant(), boss.Token }) // no identity token, not even an admin's
-            Assert.Equal((401, ServicesErrors.NotProven), await TestHost.ErrorOf(await host.QuestionAsync(question, key)));
-        Assert.Equal(HttpStatusCode.OK, (await host.QuestionAsync(question)).StatusCode);
-
-        // And the shared key opens nothing else.
-        foreach (var path in new[] { ServicesRoutes.AccessMe, ServicesRoutes.ApprovalsAdmin })
-        {
-            var request = new HttpRequestMessage(HttpMethod.Get, path);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", TestHost.RelayKey);
-            Assert.Equal((401, ServicesErrors.NotProven), await TestHost.ErrorOf(await host.Client.SendAsync(request)));
-        }
+        Assert.Equal("not ready: admin", await (await host.Client.GetAsync(ServicesRoutes.HealthReady)).Content.ReadAsStringAsync()); // no relay here
+        Assert.True(File.Exists(Path.Combine(host.Dir, "relay.key")));
     }
 
     [Fact]
-    public async Task ARequestWithAnOrigin_IsRefused_AnAllowedOneToo()
-    {
-        await using var host = await TestHost.StartAsync([Admin]);
-        await (await host.AsAsync(Admin)).AskBroadcastAsync(_hikers);
-        var question = new BroadcastQuestion(_hikers.Name, _hikers.Hash);
-        foreach (var origin in new[] { TestHost.WebApp, "https://evil.example.com", "null" })
-            Assert.Equal(HttpStatusCode.Forbidden, (await host.QuestionAsync(question, origin: origin)).StatusCode);
-
-        var allowed = new HttpRequestMessage(HttpMethod.Get, ServicesRoutes.AuthChallenge);
-        allowed.Headers.Add("Origin", TestHost.WebApp);
-        Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(allowed)).StatusCode); // it is the route, not the origin
-    }
-
-    [Fact]
-    public async Task WithoutAKey_TheRouteDoesNotExist()
-    {
-        await using var host = await TestHost.StartAsync([Admin], relayKey: "");
-        await (await host.AsAsync(Admin)).AskBroadcastAsync(_hikers);
-        var question = new BroadcastQuestion(_hikers.Name, _hikers.Hash);
-        foreach (var key in new[] { null, "", TestHost.RelayKey }) Assert.Equal(HttpStatusCode.NotFound, (await host.QuestionAsync(question, key)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync(BroadcastCheck.Route)).StatusCode);
-    }
-
-    [Fact]
-    public async Task TheKey_IsNeverLogged_AndAQuestionLeavesNoLine()
+    public async Task AQuestion_LeavesNoLine()
     {
         var log = new RecordingLogs();
         await using var host = await TestHost.StartAsync([Admin], configure: b => b.Services.AddSingleton<Microsoft.Extensions.Logging.ILoggerProvider>(log));
         await host.MayBroadcastAsync(_hikers);
-        Assert.DoesNotContain(log.Lines, l => l.StartsWith("RelayMessenger", StringComparison.Ordinal)); // one of ours for each packet would drown the rest
-        await host.QuestionAsync(new BroadcastQuestion(_hikers.Name, _hikers.Hash), "a-wrong-key");
-        Assert.DoesNotContain(log.Lines, l => l.Contains(TestHost.RelayKey, StringComparison.Ordinal) || l.Contains("a-wrong-key", StringComparison.Ordinal));
+        // The connection to the relay, which is not there, has lines of its own.
+        Assert.DoesNotContain(log.Lines, l => l.StartsWith("RelayMessenger.Server.Services.Access", StringComparison.Ordinal)); // one of ours for each packet would drown the rest
     }
 
     /// <summary>Every line at Information or above, with its category.</summary>

@@ -1,11 +1,7 @@
-using RelayMessenger.Server.Services.Common.Relay;
-
 namespace RelayMessenger.Server.Services.Push.Options;
 
 /// <summary>
-/// The <c>Push</c> configuration section. The relay account (<c>Push:Relay</c>: <c>Username</c>, <c>Password</c>) is read by
-/// the relay connection (<c>RelayAccountOptions</c>), not here; the relay's address and region are <c>Services:RelayUrl</c> and
-/// <c>Services:Region</c>.
+/// The <c>Push</c> configuration section. The relay's address and region are <c>Services:RelayUrl</c> and <c>Services:Region</c>.
 /// </summary>
 public sealed class PushOptions
 {
@@ -22,7 +18,4 @@ public sealed class PushOptions
     /// port. Empty in every committed file: it is for a local regression run's fake push service only.
     /// </summary>
     public string[] ExtraEndpointOrigins { get; set; } = [];
-
-    /// <summary>Push's read-only service account on the relay (<c>Push:Relay</c>; read by the relay connection as <c>RelayAccountOptions</c>).</summary>
-    public RelayAccountOptions Relay { get; set; } = new();
 }

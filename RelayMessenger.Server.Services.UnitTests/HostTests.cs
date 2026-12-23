@@ -50,9 +50,6 @@ public sealed class HostTests : IDisposable
         var all = new Dictionary<string, string?>
         {
             ["Services:StateDirectory"] = _state,
-            // The committed appsettings.json has no relay accounts (secrets); History is on by default and needs one.
-            ["History:Relay:Username"] = "history",
-            ["History:Relay:Password"] = "history-test",
             // A key of its own, so Push (on in Development) never generates one into the host's appsettings.Local.json.
             ["Push:Vapid:PrivateKey"] = TestVapidKey,
         };
@@ -91,9 +88,11 @@ public sealed class HostTests : IDisposable
         using var client = Factory().CreateClient();
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(ServicesRoutes.AuthChallenge)).StatusCode); // one endpoint per route
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(ServicesRoutes.HealthLive)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(ServicesRoutes.HealthReady)).StatusCode); // no store and no Push: no relay connection to wait for
+        // Which connections to the relay there are (no relay here): Access always, History with a store, Push when it is on.
+        static async Task<string> DownAsync(HttpClient host) => await (await host.GetAsync(ServicesRoutes.HealthReady)).Content.ReadAsStringAsync();
+        Assert.Equal("not ready: admin", await DownAsync(client));
         using var withStore = Factory(settings: new() { ["Store:Url"] = "http://127.0.0.1:1" }).CreateClient();
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await withStore.GetAsync(ServicesRoutes.HealthReady)).StatusCode); // History's relay connection: no relay here
+        Assert.Equal("not ready: admin, history", await DownAsync(withStore));
         var services = _factories[0].Services.GetRequiredService<IOptions<ServicesOptions>>().Value;
         Assert.Equal("US", services.Region);
         Assert.StartsWith("ws", services.RelayUrl);
@@ -104,14 +103,15 @@ public sealed class HostTests : IDisposable
     [InlineData("Services:RelayUrl", "http://not-a-relay")]
     [InlineData("Services:Region", "US/2")]
     [InlineData("Access:MaxApprovalRequests", "0")]
-    [InlineData("Access:RelayKey", "two words")]
+    [InlineData("Services:PrivateKey", "not-a-private-key")]
+    [InlineData("Services:RelayUrl", "mqtt://127.0.0.1:1883")] // the radio port takes no Relay Services
     [InlineData("Access:AdminKeys:0", "not a key")]
     public void ABadOption_StopsStartUp_WithAClearMessage(string key, string value)
     {
         using var factory = Factory(settings: new() { [key] = value });
         var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
-        Assert.Contains(key.Split(':')[0], ex.ToString());
-        if (key == "Access:RelayKey") Assert.DoesNotContain(value, ex.ToString()); // a secret is never printed
+        Assert.Contains(key == "Services:PrivateKey" ? key : key.Split(':')[0], ex.ToString());
+        if (key == "Services:PrivateKey") Assert.DoesNotContain(value, ex.ToString()); // a secret is never printed
     }
 
     [Fact]
@@ -196,30 +196,13 @@ public sealed class HostTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_state, "approvals.json")));
     }
 
-    /// <summary>The routes that are there only when they can do something (<see cref="AccessModule"/>), in the composed host.</summary>
+    /// <summary>The approvals' routes are there only with an admin who can answer (<see cref="AccessModule"/>), in the composed host.</summary>
     [Fact]
-    public async Task TheApprovalRoutes_NeedAnAdmin_AndTheQuestionItsKey_AndNoBrowserAsksIt()
+    public async Task TheApprovalRoutes_NeedAnAdmin()
     {
-        var question = new BroadcastQuestion("Hiking", 1);
-        static HttpRequestMessage Ask(BroadcastQuestion question, string? key, string? origin = null)
-        {
-            var request = new HttpRequestMessage(HttpMethod.Post, BroadcastCheck.Route) { Content = JsonContent.Create(question) }; // the relay's contract, not the web app's
-            if (key is not null) request.Headers.Authorization = new("Bearer", key);
-            if (origin is not null) request.Headers.Add("Origin", origin);
-            return request;
-        }
-
         using var bare = Factory().CreateClient();
-        Assert.Equal(HttpStatusCode.NotFound, (await bare.SendAsync(Ask(question, "relay-key"))).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await bare.GetAsync(ServicesRoutes.ApprovalsAdmin)).StatusCode);
-
-        const string app = "https://app.example.com";
-        using var client = Factory(settings: new() { ["Access:RelayKey"] = "relay-key", ["Services:AllowedOrigins:0"] = app }, admins: [new Identity().Key]).CreateClient();
+        using var client = Factory(admins: [new Identity().Key]).CreateClient();
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(ServicesRoutes.ApprovalsAdmin)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(Ask(question, null))).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(Ask(question, "another-key"))).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(Ask(question, "relay-key", app))).StatusCode);
-        var answer = await client.SendAsync(Ask(question, "relay-key"));
-        Assert.False((await answer.Content.ReadFromJsonAsync<BroadcastAnswer>())!.Allowed);
     }
 }

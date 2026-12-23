@@ -1,5 +1,6 @@
 using RelayMessenger.Server.Services.Access.Storage;
 using RelayMessenger.Server.Services.Common.Approvals;
+using RelayMessenger.Server.Services.Common.Relay;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
@@ -10,7 +11,7 @@ namespace RelayMessenger.Server.Services.Access.Services;
 /// relay, which asks for every packet a web app sends on <c>msh/</c>. It knows the repository and nothing else, so an answer never waits
 /// for a relay connection, a module or the store.
 /// </summary>
-internal sealed class ApprovalBook(IApprovalRepository repository) : IApprovals
+internal sealed class ApprovalBook(IApprovalRepository repository) : IApprovals, IBroadcastAnswers
 {
     private readonly Lock _gate = new();
     private SavedAnswers? _answers;

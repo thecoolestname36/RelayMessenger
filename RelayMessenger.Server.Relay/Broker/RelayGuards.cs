@@ -42,42 +42,58 @@ public static class RelayGuards
     /// </summary>
     public static readonly TimeSpan ClientTimeout = TimeSpan.FromSeconds(10);
 
-    /// <param name="approval">Relay Services, when it is registered with this relay (<c>Approval:Url</c>). Null is a relay alone: nobody approves anything.</param>
-    public static void Attach(MqttServer server, PublishRateLimiter limiter, RelayAuthOptions auth, RelayClock clock, int devicePort, ILogger logger, IBroadcastApproval? approval)
+    /// <param name="approval">Relay Services, when it is registered with this relay (<see cref="RelayServicesOptions"/>). Null: nobody approves anything.</param>
+    /// <param name="door">Where Relay Services logs in, and with which key. Null: this relay has none.</param>
+    public static void Attach(MqttServer server, PublishRateLimiter limiter, RelayAuthOptions auth, RelayClock clock, int devicePort, ILogger logger, IBroadcastApproval? approval, ServicesDoor? door)
     {
-        var services = auth.ValidateServices(logger); // throws: a service named like the device login stops start-up
-        logger.LogInformation("Relay service accounts loaded: {Count}.", services.Count);
         if (approval is not null)
-            logger.LogInformation("Relay Services is registered (Approval:Url): what a web app sends on msh/ passes only with an admin's approval. Radios always pass.");
-        else if (services.Count > 0)
-            logger.LogWarning("There is a login for Relay Services (RelayAuth:Services), but it is not registered (Approval:Url is empty): nothing is administered, and every web app may broadcast.");
+            logger.LogInformation("Relay Services is registered (RelayServices): what a web app sends on msh/ passes only with an admin's approval. Radios always pass.");
+        else if (door is not null)
+            logger.LogWarning("Relay Services can log in, but RelayServices:AsksForApproval is false: nothing is administered, and every web app may broadcast.");
+        if (door is { Key: null })
+            logger.LogError("RelayServices:PublicKey is not set: Relay Services cannot log in. Relay Services writes its public key to its log when it starts.");
 
         server.ValidatingConnectionAsync += async e =>
         {
-            // Connection rules. A username means a radio or a service, wherever it connected: our web client never sends
+            // The endpoint for Relay Services takes them and nobody else, and no other endpoint takes them.
+            if (door is not null && door.IsAt(e))
+            {
+                if (!await ProvesServicesKeyAsync(e, door.Key, logger))
+                {
+                    e.ReasonCode = MqttConnectReasonCode.BadUserNameOrPassword;
+                    return;
+                }
+                if (IsWebClientId(e.ClientId) || await IsHeldByAnotherLoginAsync(server, e.ClientId, ClientKind.Service, ""))
+                {
+                    RefuseClientId(e, logger);
+                    return;
+                }
+                e.SessionItems[ClientKinds.SessionKey] = ClientKind.Service;
+                e.SessionItems[ClientKinds.LoginKey] = "";
+                AddServerTime(e, clock);
+                return; // like a device: no publish limit to tell, as they never publish
+            }
+
+            // Connection rules. A username means a radio, wherever it connected: our web client never sends
             // one, and a radio never sends our auth method. Any auth method on a CONNECT that has a username is ignored,
             // so a login can never turn into a proven web session.
             var hasUser = !string.IsNullOrEmpty(e.UserName);
             if (hasUser || ClientKinds.IsDevicePort(e.ChannelAdapter, devicePort))
             {
-                // Service accounts first (constant time over all of them), then the radio login. Without a configured
-                // login nobody can connect this way (fail closed). Never log a password.
-                ClientKind login;
-                if (hasUser && MatchesService(services, e.UserName, e.RawPassword)) login = ClientKind.Service;
-                else if (auth.Device.IsConfigured && hasUser && Matches(auth.Device, e.UserName, e.RawPassword)) login = ClientKind.Device;
-                else
+                // Without a configured login nobody can connect this way (fail closed). Never log a password.
+                if (!auth.Device.IsConfigured || !hasUser || !Matches(auth.Device, e.UserName, e.RawPassword))
                 {
                     logger.LogInformation("Refused device connection {Client} from {Remote}: bad username or password (username '{User}').", ForLog(e.ClientId), e.RemoteEndPoint, ForLog(e.UserName));
                     e.ReasonCode = MqttConnectReasonCode.BadUserNameOrPassword;
                     return;
                 }
-                if (IsWebClientId(e.ClientId) || await IsHeldByAnotherLoginAsync(server, e.ClientId, login, e.UserName))
+                if (IsWebClientId(e.ClientId) || await IsHeldByAnotherLoginAsync(server, e.ClientId, ClientKind.Device, e.UserName))
                 {
                     RefuseClientId(e, logger);
                     return;
                 }
                 // Stored only for a connection that passed its login.
-                e.SessionItems[ClientKinds.SessionKey] = login;
+                e.SessionItems[ClientKinds.SessionKey] = ClientKind.Device;
                 e.SessionItems[ClientKinds.LoginKey] = e.UserName;
                 AddServerTime(e, clock);
                 return; // a device: no publish limit, no rate properties (logged-in radios are relayed as they send)
@@ -396,14 +412,40 @@ public static class RelayGuards
         var node = MeshNodeNumber.FromPublicKey(publicKey);
         if (!MeshNodeNumber.IsUsable(node)) return new RelayIdentity(publicKey, node);
 
+        return new RelayIdentity(publicKey, node, await ProvesAsync(e, publicKey, RelayIdentityProof.LoginTo.Relay, logger));
+    }
+
+    /// <summary>
+    /// Whether the connection proves the key of Relay Services. The key it says is its own is logged when it is another: that is the one to put
+    /// into the settings, when the operator knows it.
+    /// </summary>
+    private static async Task<bool> ProvesServicesKeyAsync(ValidatingConnectionEventArgs e, byte[]? key, ILogger logger)
+    {
+        if (!string.IsNullOrEmpty(e.UserName) || e.AuthenticationMethod != RelayProtocol.ServiceAuthMethod || !RelayIdentityProof.TryParseHello(e.AuthenticationData ?? [], out var shown))
+        {
+            logger.LogWarning("Refused {Client} from {Remote} on the endpoint for Relay Services: it does not log in as they do.", ForLog(e.ClientId), e.RemoteEndPoint);
+            return false;
+        }
+        if (key is null || !shown.AsSpan().SequenceEqual(key))
+        {
+            logger.LogWarning("Refused {Client} from {Remote} on the endpoint for Relay Services: its public key {Key} is not RelayServices:PublicKey.", ForLog(e.ClientId), e.RemoteEndPoint, Convert.ToBase64String(shown));
+            return false;
+        }
+        if (await ProvesAsync(e, key, RelayIdentityProof.LoginTo.RelayAsServices, logger)) return true;
+        logger.LogWarning("Refused {Client} from {Remote} on the endpoint for Relay Services: it does not hold the private key.", ForLog(e.ClientId), e.RemoteEndPoint);
+        return false;
+    }
+
+    /// <summary>Challenges the client to prove the private half of <paramref name="publicKey"/>. Throws when it has gone away or does not answer in time.</summary>
+    private static async Task<bool> ProvesAsync(ValidatingConnectionEventArgs e, byte[] publicKey, RelayIdentityProof.LoginTo login, ILogger logger)
+    {
         var (oneTimePrivateKey, challenge) = RelayIdentityProof.CreateChallenge();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(e.CancellationToken);
         timeout.CancelAfter(IdentityAnswerTimeout);
-        var proven = false;
         try
         {
             var result = await e.ExchangeEnhancedAuthenticationAsync(new ExchangeEnhancedAuthenticationOptions { AuthenticationData = challenge }, timeout.Token);
-            proven = result.AuthenticationData is { } answer && RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.Relay, oneTimePrivateKey, publicKey, challenge, e.ClientId, answer);
+            return result.AuthenticationData is { } answer && RelayIdentityProof.Verify(login, oneTimePrivateKey, publicKey, challenge, e.ClientId, answer);
         }
         catch (MqttCommunicationException) { throw; } // the client closed the connection
         catch (OperationCanceledException) when (!e.CancellationToken.IsCancellationRequested)
@@ -414,20 +456,9 @@ public static class RelayGuards
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogInformation(ex, "Identity check for {Client} failed; treating it as unproven.", e.ClientId);
+            return false;
         }
         finally { Array.Clear(oneTimePrivateKey); }
-
-        return new RelayIdentity(publicKey, node, proven);
-    }
-
-    private static bool MatchesService(IReadOnlyList<ServiceAccountOptions> services, string? userName, byte[]? rawPassword)
-    {
-        var user = Encoding.UTF8.GetBytes(userName ?? "");
-        var pass = rawPassword ?? [];
-        var any = false;
-        foreach (var account in services) // no short-circuit: the time does not tell which account exists
-            any |= FixedTimeEquals(Encoding.UTF8.GetBytes(account.Username!), user) & FixedTimeEquals(Encoding.UTF8.GetBytes(account.Password!), pass);
-        return any;
     }
 
     private static bool Matches(RelayDeviceAuthOptions expected, string? userName, byte[]? rawPassword)

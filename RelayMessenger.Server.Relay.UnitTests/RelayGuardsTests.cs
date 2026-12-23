@@ -232,12 +232,11 @@ public class RelayGuardsEndToEndTests
     [Fact]
     public async Task NoRadioLoginConfigured_RefusesEveryRadio_ButNotWebClientsOrServices()
     {
-        var auth = new RelayAuthOptions { Services = [new ServiceAccountOptions { Username = "svc", Password = "pw" }] };
-        await using var relay = await TestRelay.StartAsync(auth: auth);
+        await using var relay = await TestRelay.StartAsync(auth: new RelayAuthOptions());
         Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await TestRelay.RefusedWith(() => relay.RadioAsync("anyone", "anything")));
         Assert.Equal(MqttClientConnectResultCode.BadUserNameOrPassword, await TestRelay.RefusedWith(() => relay.RadioAsync("", "")));
         Assert.True((await relay.WebAsync()).Client.IsConnected); // web clients do not need the login
-        Assert.True((await relay.ServiceAsync("svc", "pw")).Client.IsConnected);
+        Assert.True((await relay.ServiceAsync()).Client.IsConnected);
     }
 
     [Fact]

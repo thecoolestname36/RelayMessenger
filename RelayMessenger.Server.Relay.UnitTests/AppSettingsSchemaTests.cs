@@ -20,7 +20,7 @@ public class AppSettingsSchemaTests
     {
         CheckSection("RateLimit", typeof(RateLimitOptions));
         CheckSection("RelayAuth", typeof(RelayAuthOptions));
-        CheckSection("Approval", typeof(ApprovalOptions));
+        CheckSection("RelayServices", typeof(RelayServicesOptions));
     }
 
     [Fact]

@@ -1,11 +1,18 @@
 namespace RelayMessenger.Server.Services.Common.Relay;
 
-/// <summary>The module relay connections that exist; <c>/health/ready</c> is ready while every one is up.</summary>
+/// <summary>One connection to the relay, whatever runs on it.</summary>
+internal interface IRelayLink
+{
+    string Module { get; }
+    bool IsConnected { get; }
+}
+
+/// <summary>The relay connections that exist; <c>/health/ready</c> is ready while every one is up.</summary>
 internal sealed class RelayConnectionRegistry
 {
-    private readonly List<RelayConnection> _connections = [];
+    private readonly List<IRelayLink> _connections = [];
 
-    public void Add(RelayConnection connection)
+    public void Add(IRelayLink connection)
     {
         lock (_connections) _connections.Add(connection);
     }

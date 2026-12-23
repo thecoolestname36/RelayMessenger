@@ -643,8 +643,12 @@ would write to; H and G2 test it with a radio whose number is not its key's (`Pr
 - **`Membership`'s cache goes by the whole id.** Keyed as before, a certificate of one Direct channel would have passed for every other.
 - **`side-taken`** names the taken side in the ProblemDetails member `side`. `BroadcastAnswer.Allowed` can be absent, which is no answer.
 
-- **Settings between the servers:** `Approval:Url` is Relay Services' origin and the relay appends the route; the shared key is `Approval:Key`
-  at the relay and `Access:RelayKey` at Relay Services.
+- **How the two servers connect, changed after the run (user, 2026-12-23), before any server had v0.4.** Three steps on one day: a third WebSocket from Relay Services
+  in place of the relay's HTTP call ("three similar shaped connections, history, push and admin"); then an endpoint of the relay for Relay Services alone, so that the
+  firewall does the filtering, and a key pair in place of every password between the two. An address filter in the relay (`ServicesFrom`) was built in between and
+  taken out again. Sections 5 and 6 still describe the HTTP call. My choices: `/approval` without MQTT, so that the connections that carry packets stay listen-only; one key for all
+  three; `relay.key` in the state folder, made by itself, never replaced; `RelayServices:AsksForApproval` for a relay that shall not ask (as the plain stacks of the
+  regression run); the key or the endpoint alone already counts as registered.
 - **History and the store (lane S):** an admin's purge keeps the joined times, which go only with the approval. `status` can answer 503 while the store is
   down. 10,000 joined members at most for each bucket. A deletion the store missed is made up when it answers again. History sends `StatusChanged` only when
   something was deleted, so the app asks or syncs on `ApprovalChanged` for history, and that is where a member joins (for C3).
@@ -661,7 +665,7 @@ would write to; H and G2 test it with a radio whose number is not its key's (`Pr
   32-byte key. When all eight numbers are taken, 7 is offered. A saved channel's name and key cannot be edited. In saved channels `Mode` is
   required (0 Broadcast, 1 Direct), so scripts that seed `mesh_channels` must write it, with `Number` for one on the air (G2).
 - **The relay (lane R):** 50 channels are a hard limit; the 51st closes the connection. Where it asks, it also refuses an envelope with a deciding field
-  that is repeated or in another form, because a radio might read it otherwise. An `Approval:Url` with a path, a query or a login in it counts as
+  that is repeated or in another form, because a radio might read it otherwise. Half of the settings for Relay Services count as
   registered and unusable. Two guard tests (`RadioSafety_AWebTopic_NeverReachesARadio`, `AppHeaderTests`) got the new topic form, no other change.
 - **The servers together (lane H):** no fault found. Its catch: `TestRelay.SentinelAsync` was content with a marker from an earlier call, so the second half
   of two radio-safety tests waited for nothing. It waits for its own marker now, and all of them still pass.
@@ -740,6 +744,12 @@ R sets `NotAuthorized`, since the app may write to a channel once its SUBACK is 
 | `Server.Services.Push` | 142 | 132 |
 | `Server.Store` | 127 | 104 |
 | `Server.Services` | 56 | 48 |
+
+**With the endpoint and the key of Relay Services (v0.4.1):** 3,327 passed, 0 failed: `Server.Relay` 460, `Server.Services.Common` 82, `Server.Services.Access` 94,
+`Server.Services` 57, the others as above. The tests that are gone tested the HTTP call, its key and the passwords. The complete regression run had 940 checks passed and 2
+failed. HR.4 was the script's fault: it counted a packet that the page had loaded before it was hidden. It compares the packets now, passes with the
+situation forced, and fails in a control where the page is never hidden. RC.7 passed six times after that; its icon waits by a timer and then asks the
+wall clock, as since v0.3, so a clock that is set back at that moment hides it until the next render.
 
 Tests of before that are gone tested what is gone (leases, keeps, approved users, the `mode` notice, renaming a channel, the join page, the timed
 announcement) or have a successor under another name. The list of names was read one by one.

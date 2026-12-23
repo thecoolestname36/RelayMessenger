@@ -144,7 +144,7 @@ no notifications.** On the wire a radio sends them like any channel: the `encryp
   `relay-src` and `relay-key` reach every subscriber (public keys are public); a second injected copy would be a second dispatch toward radios.
   (Now the relay does change the property list per receiver, giving every session but a service account a new list without the `app-*` headers it keeps from a proven web session; docs/no-server-keys-plan.md §2.6.)
 - CONNACK keeps `server-time-ms` (from `RelayClock`) and `rate-*`.
-- Service accounts: `RelayAuth:Services: [{ Username, Password }]`. Checked before the device login (constant time) →
+- *(Replaced 2026-12-23: Relay Services logs in with a key pair on an endpoint of its own, `docs/login-flow.md`.)* Service accounts: `RelayAuth:Services: [{ Username, Password }]`. Checked before the device login (constant time) →
   `ClientKind.Service`: every publish refused (`NotAuthorized`), subscribe `msh/` only, no rate limit.
 
 **Tests:** broker, guard, hosting and schema tests ported without history setup. `RadioSafety_*` carried over:

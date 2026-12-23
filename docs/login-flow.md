@@ -7,8 +7,7 @@ signing in means proving that it holds the **private** key. That key never leave
 |---|---|---|
 | The web app | the relay, and Relay Services | a proof of its key, once for each |
 | A radio | the relay | the radio login (`RelayAuth:Device`) |
-| Relay Services (History, Push) | the relay | two read-only accounts (`RelayAuth:Services`) |
-| The relay | Relay Services, for its approval question only | a shared secret (`Approval:Key` = `Access:RelayKey`) |
+| Relay Services | the relay, on a port for it alone | a proof of its own key (the relay has the public half: `RelayServices:PublicKey`) |
 | Relay Services | the store | a shared secret (`Store:Key`) |
 
 ## The web app signs in
@@ -124,8 +123,8 @@ sequenceDiagram
     S->>S: Saves the answer in approvals.json
     S-->>App: Live update: approved, and the channel's number
     App->>Relay: PUBLISH on msh/
-    Relay->>S: POST /internal/v1/broadcast/check, with the shared secret
-    S->>Relay: allowed
+    Relay->>S: May this channel broadcast? (on the connection Access opened)
+    S->>Relay: Yes
     Note over Relay: Passes it on. No answer within 2 s would be a no
 ```
 
@@ -153,11 +152,17 @@ sequenceDiagram
         Relay->>Radio: Refused
     end
 
-    S->>Relay: CONNECT: its own user name and password
+    Note over Relay,S: On the port for Relay Services, which takes nobody else
+    S->>Relay: CONNECT: its public key
+    Relay->>S: AUTH: a one-time challenge
+    S->>Relay: AUTH: the answer, made with its private key
     Relay->>S: CONNACK: the relay's time
     S->>Relay: SUBSCRIBE msh/..., and web/1/(scope)/(kind)/#35; for what the module reads
     Note over Relay,S: Read-only: the relay refuses anything it publishes,<br/>so stored messages can never reach a radio
 ```
+
+The third connection, Access's, is a plain WebSocket at `/approval` on the same port, without MQTT, opened with the same proof: the relay asks there whether a web app may broadcast, and all that
+comes back is a yes or a no. All three are in the [README](../README.MD#how-relay-services-talks-to-the-relay).
 
 A radio has no access to `web/`: neither a subscription nor a publish. A radio reaches the relay on port 1883, or through the Meshtastic phone app over the same WebSocket address as the web app. What
 makes it a radio is the login, not the address. A web session can never use a radio's client id, nor a radio a web session's.
@@ -167,8 +172,9 @@ makes it a radio is the login, not the address. A web session can never use a ra
 | Part | File |
 |---|---|
 | The proof | `RelayMessenger.Shared/RelayIdentityProof.cs`, `RelayAuthHandler.cs` |
+| The key of Relay Services | `RelayMessenger.Server.Services.Common/Relay/RelayKey.cs`; the relay's side: `RelayMessenger.Server.Relay/Broker/ServicesDoor.cs`, `RelayGuards.cs` |
 | The browser's key | `RelayMessenger.Client/Services/MeshIdentityService.cs` |
 | Signing in, app side | `RelayMessenger.Client/Services/MqttService.cs`, `Services/RelayServices/RelayServicesClient.cs` |
 | Signing in, relay side | `RelayMessenger.Server.Relay/Broker/RelayGuards.cs`, `Hosting/OriginCheck.cs` |
 | Challenge and token | `RelayMessenger.Server.Services.Common/Controllers/AuthController.cs`, `Challenges/`, `Auth/` |
-| Approvals | `RelayMessenger.Server.Services.Access/Services/ApprovalService.cs`; the relay's side: `RelayMessenger.Server.Relay/Approval/HttpBroadcastApproval.cs` |
+| Approvals | `RelayMessenger.Server.Services.Access/Services/ApprovalService.cs`; the relay's side: `RelayMessenger.Server.Relay/Approval/SocketBroadcastApproval.cs` |

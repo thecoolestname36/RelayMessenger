@@ -16,9 +16,8 @@ public sealed class Program
     public static int Main(string[] args)
     {
         var builder = WebApplication.CreateBuilder(args);
-        // Secrets stay out of git: the modules' relay service accounts (History:Relay, Push:Relay), the relay's key (Access:RelayKey),
-        // the store's (Store:Key), VAPID keys and the like go in a
-        // git-ignored appsettings.Local.json next to the host (dotnet publish copies it) or in environment variables.
+        // Secrets stay out of git: the store's key (Store:Key), the private key for the relay (Services:PrivateKey, when it is
+        // not left to the file in the state folder), VAPID keys and the like go in a git-ignored appsettings.Local.json next to the host (dotnet publish copies it) or in environment variables.
         builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false);
         // Environment variables and the command line still win over that file, as they do over appsettings*.json (a deploy, or
         // the regression stack's Access__AdminKeys__0, must not be overridden by a developer's local file).

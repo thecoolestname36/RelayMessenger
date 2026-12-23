@@ -211,7 +211,7 @@ public class ApprovalAnswerTests
             Assert.False(await again.MayBroadcastAsync(ridge));
             Assert.Equal(ApprovalStates.Denied, await after.StateAsync(Broadcast, ridge.DirectProof(ann)));
             Assert.Equal(ApprovalStates.None, await after.StateAsync(History, after.With(bob)));
-            Assert.Equal(["approvals.json"], Directory.GetFiles(dir).Select(Path.GetFileName)); // the one file of Access
+            Assert.Equal(["approvals.json", "relay.key"], Directory.GetFiles(dir).Select(Path.GetFileName)); // the one file of Access
         }
         finally { Directory.Delete(dir, true); }
     }

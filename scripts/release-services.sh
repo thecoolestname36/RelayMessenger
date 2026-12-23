@@ -6,6 +6,7 @@
 #   scripts/release-services.sh --no-pull    # build what is checked out now, tag or not
 #   scripts/release-services.sh --rollback   # switch back to the previous release
 #   scripts/release-services.sh --list       # show the releases
+#   scripts/release-services.sh --key        # print the public key the relay needs (makes the key pair when there is none yet)
 #
 # First run also: creates the service account (unless RUN_AS is you), the folders and the systemd unit.
 #
@@ -13,15 +14,13 @@
 # relay's do; dotnet publish copies it into every release. A blank VAPID private key is generated into that file in the
 # clone before the build, so there is nothing to copy back. Without the file, a template is written to edit. It holds the
 # admin keys (Access:AdminKeys), the allowed web origins (Services:AllowedOrigins; empty refuses every browser), the relay
-# address (Services:RelayUrl) and the History and Push service accounts, which must exist in the relay's settings too
-# (RelayAuth:Services). Never reuse the device login: Services would become a radio that can publish.
-# Access:RelayKey is the secret the relay shows when it asks whether a web app may broadcast (Approval:Key in the relay's settings; its
-# Approval:Url is this server's address). A relay on another machine asks over the LAN: add an endpoint for it (Kestrel:Endpoints:Lan:Url).
+# address: its port for Relay Services alone (Services:RelayUrl, ws://...:5002/msh). There is no password for it: Relay Services proves a key
+# pair, kept in STATE_DIR/relay.key, and the relay has the public half (RelayServices:PublicKey).
 # Store:Url and Store:Key are the store's (release-store.sh). Without a store there is no history: leave the section out.
 #
 # BACK THAT FILE UP: it holds the VAPID private key, and a new key voids every subscription.
 #
-# The state (approvals.json, subscriptions.json) is kept in STATE_DIR, outside the releases.
+# The state (relay.key, approvals.json, subscriptions.json) is kept in STATE_DIR, outside the releases.
 #
 # The service listens on http://localhost:5100 (Kestrel:Endpoints:Web:Url); browsers need it over HTTPS, so put a tunnel
 # or reverse proxy in front, without client-certificate requests (they break SignalR as they broke wss on the relay).
@@ -34,7 +33,7 @@ DESCRIPTION="RelayMessenger Relay Services (approvals, history, Web Push)"
 RUN_AS="${RUN_AS:-relaymessenger-services}"   # the account it runs as: a dedicated service account (created), or e.g. RUN_AS=$USER
 SERVICE="${SERVICE:-relaymessenger-services}"
 APP_DIR="${APP_DIR:-/var/www/RelayMessengerServices}"
-STATE_DIR="${STATE_DIR:-/var/lib/relaymessenger-services}" # approvals.json, subscriptions.json, outside the releases so they survive them
+STATE_DIR="${STATE_DIR:-/var/lib/relaymessenger-services}" # relay.key, approvals.json, subscriptions.json, outside the releases so they survive them
 UNIT_EXTRA="Environment=Services__StateDirectory=$STATE_DIR
 UMask=0077
 ReadWritePaths=$STATE_DIR"
@@ -43,7 +42,7 @@ ReadWritePaths=$STATE_DIR"
 install_more() { sudo install -d -m 700 -o "$RUN_AS" -g "$1" "$STATE_DIR"; }
 
 # publish copies every .json in the project: a clone's local state files do not belong in a release.
-clean_output() { rm -f "$1"/subscriptions.json* "$1"/approvals.json*; }
+clean_output() { rm -f "$1"/subscriptions.json* "$1"/approvals.json* "$1"/relay.key*; }
 
 # ---- settings: the clone's appsettings.Production.json ----
 check_settings() {
@@ -52,17 +51,15 @@ check_settings() {
     (umask 077; cat > "$SETTINGS" <<'EOF'
 {
   "Services": {
-    "RelayUrl": "wss://relay.example.com/msh",
+    "RelayUrl": "ws://relay.example.com:5002/msh",
     "AllowedOrigins": [ "https://app.example.com" ]
   },
-  "Access": { "AdminKeys": [ "ADMIN-PUBLIC-KEY-BASE64.example.com" ], "RelayKey": "CHANGE-ME.example.com" },
+  "Access": { "AdminKeys": [ "ADMIN-PUBLIC-KEY-BASE64.example.com" ] },
   "Store": { "Url": "http://store.example.com:5200", "Key": "CHANGE-ME.example.com" },
-  "History": { "Relay": { "Username": "history", "Password": "CHANGE-ME.example.com" } },
   "Push": {
     "Enabled": true,
     "VapidSubject": "mailto:you@example.com",
-    "Vapid": { "PrivateKey": "" },
-    "Relay": { "Username": "push", "Password": "CHANGE-ME.example.com" }
+    "Vapid": { "PrivateKey": "" }
   }
 }
 EOF
@@ -107,6 +104,23 @@ if made:
 EOF
 }
 
+# ---- --key: the public key for the relay's settings ----
+# The service makes the pair itself at its first start. This makes it before that, so that the relay can have the public half first.
+# It is the same file in the same form (RelayKey.cs): the 32 bytes of an X25519 private key, base64.
+print_key() {
+  local file="$STATE_DIR/relay.key" group
+  command -v openssl > /dev/null || die "openssl is needed"
+  id "$RUN_AS" > /dev/null 2>&1 || die "there is no account $RUN_AS yet: release Relay Services once, it writes its public key to its log"
+  group="$(id -gn "$RUN_AS")"
+  install_more "$group"
+  if ! sudo test -s "$file"; then
+    openssl genpkey -algorithm X25519 -outform DER | tail -c 32 | base64 | sudo install -m 600 -o "$RUN_AS" -g "$group" /dev/stdin "$file"
+    say "made a key pair ($file)"
+  fi
+  echo "The relay needs this public key (RelayServices:PublicKey):"
+  { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20'; sudo base64 -d "$file"; } | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
+}
+
 # shellcheck source=release-server.sh
 . "$(dirname "$(readlink -f "$0")")/release-server.sh"
-release_main "$@"
+if [ "${1:-}" = --key ]; then print_key; else release_main "$@"; fi

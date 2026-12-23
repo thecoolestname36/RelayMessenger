@@ -5,21 +5,23 @@ using MQTTnet;
 using MQTTnet.Packets;
 using MQTTnet.Protocol;
 using MQTTnet.Server;
+using MQTTnet.Server.EnhancedAuthentication;
+using RelayMessenger.Server.Services.Common.Relay;
+using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Common.UnitTests;
 
 /// <summary>What the broker saw in one CONNECT.</summary>
-internal sealed record Connect(string ClientId, string? UserName, string? Password, string? AuthMethod, ushort KeepAlive, bool CleanSession);
+internal sealed record Connect(string ClientId, string? UserName, string? PublicKey, string? AuthMethod, ushort KeepAlive, bool CleanSession);
 
 /// <summary>
-/// An in-process MQTT broker on a free loopback TCP port with the bits the relay adds that Common depends on: a login check
-/// (<c>svc</c> / <c>secret</c>) and the CONNACK <c>server-time-ms</c>. It records every connect, subscription and publish.
+/// An in-process MQTT broker on a free loopback TCP port with the bits the relay adds that Common depends on: the check of the key
+/// (<see cref="Key"/>) and the CONNACK <c>server-time-ms</c>. It records every connect, subscription and publish.
 /// </summary>
 internal sealed class TestBroker : IAsyncDisposable
 {
-    public const string User = "svc";
-    public const string Password = "secret";
+    public static readonly RelayKey Key = RelayKey.FromPrivate(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
     private TestBroker() { }
 
@@ -35,13 +37,18 @@ internal sealed class TestBroker : IAsyncDisposable
     {
         var broker = new TestBroker { Port = port == 0 ? FreePort() : port };
         broker.Server = new MqttServerFactory().CreateMqttServer(new MqttServerOptionsBuilder().WithDefaultEndpoint().WithDefaultEndpointPort(broker.Port).Build());
-        broker.Server.ValidatingConnectionAsync += e =>
+        broker.Server.ValidatingConnectionAsync += async e =>
         {
-            broker.Connects.Enqueue(new Connect(e.ClientId, e.UserName, e.Password, e.AuthenticationMethod, e.KeepAlivePeriod ?? 0, true));
-            if (e.UserName != User || e.Password != Password) { e.ReasonCode = MqttConnectReasonCode.BadUserNameOrPassword; return Task.CompletedTask; }
+            broker.Connects.Enqueue(new Connect(e.ClientId, e.UserName, Convert.ToBase64String(e.AuthenticationData ?? []), e.AuthenticationMethod, e.KeepAlivePeriod ?? 0, true));
+            var (oneTime, challenge) = RelayIdentityProof.CreateChallenge();
+            var answer = await e.ExchangeEnhancedAuthenticationAsync(new ExchangeEnhancedAuthenticationOptions { AuthenticationData = challenge }, e.CancellationToken);
+            if (!RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.RelayAsServices, oneTime, Key.PublicKey, challenge, e.ClientId, answer.AuthenticationData ?? []))
+            {
+                e.ReasonCode = MqttConnectReasonCode.BadUserNameOrPassword;
+                return;
+            }
             e.ResponseUserProperties ??= [];
             e.ResponseUserProperties.Add(new MqttUserProperty(RelayProperties.ServerTime, System.Text.Encoding.UTF8.GetBytes(broker.ServerTimeMs.ToString())));
-            return Task.CompletedTask;
         };
         broker.Server.InterceptingSubscriptionAsync += e => { broker.Subscriptions.Enqueue((e.ClientId, e.TopicFilter.Topic)); return Task.CompletedTask; };
         broker.Server.InterceptingPublishAsync += e => { broker.Publishes.Enqueue((e.ClientId, e.ApplicationMessage.Topic)); return Task.CompletedTask; };

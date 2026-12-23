@@ -3,7 +3,7 @@
 # fresh admin key), a fake push service, the web client host and headless Chromium with its DevTools port. Everything it writes goes to run/
 # (git-ignored). Stop it with stop-stack.sh.
 #   start-stack.sh               the relay is a relay alone: nothing on msh/ needs an approval
-#   start-stack.sh --registered  the relay has Relay Services registered (Approval:Url), with a shared key made for the run
+#   start-stack.sh --registered  the relay asks Relay Services before a web app broadcasts (RelayServices:AsksForApproval)
 # Several stacks can run side by side (run-all.sh does): RELAY_PORT, RADIO_PORT, SERVICES_PORT, STORE_PORT, FAKEPUSH_PORT, CDP_PORT and REG_RUN (its run folder) tell them
 # apart. They share one build and one client host: the others set NO_BUILD=1 and NO_CLIENT=1.
 set -euo pipefail
@@ -16,20 +16,20 @@ CDP_PORT="${CDP_PORT:-9333}"; RELAY_PORT="${RELAY_PORT:-5000}"; RADIO_PORT="${RA
 SERVICES_PORT="${SERVICES_PORT:-5100}"; STORE_PORT="${STORE_PORT:-5200}"; FAKEPUSH_PORT="${FAKEPUSH_PORT:-5199}"
 export SERVICES_PORT STORE_PORT FAKEPUSH_PORT
 NO_BUILD="${NO_BUILD:-}"; NO_CLIENT="${NO_CLIENT:-}"
-PORTS=("$RELAY_PORT" "$RADIO_PORT" "$SERVICES_PORT" "$STORE_PORT" "$FAKEPUSH_PORT" "$CDP_PORT"); [ -n "$NO_CLIENT" ] || PORTS+=(5001)
+PORTS=("$RELAY_PORT" "$((RELAY_PORT + 2))" "$RADIO_PORT" "$SERVICES_PORT" "$STORE_PORT" "$FAKEPUSH_PORT" "$CDP_PORT"); [ -n "$NO_CLIENT" ] || PORTS+=(5001)
 
 for port in "${PORTS[@]}"; do
   if ss -ltn | grep -q ":$port "; then echo "Port $port is in use: stop whatever runs there (or stop-stack.sh) first." >&2; exit 1; fi
 done
 
 mkdir -p "$RUN"
-rm -rf "$RUN/state" "$RUN/vapid.key" "$RUN/approval.key" "$RUN/fakepush.jsonl" "$RUN/chrome-profile" "$RUN"/*.log "$RUN"/*.pid
+rm -rf "$RUN/state" "$RUN/vapid.key" "$RUN/asks-for-approval" "$RUN/fakepush.jsonl" "$RUN/chrome-profile" "$RUN"/*.log "$RUN"/*.pid
 # The client is stamped with a fixed release (16-update.mjs relies on it): a "dev" build never offers an update.
 [ -n "$NO_BUILD" ] || dotnet build "$REPO/RelayMessenger.sln" --nologo -v q -p:RelayReleaseVersion=20000101000000 | grep -E 'Warning\(s\)|Error\(s\)'
 dotnet run --no-build --project "$PROJECT" -- keygen "$RUN" > /dev/null
-# The key the relay asks Relay Services with, made like the other keys. The file marks the stack as registered: start-relay.sh and
-# start-services.sh (and a script, through lib.mjs REGISTERED) read it, so a restarted server keeps the stack's kind.
-[ "$REGISTERED" -eq 0 ] || head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '=' > "$RUN/approval.key"
+# The keygen makes the key of Relay Services, too. This file marks the stack as registered: start-relay.sh (and a script, through
+# lib.mjs REGISTERED) reads it, so a restarted relay keeps the stack's kind.
+[ "$REGISTERED" -eq 0 ] || touch "$RUN/asks-for-approval"
 
 # Each process gets its own session (setsid), so stop-stack.sh can end it with its children.
 REG_RUN="$RUN" RELAY_PORT="$RELAY_PORT" RADIO_PORT="$RADIO_PORT" "$PROJECT/scripts/start-relay.sh"

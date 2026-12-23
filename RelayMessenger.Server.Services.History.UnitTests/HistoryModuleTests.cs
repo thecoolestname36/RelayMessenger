@@ -46,9 +46,8 @@ public sealed class HistoryModuleTests
     [Fact]
     public void IsBoundFromTheHistorySection()
     {
-        using var sp = Module(Store, ("History:PingIntervalSeconds", "9"), ("History:Relay:Username", "svc"), ("History:Relay:Password", "pw")).BuildServiceProvider();
-        var o = sp.GetRequiredService<IOptions<HistoryOptions>>().Value;
-        Assert.Equal((9, "svc", "pw"), (o.PingIntervalSeconds, o.Relay.Username, o.Relay.Password));
+        using var sp = Module(Store, ("History:PingIntervalSeconds", "9")).BuildServiceProvider();
+        Assert.Equal(9, sp.GetRequiredService<IOptions<HistoryOptions>>().Value.PingIntervalSeconds);
     }
 
     [Theory]

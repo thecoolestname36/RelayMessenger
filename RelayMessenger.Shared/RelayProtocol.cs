@@ -29,6 +29,12 @@ public static class RelayProtocol
     public const string RateIntervalProperty = "rate-interval-ms";
 
     /// <summary>
+    /// The auth method of Relay Services, on the relay's endpoint for them alone: the same proof as a web client's
+    /// (<see cref="RelayIdentityProof"/>), of the one key in the relay's settings.
+    /// </summary>
+    public const string ServiceAuthMethod = "relay-services-x25519";
+
+    /// <summary>
     /// Every web session's MQTT client id starts with this, and no login's (radio, service account) may: the two can then
     /// never name each other's session, which MQTT would let a CONNECT take over or resume by its client id.
     /// </summary>

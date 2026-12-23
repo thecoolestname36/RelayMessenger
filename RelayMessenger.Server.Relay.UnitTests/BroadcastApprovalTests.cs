@@ -55,10 +55,10 @@ public class BroadcastApprovalTests
     {
         var held = new ConcurrentDictionary<int, TaskCompletionSource>();
         var next = -1;
-        services.Answer = async (context, _) =>
+        services.Answer = async _ =>
         {
             await held.GetOrAdd(Interlocked.Increment(ref next), _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-            await FakeRelayServices.Say(context, true);
+            return true;
         };
         return held;
     }
@@ -90,13 +90,11 @@ public class BroadcastApprovalTests
     }
 
     [Theory, InlineData(true), InlineData(false)]
-    public async Task ALoginForRelayServices_WithoutItsAddress_IsNoRegistration_AndTheRelayWarnsAtItsStart(bool hasLogin)
+    public async Task ARelayThatDoesNotAsk_PassesEverything_AndWarnsAtItsStartWhenItHasRelayServices(bool hasServices)
     {
-        var auth = TestRelay.DefaultAuth();
-        if (!hasLogin) auth.Services = [];
-        await using var relay = await TestRelay.StartAsync(auth: auth);
+        await using var relay = await TestRelay.StartAsync(hasServices: hasServices);
 
-        Assert.Equal(hasLogin ? 1 : 0, relay.Log.Snapshot().Count(l => l.Level == LogLevel.Warning && l.Text.Contains("nothing is administered")));
+        Assert.Equal(hasServices ? 1 : 0, relay.Log.Snapshot().Count(l => l.Level == LogLevel.Warning && l.Text.Contains("nothing is administered")));
         AssertPassed(await TextAsync(await relay.WebAsync(), 1));
     }
 
@@ -224,7 +222,7 @@ public class BroadcastApprovalTests
     public async Task ASealedMessage_UnderAnotherNodesNumber_OrAnUnprovenKey_IsRefusedWithoutAQuestionOrAReason(bool proven)
     {
         await using var services = await FakeRelayServices.StartAsync();
-        services.Answer = (context, _) => FakeRelayServices.Say(context, true);
+        services.Answer = _ => Task.FromResult<bool?>(true);
         await using var relay = await services.RegisteredRelayAsync();
         var radio = await ListeningRadioAsync(relay);
         var other = TestIdentity.Create();
@@ -242,7 +240,7 @@ public class BroadcastApprovalTests
     public async Task AnEnvelopeThatIsOpen_OrIsNotItsTopics_IsRefusedWithoutAQuestionOrAReason(string what, string channel, byte[] envelope)
     {
         await using var services = await FakeRelayServices.StartAsync();
-        services.Answer = (context, _) => FakeRelayServices.Say(context, true); // everything is approved, and still
+        services.Answer = _ => Task.FromResult<bool?>(true); // everything is approved, and still
         await using var relay = await services.RegisteredRelayAsync();
         var radio = await ListeningRadioAsync(relay);
         var web = await relay.WebAsync();
@@ -298,19 +296,12 @@ public class BroadcastApprovalTests
         await ben.WaitForWebAsync(2);
     }
 
-    [Theory]
-    [InlineData("http://127.0.0.1:1", FakeRelayServices.Key)] // nobody listens there
-    [InlineData("not an address", FakeRelayServices.Key)]
-    [InlineData(" ", FakeRelayServices.Key)]
-    [InlineData(null, "another-key")] // the right address
-    [InlineData(null, "")]
-    [InlineData(null, null)]
-    public async Task WithAWrongAddressOrKey_EveryBroadcastIsRefused_AndTheRelayRunsOnForTheRadios(string? url, string? key)
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task WithNobodyConnected_OrNoKeySet_EveryBroadcastIsRefused_AndTheRelayRunsOnForTheRadios(bool hasKey)
     {
-        await using var services = await FakeRelayServices.StartAsync();
-        services.Approve(AboutHikers);
         var log = new CapturingLogger();
-        await using var relay = await TestRelay.StartAsync(approval: FakeRelayServices.Caller(url ?? services.Url, key, log));
+        await using var endpoint = await TestApprovalEndpoint.StartAsync(log: log, hasKey: hasKey);
+        await using var relay = await TestRelay.StartAsync(approval: endpoint.Approval);
         var radio = await ListeningRadioAsync(relay);
         var web = await relay.WebAsync();
 
@@ -319,8 +310,25 @@ public class BroadcastApprovalTests
         AssertPassed(await SendAsync(await relay.RadioAsync(version: MqttProtocolVersion.V500), Hikers, TestEnvelope.Build(9, 4, Hikers, Hash)));
 
         Assert.Equal(4u, Assert.Single(await ReceivedByAsync(relay, radio)).Id());
-        Assert.Empty(services.Questions);
         Assert.Contains(log.Snapshot(), l => l.Level == LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task OnceRelayServicesIsBack_TheNextPacketIsAskedAboutAgain()
+    {
+        var services = await FakeRelayServices.StartAsync(await TestApprovalEndpoint.StartAsync());
+        await using var endpoint = services.Relay;
+        await using var relay = await services.RegisteredRelayAsync();
+        var radio = await ListeningRadioAsync(relay);
+        var web = await relay.WebAsync();
+        await services.DisposeAsync();
+        AssertRefused(RelayProtocol.BroadcastUnchecked, await TextAsync(web, 1));
+
+        await using var back = await FakeRelayServices.StartAsync(endpoint);
+        AssertRefused(RelayProtocol.BroadcastNotApproved, await TextAsync(web, 1));
+        back.Approve(AboutHikers);
+        AssertPassed(await TextAsync(web, 1));
+        Assert.Equal(1u, Assert.Single(await ReceivedByAsync(relay, radio)).Id());
     }
 
     [Fact]

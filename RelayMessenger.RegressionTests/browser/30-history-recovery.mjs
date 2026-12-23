@@ -33,7 +33,7 @@ const init = `try { if (localStorage.getItem('staged30') !== '${TAG}') { localSt
   net.show = v => { net.visible = v; document.dispatchEvent(new Event('visibilitychange')); };
   net.offline = () => { net.refuse = true; net.sockets.forEach(s => { if (s.readyState <= 1) s.close(); }); };
   // Every mesh packet: its topic, and whether it is streamed history (a page of Relay Services) or live (the relay's socket).
-  const note = (topic, streamed) => net.seen.push([topic.split('msh/US/2/e/')[1] ?? topic, streamed]);
+  const note = (topic, streamed, id) => net.seen.push([topic.split('msh/US/2/e/')[1] ?? topic, streamed, id]);
   // Offline = both the relay's socket and Relay Services refuse. A slow link (pace = ms per answer) delays every history page, so a
   // stream lasts long enough to be interrupted; the packets of each page are counted as they arrive.
   window.fetch = async (input, init) => {
@@ -44,7 +44,7 @@ const init = `try { if (localStorage.getItem('staged30') !== '${TAG}') { localSt
     if (page && net.pace) await new Promise(r => setTimeout(r, net.pace));
     const response = await realFetch(input, init);
     if (services && url.includes('/history/sync') && response.ok) net.synced = Date.now();
-    if (page && response.ok) { net.pages++; try { for (const p of (await response.clone().json()).packets ?? []) note(p.topic, true); } catch { } }
+    if (page && response.ok) { net.pages++; try { for (const p of (await response.clone().json()).packets ?? []) note(p.topic, true, JSON.stringify(p)); } catch { } }
     return response;
   };
   window.WebSocket = class extends Real {
@@ -62,6 +62,8 @@ const UP = `['Connected','Loading history'].includes(document.querySelector('.co
 const net = (p, js) => p.ev(`(window.__net.${js}, true)`);
 /** How many packets on a channel this page got (history pages only, or live ones too). */
 const seen = (p, c, streamed = true) => p.ev(`window.__net.seen.filter(([t, r]) => t.startsWith(${JSON.stringify(c.name + '/')}) && (r || ${!streamed})).length`);
+/** Which packets on a channel this page got from history pages, each once however often it was loaded. */
+const loaded = (p, c) => p.ev(`[...new Set(window.__net.seen.filter(([t, r]) => r && t.startsWith(${JSON.stringify(c.name + '/')})).map(x => x[2]))]`);
 const setValue = (p, sel, v) => p.ev(`(()=>{const i=document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
 // Joined by its link, so the channel has a number and its Broadcast side (what radios write) is loaded.
 async function addChannel(p, c, number) {
@@ -136,6 +138,8 @@ ok('HR.3 a DM that waits for its sender\'s key survives a reload and shows when 
 // ---- A page that reconnected in the background ----
 await waitSynced(A, 30000);
 await net(A, 'offline()'); await A.waitFor(`!(${UP})`, 15000);
+// What it has already, it may load again: each loading begins a minute early, which may reach back to this channel's NodeInfo of the setup.
+const had = await loaded(A, BACK);
 radio('text', 'canon', 'HR30', 'while away', ...on(BACK));
 await net(A, 'show(false)');
 await net(A, 'synced = 0'); await net(A, 'refuse = false'); await A.ev(`window.dispatchEvent(new Event('online')); true`);
@@ -146,11 +150,11 @@ const quietFor66s = await A.waitFor(`window.__net.synced > 0 && Date.now() - win
 for (const n of [1, 2, 3]) radio('text', 'canon', 'HR30', `live hidden ${n}`, ...on(BACK));
 await sleep(1500);
 const live = await seen(A, BACK, false);
-const none = await seen(A, BACK);
+const none = (await loaded(A, BACK)).filter(x => !had.includes(x)).length;
 await net(A, 'show(true)');
 await sleep(1500);
 synced = await waitSynced(A, 60000);
-const streamed = await seen(A, BACK) - none;
+const streamed = (await loaded(A, BACK)).filter(x => !had.includes(x)).length - none;
 await openConversation(A, BACK.name);
 t = await thread(A);
 ok('HR.4 shown again, a page that reconnected while hidden loads only what it missed, not what arrived live meanwhile',

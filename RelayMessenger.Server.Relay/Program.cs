@@ -8,6 +8,7 @@ using RelayMessenger.Server.Relay.Approval;
 using RelayMessenger.Server.Relay.Broker;
 using RelayMessenger.Server.Relay.Hosting;
 using RelayMessenger.Server.Relay.Settings;
+using RelayMessenger.Shared;
 
 namespace RelayMessenger.Server.Relay;
 
@@ -23,9 +24,9 @@ public sealed class Program
     public static int Main(string[] args)
     {
         var builder = WebApplication.CreateBuilder(args);
-        // Secrets stay out of git: the radio login (RelayAuth:Device) and the service accounts (RelayAuth:Services) go in a
-        // git-ignored appsettings.Local.json next to the relay (dotnet publish copies it from the project folder), or in
-        // RelayAuth__Device__Username / __Password and RelayAuth__Services__0__Username / __Password variables. So does Approval:Key.
+        // Secrets stay out of git: the radio login (RelayAuth:Device) goes in a git-ignored
+        // appsettings.Local.json next to the relay (dotnet publish copies it from the project folder), or in
+        // RelayAuth__Device__Username / __Password variables. The key of Relay Services here is the public one.
         builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false);
         // Environment variables and the command line still win over that file, as they do over appsettings*.json (a deploy
         // must not be overridden by a developer's local file).
@@ -47,6 +48,7 @@ public sealed class Program
                 }));
         // Connections on the radio port must log in as a radio; with no radio endpoint, only a username marks one (see ClientKinds).
         var devicePort = HostingEndpoints.RadioPort(endpoints);
+        var servicesPort = HostingEndpoints.ServicesPort(endpoints);
 
         builder.Services.AddConnections(); // the /msh MQTT-over-WebSocket endpoint is a connection handler
 
@@ -57,7 +59,7 @@ public sealed class Program
             optionsBuilder
                 .WithoutDefaultEndpoint() // Kestrel manages the radio port via UseMqtt()
                 .WithDefaultCommunicationTimeout(RelayGuards.ClientTimeout)
-                .WithMaxPendingMessagesPerClient(2_000); // MQTTnet's default is 1000; a service account takes all of msh/#, and a full queue drops silently
+                .WithMaxPendingMessagesPerClient(2_000); // MQTTnet's default is 1000; a module of Relay Services takes all of msh/#, and a full queue drops silently
         });
 
         builder.Services.AddOptions<RateLimitOptions>().Bind(builder.Configuration.GetSection(RateLimitOptions.SectionName));
@@ -65,11 +67,11 @@ public sealed class Program
         builder.Services.Configure<RelayAuthOptions>(builder.Configuration.GetSection(RelayAuthOptions.SectionName));
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<RelayClock>();
-        // Relay Services is registered by its address alone, whether it is up or not. Without one this is a relay alone.
-        var approval = builder.Configuration.GetSection(ApprovalOptions.SectionName);
-        builder.Services.Configure<ApprovalOptions>(approval);
-        var asksForApproval = (approval.Get<ApprovalOptions>() ?? new ApprovalOptions()).IsRegistered;
-        if (asksForApproval) builder.Services.AddSingleton<IBroadcastApproval, HttpBroadcastApproval>();
+        // Relay Services is registered by its key or by its endpoint, whether it is connected or not: half of the settings must not make this a
+        // relay alone. Without either it is one.
+        var relayServices = builder.Configuration.GetSection(RelayServicesOptions.SectionName).Get<RelayServicesOptions>() ?? new RelayServicesOptions();
+        var servicesKey = relayServices.ReadKey(); // throws on something that is no key
+        var hasServices = servicesKey is not null || servicesPort >= 0;
 
         // WebSocket & Kestrel connection handler for MQTTnet
         builder.Services.AddMqttConnectionHandler();
@@ -90,6 +92,13 @@ public sealed class Program
         if (relayAuth.Web.AllowedOrigins.Length == 0)
             app.Logger.LogWarning("RelayAuth:Web:AllowedOrigins is empty: any website may connect its visitors' browsers to /msh.");
         app.UseWebOriginCheck("/msh", relayAuth.Web.AllowedOrigins);
+        // No browser belongs on the endpoint for Relay Services, whatever its origin.
+        app.Use((context, next) =>
+        {
+            if (context.Connection.LocalPort != servicesPort || context.Request.Headers.Origin.Count == 0) return next(context);
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        });
 
         // WebSocket endpoint for browser MQTT traffic
         // (not MapMqtt: it would take long polling and server-sent events too, and has no place for the size limit)
@@ -97,14 +106,27 @@ public sealed class Program
         webSocketsOnly.WebSockets.SubProtocolSelector = MqttSubProtocolSelector.SelectSubProtocol;
         app.MapConnections("/msh", webSocketsOnly, connection => connection.UsePacketSizeLimit().UseMqtt());
 
+        var approval = !hasServices ? null : new SocketBroadcastApproval(servicesKey, relayServices.AsksForApproval, app.Services.GetRequiredService<TimeProvider>(),
+            app.Services.GetRequiredService<ILogger<SocketBroadcastApproval>>(), app.Lifetime.ApplicationStopping);
+        if (hasServices && servicesPort < 0)
+            app.Logger.LogError("RelayServices:PublicKey is set, but there is no endpoint for Relay Services (Kestrel:Endpoints:Services:Url): it cannot connect.");
+
         app.UseMqttServer(server =>
         {
             var guardsLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RelayMessenger.Server.Relay.Guards");
-            // Throws (and so stops start-up) when a service account has the device login's username.
             RelayGuards.Attach(server, app.Services.GetRequiredService<PublishRateLimiter>(), relayAuth,
                 app.Services.GetRequiredService<RelayClock>(), devicePort, guardsLogger,
-                asksForApproval ? app.Services.GetRequiredService<IBroadcastApproval>() : null);
+                relayServices.AsksForApproval ? approval : null, hasServices ? new ServicesDoor(servicesKey, e => ClientKinds.IsPort(e.ChannelAdapter, servicesPort)) : null);
         });
+
+        // Where Relay Services is asked, on their endpoint only. Apart from /msh: no MQTT, so nothing on it can become a packet.
+        if (approval is not null)
+            app.Map(BroadcastCheck.Route, context =>
+            {
+                if (context.Connection.LocalPort == servicesPort) return approval.HandleAsync(context);
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return Task.CompletedTask;
+            });
 
         app.MapGet("/", () => Results.Text("RelayMessenger.Relay"));
 

@@ -14,7 +14,7 @@ using RelayMessenger.Shared.Services;
 // The regression run's tool: a fake Meshtastic radio on a LOCAL test relay's radio port, and key generation.
 // See REGRESSION.md for the checklist and AGENTS.md for how to run it.
 //
-//   keygen <dir>                                        writes <dir>/admin.key (private, base64) and <dir>/admin.pub
+//   keygen <dir>                                        writes <dir>/admin.key (private, base64) and <dir>/admin.pub, and the same for Relay Services' key (services)
 //   key <seed>                                          prints "<public key base64> !<crc32 node>" for a seeded radio key
 //   nodeinfo <from> <seed> <name>                       NodeInfo on LongFast (default key) announcing the seed's key
 //   text <from> <seed> <text>                           channel text on LongFast; --reply <id> answers a message, --emoji makes it a reaction to it (dm too);
@@ -216,6 +216,9 @@ static int KeyGen(string[] args)
     var pub = PKIEncryption.GetPublicKeyFromPrivateKey(priv);
     File.WriteAllText(Path.Combine(dir, "admin.key"), Convert.ToBase64String(priv));
     File.WriteAllText(Path.Combine(dir, "admin.pub"), Convert.ToBase64String(pub));
+    var services = PKIEncryption.GeneratePrivateKey();
+    File.WriteAllText(Path.Combine(dir, "services.key"), Convert.ToBase64String(services));
+    File.WriteAllText(Path.Combine(dir, "services.pub"), Convert.ToBase64String(PKIEncryption.GetPublicKeyFromPrivateKey(services)));
     Console.WriteLine($"{Convert.ToBase64String(pub)} {Hex(MeshNodeNumber.FromPublicKey(pub))}");
     return 0;
 }

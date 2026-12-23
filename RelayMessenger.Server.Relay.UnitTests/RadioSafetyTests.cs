@@ -201,6 +201,9 @@ public class RadioSafetyTests
         return builder.Build();
     }
 
+    private static MqttClientOptions Service(int port, string clientId, bool cleanStart = true)
+        => TestRelay.ServiceOptions(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", port).WithCleanStart(cleanStart), clientId: clientId);
+
     private static Task<MqttClientConnectResultCode> Refused(MqttClientOptions options)
         => TestRelay.RefusedWith(async () => await new MqttClientFactory().CreateMqttClient().ConnectAsync(options));
 
@@ -229,7 +232,7 @@ public class RadioSafetyTests
         await using var relay = await TestRelay.StartAsync();
         Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid, await Refused(Login(relay.Port, RelayProtocol.WebClientIdPrefix + "anything")));
         Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid,
-            await Refused(Login(relay.Port, RelayProtocol.WebClientIdPrefix + "anything", TestRelay.ServiceUser, TestRelay.ServicePassword)));
+            await Refused(Service(relay.Port, RelayProtocol.WebClientIdPrefix + "anything")));
         // Before a radio by that id ever connects, too: a web client cannot hold the id against it.
         Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid, await Refused(Web(relay.Port, "!a1b2c3d4", TestIdentity.Create())));
         Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid, await Refused(Web(relay.Port, "anything", TestIdentity.Create())));
@@ -244,10 +247,10 @@ public class RadioSafetyTests
         var radio = new MqttClientFactory().CreateMqttClient();
         await radio.ConnectAsync(Login(relay.Port, "node-1"));
         Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid,
-            await Refused(Login(relay.Port, "node-1", TestRelay.ServiceUser, TestRelay.ServicePassword, cleanStart: false)));
+            await Refused(Service(relay.Port, "node-1", cleanStart: false)));
         Assert.True(radio.IsConnected);
         var service = new MqttClientFactory().CreateMqttClient();
-        await service.ConnectAsync(Login(relay.Port, "relay-history-1", TestRelay.ServiceUser, TestRelay.ServicePassword));
+        await service.ConnectAsync(Service(relay.Port, "relay-history-1"));
         Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid, await Refused(Login(relay.Port, "relay-history-1", cleanStart: false)));
         Assert.True(service.IsConnected);
         // The radio's own login takes its id over: a radio whose link died reconnects under its node id.
@@ -259,19 +262,6 @@ public class RadioSafetyTests
         await web.ConnectAsync(Web(relay.Port, "web-shared", TestIdentity.Create()));
         Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid, await Refused(Web(relay.Port, "web-shared", TestIdentity.Create(), cleanStart: false)));
         Assert.True(web.IsConnected);
-    }
-
-    [Fact]
-    public async Task AClientIdHeldByAnotherLoginOfTheSameKind_IsRefused()
-    {
-        var auth = TestRelay.DefaultAuth();
-        auth.Services = [.. auth.Services, new ServiceAccountOptions { Username = "push", Password = "push-secret" }];
-        await using var relay = await TestRelay.StartAsync(auth: auth);
-        var first = new MqttClientFactory().CreateMqttClient();
-        await first.ConnectAsync(Login(relay.Port, "relay-1", TestRelay.ServiceUser, TestRelay.ServicePassword));
-
-        Assert.Equal(MqttClientConnectResultCode.ClientIdentifierNotValid, await Refused(Login(relay.Port, "relay-1", "push", "push-secret", cleanStart: false)));
-        Assert.True(first.IsConnected);
     }
 
     [Theory, InlineData("web"), InlineData("service")]

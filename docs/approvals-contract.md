@@ -44,10 +44,10 @@ Two contracts, both owned by Relay Services, the one that is called:
 
 ### 2.1 The rule
 
-- **Started without Relay Services** (`Approval:Url` empty): it passes everything on `msh/` on, as today. That is a relay alone,
+- **Started without Relay Services** (no `RelayServices:PublicKey` and no `Kestrel:Endpoints:Services`): it passes everything on `msh/` on, as today. That is a relay alone,
   and nothing is administered (user, 2026-12-23). It guards nothing new. What it guards today stays: the web apps' publish limit,
   the topic rules, radio safety.
-- **With Relay Services registered** (`Approval:Url` set), the rule holds from the relay's start, whether Relay Services is up or
+- **With Relay Services registered** (one of the two is set), the rule holds from the relay's start, whether Relay Services is up or
   not (user, 2026-12-23):
 
 | On `msh/`, from a web app | Asked | From a radio |
@@ -55,11 +55,10 @@ Two contracts, both owned by Relay Services, the one that is called:
 | on a channel's topic, to everyone or to one node: a text, a NodeInfo, a position | is the channel approved? | passes, never asked about |
 | a sealed message to one person (the `PKI` topic): a text, an answer, an acknowledgment | is this conversation approved? | the same |
 
-- **It never turns into a relay alone by itself.** When Relay Services was never started, or its address or key is wrong, every
+- **It never turns into a relay alone by itself.** When Relay Services was never started, or its key is another, every
   question goes unanswered and every broadcast of a web app is refused. The relay logs an error and goes on, for the radios. Only
-  its operator ends the registration, by emptying the setting.
-- **A login is no registration.** Relay Services also has logins of its own at the relay, to read it (`RelayAuth:Services`). With
-  such a login but no `Approval:Url` the relay warns at its start that nothing is administered, and an admin's page says so, too
+  its operator ends the registration, by taking both out.
+- **Not asking is a setting of its own** (`RelayServices:AsksForApproval` false): Relay Services then serves history and notifications only. The relay warns at its start that nothing is administered, and an admin's page says so, too
   (section 2.4).
 - **It keeps nothing**: no list, no file, no earlier answer. An approval given or taken back holds from the next packet.
 - `web/` is never asked about, and listening needs nothing.
@@ -117,18 +116,21 @@ A radio is told nothing, here or later.
 
 ## 3. Contract A: the question
 
-`POST /internal/v1/broadcast/check` on Relay Services, `Authorization: Bearer <Approval:Key>`, JSON.
+Relay Services opens a WebSocket to the relay, `/approval` beside `/msh`, as History and Push open theirs (user, 2026-12-23: "three similar shaped
+connections, history, push and admin"), on an endpoint of the relay for Relay Services alone, which a firewall keeps to their server (user, 2026-12-23). The relay sends a
+challenge, and Relay Services proves its X25519 key as a web client does (`RelayIdentityProof`, with a label of its own); the relay has the public half in its settings.
+No MQTT runs on it. The relay then sends a question as JSON text, numbered, and Relay Services answers with that number.
 
 ```
-{ "channel": "Hikers", "hash": 113 }                  a packet on a channel's topic, to everyone or to one node
-{ "from": "07a37cbc…6d1c7c", "to": "!00002601" }      a sealed message to one person
+{ "channel": "Hikers", "hash": 113, "id": 7 }                  a packet on a channel's topic, to everyone or to one node
+{ "from": "07a37cbc…6d1c7c", "to": "!00002601", "id": 8 }      a sealed message to one person
 ```
 
 | Answer | Meaning |
 |---|---|
-| 200 `{ "allowed": true }` | pass this packet on |
-| 200 `{ "allowed": false }` | refuse it |
-| anything else, or nothing within **2 s** | no answer: refuse it |
+| `{ "allowed": true, "id": 7 }` | pass this packet on |
+| `{ "allowed": false, "id": 7 }` | refuse it |
+| anything else, no connection, or nothing within **2 s** | no answer: refuse it |
 
 - One packet, one question. `channel` and `hash` are what the relay reads in the clear, in the topic and the envelope. Never a
   payload, a PSK or a key. A web app's open (`decoded`) packet never gets this far (section 2.2).
@@ -143,12 +145,11 @@ A radio is told nothing, here or later.
   them apart, and the rule is the same for all.
 - **A packet on a channel's topic** is asked about by its channel alone, also when it goes to one node. So a web user's NodeInfo
   to one radio needs that channel approved: the approval of a conversation covers its sealed messages only (user, 2026-12-23).
-- **Answered from the saved approvals alone**, also while Relay Services' own connection to the relay is down.
+- **Answered from the saved approvals alone**, also while the connections of History and Push are down.
 - **2 s**, because the web app takes a relay that is silent for 5 s for dead and reconnects.
 - The broker works on one packet of a client at a time, so a slow answer holds up that client and nobody else (read in MQTTnet,
   and tried). At most 64 questions are open at once; one more counts as no answer.
-- The route takes the shared key only, no identity token, and refuses a request that has an `Origin`. It belongs on an endpoint
-  on the LAN. With no key set, it does not exist.
+- The route is on that endpoint only, and a request that has an `Origin` is refused there. The newest connection is asked; the one before is closed.
 - Relay Services cannot tell two channels with one name and one hash apart, so a packet made to look like an approved channel's
   gets a yes. It costs no airtime: a gateway radio takes a channel packet from MQTT only when it can decrypt it (read in firmware
   2.7.9 to 2.8.3, `MQTT.cpp`; the plan, section 12).
@@ -218,8 +219,9 @@ packet by the key its session proved (section 3). The other person is named by t
 |---|---|---|
 | The order of the checks | relay, `Broker/RelayGuards` | `IBroadcastApproval` |
 | `IBroadcastApproval`: yes, no, or no answer | relay, `Broker/` | nothing |
-| Its caller over HTTP, the only code in the relay that calls another server | relay, `Approval/`, registered only when `Approval:Url` is set | `Shared` |
+| The route `/approval` and the question on it. The relay calls no other server | relay, `Approval/`, only with Relay Services in the settings | `Shared` |
 | The question's route and records | `Shared`, beside `RelayProtocol`, outside `Shared/Services/` | nothing |
+| The connection to the relay for the question | `Services.Common`, `Relay/RelayQuestions` | `Shared` |
 | The answer to the relay, and requests and approvals | `Services.Access` | `Common`, `Shared` |
 | `IApprovals`: is this approved for that conversation? `IApprovalRule`: may it be? | `Services.Common`, beside `ITrustedUsers` | `Shared` |
 | Whom a text alerts | `Services.Push` | `Common` (`IApprovals`), `Shared`. Nothing of History |
@@ -228,9 +230,9 @@ packet by the key its session proved (section 3). The other person is named by t
 
 Guards:
 
-- `TheRelay_CallsAnotherServerOnlyToAsk`: by assembly metadata, only `Approval/` refers to an HTTP client.
+- `TheRelay_CallsNoOtherServer`: by assembly metadata, nothing in the relay refers to a client of any kind.
 - `TheStore_CallsNoOtherServer`: the store refers to none.
-- `TheQuestion_IsAnsweredWithoutTheRelay`: Access answers while its relay connection is down.
+- `TheQuestion_IsAnsweredWithoutTheRelay`: Access answers while a module's relay connection is down.
 - `ModuleRuleTests`, as today: a module refers to `Common` and `Shared` only.
 
 ## 6. Must never break
@@ -250,7 +252,7 @@ The web app is never trusted. The lock is in the relay, and it asks from server 
 |---|---|
 | never talks to Relay Services, or blocks it | nothing changes: the relay asks, not the client. Relay Services is only where a client *requests* |
 | behaves as if the relay were alone | the same: the relay refuses what is not approved |
-| tries to answer the question itself | the relay asks only the address in its own settings |
+| tries to answer the question itself | the relay asks only on the connection that proved the key of Relay Services |
 | sends under an approved channel's name and hash with a key of its own | it passes the relay and no radio transmits it (section 3) |
 | sends with a key the relay did not prove, or as another node | to a channel as today: the relay stamps it `web`, not `web-proven`, and an approval is about the channel, not the sender. A sealed message is refused (section 2.2) |
 | names an approved channel in the topic and another one in the envelope, or a person in one and a channel in the other | refused (section 2.2, step 2b). A radio acts on the envelope and never looks at the topic, so the two have to agree. Firmware always sends them equal |
@@ -278,9 +280,9 @@ What is left, and is so today:
 | Case | Effect |
 |---|---|
 | The relay was started without Relay Services | a relay alone: radios and web apps talk freely, nothing is administered |
-| Relay Services is registered, but down, restarting, not started yet, or the address or key is wrong | nothing a web app sends passes on `msh/`. Its channel text goes to the web members on `web/` instead, and its card says that the server could not check. Radios go on |
+| Relay Services is registered, but down, restarting, not started yet, or its key is another | nothing a web app sends passes on `msh/`. Its channel text goes to the web members on `web/` instead, and its card says that the server could not check. Radios go on |
 | The relay restarts | nothing to bring back |
-| Relay Services is taken out for good | the operator empties `Approval:Url`: a relay alone again |
+| Relay Services is taken out for good | the operator takes the key and the endpoint out: a relay alone again |
 | The store is down or absent | Broadcast and notifications are not touched. Nothing is stored |
 
 **At a release** Relay Services is registered with the new relay from the start. Until it answers and an admin has approved a
@@ -289,16 +291,16 @@ channel, what web apps broadcast is refused (the plan, section 13).
 ## 9. Tests the contracts need
 
 - **The relay alone:** everything passes, as every test of today expects, unchanged; no question is asked; its CONNACK says
-  nothing of approval; with a login for Relay Services and no address it warns at its start.
+  nothing of approval; told not to ask, it warns at its start.
 - **The relay, with a fake Relay Services, for a web app:** yes, no, no answer, a slow answer (another client is served
   meanwhile), a wrong key; the refusal carries its reason, one of today's refusals carries none; a packet that got a no goes
   through when sent again after a yes; an approved one sent twice reaches a radio once, and its second copy is confirmed without a
   question, also with Relay Services down; a sealed message is asked about with the key its session proved, and refused when the
   packet names another sender; an envelope that names another channel than its topic is refused, and so is an open (`decoded`)
-  one; with a wrong address, or a Relay Services that never started, every broadcast is refused and the relay still runs; a `web/`
+  one; with half of the settings, or a Relay Services that never connected, every broadcast is refused and the relay still runs; a `web/`
   message causes no question; the CONNACK says `broadcast-approval` = `1`.
 - **For a radio:** everything it sends passes, and none of it causes a question.
-- **Access:** the question is answered from the saved approvals alone, with the shared key only; an approved conversation holds
+- **Access:** the question is answered from the saved approvals alone; an approved conversation holds
   both ways and for nobody else; an approval for a channel holds for both its sides, also for one that was added later with an
   approved request; a packet to one node on a channel's topic is allowed by its channel alone, never by a conversation; a message
   conversation's approval answers the question for its own key and the other's node number, the one of the key and one that was

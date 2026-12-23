@@ -63,8 +63,6 @@ internal sealed class TestHost : IAsyncDisposable
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Store:Url"] = "http://store",
-            ["History:Relay:Username"] = "history",
-            ["History:Relay:Password"] = "password",
         });
         var store = TestStore.Start();
         builder.Services.AddSingleton<IHistoryRepository>(store.Repository(null));

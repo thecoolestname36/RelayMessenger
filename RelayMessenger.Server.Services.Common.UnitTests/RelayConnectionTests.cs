@@ -3,9 +3,11 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Microsoft.Extensions.Logging.Abstractions;
+using MQTTnet;
 using MQTTnet.Formatter;
 using RelayMessenger.Server.Services.Common.Relay;
 using RelayMessenger.Server.Services.UnitTests;
+using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Common.UnitTests;
@@ -15,14 +17,12 @@ public class RelayConnectionTests
 {
     private const string Filter = "msh/US/2/e/#";
 
-    private static RelayAccountOptions Account => new() { Username = TestBroker.User, Password = TestBroker.Password };
-
     private static RelayConnection Connection(string url, RecordingHandler handler, TimeSpan? ping = null, RelayConnectionRegistry? registry = null,
         TimeProvider? time = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
-        => new("test", new Uri(url), Account, handler, ping, NullLogger.Instance, registry, time, delay);
+        => new("test", new Uri(url), TestBroker.Key, handler, ping, NullLogger.Instance, registry, time, delay);
 
     [Fact]
-    public async Task LogsInAsTheServiceAccount_SubscribesTheHandlersFilters_AlsoAfterAReconnect_AndNeverPublishes()
+    public async Task LogsInWithTheKey_SubscribesTheHandlersFilters_AlsoAfterAReconnect_AndNeverPublishes()
     {
         await using var broker = await TestBroker.StartAsync();
         var handler = new RecordingHandler(Filter, "msh/US/2/json/#");
@@ -32,8 +32,8 @@ public class RelayConnectionTests
 
         var connect = Assert.Single(broker.Connects);
         Assert.Matches("^relay-test-[0-9a-f]{8}$", connect.ClientId);
-        Assert.Equal((TestBroker.User, TestBroker.Password), (connect.UserName, connect.Password));
-        Assert.True(string.IsNullOrEmpty(connect.AuthMethod)); // never relay-x25519
+        Assert.Equal((RelayProtocol.ServiceAuthMethod, Convert.ToBase64String(TestBroker.Key.PublicKey)), (connect.AuthMethod, connect.PublicKey)); // not a web client's method
+        Assert.True(string.IsNullOrEmpty(connect.UserName)); // a name would make it a radio
         Assert.Equal(30, connect.KeepAlive);
         Assert.Equal([Filter, "msh/US/2/json/#"], broker.Subscriptions.Select(s => s.Filter));
         Assert.Equal(1_700_000_000_000, Assert.Single(handler.Connected).ServerTimeMs);
@@ -161,7 +161,7 @@ public class RelayConnectionTests
         await using var broker = await TestBroker.StartAsync();
         var handler = new RecordingHandler(Filter);
         var delays = new ConcurrentQueue<TimeSpan>();
-        using var connection = new RelayConnection("test", new Uri(broker.Url), new RelayAccountOptions { Username = "svc", Password = "wrong" }, handler, null,
+        using var connection = new RelayConnection("test", new Uri(broker.Url), RelayKey.FromPrivate(new byte[32]), handler, null,
             NullLogger.Instance, delay: (d, ct) => { delays.Enqueue(d); return Task.Delay(10, ct); });
         await connection.StartAsync(default);
         await Wait.UntilAsync(() => delays.Count >= 3, "three attempts");
@@ -237,17 +237,18 @@ public class RelayConnectionTests
     }
 
     [Theory]
-    [InlineData("ws://relay.example.com/msh")]
+    [InlineData("ws://relay.example.com:5002/msh")]
     [InlineData("wss://relay.example.com/msh")]
-    [InlineData("mqtt://relay.example.com:1883")]
-    public void TheConnection_HasTheServiceAccountAndNoWill(string url)
+    public void TheConnection_HasTheKeyAndNoWill(string url)
     {
         using var connection = Connection(url, new RecordingHandler(Filter));
         var options = connection.BuildOptions();
-        Assert.Equal((TestBroker.User, TestBroker.Password), (options.Credentials!.GetUserName(options), System.Text.Encoding.UTF8.GetString(options.Credentials.GetPassword(options)!)));
+        Assert.Equal(url, ((MqttClientWebSocketOptions)options.ChannelOptions).Uri);
+        Assert.Null(options.Credentials);
         Assert.Null(options.WillTopic); // a will would be a publish
         Assert.Equal(MqttProtocolVersion.V500, options.ProtocolVersion);
-        Assert.True(string.IsNullOrEmpty(options.AuthenticationMethod));
+        Assert.Equal(RelayProtocol.ServiceAuthMethod, options.AuthenticationMethod);
+        Assert.Equal(TestBroker.Key.PublicKey, options.AuthenticationData);
         Assert.Equal(TimeSpan.FromSeconds(30), options.KeepAlivePeriod);
     }
 

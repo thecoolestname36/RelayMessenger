@@ -5,11 +5,7 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging.Abstractions;
 using RelayMessenger.Client.Services.Mesh;
-using RelayMessenger.Server.Relay.Approval;
-using RelayMessenger.Server.Relay.Broker;
-using RelayMessenger.Server.Relay.Settings;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
@@ -70,22 +66,21 @@ internal sealed class TestChannel
 
 /// <summary>
 /// The relay (<see cref="TestRelay"/>, in process) and the real Services host (<c>WebApplicationFactory</c>) connected to it
-/// over <c>mqtt://</c> with the relay's service account, as deployed: History and Push each log in as a read-only service. With
-/// <c>store</c>, the real store process in process too. With <c>registered</c>, the relay has this host registered and asks it
-/// over HTTP, so the host then listens on a real port. One admin identity is configured. Helpers log identities in and call the
+/// on its endpoint for Relay Services, as deployed (<see cref="TestApprovalEndpoint"/>): History and Push listen there, and Access is
+/// there to be asked, each with the same key. With <c>store</c>, the real store process in process too. With <c>registered</c>, the relay
+/// asks before a web app's packet passes on <c>msh/</c>. One admin identity is configured. Helpers log identities in and call the
 /// REST API.
 /// </summary>
 internal sealed class ServicesStack : IAsyncDisposable
 {
     private const string StoreKey = "store-test-key";
-    private const string RelayKey = "relay-test-key";
 
     private readonly string _state = Directory.CreateTempSubdirectory("services-e2e-").FullName;
     private readonly Dictionary<TestIdentity, string> _tokens = [];
     private IHost? _store;
     private string? _storeUrl;
     private string? _fakePushOrigin;
-    private int? _port; // the host's own, when the relay asks it
+    private TestApprovalEndpoint _endpoint = null!;
 
     /// <summary>Where Services keeps its state files (<c>Services:StateDirectory</c>).</summary>
     public string StateDirectory => _state;
@@ -107,14 +102,9 @@ internal sealed class ServicesStack : IAsyncDisposable
             stack._store = Store.Program.Build([$"--Kestrel:Endpoints:Store:Url={stack._storeUrl}", $"--Store:Key={StoreKey}"]);
             await stack._store.StartAsync();
         }
-        IBroadcastApproval? approval = null;
-        if (registered)
-        {
-            stack._port = TestRelay.FreePort();
-            approval = new HttpBroadcastApproval(Microsoft.Extensions.Options.Options.Create(new ApprovalOptions { Url = $"http://127.0.0.1:{stack._port}", Key = RelayKey }),
-                TimeProvider.System, NullLogger<HttpBroadcastApproval>.Instance);
-        }
-        stack.Relay = await TestRelay.StartAsync(approval: approval);
+        stack._endpoint = await TestApprovalEndpoint.StartAsync(asks: registered);
+        stack.Relay = await TestRelay.StartAsync(approval: registered ? stack._endpoint.Approval : null);
+        stack._endpoint.BrokerPort = stack.Relay.Port;
         if (services) await stack.StartServicesAsync();
         return stack;
     }
@@ -125,32 +115,25 @@ internal sealed class ServicesStack : IAsyncDisposable
         var settings = new Dictionary<string, string?>
         {
             ["Services:StateDirectory"] = _state,
-            ["Services:RelayUrl"] = $"mqtt://127.0.0.1:{Relay.Port}",
+            ["Services:RelayUrl"] = _endpoint.RelayUrl,
+            ["Services:PrivateKey"] = Convert.ToBase64String(TestRelay.Services.PrivateKey),
             ["Services:Region"] = "US",
             ["Access:AdminKeys:0"] = Admin.PublicKeyBase64,
-            ["Access:RelayKey"] = RelayKey,
-            ["History:Relay:Username"] = TestRelay.ServiceUser,
-            ["History:Relay:Password"] = TestRelay.ServicePassword,
             ["History:PingIntervalSeconds"] = "1",
             ["Push:Enabled"] = "true",
             ["Push:VapidSubject"] = "mailto:test@example.invalid",
             ["Push:Vapid:PrivateKey"] = System.Buffers.Text.Base64Url.EncodeToString(ECDsa.Create(ECCurve.NamedCurves.nistP256).ExportParameters(true).D),
-            ["Push:Relay:Username"] = TestRelay.ServiceUser,
-            ["Push:Relay:Password"] = TestRelay.ServicePassword,
             ["Push:ExtraEndpointOrigins:0"] = _fakePushOrigin,
             ["Store:Url"] = _storeUrl,
             ["Store:Key"] = StoreKey,
         };
         foreach (var (key, value) in Settings) settings[key] = value;
-        // In place of the fixed port of appsettings.json.
-        if (_port is { } port) settings["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{port}";
         Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseEnvironment("Testing");
             // UseSetting, not ConfigureAppConfiguration: modules read Enabled while registering, before app configuration is applied.
             foreach (var (key, value) in settings) b.UseSetting(key, value);
         });
-        if (_port is not null) Factory.UseKestrel();
         Http = Factory.CreateClient();
         _tokens.Clear();
         for (var i = 0; i < 250; i++)
@@ -292,6 +275,7 @@ internal sealed class ServicesStack : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopServicesAsync();
+        await _endpoint.DisposeAsync();
         await Relay.DisposeAsync();
         if (_store is not null)
         {

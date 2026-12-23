@@ -64,6 +64,7 @@ RelayMessenger.Server.Services/appsettings.Local.json
 RelayMessenger.Server.Store/appsettings.Local.json
 RelayMessenger.Server.Services/appsettings.Local.json.tmp
 RelayMessenger.Server.Services/approvals.json*
+relay.key*
 RelayMessenger.Server.Services/subscriptions.json*
 
 # Regression run output (keys, logs, browser profile)

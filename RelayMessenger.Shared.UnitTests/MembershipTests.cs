@@ -314,9 +314,9 @@ public class NoKeyContractTests
         }
         Assert.Contains(typeof(ConversationProof), seen);
 
-        // The relay's question has two names and two numbers in the clear; its only key is a public one, the proven sender's.
-        Assert.Equal(["Channel", "From", "Hash", "To"], typeof(BroadcastQuestion).GetProperties().Select(p => p.Name).Order());
-        Assert.Equal(["Allowed"], typeof(BroadcastAnswer).GetProperties().Select(p => p.Name));
+        // The relay's question has two names and three numbers in the clear; its only key is a public one, the proven sender's.
+        Assert.Equal(["Channel", "From", "Hash", "Id", "To"], typeof(BroadcastQuestion).GetProperties().Select(p => p.Name).Order());
+        Assert.Equal(["Allowed", "Id"], typeof(BroadcastAnswer).GetProperties().Select(p => p.Name).Order());
         foreach (var added in new[] { typeof(ApprovalRequestBody), typeof(ApprovalStatusRequest), typeof(ApprovalStatusResponse), typeof(ApprovalBody),
                      typeof(ApprovalsOverview), typeof(PendingApproval), typeof(ApprovalDecision), typeof(ApprovalNews), typeof(WebLocation), typeof(WebPin) })
             Assert.Contains(added, seen);

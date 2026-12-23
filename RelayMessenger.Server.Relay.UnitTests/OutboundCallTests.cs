@@ -4,21 +4,19 @@ using System.Reflection.Emit;
 namespace RelayMessenger.Server.Relay.UnitTests;
 
 /// <summary>
-/// The relay depends on Relay Services for one narrow question and on nobody else (docs/approvals-contract.md §5). Read from what the
-/// compiled code refers to, so a call cannot hide.
+/// The relay calls nobody: Relay Services connects to it, and is asked on that connection (docs/approvals-contract.md §5). Read from what
+/// the compiled code refers to, so a call cannot hide.
 /// </summary>
 public class OutboundCallTests
 {
-    private const string Asks = "RelayMessenger.Server.Relay.Approval";
-
     [Fact]
-    public void TheRelay_CallsAnotherServerOnlyToAsk()
+    public void TheRelay_CallsNoOtherServer()
     {
-        var callers = typeof(Program).Assembly.GetTypes().Where(t => References(t).Any(CallsOut)).ToArray();
+        Assert.DoesNotContain(typeof(Program).Assembly.GetTypes(), t => References(t).Any(CallsOut));
 
-        Assert.Contains(callers, t => t.Namespace == Asks); // the control: the scan sees the one that is there
-        Assert.All(callers, t => Assert.Equal(Asks, t.Namespace));
-        Assert.Contains(typeof(Program).Assembly.GetTypes(), t => t.Namespace != Asks && References(t).Any()); // and it reads the others
+        // The controls: the scan reads the relay's types, and sees a call where there is one.
+        Assert.Contains(References(typeof(Approval.SocketBroadcastApproval)), t => t == typeof(Broker.BroadcastVerdict));
+        Assert.Contains(References(typeof(FakeRelayServices)), CallsOut);
     }
 
     /// <summary>What opens a connection to somewhere else: HTTP, sockets, mail, name lookups, an MQTT client.</summary>

@@ -9,7 +9,7 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.UnitTests;
 
 /// <summary>
-/// The real relay with the real host registered, asking it over HTTP before anything a web app sends goes on <c>msh/</c>, to a radio
+/// The real relay with the real host registered, asking it on the connection it opened before anything a web app sends goes on <c>msh/</c>, to a radio
 /// (docs/approvals-contract.md §9, "Together"). Each time nothing reaches a radio, the same test shows that it would have come.
 /// </summary>
 public sealed class TogetherTests

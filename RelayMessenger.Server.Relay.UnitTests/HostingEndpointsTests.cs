@@ -33,6 +33,18 @@ public class HostingEndpointsTests
         Assert.Equal(-1, HostingEndpoints.RadioPort(HostingEndpoints.Read(without)));
     }
 
+    [Fact]
+    public void ServicesPortComesFromTheServicesEndpoint_AndIsItsOwn()
+    {
+        (string, string)[] others = [("Kestrel:Endpoints:Web:Url", "http://localhost:5000"), ("Kestrel:Endpoints:Radio:Url", "http://*:1883")];
+        Assert.Equal(-1, HostingEndpoints.ServicesPort(HostingEndpoints.Read(Config(others))));
+        Assert.Equal(5002, HostingEndpoints.ServicesPort(HostingEndpoints.Read(Config([.. others, ("Kestrel:Endpoints:Services:Url", "http://192.168.1.11:5002")]))));
+        // On another address it would bind, and the relay could not tell who may log in.
+        foreach (var taken in new[] { "http://192.168.1.11:5000", "http://192.168.1.11:1883" })
+            Assert.Contains("port", Assert.Throws<InvalidOperationException>(() => HostingEndpoints.Read(Config([.. others, ("Kestrel:Endpoints:Services:Url", taken)]))).Message);
+        Assert.Contains("Services", Assert.Throws<InvalidOperationException>(() => HostingEndpoints.Parse("Services", "http://unix:/tmp/s.sock")).Message);
+    }
+
     [Theory]
     [InlineData("localhost", true)]
     [InlineData("127.0.0.1", true)]

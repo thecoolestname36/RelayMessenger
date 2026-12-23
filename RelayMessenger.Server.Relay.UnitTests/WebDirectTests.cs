@@ -322,9 +322,15 @@ public class WebDirectTests
         await using var relay = await TestRelay.StartAsync();
         var (alice, bob) = (TestIdentity.Create(), TestIdentity.Create());
         var recipient = await relay.SessionAsync(bob);
-        var (user, password) = who == "radio" ? (TestRelay.DeviceUser, TestRelay.DevicePassword) : (TestRelay.ServiceUser, TestRelay.ServicePassword);
+        var topic = WebDirect.Topic(WebTopic.Text, bob, alice).Topic;
 
-        Assert.Equal(0, await relay.ConnectWithWillAndDropAsync(user, password, WebDirect.Topic(WebTopic.Text, bob, alice).Topic, WebDirect.Payload()));
+        if (who == "radio") Assert.Equal(0, await relay.ConnectWithWillAndDropAsync(TestRelay.DeviceUser, TestRelay.DevicePassword, topic, WebDirect.Payload()));
+        else
+        {
+            var service = new MqttClientFactory().CreateMqttClient();
+            await service.ConnectAsync(TestRelay.ServiceOptions(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", relay.Port).WithWillTopic(topic).WithWillPayload(WebDirect.Payload())));
+            service.Dispose(); // the socket closes without a DISCONNECT, so the broker publishes the Will
+        }
 
         await relay.WaitUntilNoClientsAsync();
         await relay.SentinelAsync(await relay.WebAsync(), recipient);

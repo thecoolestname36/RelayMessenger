@@ -19,7 +19,7 @@ public class HealthTests
     {
         await using var app = await TestApp.StartAsync();
         var registry = (RelayConnectionRegistry)app.Services.GetService(typeof(RelayConnectionRegistry))!;
-        using var down = new RelayConnection("history", new Uri("ws://127.0.0.1:1/msh"), new RelayAccountOptions(), new RecordingHandler("a"),
+        using var down = new RelayConnection("history", new Uri("ws://127.0.0.1:1/msh"), TestBroker.Key, new RecordingHandler("a"),
             null, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, registry);
         var response = await app.Client.GetAsync(ServicesRoutes.HealthReady);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);

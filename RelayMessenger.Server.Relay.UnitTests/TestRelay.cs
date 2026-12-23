@@ -161,9 +161,10 @@ internal sealed class CapturingLogger : ILogger
 
 /// <summary>
 /// A real MQTT broker on a free loopback port with the relay's guards attached exactly as <c>Program.cs</c> does, a radio
-/// login (<see cref="DeviceUser"/>) and one service account (<see cref="ServiceUser"/>). The broker has one TCP listener:
+/// login (<see cref="DeviceUser"/>) and the key of Relay Services (<see cref="Services"/>). The broker has one TCP listener:
 /// with <c>asDevicePort</c> it is the radio port (every connection must log in); otherwise it stands in for the
-/// <c>/msh</c> WebSocket endpoint (our auth method, or a login forwarded by the phone app). It is a relay alone unless it is given
+/// <c>/msh</c> WebSocket endpoint (our auth method, or a login forwarded by the phone app). A connection that logs in as Relay Services
+/// counts as one on the endpoint for them alone (<see cref="RelayHostTests"/> has the real ones). It is a relay alone unless it is given
 /// an <c>approval</c>, as a relay that has Relay Services registered.
 /// </summary>
 internal sealed class TestRelay : IAsyncDisposable
@@ -171,8 +172,8 @@ internal sealed class TestRelay : IAsyncDisposable
     public const string Region = "msh/US/2/e/";
     public const string DeviceUser = "relay";
     public const string DevicePassword = "messenger";
-    public const string ServiceUser = "services";
-    public const string ServicePassword = "svc-secret";
+    /// <summary>The key pair of Relay Services.</summary>
+    public static readonly TestIdentity Services = TestIdentity.Create();
 
     public static string TopicOf(string channel = "LongFast") => $"{Region}{channel}/!gate";
 
@@ -186,7 +187,6 @@ internal sealed class TestRelay : IAsyncDisposable
     public static RelayAuthOptions DefaultAuth() => new()
     {
         Device = new RelayDeviceAuthOptions { Username = DeviceUser, Password = DevicePassword },
-        Services = [new ServiceAccountOptions { Username = ServiceUser, Password = ServicePassword }],
     };
 
     public static int FreePort()
@@ -197,7 +197,7 @@ internal sealed class TestRelay : IAsyncDisposable
     }
 
     public static async Task<TestRelay> StartAsync(bool asDevicePort = false, RelayAuthOptions? auth = null, RateLimitOptions? limits = null, int maxPendingMessagesPerClient = 2_000,
-        IBroadcastApproval? approval = null)
+        IBroadcastApproval? approval = null, bool hasServices = true)
     {
         var relay = new TestRelay { Port = FreePort(), AsDevicePort = asDevicePort };
         relay.Clock = new RelayClock(relay.Time);
@@ -206,7 +206,8 @@ internal sealed class TestRelay : IAsyncDisposable
             .WithDefaultCommunicationTimeout(RelayGuards.ClientTimeout).WithMaxPendingMessagesPerClient(maxPendingMessagesPerClient).Build());
         // The publish limit is off unless a test asks.
         RelayGuards.Attach(relay.Server, new PublishRateLimiter(Options.Create(limits ?? new RateLimitOptions { Enabled = false })),
-            auth ?? DefaultAuth(), relay.Clock, asDevicePort ? relay.Port : -1, relay.Log, approval);
+            auth ?? DefaultAuth(), relay.Clock, asDevicePort ? relay.Port : -1, relay.Log, approval,
+            hasServices ? new ServicesDoor(Services.PublicKey, e => e.AuthenticationMethod == RelayProtocol.ServiceAuthMethod) : null);
         await relay.Server.StartAsync();
         return relay;
     }
@@ -235,9 +236,21 @@ internal sealed class TestRelay : IAsyncDisposable
     public Task<Probe> RadioAsync(string user = DeviceUser, string password = DevicePassword, MqttProtocolVersion version = MqttProtocolVersion.V311, Action<IMqttClient>? beforeConnect = null)
         => LoginAsync(user, password, version, beforeConnect);
 
-    /// <summary>A service account (the default one unless given): username and password, MQTT 5 so it sees the CONNACK properties.</summary>
-    public Task<Probe> ServiceAsync(string user = ServiceUser, string password = ServicePassword, MqttProtocolVersion version = MqttProtocolVersion.V500, Action<IMqttClient>? beforeConnect = null)
-        => LoginAsync(user, password, version, beforeConnect);
+    /// <summary>A module of Relay Services: MQTT 5, their auth method, their key unless another is given.</summary>
+    public async Task<Probe> ServiceAsync(TestIdentity? key = null, Action<IMqttClient>? beforeConnect = null)
+    {
+        var probe = new Probe();
+        probe.Client = NewClient(probe, beforeConnect);
+        probe.Ack = await probe.Client.ConnectAsync(ServiceOptions(new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", Port), key));
+        return probe;
+    }
+
+    /// <summary>The options of a module of Relay Services, on whatever transport <paramref name="builder"/> has.</summary>
+    public static MqttClientOptions ServiceOptions(MqttClientOptionsBuilder builder, TestIdentity? key = null, string? clientId = null)
+    {
+        key ??= Services;
+        return RelayAuthHandler.Apply(builder.WithProtocolVersion(MqttProtocolVersion.V500), key.PrivateKey, key.PublicKey, clientId ?? "relay-test-" + Guid.NewGuid().ToString("N"), asServices: true).Build();
+    }
 
     private async Task<Probe> LoginAsync(string user, string password, MqttProtocolVersion version, Action<IMqttClient>? beforeConnect)
     {
@@ -329,37 +342,6 @@ internal sealed class TestRelay : IAsyncDisposable
         while (read < 4) { var n = await stream.ReadAsync(ack.AsMemory(read), timeout.Token); if (n == 0) break; read += n; }
         return read == 4 ? ack[3] : -1;
     } // disposing the socket ends the connection without a DISCONNECT
-
-    /// <summary>
-    /// A raw MQTT 3.1.1 client that logs in, subscribes to <c>msh/#</c> and then never reads from its socket, so the broker's
-    /// queue for it fills up. Dispose it to end the connection.
-    /// </summary>
-    public async Task<TcpClient> ConnectNonReadingSubscriberAsync(string user, string password)
-    {
-        static void Str(List<byte> l, byte[] b) { l.Add((byte)(b.Length >> 8)); l.Add((byte)b.Length); l.AddRange(b); }
-        var body = new List<byte>();
-        Str(body, "MQTT"u8.ToArray()); body.Add(4);
-        body.Add(0xC2);                      // username, password, clean session
-        body.Add(0); body.Add(60);
-        Str(body, Encoding.UTF8.GetBytes("stalled-" + Guid.NewGuid().ToString("N")));
-        Str(body, Encoding.UTF8.GetBytes(user));
-        Str(body, Encoding.UTF8.GetBytes(password));
-        var connect = new List<byte> { 0x10, (byte)body.Count };
-        connect.AddRange(body);
-        var subscribe = new List<byte> { 0x82, 0, 0, 1 };
-        Str(subscribe, "msh/#"u8.ToArray()); subscribe.Add(0);
-        subscribe[1] = (byte)(subscribe.Count - 2);
-
-        var tcp = new TcpClient { ReceiveBufferSize = 4096 };
-        await tcp.ConnectAsync(IPAddress.Loopback, Port);
-        var stream = tcp.GetStream();
-        await stream.WriteAsync(connect.ToArray());
-        var ack = new byte[4];
-        await stream.ReadExactlyAsync(ack); // CONNACK
-        await stream.WriteAsync(subscribe.ToArray());
-        await stream.ReadExactlyAsync(new byte[5]); // SUBACK; nothing is read after this
-        return tcp;
-    }
 
     /// <summary>Waits until no client is connected.</summary>
     public async Task WaitUntilNoClientsAsync()

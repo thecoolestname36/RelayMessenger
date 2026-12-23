@@ -11,9 +11,10 @@
 # state (what an admin approved lives in Relay Services: release-services.sh).
 #
 # The relay's settings come from RelayMessenger.Server.Relay/appsettings.Production.json in the clone (git-ignored);
-# dotnet publish copies it into every release. It holds the device login, the service accounts Relay Services connects with, and, to have
-# an admin approve what web apps broadcast, Approval:Url (the address of Relay Services) and Approval:Key (its Access:RelayKey). With
-# Approval:Url set, no web app broadcasts while Relay Services does not answer; radios always pass.
+# dotnet publish copies it into every release. It holds the device login and, for Relay Services, a port for
+# them alone (Kestrel:Endpoints:Services:Url) and their public key (RelayServices:PublicKey; scripts/release-services.sh --key prints it on their
+# server). With those set, no web app broadcasts while Relay Services is not connected; radios always pass. Let the firewall take that port from
+# the Relay Services server only.
 set -euo pipefail
 
 NAME=release-relay

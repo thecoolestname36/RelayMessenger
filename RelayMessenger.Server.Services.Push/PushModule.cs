@@ -23,9 +23,6 @@ public static class PushModule
 {
     public const string Section = "Push";
 
-    /// <summary>The relay account's section (<c>Username</c>, <c>Password</c>): a read-only service account.</summary>
-    public const string RelaySection = "Push:Relay";
-
     public const string SubscriptionFile = "subscriptions.json";
 
     public static IServiceCollection AddPushModule(this IServiceCollection services, IConfiguration configuration)
@@ -35,7 +32,7 @@ public static class PushModule
         if (!configuration.GetSection(Section).GetValue<bool>(nameof(PushOptions.Enabled))) return services;
 
         services.AddPushServices(configuration);
-        services.AddRelayConnection<PushIngestHandler>("push", RelaySection);
+        services.AddRelayConnection<PushIngestHandler>("push");
         return services.AddModuleControllers(typeof(PushModule).Assembly);
     }
 
