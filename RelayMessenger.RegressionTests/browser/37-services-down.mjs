@@ -34,7 +34,7 @@ async function connection(p) {
 const settingsPage = p => p.ev(`(() => {
   const q = s => document.querySelector('[data-testid=' + s + ']');
   return { historyOffline: q('history-offline')?.textContent.trim() ?? null, status: q('history-status')?.textContent.trim() ?? null,
-    load: q('history-load')?.disabled ?? null, ask: !!q('history-ask'), approval: q('history-approval')?.dataset.state ?? null,
+    ask: !!q('history-ask'), approval: q('history-approval')?.dataset.state ?? null,
     notifyState: q('notify-icon')?.getAttribute('data-state') ?? null, notifyStatus: q('notify-status')?.textContent.trim() ?? null,
     notifySwitch: q('notify-switch')?.disabled ?? null, notifyAction: q('notify-action')?.disabled ?? null };
 })()`);
@@ -53,7 +53,7 @@ const asked = askApproval('history', channelSpec('LongFast', 'AQ==')); // an adm
 const taken = await A.waitFor(`!!document.querySelector('.conv-thread .channel-history-cloud.stored')`, 20000);
 await openHistory(A);
 let s = await settingsPage(A);
-ok('SD.1 with Services up the channel page shows its history status (approved) and a notification row, not the offline text', asked.code === 0 && taken && s.approval === 'approved' && s.load === false && !s.historyOffline && !!s.notifyState && s.notifyState !== 'offline', JSON.stringify(s));
+ok('SD.1 with Services up the channel page shows its history status (approved) and a notification row, not the offline text', asked.code === 0 && taken && s.approval === 'approved' && !s.historyOffline && !!s.notifyState && s.notifyState !== 'offline', JSON.stringify(s));
 await closeHistory(A);
 
 // ---- Services stop; the relay stays ----
@@ -70,8 +70,8 @@ await openConversation(A, 'LongFast');
 await A.ev(`document.querySelector('[data-testid=channel-settings-button]')?.click()`);
 await A.waitFor(`!!document.querySelector('[data-testid=history-controls]')`, 10000); await sleep(1000);
 s = await settingsPage(A);
-ok('SD.3 the channel page says "Relay Services offline" for history and for notifications; the load switch and the notification controls cannot act, and nothing asks or takes back',
-  s.historyOffline === OFFLINE && s.load === true && !s.ask && s.approval === null && s.notifyState === 'offline' && s.notifyStatus === OFFLINE && s.notifySwitch !== false && s.notifyAction !== false, JSON.stringify(s));
+ok('SD.3 the channel page says "Relay Services offline" for history and for notifications; the notification controls cannot act, and nothing asks or takes back',
+  s.historyOffline === OFFLINE && !s.ask && s.approval === null && s.notifyState === 'offline' && s.notifyStatus === OFFLINE && s.notifySwitch !== false && s.notifyAction !== false, JSON.stringify(s));
 await closeHistory(A);
 ok('SD.3b the thread header\'s bell shows the same offline state', /bell-offline/.test((await bell(A)) ?? ''), await bell(A));
 
@@ -106,7 +106,7 @@ await openConversation(A, 'LongFast');
 await openHistory(A);
 s = await settingsPage(A);
 const h = await historyState(A);
-ok('SD.10 the channel page shows its history status and the notification row again, the controls act', !s.historyOffline && h.approval === 'approved' && /Kept on the server/.test(h.status) && h.loadDisabled === false && s.notifyState !== 'offline', JSON.stringify([s, h]));
+ok('SD.10 the channel page shows its history status and the notification row again', !s.historyOffline && h.approval === 'approved' && /Kept on the server/.test(h.status) && s.notifyState !== 'offline', JSON.stringify([s, h]));
 await closeHistory(A);
 ok('SD.10b the bell is no longer offline', !/bell-offline/.test((await bell(A)) ?? ''), await bell(A));
 radio('text', 'canon', 'SD37', `sd after ${TAG}`);

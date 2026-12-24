@@ -1,4 +1,4 @@
-// HR: history sync when things do not go in order: a channel added while offline, loading turned off in the middle of a large
+// HR: history sync when things do not go in order: a channel added while offline, history turned off in the middle of a large
 // stream, a DM whose sender's key comes only after a reload, and a page that reconnected in the background. The admin approves the
 // channels' history (tool), and the tool joins the admin's identity on their Broadcast side before the radios talk, so what was
 // stored is the app's to load whenever it adds them. The page's WebSocket and fetch are wrapped (window.__net) to go offline (the
@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { channelSpec, broadcastChannel, askApproval, open, sleep, ok, done, closeAll, identity, radio, radioTry, radioKey, openConversation, openHistory, waitSynced, syncState, A_URL, RUN } from './lib.mjs';
+import { channelSpec, broadcastChannel, askApproval, answerAsAdmin, open, sleep, ok, done, closeAll, identity, radio, radioTry, radioKey, openConversation, waitSynced, syncState, A_URL, RUN } from './lib.mjs';
 
 const TAG = crypto.randomBytes(3).toString('hex').slice(0, 5);
 const KEYFILE = path.join(RUN, 'admin.key');
@@ -106,21 +106,18 @@ await openConversation(A, OLD.name);
 let t = await thread(A);
 ok('HR.1 a channel added while offline gets its older history once connected, already read', added && synced && [1, 2, 3].every(n => t.includes(`older ${n}`)) && badge === '', JSON.stringify({ added, synced, t, badge }));
 
-// ---- Loading turned off in the middle of a stream that is the only one ----
+// ---- An admin turns the history off in the middle of a stream that is the only one ----
 await net(A, 'pace = 1000'); // each history page takes a second (the thread's open waits up to 10 s for its stream)
 await addChannel(A, BIG, 3);
 const running = await A.waitFor(`window.__net.seen.filter(([t, r]) => r && t.startsWith('${BIG.name}/')).length >= 200`, 30000);
-await openConversation(A, BIG.name);
-await openHistory(A);
-await A.waitFor(`document.querySelector('[data-testid=history-load]')?.disabled === false`, 15000);
 const loading = (await seen(A, BIG)) < FILL;
-await A.ev(`document.querySelector('[data-testid=history-load]').click(); true`);
+const off = answerAsAdmin('history', spec(BIG), 'withdraw');
 await sleep(4000); // the stop, and the page already asked for
 await net(A, 'pace = 0'); await sleep(2000); // and everything already on its way
 const atStop = await seen(A, BIG);
 await sleep(5000);
 const later = await seen(A, BIG);
-ok('HR.2 turning "Load history" off while only that channel loads stops the app asking Services for more of it', running && loading && later === atStop && atStop < FILL, JSON.stringify({ running, loading, atStop, later, of: FILL }));
+ok('HR.2 an admin turns the history off while only that channel loads: the rest of it is gone from the server, so no more of it comes', running && loading && off.code === 0 && later === atStop && atStop < FILL, JSON.stringify({ running, loading, off, atStop, later, of: FILL }));
 ok('HR.2b the sync is up to date then', await waitSynced(A, 30000), JSON.stringify(await syncState(A)));
 
 // ---- A DM held for its sender's key, across a reload ----

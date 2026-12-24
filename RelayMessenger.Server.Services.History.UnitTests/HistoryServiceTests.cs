@@ -17,7 +17,7 @@ public sealed class HistoryServiceTests
     private static KeyedConversationId OtherKey(KeyedConversationId c) => Chans.Sibling(c);
 
     private static HistoryPageRequest Page(Person who, IEnumerable<KeyedConversationId> cs, long after = 0, long? before = null, int limit = 500)
-        => new(cs.Select(c => Chans.Page(who, c)).ToArray(), after, before, limit);
+        => new(cs.Select(c => Chans.Entry(who, c)).ToArray(), after, before, limit);
 
     // ---- sync ----
 
@@ -137,16 +137,15 @@ public sealed class HistoryServiceTests
     }
 
     [Fact]
-    public async Task Page_RespectsAfterBeforeAndEachConversationsFromMs()
+    public async Task Page_RespectsAfterAndBefore()
     {
         using var f = new HistoryFixture();
         await f.ApproveAsync(Fast);
         await f.ApproveAsync(Hiking);
         await f.SyncAsync(Alice, Fast, Hiking);
         for (uint i = 1; i <= 5; i++) { await f.FeedChannelAsync(Fast, 1, i, at: i * 100); await f.FeedChannelAsync(Hiking, 2, 100 + i, at: i * 100 + 50); }
-        var r = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Page(Alice, Fast, 300), Chans.Page(Alice, Hiking)], 150, 450, 500));
-        // Fast: only after 300 (400, 500 -> 400 within before); Hiking: after 150 and up to 450 (250, 350, 450)
-        Assert.Equal([450, 400, 350, 250], r.Value!.Packets.Select(p => p.RelayTimeMs));
+        var r = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Entry(Alice, Fast), Chans.Entry(Alice, Hiking)], 200, 450, 500));
+        Assert.Equal([450, 400, 350, 300, 250], r.Value!.Packets.Select(p => p.RelayTimeMs));
     }
 
     [Fact]
@@ -195,11 +194,11 @@ public sealed class HistoryServiceTests
         foreach (var (side, other) in new[] { (Fast, direct), (direct, Fast) })
             foreach (var proof in new string?[] { null, Chans.Proof(Bob, side), Chans.Proof(Alice, Hiking), Chans.Proof(Alice, other), "", new string('A', 88) })
             {
-                var r = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([new PageConversation(side.ToString(), null, proof)], 0, null, 500));
+                var r = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([new ConversationProof(side.ToString(), proof)], 0, null, 500));
                 Assert.Equal((403, ServicesErrors.Forbidden), (r.Failure!.Status, r.Failure.Code));
             }
         // one entry without a certificate refuses the whole request, a good entry next to it does not help
-        var mixed = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Page(Alice, Fast), new PageConversation(Hiking.ToString())], 0, null, 500));
+        var mixed = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Entry(Alice, Fast), new ConversationProof(Hiking.ToString())], 0, null, 500));
         Assert.Equal(403, mixed.Failure!.Status);
     }
 
@@ -219,8 +218,8 @@ public sealed class HistoryServiceTests
     public async Task Page_RejectsAnUnparseableConversation_AndTooMany()
     {
         using var f = new HistoryFixture();
-        Assert.Equal(400, (await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([new PageConversation("nonsense")], 0, null, 10))).Failure!.Status);
-        Assert.Equal(400, (await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest(Enumerable.Repeat(Chans.Page(Alice, Fast), 201).ToArray(), 0, null, 10))).Failure!.Status);
+        Assert.Equal(400, (await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([new ConversationProof("nonsense")], 0, null, 10))).Failure!.Status);
+        Assert.Equal(400, (await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest(Enumerable.Repeat(Chans.Entry(Alice, Fast), 201).ToArray(), 0, null, 10))).Failure!.Status);
     }
 
     // ---- what is approved, by the whole id ----
@@ -283,10 +282,10 @@ public sealed class HistoryServiceTests
         Assert.Equal([30L, 10L], (await f.AllAsync(Alice, open, direct)).Select(p => p.RelayTimeMs));
         Assert.Equal([10L], (await f.AllAsync(Carol, open)).Select(p => p.RelayTimeMs)); // she names it, that is all it takes
         // its Direct side takes a certificate, as any
-        Assert.Equal(403, (await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(direct.ToString())], 0, null, 10))).Failure!.Status);
+        Assert.Equal(403, (await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(direct.ToString())], 0, null, 10))).Failure!.Status);
         // and a hash that is not the name's own names no unencrypted channel
         var wrong = KeyedConversationId.Channel("Open", (byte)(open.ChannelHash ^ 1), ChannelKeyId.Keyless);
-        Assert.Equal(403, (await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(wrong.ToString())], 0, null, 10))).Failure!.Status);
+        Assert.Equal(403, (await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(wrong.ToString())], 0, null, 10))).Failure!.Status);
     }
 
     [Fact]

@@ -16,7 +16,6 @@
 @inject ChannelService Channels
 @inject HistorySync Sync
 @inject IRelayServicesClient Services
-@inject HistoryChoiceService Choices
 @inject MapChatDock MapChat
 @inject ILogger<MapView> Logger
 
@@ -94,8 +93,7 @@
                         var channel = Channels.Configs[i];
                         var status = Sync.GetStatus(ConversationKey.ForChannel(channel.Name));
                         var warning = HistoryNotice.Warning(status, channel.Psk);
-                        var loads = Choices.Loads(ConversationKey.ForChannel(channel.Name));
-                        var cloudLabel = HistoryNotice.CloudLabel(status, loads);
+                        var cloudLabel = HistoryNotice.CloudLabel(status);
                         <label class="map-overlay-option map-channel-option" title="@(Services.IsAvailable ? warning ?? "" : "")">
                             <input type="checkbox" data-testid="@($"map-channel-{index}")" checked="@Selection.IsChecked(channel.Name)"
                                    @onchange="e => Selection.SetCheckedAsync(channel.Name, e.Value is true)" />
@@ -104,7 +102,7 @@
                             <span class="map-channel-pin">@if (PositionChannelText.PinClass(channel) is { } pin) { <i class="bi @pin" role="img" aria-label="@PositionChannelText.PinTitle(channel)" title="@PositionChannelText.PinTitle(channel)" data-testid="@($"map-channel-{(channel.BroadcastPosition ? "broadcast" : "requests")}-{index}")"></i> }</span>
                             @if (Services.IsAvailable)
                             {
-                            <i class="bi @HistoryNotice.CloudIcon(status, loads) map-channel-status @(HistoryNotice.CloudStored(status) ? "stored" : "")" role="img" aria-label="@cloudLabel" title="@(warning is null ? cloudLabel : $"{cloudLabel}. {warning}")" data-testid="@($"map-channel-status-{index}")"></i>
+                            <i class="bi @HistoryNotice.CloudIcon(status) map-channel-status @(HistoryNotice.CloudStored(status) ? "stored" : "")" role="img" aria-label="@cloudLabel" title="@(warning is null ? cloudLabel : $"{cloudLabel}. {warning}")" data-testid="@($"map-channel-status-{index}")"></i>
                             }
                         </label>
                     }
@@ -213,7 +211,6 @@
         Overlays.OnChanged += OnNodesChanged; // toggling an overlay re-syncs the map
         Channels.OnChannelsChanged += OnChannelsChanged; // a new or removed channel = another set of pins
         Sync.StatusesChanged += OnHistoryChanged; // the channel list's history clouds
-        Choices.OnChanged += OnHistoryChanged;
         MeshMap.NodeDetailsRequested += OnNodeDetails;
         MeshMap.ThemeChanged += OnThemeChanged;
         MeshMap.MessageRequested += OnMessageNode;
@@ -557,6 +554,5 @@
         Overlays.OnChanged -= OnNodesChanged;
         Channels.OnChannelsChanged -= OnChannelsChanged;
         Sync.StatusesChanged -= OnHistoryChanged;
-        Choices.OnChanged -= OnHistoryChanged;
     }
 }

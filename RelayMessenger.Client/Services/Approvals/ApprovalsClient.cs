@@ -221,6 +221,19 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
         return new InvalidOperationException(ApprovalText.Refusal(new ServicesResult(status, code, side), other));
     }
 
+    /// <summary>
+    /// Names both sides of a channel for a service that is approved for it, so that the approval covers what radios write, too. It is no request:
+    /// where nothing is approved, nothing changes. Never throws; the server's answer says why it did not.
+    /// </summary>
+    public async Task<ServicesResult> NameSidesAsync(string what, ConversationKey channel)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+        var proofs = _ids.SidesOf(channel).Select(_ids.ProofOf).OfType<ConversationProof>().ToArray();
+        if (proofs.Length < ServicesLimits.MaxSides) return new ServicesResult(0);
+        var r = await _services.SendAsync<ApprovalStatus>(HttpMethod.Post, ServicesRoutes.ApprovalSides, new ApprovalSidesBody(what, proofs)).ConfigureAwait(false);
+        return new ServicesResult(r.Status, r.Code, r.Side);
+    }
+
     /// <summary>Takes our open request back.</summary>
     public async Task WithdrawAsync(string what, ConversationKey conversation, CancellationToken ct = default)
         => await ChangeOnServerAsync(ServicesRoutes.ApprovalRequestsWithdraw, what, conversation, ct).ConfigureAwait(false);

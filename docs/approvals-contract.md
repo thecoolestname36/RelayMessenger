@@ -182,6 +182,7 @@ packet by the key its session proved (section 3). The other person is named by t
 | Route | Who | Does |
 |---|---|---|
 | `POST /api/v1/approvals/requests` `{ what, conversations: ConversationProof[], label, number, peerNode }` | proven, a member of each | asks for one service. A channel names every side it has, each with its certificate: that is one request and one approval, and Relay Services then knows that the sides are one channel (user, 2026-12-23). Asking again changes nothing. An admin's own is approved at once: so an admin approves a channel without being asked, with the certificate that proves they are in it (user, 2026-12-22) |
+| `POST /api/v1/approvals/sides` `{ what, conversations: ConversationProof[2] }` | proven, a member of both sides | names the Broadcast side of a channel that was approved by its Direct side alone: the approval covers it from then on. No request, and nobody is asked: the approval is the channel's. Without an approval nothing changes. A side on a public key, or on none, only an admin adds, because anybody can prove it; for others nothing changes |
 | `POST /api/v1/approvals/status` `{ what, conversations: ConversationProof[] }` | proven, a member of each | `approved`, `pending`, `denied` or `none` for each, and with an approved Broadcast the channel's number |
 | `POST /api/v1/approvals/requests/withdraw` `{ what, conversation }` | who asked | takes the request back |
 | `POST /api/v1/approvals/end` `{ what: "history", conversation }` | proven, one of the two people of a message conversation | ends the approval and deletes what was stored (user, 2026-12-23). It is no denial: either may ask again. For a channel it is refused |
@@ -190,6 +191,9 @@ packet by the key its session proved (section 3). The other person is named by t
 | `POST /api/v1/approvals/admin/forget` `{ what, conversation, atMs }` | admin | removes a saved no from the list, also one that came from taking an approval back: from then on it is as if nobody had asked (`none`, no longer `denied`). It approves nothing, touches no approval and no open request, and `atMs` names the no the admin was shown, else `changed`. One that is gone already is no error (user, 2026-12-23) |
 
 - **`conversation` is any id that a channel has**, and stands for all of its sides.
+- **One conversation has one answer for a service**, a yes or a no, for all of it and everybody in it (user, 2026-12-24, for history: "enabled
+  for all, or no one"). A channel's Direct side is in every request and every answer, so there is none about what radios write alone. Taking
+  a yes back takes it from both sides, and what was stored of either is deleted.
 - **A channel's approval for Broadcast has a number**, 0 to 7 (the plan, section 4.2). Whoever asks selects it, the request
   carries it, and Access keeps it with the approval. `status`, the admin's list and the hub tell it, so every member's app sets
   the channel to it. Two channels may have the same one. A request for a channel's Broadcast without a number, or with one outside
@@ -282,7 +286,7 @@ What is left, and is so today:
 |---|---|
 | The relay was started without Relay Services | a relay alone: radios and web apps talk freely, nothing is administered |
 | Relay Services is registered, but down, restarting, not started yet, or its key is another | nothing a web app sends passes on `msh/`. Its channel text goes to the web members on `web/` instead, and its card says that the server could not check. Radios go on |
-| The relay restarts | nothing to bring back |
+| The relay restarts | nothing to bring back. Relay Services connects again by itself within about 2 s; until then the relay cannot ask, and what a web app broadcasts is refused as in the row above |
 | Relay Services is taken out for good | the operator takes the key and the endpoint out: a relay alone again |
 | The store is down or absent | Broadcast and notifications are not touched. Nothing is stored |
 
@@ -314,7 +318,8 @@ channel, what web apps broadcast is refused (the plan, section 13).
 - **Push:** a text alerts only in a conversation approved for notifications, with or without a store; a channel's Direct text
   alerts from `web/`, a web app's Broadcast text from `msh/` by its signature, a radio's text never; a text that is sent again
   does not alert again; nothing in Push refers to History.
-- **History:** a conversation approved for history is stored, and one that is not is not; taken back, what was stored is deleted
+- **History:** a conversation approved for history is stored, and one that is not is not; a channel approved by its Direct side alone is stored
+  whole once a member names the other one, without a second answer; taken back, what was stored of both sides is deleted
   at once; a new member gets nothing from before they joined, and a returning one everything since they were there; either person
   of a message conversation ends its history, and nobody but the admin a channel's; no approval is given without a store, or for a
   second key on one channel bucket; an unencrypted channel's packets are stored in the form radios send them, an open (`decoded`)

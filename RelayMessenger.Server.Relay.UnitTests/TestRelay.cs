@@ -206,7 +206,7 @@ internal sealed class TestRelay : IAsyncDisposable
             .WithDefaultCommunicationTimeout(RelayGuards.ClientTimeout).WithMaxPendingMessagesPerClient(maxPendingMessagesPerClient).Build());
         // The publish limit is off unless a test asks.
         RelayGuards.Attach(relay.Server, new PublishRateLimiter(Options.Create(limits ?? new RateLimitOptions { Enabled = false })),
-            auth ?? DefaultAuth(), relay.Clock, asDevicePort ? relay.Port : -1, relay.Log, approval,
+            auth ?? DefaultAuth(), relay.Clock, () => asDevicePort ? relay.Port : -1, relay.Log, approval,
             hasServices ? new ServicesDoor(Services.PublicKey, e => e.AuthenticationMethod == RelayProtocol.ServiceAuthMethod) : null);
         await relay.Server.StartAsync();
         return relay;

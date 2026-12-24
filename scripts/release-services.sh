@@ -6,7 +6,7 @@
 #   scripts/release-services.sh --no-pull    # build what is checked out now, tag or not
 #   scripts/release-services.sh --rollback   # switch back to the previous release
 #   scripts/release-services.sh --list       # show the releases
-#   scripts/release-services.sh --key        # print the public key the relay needs (makes the key pair when there is none yet)
+#   scripts/release-services.sh --key        # print the public key the relay needs (before the first release too: it makes the account and the key pair)
 #
 # First run also: creates the service account (unless RUN_AS is you), the folders and the systemd unit.
 #
@@ -105,20 +105,50 @@ EOF
 }
 
 # ---- --key: the public key for the relay's settings ----
-# The service makes the pair itself at its first start. This makes it before that, so that the relay can have the public half first.
-# It is the same file in the same form (RelayKey.cs): the 32 bytes of an X25519 private key, base64.
+# The private key in the settings, when there is one: the service takes it before relay.key (RelayKey.cs), and an environment variable before the
+# settings file. .NET reads the names without regard to case.
+key_in_settings() {
+  local from_env
+  from_env="$(sudo cat "/etc/$SERVICE.env" 2> /dev/null | sed -nE 's/^[[:space:]]*services__privatekey=[[:space:]]*(.*)$/\1/Ip' | tail -1 | tr -d "\"' \t\r")" || true
+  if [ -n "$from_env" ]; then echo "$from_env"; return; fi
+  [ -f "$SETTINGS" ] || return 0
+  python3 -I - "$SETTINGS" <<'EOF' || die "$SETTINGS cannot be read"
+import json, sys
+with open(sys.argv[1], encoding="utf-8-sig") as f:
+    node = json.load(f)
+for name in ("services", "privatekey"):
+    node = next((v for k, v in node.items() if k.lower() == name), None) if isinstance(node, dict) else None
+print((node or "").strip())
+EOF
+}
+
+# The public half of a private key (32 bytes of X25519, base64) on standard input: never an argument, which any user of the server can see.
+public_half() {
+  { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20'; base64 -d; } 2> /dev/null | openssl pkey -inform DER -pubout -outform DER 2> /dev/null | tail -c 32 | base64
+}
+
+# Prints the public half of the key the service logs in with. The service makes the pair itself at its first start; this makes it before that,
+# with the account that owns it, so that the relay can have the public half first. It is the same file in the same form (RelayKey.cs).
 print_key() {
-  local file="$STATE_DIR/relay.key" group
+  local file="$STATE_DIR/relay.key" group given public
   command -v openssl > /dev/null || die "openssl is needed"
-  id "$RUN_AS" > /dev/null 2>&1 || die "there is no account $RUN_AS yet: release Relay Services once, it writes its public key to its log"
-  group="$(id -gn "$RUN_AS")"
-  install_more "$group"
-  if ! sudo test -s "$file"; then
-    openssl genpkey -algorithm X25519 -outform DER | tail -c 32 | base64 | sudo install -m 600 -o "$RUN_AS" -g "$group" /dev/stdin "$file"
-    say "made a key pair ($file)"
+  command -v python3 > /dev/null || die "python3 is needed"
+  given="$(key_in_settings)"
+  if [ -n "$given" ]; then
+    say "the settings have a private key (Services:PrivateKey), which goes before $file"
+    public="$(echo "$given" | public_half)" || die "Services:PrivateKey is not a base64 X25519 private key (32 bytes)"
+  else
+    ensure_account
+    group="$(id -gn "$RUN_AS")"
+    install_more "$group"
+    if ! sudo test -s "$file"; then
+      openssl genpkey -algorithm X25519 -outform DER | tail -c 32 | base64 | sudo install -m 600 -o "$RUN_AS" -g "$group" /dev/stdin "$file"
+      say "made a key pair ($file)"
+    fi
+    public="$(sudo cat "$file" | public_half)" || die "$file is not a base64 X25519 private key (32 bytes)"
   fi
   echo "The relay needs this public key (RelayServices:PublicKey):"
-  { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20'; sudo base64 -d "$file"; } | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
+  echo "$public"
 }
 
 # shellcheck source=release-server.sh

@@ -75,13 +75,13 @@ public sealed class HistoryService(
         // it is not a member of is refused as a whole, not skipped: our client never asks for one), and it is served only
         // while that exact id is approved: a channel's bucket is its name and hash, which one with another key may have too.
         var index = await approved.GetAsync(ct).ConfigureAwait(false);
-        var served = new Dictionary<KeyedConversationId, long>(); // and from when on the caller asks for it
+        var served = new HashSet<KeyedConversationId>();
         foreach (var entry in request.Conversations)
         {
             if (entry is null || !KeyedConversationId.TryParse(entry.Id, out var id))
                 return HistoryResult<HistoryPageResponse>.Fail(HistoryFailures.BadRequest("A conversation id does not parse."));
             if (!membership.IsMember(caller.KeyBytes, id, entry.Proof)) return HistoryResult<HistoryPageResponse>.Fail(HistoryFailures.Forbidden);
-            if (index.Contains(id)) served.TryAdd(id, Math.Max(request.After, entry.FromMs ?? 0));
+            if (index.Contains(id)) served.Add(id);
         }
 
         // Read the as-of time first: a packet stored after it has a later relay time, so a client never closes a hole too early.
@@ -89,12 +89,12 @@ public sealed class HistoryService(
         PageResult page;
         try
         {
-            var joined = await JoinAsync(caller, index, served.Keys, ct).ConfigureAwait(false);
+            var joined = await JoinAsync(caller, index, served, ct).ConfigureAwait(false);
             var sources = new Dictionary<ConversationId, PageSource>();
-            foreach (var (id, from) in served)
+            foreach (var id in served)
             {
                 // Nothing from before the caller joined. A message conversation is its two people's from the start, in both of its buckets.
-                var after = id.IsMessage ? from : Math.Max(from, joined[id]);
+                var after = id.IsMessage ? request.After : Math.Max(request.After, joined[id]);
                 foreach (var bucket in HistoryIndex.BucketsOf(id)) sources.TryAdd(bucket, new PageSource(bucket, after));
             }
             page = sources.Count == 0

@@ -44,17 +44,16 @@ internal sealed class ViewHost
         var js = new Mock<IJSRuntime>().Object;
         var keyring = new ChannelKeyring();
         var ids = new ConversationIds(a.Channels, a.Identity, a.Nodes, keyring);
-        var choices = new HistoryChoiceService(a.Channels, storage, a.Mqtt.Object, a.Identity);
         var approvals = new ApprovalsClient(Services, a.Identity, a.Channels, ids, storage);
         if (Services.IsAvailable) await approvals.RefreshAsync();
         await approvals.IdleAsync();
-        var sync = new HistorySync(a.Mqtt.Object, Services, (_, _, _, _) => Task.CompletedTask, a.Channels, a.Conversations, choices, a.Identity, ids, storage, approvals);
+        var sync = new HistorySync(a.Mqtt.Object, Services, (_, _, _, _) => Task.CompletedTask, a.Channels, a.Conversations, a.Identity, ids, storage, approvals);
         await using var provider = new ServiceCollection().AddSingleton(Nav).AddSingleton(a.Conversations).AddSingleton(a.Router).AddSingleton(a.Channels).AddSingleton(a.Nodes).AddSingleton(a.Delivery)
-            .AddSingleton(a.Identity).AddSingleton(a.Archive).AddSingleton(a.Mqtt.Object).AddSingleton(keyring).AddSingleton(ids).AddSingleton(choices).AddSingleton(js)
+            .AddSingleton(a.Identity).AddSingleton(a.Archive).AddSingleton(a.Mqtt.Object).AddSingleton(keyring).AddSingleton(ids).AddSingleton(js)
             .AddSingleton<IRelayServicesClient>(Services).AddSingleton(Notes.Object).AddSingleton(Ask.Object).AddSingleton<IHeldDirects>(a.Router)
             .AddSingleton(Invites).AddSingleton(new ContactInvites(a.Router, a.Conversations, Nav, a.Nodes))
             .AddSingleton(new LocationSharingService(new GeolocationInterop(js), a.Router, storage, NullLogger<LocationSharingService>.Instance))
-            .AddSingleton(sync).AddSingleton(approvals).AddSingleton(new RelayHistoryService(choices)).AddSingleton<NavigationManager>(new FixedAddress())
+            .AddSingleton(sync).AddSingleton(approvals).AddSingleton<NavigationManager>(new FixedAddress())
             .AddSingleton(new OwnLocation()).AddSingleton<Microsoft.Extensions.Logging.ILogger<Views.NodesView>>(NullLogger<Views.NodesView>.Instance)
             .BuildServiceProvider();
         await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);

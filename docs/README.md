@@ -21,6 +21,6 @@ The history was squashed on 2026-12-21 into v0.1 and v0.2, so these pages name n
   [direct-delivery-build.md](direct-delivery-build.md) split the work into packages.
 - [relay-services-plan.md](relay-services-plan.md): the split into the relay and Relay Services.
 - [store-plan.md](store-plan.md): the store, which keeps history across restarts of Relay Services.
-- [history-sync-plan.md](history-sync-plan.md), [history-switch-plan.md](history-switch-plan.md), [history-plan.md](history-plan.md): history before Relay Services.
+- [history-sync-plan.md](history-sync-plan.md), [history-switch-plan.md](history-switch-plan.md), [history-plan.md](history-plan.md): history before Relay Services. The switch per device is gone.
 - [push-notifications-poc-plan.md](push-notifications-poc-plan.md): the first push service.
 - [archive/](archive/): older phase plans.

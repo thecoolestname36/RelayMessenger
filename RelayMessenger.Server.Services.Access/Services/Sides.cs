@@ -4,19 +4,28 @@ namespace RelayMessenger.Server.Services.Access.Services;
 
 /// <summary>
 /// The ids that name one conversation (docs/approvals-contract.md §4), always in one order: a message alone, or a channel's Direct side
-/// (<c>dc:</c>), its Broadcast side (<c>ch:</c>), or both with the Direct side first.
+/// (<c>dc:</c>), with its Broadcast side (<c>ch:</c>) after it where that is known. The Direct side is always there: every member has it, and
+/// it is what a channel's one answer for a service stands by. So no answer is about what radios write alone.
 /// </summary>
 internal static class Sides
 {
-    /// <summary>False for anything that is not one conversation: none, a message with something else, two sides of one kind.</summary>
+    /// <summary>False for anything that is not one conversation: none, a message with something else, two sides of one kind, a Broadcast side alone.</summary>
     public static bool TryOrder(IReadOnlyList<KeyedConversationId> named, out IReadOnlyList<KeyedConversationId> sides)
     {
         sides = [.. named.OrderBy(IsBroadcast)];
-        return named.Count == 1 || (named.Count == ServicesLimits.MaxSides && !IsBroadcast(sides[0]) && IsBroadcast(sides[1]) && !sides[0].IsMessage);
+        return sides switch
+        {
+            [var only] => !IsBroadcast(only),
+            [var direct, var broadcast] => !IsBroadcast(direct) && !direct.IsMessage && IsBroadcast(broadcast),
+            _ => false,
+        };
     }
 
     /// <summary>A channel's side on <c>msh/</c>, the one that has a name and a hash.</summary>
     public static bool IsBroadcast(KeyedConversationId id) => id.ChannelName is not null;
+
+    /// <summary>A Broadcast side on a key that everybody has, or on none: anybody can name it and prove it.</summary>
+    public static bool IsOpen(KeyedConversationId broadcast) => broadcast.IsKeyless || PublicChannelKeys.Contains(broadcast.KeyId);
 
     /// <summary>
     /// Whether a yes to <paramref name="what"/> can be given for these sides with this number: Broadcast for a channel needs its Broadcast

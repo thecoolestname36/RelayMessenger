@@ -151,7 +151,7 @@ public class HoleBookTests
         {
             b.Heard(10_000_000L + i);
             ids.Add(b.Connect(Epoch, new[] { A }, 1).ConnectHoleId);
-            ids.Add(b.Join(B + i, null, 1).HoleId);
+            ids.Add(b.Join(B + i, 1));
         }
         Assert.Equal(ids.Count, ids.Distinct().Count());
     }
@@ -164,7 +164,7 @@ public class HoleBookTests
         var (b, s, first) = Started(500_000);
         b.CloseHole(s.Stream, first!);
 
-        var r = b.Connect(Epoch, new[] { A, B, C }, 600_000, id => id == C ? 590_000 : null); // C loads only from after that
+        var r = b.Connect(Epoch, new[] { A, B, C }, 600_000);
 
         var cf = 500_000 - Overlap;
         Assert.Equal(new[] { B, C }, r.Joined);
@@ -172,7 +172,7 @@ public class HoleBookTests
         Assert.Equal(new[] { A, B, C }, Hole(b, r.ConnectHoleId).Conversations);
         var older = b.Holes.Single(h => h.Id != r.ConnectHoleId);
         Assert.Equal((Epoch - 1, (long?)cf), (older.FromMs, older.ToMs));
-        Assert.Equal(new[] { B }, older.Conversations);
+        Assert.Equal(new[] { B, C }, older.Conversations);
     }
 
     [Fact]
@@ -319,16 +319,13 @@ public class HoleBookTests
         var (b, _, first) = Started(500_000);
         b.Heard(500_000);
         // A join hole whose stream never started: open top.
-        var j = b.Join(B, 100_000, 505_000);
-        // A join hole lying wholly above the connect hole's start: subsumed.
-        var k = b.Join(C, 480_000, 505_000);
+        var j = b.Join(B, 505_000);
 
         var r = b.Connect(Epoch, new[] { A, B, C }, 600_000);
 
         var cf = 500_000 - Overlap;
         Assert.Equal(cf, Hole(b, r.ConnectHoleId).FromMs);
-        Assert.Equal(cf, Hole(b, j.HoleId).ToMs);
-        Assert.DoesNotContain(b.Holes, h => h.Id == k.HoleId);
+        Assert.Equal(cf, Hole(b, j).ToMs);
         Assert.Equal(500_000, Hole(b, first).ToMs);   // a fixed top stays as saved (at most the 60 s overlap repeats)
     }
 
@@ -394,14 +391,14 @@ public class HoleBookTests
     {
         var b = NewBook();
         var r = b.Connect(Epoch, new[] { A }, 10_000);
-        var j = b.Join(B, null, 10_000);
+        var j = b.Join(B, 10_000);
         var s = b.BuildStream();
         b.StartHole(s.Stream, r.ConnectHoleId!, 500_000);
-        b.StartHole(s.Stream, j.HoleId!, 500_000);
+        b.StartHole(s.Stream, j, 500_000);
 
-        b.OnPacketHandled(s.Stream, j.HoleId!, 300_000);
+        b.OnPacketHandled(s.Stream, j, 300_000);
 
-        Assert.Equal(299_999, Hole(b, j.HoleId).ToMs);
+        Assert.Equal(299_999, Hole(b, j).ToMs);
         Assert.Equal(500_000, Hole(b, r.ConnectHoleId).ToMs);
     }
 
@@ -480,7 +477,7 @@ public class HoleBookTests
         b.StartHole(s1.Stream, r.ConnectHoleId!, 500_000);
         b.OnPacketHandled(s1.Stream, r.ConnectHoleId!, 450_000);
 
-        var j = b.Join(B, null, 20_000);
+        var j = b.Join(B, 20_000);
         var s2 = b.BuildStream();   // replaces s1
         Assert.NotEqual(s1.Stream, s2.Stream);
 
@@ -492,7 +489,7 @@ public class HoleBookTests
         // The new stream books normally, including for the same hole.
         Assert.Equal(PacketOutcome.Moved, b.OnPacketHandled(s2.Stream, r.ConnectHoleId!, 400_000));
         Assert.Equal(399_999, Hole(b, r.ConnectHoleId).ToMs);
-        b.StartHole(s2.Stream, j.HoleId!, 600_000);
+        b.StartHole(s2.Stream, j, 600_000);
     }
 
     [Fact]
@@ -572,47 +569,21 @@ public class HoleBookTests
     // ---- joining and leaving ----
 
     [Fact]
-    public void Join_MakesAHoleForJustThatConversation_FromItsFromMsToNow()
+    public void Join_MakesAHoleForJustThatConversation_FromTheBeginningToNow_NeverBelowTheEpoch()
     {
         var (b, _, _) = Started(500_000);
-        var j = b.Join(B, 123_456, 600_000);
-
-        var h = Hole(b, j.HoleId);
-        Assert.Equal(123_456, h.FromMs);
-        Assert.Null(h.ToMs);
+        var h = Hole(b, b.Join(B, 600_000));
+        Assert.Equal((Epoch - 1, (long?)null), (h.FromMs, h.ToMs));
         Assert.Equal(new[] { B }, h.Conversations);
-        Assert.Equal(600_000, j.ReadMarkerMs);   // history arrives already read
-    }
-
-    [Fact]
-    public void Join_WithoutFromMs_StartsAtTheBeginning_ButNeverBelowTheEpoch()
-    {
-        var (b, _, _) = Started(500_000);
-        var j = b.Join(B, null, 600_000);
-        Assert.Equal(Epoch - 1, Hole(b, j.HoleId).FromMs);
     }
 
     [Fact]
     public void Join_ConversationsOfOtherHolesAreNotShared()
     {
         var (b, _, hole) = Started(500_000);
-        var j = b.Join(B, null, 600_000);
+        var j = b.Join(B, 600_000);
         Assert.Equal(new[] { A }, Hole(b, hole).Conversations);
-        Assert.NotEqual(hole, j.HoleId);
-    }
-
-    [Fact]
-    public void SwitchTurnedOnWhileConnected_FromMsIsNow_GivesNoHole_ButStillAReadMarker()
-    {
-        var (b, _, _) = Started(500_000);
-        var before = b.Holes.Count;
-
-        var j = b.Join(B, 600_000, 600_000);
-
-        Assert.Null(j.HoleId);
-        Assert.Equal(600_000, j.ReadMarkerMs);
-        Assert.Equal(before, b.Holes.Count);
-        Assert.False(b.HasHole(B));
+        Assert.NotEqual(hole, j);
     }
 
     [Fact]
@@ -624,10 +595,10 @@ public class HoleBookTests
         b.StartHole(s1.Stream, r.ConnectHoleId!, 500_000);
         b.OnPacketHandled(s1.Stream, r.ConnectHoleId!, 450_000);
 
-        var j = b.Join(B, null, 600_000);
+        var j = b.Join(B, 600_000);
         var s2 = b.BuildStream();
 
-        Assert.Equal(new[] { j.HoleId, r.ConnectHoleId }, s2.Holes.Select(h => h.Id).ToArray());
+        Assert.Equal(new[] { j, r.ConnectHoleId }, s2.Holes.Select(h => h.Id).ToArray());
         Assert.Equal(449_999, s2.Holes[1].Before);   // the running hole continues from its saved top
     }
 
@@ -636,16 +607,15 @@ public class HoleBookTests
     {
         var b = NewBook();
         var r = b.Connect(Epoch, new[] { A, B }, 10_000);
-        var j = b.Join(A, null, 20_000);
-        var k = b.Join(C, null, 20_000);
+        var j = b.Join(A, 20_000);
+        b.Join(C, 20_000);
 
         Assert.True(b.Leave(A));
 
         Assert.False(b.HasHole(A));
         Assert.Equal(new[] { B }, Hole(b, r.ConnectHoleId).Conversations);
-        Assert.DoesNotContain(b.Holes, h => h.Id == j.HoleId);   // was only A
+        Assert.DoesNotContain(b.Holes, h => h.Id == j);   // was only A
         Assert.True(b.HasHole(C));
-        Assert.NotNull(k.HoleId);
         Assert.False(b.Leave(A));
     }
 
@@ -671,10 +641,9 @@ public class HoleBookTests
     {
         var (b, _, _) = Started(500_000);
         b.Leave(A);
-        var j = b.Join("ch:99:Alpha", null, 700_000);
+        b.Join("ch:99:Alpha", 700_000);
         Assert.True(b.HasHole("ch:99:Alpha"));
         Assert.False(b.HasHole(A));
-        Assert.Equal(700_000, j.ReadMarkerMs);
     }
 
     // ---- priority ----
@@ -689,7 +658,7 @@ public class HoleBookTests
         b.Heard(500_000);
 
         var r2 = b.Connect(Epoch, new[] { A, B }, 10_000);   // the old connect hole keeps its fixed top, the new one is open
-        var j = b.Join(C, null, 600_000);
+        var j = b.Join(C, 600_000);
 
         var s = b.BuildStream(new ArchiveScroll(A, 123_456));
 
@@ -698,7 +667,7 @@ public class HoleBookTests
         Assert.Equal(0, s.Holes[0].After);
         Assert.Equal(123_455, s.Holes[0].Before);              // below the relay time, exclusive
         Assert.DoesNotContain(s.Holes[0].Id, b.Holes.Select(h => h.Id));
-        Assert.Equal(j.HoleId, s.Holes[1].Id);                  // open top, newest created
+        Assert.Equal(j, s.Holes[1].Id);                  // open top, newest created
         Assert.Equal(r2.ConnectHoleId, s.Holes[2].Id);          // open top, older
         Assert.Equal(r.ConnectHoleId, s.Holes[3].Id);           // fixed top 500_000
     }
@@ -708,16 +677,16 @@ public class HoleBookTests
     {
         var b = NewBook();
         var r = b.Connect(Epoch, new[] { A }, 10_000);
-        var j1 = b.Join(B, null, 10_000);
-        var j2 = b.Join(C, null, 10_000);
+        var j1 = b.Join(B, 10_000);
+        var j2 = b.Join(C, 10_000);
         var s = b.BuildStream();
         b.StartHole(s.Stream, r.ConnectHoleId!, 300_000);
-        b.StartHole(s.Stream, j1.HoleId!, 900_000);
-        b.StartHole(s.Stream, j2.HoleId!, 600_000);
+        b.StartHole(s.Stream, j1, 900_000);
+        b.StartHole(s.Stream, j2, 600_000);
 
         var next = b.BuildStream();
 
-        Assert.Equal(new[] { j1.HoleId, j2.HoleId, r.ConnectHoleId }, next.Holes.Select(h => h.Id).ToArray());
+        Assert.Equal(new[] { j1, j2, r.ConnectHoleId }, next.Holes.Select(h => h.Id).ToArray());
     }
 
     [Fact]
@@ -777,7 +746,7 @@ public class HoleBookTests
         var (b, s, hole) = Started(500_000, A, B);
         b.Heard(520_000);
         b.OnPacketHandled(s.Stream, hole, 480_000);
-        b.Join(C, 77, 600_000);
+        b.Join(C, 600_000);
 
         var json = b.ToJson();
         var r = HoleBook.RestoreJson(json, "relay.example", "!node");
@@ -799,9 +768,9 @@ public class HoleBookTests
     {
         var b = NewBook();
         b.Connect(Epoch, new[] { A }, 1);
-        b.Join(B, null, 1);
+        b.Join(B, 1);
         var r = HoleBook.Restore(b.Snapshot(), "relay.example", "!node");
-        var n1 = r.Join(C, null, 5).HoleId;
+        var n1 = r.Join(C, 5);
         var n2 = r.Connect(Epoch, new[] { A, B, C }, 5).ConnectHoleId;
         var all = r.Holes.Select(h => h.Id).ToList();
         Assert.Equal(all.Count, all.Distinct().Count());

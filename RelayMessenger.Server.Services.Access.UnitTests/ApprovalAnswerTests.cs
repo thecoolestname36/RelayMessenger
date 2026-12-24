@@ -157,8 +157,8 @@ public class ApprovalAnswerTests
 
         // Any proven user may ask, for all three. An admin approves it in advance by naming it.
         Assert.Equal(ApprovalStates.Pending, (await ann.AskAsync(History, open.BothSides(ann.Identity))).State);
-        Assert.Equal(ApprovalStates.Pending, (await ann.AskAsync(Notifications, [new(open.Broadcast)])).State);
-        Assert.Equal(ApprovalStates.Approved, (await boss.AskAsync(Broadcast, [new(open.Broadcast)], 4)).State);
+        Assert.Equal(ApprovalStates.Pending, (await ann.AskAsync(Notifications, open.BothSides(ann.Identity))).State);
+        Assert.Equal(ApprovalStates.Approved, (await boss.AskAsync(Broadcast, open.BothSides(Admin), 4)).State);
         Assert.True(await host.MayBroadcastAsync(open));
 
         await boss.ApproveAsync(History, open.Broadcast);
@@ -211,7 +211,7 @@ public class ApprovalAnswerTests
             Assert.False(await again.MayBroadcastAsync(ridge));
             Assert.Equal(ApprovalStates.Denied, await after.StateAsync(Broadcast, ridge.DirectProof(ann)));
             Assert.Equal(ApprovalStates.None, await after.StateAsync(History, after.With(bob)));
-            Assert.Equal(["approvals.json", "relay.key"], Directory.GetFiles(dir).Select(Path.GetFileName)); // the one file of Access
+            Assert.Equal(["approvals.json", "relay.key"], Directory.GetFiles(dir).Select(Path.GetFileName).Order()); // the one file of Access
         }
         finally { Directory.Delete(dir, true); }
     }

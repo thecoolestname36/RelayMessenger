@@ -5,7 +5,7 @@ namespace RelayMessenger.Client.Services.Notifications;
 /// <summary>
 /// One chat as the service worker reads it when a push arrives (docs/conversation-modes-plan.md §8). <paramref name="Key"/>:
 /// <c>ch:{channel id}</c> or <c>dm:{node number}</c>. <paramref name="Name"/>: a channel's name on this device, which the push
-/// does not carry. <paramref name="Loads"/>: this device loads the chat's stored history, so the message is there when it opens.
+/// does not carry. <paramref name="Loads"/>: the chat's history is on, so the message is there when the app opens.
 /// </summary>
 public sealed record ChatEntry(string Key, string? Name, bool Loads);
 

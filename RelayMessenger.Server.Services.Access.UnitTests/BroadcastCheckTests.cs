@@ -179,32 +179,4 @@ public class BroadcastCheckTests
         Assert.Equal("not ready: admin", await (await host.Client.GetAsync(ServicesRoutes.HealthReady)).Content.ReadAsStringAsync()); // no relay here
         Assert.True(File.Exists(Path.Combine(host.Dir, "relay.key")));
     }
-
-    [Fact]
-    public async Task AQuestion_LeavesNoLine()
-    {
-        var log = new RecordingLogs();
-        await using var host = await TestHost.StartAsync([Admin], configure: b => b.Services.AddSingleton<Microsoft.Extensions.Logging.ILoggerProvider>(log));
-        await host.MayBroadcastAsync(_hikers);
-        // The connection to the relay, which is not there, has lines of its own.
-        Assert.DoesNotContain(log.Lines, l => l.StartsWith("RelayMessenger.Server.Services.Access", StringComparison.Ordinal)); // one of ours for each packet would drown the rest
-    }
-
-    /// <summary>Every line at Information or above, with its category.</summary>
-    private sealed class RecordingLogs : Microsoft.Extensions.Logging.ILoggerProvider
-    {
-        public System.Collections.Concurrent.ConcurrentQueue<string> Lines { get; } = new();
-        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => new Logger(categoryName, Lines);
-        public void Dispose() { }
-
-        private sealed class Logger(string category, System.Collections.Concurrent.ConcurrentQueue<string> lines) : Microsoft.Extensions.Logging.ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-            public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => logLevel >= Microsoft.Extensions.Logging.LogLevel.Information;
-            public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
-                if (IsEnabled(logLevel)) lines.Enqueue($"{category}: {formatter(state, exception)} {exception}");
-            }
-        }
-    }
 }

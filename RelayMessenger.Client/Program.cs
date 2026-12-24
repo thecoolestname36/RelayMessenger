@@ -97,14 +97,10 @@ builder.Services.AddScoped<MessageArchive>(sp =>
 builder.Services.AddScoped<OwnLocation>();
 builder.Services.AddScoped<MessageRouterService>();
 builder.Services.AddScoped<ConversationService>();
-// Which conversations this device loads history for, and from when (docs/history-switch-plan.md).
-builder.Services.AddScoped<HistoryChoiceService>();
 // Messages to a person: how the user sends in each, the requests that wait, and contact links.
 builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.DeliveryModeService>();
 builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.ContactLinks>();
 builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.ContactInvites>();
-// The per-device load switch of history.
-builder.Services.AddScoped<RelayHistoryService>();
 // History sync (docs/history-sync-plan.md): holes streamed newest first. Created early (Pages/Index.razor) so it sees every connect.
 builder.Services.AddScoped<IPageVisibility, PageVisibilityInterop>();
 builder.Services.AddScoped<HistorySync>(sp =>
@@ -117,7 +113,6 @@ builder.Services.AddScoped<HistorySync>(sp =>
         (topic, payload, at, sender) => router.HandleReplayedAsync(topic, payload, at, sender),
         sp.GetRequiredService<ChannelService>(),
         sp.GetRequiredService<ConversationService>(),
-        sp.GetRequiredService<HistoryChoiceService>(),
         sp.GetRequiredService<MeshIdentityService>(),
         sp.GetRequiredService<ConversationIds>(),
         sp.GetRequiredService<IStorageInterop>(),

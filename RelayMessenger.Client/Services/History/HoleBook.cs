@@ -20,17 +20,11 @@ public sealed record HoleBookSnapshot(string Relay, string Node, long? EpochMs, 
 
 /// <summary>
 /// What <see cref="HoleBook.Connect"/> did. <see cref="ConnectHoleId"/> is null when nothing is loaded.
-/// <see cref="Joined"/> are the conversations that joined now: every loaded one on a first run, afterwards those added (or
-/// switched on) while we were not connected. The caller sets each one's read marker to <see cref="ReadMarkerMs"/> (its older
+/// <see cref="Joined"/> are the conversations that joined now: every one on a first run, afterwards those added
+/// while we were not connected. The caller sets each one's read marker to <see cref="ReadMarkerMs"/> (its older
 /// history then arrives already read); null when none joined.
 /// </summary>
 public sealed record ConnectResult(bool FirstRun, bool EpochChanged, bool ClockWentBack, string? ConnectHoleId, long? ReadMarkerMs, IReadOnlyList<string> Joined);
-
-/// <summary>
-/// <see cref="HoleId"/> is null when the join needs no hole (loading from now on). <see cref="ReadMarkerMs"/> is the join
-/// time the caller sets as the conversation's read marker.
-/// </summary>
-public sealed record JoinResult(string? HoleId, long ReadMarkerMs);
 
 /// <summary>Scrolling past the saved archive: stream <see cref="Conversation"/> below relay time <see cref="BelowMs"/> (exclusive), first.</summary>
 public sealed record ArchiveScroll(string Conversation, long BelowMs);
@@ -127,9 +121,8 @@ public sealed class HoleBook
     /// already covers from older holes. A conversation that was not here at the last connect joins: one more hole asks for
     /// what it had before the connect hole. The previous stream is stale: call <see cref="BuildStream"/> next.
     /// <paramref name="nowMs"/> (relay time estimate) is the read marker of those that join, and when the connect hole opened.
-    /// <paramref name="fromMs"/>: where a conversation's loading starts (null = the beginning); the relay applies it exactly.
     /// </summary>
-    public ConnectResult Connect(long relayEpochMs, IEnumerable<string> loadedConversations, long nowMs, Func<string, long?>? fromMs = null)
+    public ConnectResult Connect(long relayEpochMs, IEnumerable<string> loadedConversations, long nowMs)
     {
         var loaded = loadedConversations.Distinct(StringComparer.Ordinal).ToList();
         var loadedSet = new HashSet<string>(loaded, StringComparer.Ordinal);
@@ -174,12 +167,8 @@ public sealed class HoleBook
         // Added while we were not connected (or the set that announced it got no answer): the connect hole covers it only
         // from cf, so its older history needs a hole too.
         var fresh = firstRun ? loaded : loaded.Where(c => !_joined.Contains(c)).ToList();
-        if (!firstRun)
-        {
-            var older = fresh.Where(c => (fromMs?.Invoke(c) ?? 0) < cf).ToArray();
-            var start = older.Length == 0 ? cf : Math.Max(floor, older.Min(c => fromMs?.Invoke(c) ?? 0));
-            if (start < cf) foreach (var part in older.Chunk(MaxConversations)) _holes.Add(new HoleState(NewId(), start, cf, part));
-        }
+        if (!firstRun && floor < cf)
+            foreach (var part in fresh.Chunk(MaxConversations)) _holes.Add(new HoleState(NewId(), floor, cf, part));
         _joined.Clear(); // one no longer loaded joins again when it comes back
         _joined.UnionWith(loaded);
         MergeHoles();
@@ -255,25 +244,18 @@ public sealed class HoleBook
     // ---- joining and leaving ----
 
     /// <summary>
-    /// A conversation enters the set with load on: a hole for just it, from <paramref name="fromMs"/> (null = the
-    /// beginning) to now. No hole when <paramref name="fromMs"/> is not before <paramref name="nowMs"/> (loading turned on
-    /// just now: live covers everything from here). The result carries the read-marker time to set: the join time.
-    /// A first-run connect already joins every loaded conversation, so do not also call this for those.
+    /// A conversation enters the set: a hole for just it, from the beginning to <paramref name="nowMs"/>, which is also the time for its read
+    /// marker. A first-run connect already joins every conversation, so do not also call this for those.
     /// </summary>
-    public JoinResult Join(string conversation, long? fromMs, long nowMs)
+    public string Join(string conversation, long nowMs)
     {
-        string? id = null;
         _joined.Add(conversation);
-        if (fromMs is not { } f || f < nowMs)
-        {
-            var floor = EpochMs is { } e ? Floor(e) : 0;
-            id = NewId();
-            _holes.Add(new HoleState(id, Math.Max(fromMs ?? 0, floor), null, new[] { conversation }, nowMs));
-        }
-        return new JoinResult(id, nowMs);
+        var id = NewId();
+        _holes.Add(new HoleState(id, EpochMs is { } e ? Floor(e) : 0, null, new[] { conversation }, nowMs));
+        return id;
     }
 
-    /// <summary>A conversation leaves (load off, removed, key changed): out of every hole; holes left empty are dropped.</summary>
+    /// <summary>A conversation leaves (removed, key changed): out of every hole; holes left empty are dropped.</summary>
     public bool Leave(string conversation)
     {
         var changed = false;

@@ -71,7 +71,7 @@ while its history was approved, so it has joined it.
 | AP.1 | B's node | `crc32(B's key)` |
 | AP.2 | Connection → Approvals | A is an admin, B is not |
 | AP.3 | B's LongFast header | The settings pill carries a slashed grey cloud, "History: not stored" |
-| AP.4 | The settings page | "Needs the admin's approval": History "Not stored on the server." with "Ask the admin" and the public default key warning, no load switch; Notifications "Not asked for yet." with "Ask the admin" |
+| AP.4 | The settings page | "Needs the admin's approval": History "Not stored on the server." with "Ask the admin" and the public default key warning; Notifications "Not asked for yet." with "Ask the admin" |
 | AP.4b | The Broadcast row | Nothing to ask: a relay alone needs no approval, and on the registered stack `run-all.sh` has LongFast approved in advance (54 tests the request) |
 | AP.5 | B asks for history (the row, then its confirm step) | Waiting for the admin |
 | AP.6 | B asks for notifications too | Both rows say they wait; history's request can be cancelled |
@@ -80,8 +80,8 @@ while its history was approved, so it has joined it.
 | AP.9 | A approves history, denies notifications | History under Approved ("By you"), notifications under "Not approved", none waiting |
 | AP.10 | `run/state/approvals.json` | Both answers, the no too, each naming both sides of LongFast (`dc:` and `ch:` ids) and the admin's node |
 | AP.11 | The same file | Only `what`, `conversations`, `approved`, `by`, `at`, `number`, `peerNodes`: no channel key, nothing of who asked |
-| AP.12 | B's LongFast header | The cloud is filled and green: "History: stored, loading" |
-| AP.13 | B's settings page | History "Kept on the server for its members." with the load switch on and no End; notifications "Not approved by the admin." with "Ask again" |
+| AP.12 | B's LongFast header | The cloud is filled and green: "History: stored" |
+| AP.13 | B's settings page | History "Kept on the server for its members.", no switch and no End; notifications "Not approved by the admin." with "Ask again" |
 | AP.14–AP.15 | B asks again; A approves | Waiting; then B has its own switch, on, and the file says approved |
 | AP.16 | A takes notifications back | Asked first ("Take back notifications for LongFast?"); gone from Approved, written down as a no |
 | AP.17 | B | The switch is gone, the row says no; history is untouched |
@@ -391,48 +391,42 @@ uses right-click (`contextmenu`), which selects the same way.
 
 The device trims to the newest 500 by relay time and asks below the lowest relay time it kept, so SM.34 and SM.38 expect every text back even when the radios' clocks or arrival order differ. The 600 and 300 texts are sent by eight fake-radio processes at a time (about 0.13 s per text; one at a time it is 0.64 s, over six minutes), so texts of one wave may swap places or share a second. The old SM.29 (Reinstall) is now SM.39.
 
-## 22-history-approval: the approval and the load switch (`browser/22-history-approval.mjs`)
+## 22-history-approval: the approval of history (`browser/22-history-approval.mjs`)
 
 The History row of a conversation's settings page (a channel's editor, a message's page): an admin approves that it is stored
-(`docs/conversation-modes-plan.md` §6, §7), and "Load history" is this device's own switch. A is the admin, B a second user; fake
-radios talk on private channels on Broadcast (new names every run). B stays away (tab closed) while a radio talks, so what it
-shows then comes from the server and not from its own saved copy. The admin's storage list (Connection → History) shows what is
-stored.
+(`docs/conversation-modes-plan.md` §6, §7). It is one setting for the conversation and everybody in it; nobody has a switch of their own.
+A is the admin, B a second user; fake radios talk on private channels on Broadcast (new names every run). B stays away (tab closed) while
+a radio talks, so what it shows then comes from the server and not from its own saved copy. The admin's storage list (Connection → History)
+shows what is stored.
 
-History is synced, not fetched (`docs/history-sync-plan.md`): every connect streams the holes of the loaded conversations,
-so a thread is filled before it is opened, a switch decides whether a conversation is in the sync set, and turning it back on
-sets a starting point (`fromMs` = now) that older history never crosses. A member of a channel is served what was stored from
-when the server first saw it in the approved channel. Several checks wait for the Connection row's "Up to date" (`waitSynced`)
-so a stream that has not finished cannot make a "not there" check pass by accident.
+History is synced, not fetched (`docs/history-sync-plan.md`): every connect streams the holes of every conversation, so a thread is filled
+before it is opened. A member of a channel is served what was stored from when the server first saw it in the approved channel. Several checks
+wait for the Connection row's "Up to date" (`waitSynced`) so a stream that has not finished cannot make a "not there" check pass by accident.
 
 | ID | Check | Expected |
 |---|---|---|
 | HS.0 | Setup | A is Admin, B Anonymous; both have the private channel |
-| HS.1 | Nothing stored (A's settings page) | "Not stored on the server.", no load switch, the button reads "Approve", slashed cloud; its confirm step says who can read what is stored (own key) |
-| HS.1b–HS.2b | A approves it | Approved at once: "Kept on the server for its members.", the load switch on and enabled, no button asks; the thread's cloud filled and green |
+| HS.1 | Nothing stored (A's settings page) | "Not stored on the server.", the button reads "Approve", slashed cloud; its confirm step says who can read what is stored (own key) |
+| HS.1b–HS.2b | A approves it | Approved at once: "Kept on the server for its members.", no button asks, no switch; the thread's cloud filled and green |
 | HS.3a | B, seen in the approved channel, was away when a radio sent a text; B reopens | The stored text streamed in by itself (the card shows it) and counts as unread (badge 1) |
-| HS.3–HS.3b | B opens the channel | Its history is already there (no "Loading earlier messages…" row); cloud filled green, switch on; B has asked nobody and is offered nothing to ask or to take back |
-| HS.4a–HS.4b | B asks for another channel | A confirm that says who can read it, with "Ask the admin"; then "Waiting for the admin's approval.", "Cancel request", no switch |
+| HS.3–HS.3b | B opens the channel | Its history is already there (no "Loading earlier messages…" row); cloud filled green; B has asked nobody and is offered no switch, nothing to ask and nothing to turn off |
+| HS.4a–HS.4b | B asks for another channel | A confirm that says who can read it, with "Ask the admin"; then "Waiting for the admin's approval.", "Cancel request" |
 | HS.4 | The admin's list | The request names B's node and the channel, for History |
 | HS.5–HS.5a | The admin denies | B's **open** page shows "Not approved by the admin." with "Ask again", no reload |
-| HS.6–HS.6a | B asks again, the admin approves | B's open page turns to kept with the load switch on, no reload |
-| HS.7 | A taps "Take back" | The question says the stored history is deleted at once, for all members; Cancel keeps it approved |
-| HS.8–HS.8b | A confirms | "Not approved by the admin.", no switch, "Approve" offered; the admin's storage list, which held the channel, holds it no more |
-| HS.9–HS.9b | B's open page | Follows with no reload; B's saved choice is not changed to off |
-| HS.9c–HS.9e | A approves again (with the same confirmation as the first time), then takes back again | B's switch comes back on live; B's open **thread** pill cloud follows both ways without a reload |
-| HS.10–HS.10b | B turns loading off | Switch off in the muted green, still enabled; the pill cloud is the hollow green `bi-cloud-check`; saved `LoadHistory: false` |
-| HS.11–HS.11d | B's tab was closed while a radio sent a text and a position; B reopens | **Switch off = no history:** up to date with no hole for the conversation (no loading row, no unread badge), no old text or position in the thread or on the map; a live text still arrives; the Layers panel shows the hollow green cloud ("stored, not loading") |
-| HS.12–HS.12d | Loading on again | The starting point (`HistoryFromMs`) is saved; the conversation joins with no hole; the older text and position do not come back, on the thread, after a reload or on the map (what arrived live stays) |
-| HS.12e | Off, a text sent while B is away, on again, reload | The text from just before the new starting point is inside the 60 s connect overlap but does not come back |
-| HS.13a | Another text sent while B is away, B reopens | **Only time away is unread:** badge 1, the preview is the new text |
-| HS.13–HS.13b | The same | The later text and position stream in; the earlier ones still do not |
-| HS.14–HS.14b | Loading off, the admin takes back, B asks again, the admin approves; later taken back and approved with the switch off | Asking turns loading on with a new starting point; taking back and approving leaves a switch B turned off as it is |
+| HS.6–HS.6a | B asks again, the admin approves | B's open page turns to kept, no reload |
+| HS.7 | A taps "Turn off" | The question says that everything stored is deleted at once, for all members; Cancel keeps it on |
+| HS.8–HS.8b | A confirms | "Not approved by the admin.", "Approve" offered; the admin's storage list, which held the channel, holds it no more |
+| HS.9 | B's open page | Follows with no reload |
+| HS.9c–HS.9e | A approves again (with the same confirmation as the first time), then turns it off again | B's page says so live; B's open **thread** pill cloud follows both ways without a reload |
+| HS.10 | Off: a radio sends a text and a position while B is away; approved again; B reopens | Up to date, no loading row, no unread badge, and nothing of it: it was never stored |
+| HS.11–HS.11b | On: another text while B is away | **Only time away is unread:** badge 1, the text is in the thread; still nothing from while it was off |
+| HS.11c–HS.11d | The map | The position sent while it was on is there, the other one is not; the Layers panel shows the filled green cloud, "History: stored" |
 | HS.15a–HS.15 | A approves a third channel and a radio talks; B joins it by the channel's link | No question, the number with it; nothing asked of the admin; **nothing from before B joined** |
 | HS.15b | B is away while a radio talks | It reaches B (badge 1); still nothing from before B joined |
 | HS.15c–HS.15d | B removes the channel, a radio talks, B adds it again by the link | Everything since B **first** joined streams in, already read (no badge), still nothing older; a live text then makes the badge 1 |
 | HS.20 | A message thread header (after a radio's first DM, a request, is approved) | One settings pill with cloud, the mode's icon and gear (no location pin), no encryption lock |
 | HS.21 | The pill | The settings page: the other person's name as title, Back, no Save or other actions, the same History row, "Only the two of you can read the stored messages." |
-| HS.22–HS.22d | Back; approving; the load switch | Back returns to the thread; "Kept on the server until both of you have it.", "End" offered; turning loading off is saved (`history_dm_choice`) and shows muted |
+| HS.22–HS.22c | Back; approving | Back returns to the thread; "Kept on the server until both of you have it.", no switch, "End" offered |
 | HS.23–HS.23c | The same from the chat docked on the Map tab | The page opens; Back and the browser's Back return to the Map tab with the thread open in the docked chat |
 | HS.24 | A message with a radio whose NodeInfo the app never saw | The page says calmly "Waiting for this node's NODEINFO (public key)."; no error; nothing can be asked for |
 | HS.25a–HS.25b | A, one of two web users, asks for their history (admin: approved at once) | B, no admin, sees it kept and is offered "End" |
@@ -545,14 +539,14 @@ answers down (one per second) and to count the packets the pages carry.
 |---|---|---|
 | HR.0 | Setup | The three channels are approved for history; the app is up to date |
 | HR.1 | Add a channel while offline, then connect | Its older history arrives, already read |
-| HR.2–HR.2b | Turn "Load history" off while only that channel pages in (5,000 texts, 200 a page, a page a second) | The app asks for no more pages; the sync is up to date |
+| HR.2–HR.2b | The admin turns the history off while only that channel pages in (5,000 texts, 200 a page, a page a second) | No more of it comes: the rest is gone from the server; the sync is up to date |
 | HR.3 | A DM from a node whose key is unknown, reload, then its NodeInfo | The DM shows (nobody asked for its history, so it cannot come from Services) |
 | HR.4 | Reconnect while hidden, live texts a minute later, then show the page | Only the text missed while away is paged in; every text is there once. The minute counts from the last history sync, not from the relay's reconnect: until 60 s after it the app pages live texts again on purpose and drops the copies |
 
 ## 31-release: the Release build (`browser/31-release.mjs`)
 
 Publishes the client in Release from a copy of the tracked files (so never with an operator's git-ignored settings), serves it as
-static files on `http://localhost:5080` and goes through the basics. Before that, the starts that go wrong (RB.17, RB.21 to RB.26) run side by
+static files on `http://localhost:5080` and goes through the basics. Before that, the starts that go wrong (RB.17, RB.21 to RB.27) run side by
 side, each on a site and in a browser context of its own; an unknown path answers as Cloudflare Pages does, 404 with an HTML page and `no-store`.
 A channel is Direct until it is put on Broadcast. The page refuses any WebSocket that is not to this machine.
 
@@ -569,6 +563,7 @@ A channel is Direct until it is put on Broadcast. The page refuses any WebSocket
 | RB.25 | A script missing, then the network goes while the page waits | The error page, no reload; back online, Reload starts the app |
 | RB.26 | A normal first visit | One page load, no file asked for twice, no try |
 | RB.26b | A script that the running app cannot load | No reload, not asked for again |
+| RB.27 | A start that failed (as RB.24), then more than the minute after which a start counts as hanging (the page's clock runs fast for it) | The error page still gives its own reason, not "It takes unusually long" |
 | RB.2–RB.3 | First visit | Starts, connects, "Up to date" |
 | RB.4–RB.5 | A radio's text on LongFast, which the Release build has on Direct; a message of its own | Shown; arrives in another browser |
 | RB.20 | The other browser, put on Direct, answers; a fake radio listens as a gateway does | A Direct text in a channel works both ways in the trimmed build: each reads the other's, marked Direct, and the radio hears nothing from the Release build |
@@ -729,7 +724,7 @@ NodeInfo only. For the last rows a second web app, B, has a message conversation
 | MX.5 | Layers → Channels | A checkbox per channel, all checked |
 | MX.5b–MX.5c | Channels section | The position mark of the sharing channel on Hike19 only, a status per channel, "Show all" disabled while all are checked |
 | MX.5e | Channels section | One line per channel: the name, then the pin and cloud icons, no other words |
-| MX.5f | Channels section | LongFast, whose history the admin approved, has the filled cloud (`bi-cloud-check-fill`, loading) in the accent green; Hike19 the slashed cloud (`bi-cloud-slash`) in grey |
+| MX.5f | Channels section | LongFast, whose history the admin approved, has the filled cloud (`bi-cloud-check-fill`) in the accent green; Hike19 the slashed cloud (`bi-cloud-slash`) in grey |
 | MX.6 | Uncheck Hike19 | CH2 leaves the map, CH1 stays; the count follows |
 | MX.6b–MX.6c | Saved choice | `mesh_channels` has `ShowOnMap: false` on the unchecked channel only; "Show all" is available |
 | MX.7 | Reload | Hike19 is still unchecked and CH2 is still off the map |
@@ -944,18 +939,18 @@ A is the admin and has LongFast's history approved; a fake radio sends traffic d
 | ID | Check | Expected |
 |---|---|---|
 | SD.0 | Setup | Services up: Admin, the sync row says "Up to date", no offline row |
-| SD.1 | LongFast's settings page, its history approved | "Approved", the load switch enabled, and a notification row (not offline) |
+| SD.1 | LongFast's settings page, its history approved | "Approved", and a notification row (not offline) |
 | SD.2 | Services stop | The Connection tab shows "Relay Services offline" in place of the sync row (and the relay connection is still "Connected", SD.2b) |
 | SD.2a | The Relay Services state (inside its Connection details) | `data-state` offline, red, with Reconnect |
 | SD.2c | Relay Services' Connection details row, collapsed | Red diagram-3 icon on a red circle, summary "Offline" |
-| SD.3 | The channel page | History says "Relay Services offline", the load switch is disabled and nothing asks or takes back; the notification row says the same (state `offline`) with no switch or button to act |
+| SD.3 | The channel page | History says "Relay Services offline" and nothing asks or turns it off; the notification row says the same (state `offline`) with no switch or button to act |
 | SD.3b | The thread header's bell | The `offline` bell |
 | SD.4 | A radio's text | Still arrives live |
 | SD.5 | The app's own text | Still goes out on Broadcast ("Delivered to mesh"), and a radio that listens gets it (SD.5b) |
 | SD.6 | A DM from a radio | Decrypted and shown |
 | SD.7 | A radio reports its position | The map shows it |
 | SD.8–SD.9 | Services start again; the app is left alone | The offline row goes by itself, the sync row returns and says "Up to date" |
-| SD.10, SD.10b | The channel page and the bell | "Kept on the server", the load switch acts again, the notification row is back; the bell is no longer `offline` |
+| SD.10, SD.10b | The channel page and the bell | "Kept on the server", the notification row is back; the bell is no longer `offline` |
 | SD.11 | A live text | Arrives; still Admin |
 | SD.12 | Tap the Relay Services card's Reconnect while connected | The card goes Connecting, then Connected; the history sync is up to date again; still Admin |
 
@@ -1036,7 +1031,7 @@ A is the admin, B a new identity; both channels are on Broadcast, Web Push is st
 | ID | Step | Expect |
 |---|---|---|
 | SE.1 | The channel's history and notifications are approved (B asks for notifications, the admin approves); A holds the channel with its switch already on and does not reload; A writes, then B | B is pushed for A's text and A for B's, never the sender |
-| SE.2 | A takes both approvals back on the channel's page | B's open page follows with no reload: both rows say not approved and offer "Ask again", no load switch |
+| SE.2 | A takes both approvals back on the channel's page | B's open page follows with no reload: both rows say not approved and offer "Ask again" |
 | SE.3 | The server's word and its files | Both `denied`; no file in `run/state/` holds the channel's PSK |
 | SE.4–SE.5 | A radio and B write again | Nobody is pushed; the texts still arrive live |
 | SE.6 | The admin's storage list (Connection → History) | It held the channel before and holds it no more: deleted at once, nothing new stored |
@@ -1351,7 +1346,8 @@ and carries A's position.
 |---|---|---|
 | HR2.1 | Public key, all Direct, no radio heard yet: the admin approves the history | Kept, and nothing is said to be left out |
 | HR2.2 | A radio writes while B is away | B gets it from the history |
-| HR2.3 | The same approval for a channel with a key of its own | Kept |
-| HR2.4 | A radio writes there; the admin's settings page | "Messages from radios are not kept yet." with "Keep them too" |
-| HR2.5 | "Keep them too"; a radio writes while B is away | The line goes, and B gets it from the history |
-| HR2.6 | Approved before a radio was heard, taken back, a radio writes, "Approve" on the settings page again | What radios write is included; B gets the next one from the history |
+| HR2.3 | The same approval for a channel with a key of its own | Kept; `approvals.json` holds its Direct side only, not its name |
+| HR2.4 | The admin's app is closed; a radio writes there and B's app hears it | B's app names the other side by itself: the one approval in `approvals.json` covers both; the settings page says nothing and offers nothing |
+| HR2.5 | A radio writes while B is away | B gets it from the history |
+| HR2.6 | The admin turns the history off | Nobody had asked the admin; one answer for the channel, a no for both sides; the server holds nothing any more of what web apps and radios wrote |
+| HR2.7 | Approved again | Both sides at once; B gets a radio's next text from the history |

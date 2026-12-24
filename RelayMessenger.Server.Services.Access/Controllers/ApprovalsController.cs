@@ -6,7 +6,7 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Access.Controllers;
 
-/// <summary>What a member does: ask, see how far it is, take the request back, end a message's history.</summary>
+/// <summary>What a member does: ask, see how far it is, take the request back, name a channel's other side, end a message's history.</summary>
 [ApiController]
 [Authorize(Policy = ServicesAuth.Proven)]
 internal sealed class ApprovalsController(IApprovalService approvals) : ControllerBase
@@ -14,6 +14,10 @@ internal sealed class ApprovalsController(IApprovalService approvals) : Controll
     [HttpPost(ServicesRoutes.ApprovalRequests)]
     public async Task<ActionResult<ApprovalStatus>> Ask(ApprovalRequestBody body, CancellationToken ct)
         => (await approvals.RequestAsync(User.GetIdentityKey()!, body, ct)).ToActionResult();
+
+    [HttpPost(ServicesRoutes.ApprovalSides)]
+    public async Task<ActionResult<ApprovalStatus>> NameSides(ApprovalSidesBody body, CancellationToken ct)
+        => (await approvals.NameSidesAsync(User.GetIdentityKey()!, body, ct)).ToActionResult();
 
     [HttpPost(ServicesRoutes.ApprovalStatus)]
     public async Task<ActionResult<ApprovalStatusResponse>> Status(ApprovalStatusRequest body, CancellationToken ct)

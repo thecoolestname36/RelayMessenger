@@ -36,6 +36,7 @@ public static class ServicesJson
 [JsonSerializable(typeof(TokenResponse))]
 [JsonSerializable(typeof(AccessMeResponse))]
 [JsonSerializable(typeof(ApprovalRequestBody))]
+[JsonSerializable(typeof(ApprovalSidesBody))]
 [JsonSerializable(typeof(ApprovalStatusRequest))]
 [JsonSerializable(typeof(ApprovalStatus))]
 [JsonSerializable(typeof(ApprovalStatusResponse))]

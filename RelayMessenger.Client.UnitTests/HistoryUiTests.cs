@@ -1,6 +1,7 @@
 using RelayMessenger.Client.Services.History;
 using Microsoft.Extensions.Logging.Abstractions;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.RelayServices;
 using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
@@ -142,14 +143,6 @@ public class HistoryUiTests
 
     // ---- The thread's top: the loading row and streaming below the oldest kept message ----
 
-    [Theory]
-    [InlineData(true, true, true)]
-    [InlineData(true, false, false)]  // nothing left to bring
-    [InlineData(false, true, false)]  // this device does not load the conversation
-    [InlineData(false, false, false)]
-    public void LoadingEarlierRow_OnlyWhileLoadingAndAHoleIsOpen(bool loads, bool hasHole, bool expected)
-        => Assert.Equal(expected, HistoryNotice.ShowLoadingEarlier(loads, hasHole));
-
     [Fact]
     public void LoadingEarlierText_IsTheQuietRowWording() => Assert.Equal("Loading earlier messages…", HistoryNotice.LoadingEarlierText);
 
@@ -158,7 +151,7 @@ public class HistoryUiTests
 
     [Fact]
     public void StreamBelow_UsesTheLowestRelayTime_WhateverTheSendersClocksSay()
-        => Assert.Equal(1000L, HistoryNotice.StreamBelowFrom([Msg(1, 2000), Msg(2, 1000), Msg(3, 3000)], loads: true, alreadyAsked: false, trimmed: true));
+        => Assert.Equal(1000L, HistoryNotice.StreamBelowFrom([Msg(1, 2000), Msg(2, 1000), Msg(3, 3000)], alreadyAsked: false, trimmed: true));
 
     [Fact]
     public void AThread_DrawsOnlyItsNewestMessages_NewestFirst()
@@ -171,23 +164,19 @@ public class HistoryUiTests
 
     [Fact]
     public void StreamBelow_NotAsked_WhenTheArchiveNeverTrimmedIt()
-        => Assert.Null(HistoryNotice.StreamBelowFrom([Msg(1, 1000), Msg(2, 2000)], loads: true, alreadyAsked: false, trimmed: false));
-
-    [Fact]
-    public void StreamBelow_NotWhenLoadingIsOff()
-        => Assert.Null(HistoryNotice.StreamBelowFrom([Msg(1, 1000)], loads: false, alreadyAsked: false, trimmed: true));
+        => Assert.Null(HistoryNotice.StreamBelowFrom([Msg(1, 1000), Msg(2, 2000)], alreadyAsked: false, trimmed: false));
 
     [Fact]
     public void StreamBelow_OncePerConversation()
-        => Assert.Null(HistoryNotice.StreamBelowFrom([Msg(1, 1000)], loads: true, alreadyAsked: true, trimmed: true));
+        => Assert.Null(HistoryNotice.StreamBelowFrom([Msg(1, 1000)], alreadyAsked: true, trimmed: true));
 
     [Fact]
     public void StreamBelow_NotForAnEmptyThread()
-        => Assert.Null(HistoryNotice.StreamBelowFrom([], loads: true, alreadyAsked: false, trimmed: true));
+        => Assert.Null(HistoryNotice.StreamBelowFrom([], alreadyAsked: false, trimmed: true));
 
     [Fact]
     public void StreamBelow_NotWhenNoMessageHasARelayTime()
-        => Assert.Null(HistoryNotice.StreamBelowFrom([Msg(1, null), Msg(2, null)], loads: true, alreadyAsked: false, trimmed: true));
+        => Assert.Null(HistoryNotice.StreamBelowFrom([Msg(1, null), Msg(2, null)], alreadyAsked: false, trimmed: true));
 
     [Fact]
     public void ConversationLabel_ChannelAndDm()
@@ -211,36 +200,7 @@ public class HistoryUiTests
 
     private static ConversationStatus St(bool stored = false) => new("c", stored);
 
-    // ---- Load switch and cloud (docs/history-switch-plan.md) ----
-
-    [Fact]
-    public void LoadSwitch_StoredAndLoading_IsOnAndBright()
-    {
-        var s = HistoryNotice.LoadSwitch(St(stored: true), loading: true);
-        Assert.Equal((HistoryNotice.LoadLook.On, true, true), (s.Look, s.On, s.Enabled));
-        Assert.Contains("on", s.Text);
-    }
-
-    [Fact]
-    public void LoadSwitch_StoredButTurnedOff_IsMutedOffAndEnabled()
-    {
-        var s = HistoryNotice.LoadSwitch(St(stored: true), loading: false);
-        Assert.Equal((HistoryNotice.LoadLook.Off, false, true), (s.Look, s.On, s.Enabled));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void LoadSwitch_NotStoredOrUnknown_IsGreyOffAndDisabled_WhateverTheSavedChoice(bool loading)
-    {
-        foreach (var status in new[] { null, St() })
-        {
-            var s = HistoryNotice.LoadSwitch(status, loading);
-            Assert.Equal((HistoryNotice.LoadLook.Disabled, false, false), (s.Look, s.On, s.Enabled));
-        }
-        Assert.Contains("offline", HistoryNotice.LoadSwitch(null, loading).Text);
-        Assert.Contains("not stored", HistoryNotice.LoadSwitch(St(), loading).Text);
-    }
+    // ---- The cloud, and what the row says ----
 
     [Theory]
     [InlineData(ApprovalState.Unknown, false, "Unknown (offline)")]
@@ -252,15 +212,6 @@ public class HistoryUiTests
     public void StatusText_ByApproval(ApprovalState state, bool direct, string text) => Assert.Equal(text, HistoryNotice.StatusText(state, direct));
 
     [Fact]
-    public void CloudIcon_FollowsTheLoadSwitch()
-    {
-        Assert.Equal("bi-cloud-check-fill", HistoryNotice.CloudIcon(St(stored: true), loading: true));
-        Assert.Equal("bi-cloud-check", HistoryNotice.CloudIcon(St(stored: true), loading: false));
-        Assert.Equal("bi-cloud-slash", HistoryNotice.CloudIcon(St(), loading: true));
-        Assert.Equal("bi-cloud-slash", HistoryNotice.CloudIcon(null, loading: true));
-    }
-
-    [Fact]
     public void CloudStored_IsGreenWhenStored_GreyOtherwise()
     {
         Assert.True(HistoryNotice.CloudStored(St(stored: true)));
@@ -269,12 +220,18 @@ public class HistoryUiTests
     }
 
     [Fact]
-    public void CloudLabel_SaysStoredAndLoading()
+    public void TheCloud_SaysWhetherTheServerStoresIt()
     {
-        Assert.Equal("History: stored, loading", HistoryNotice.CloudLabel(St(stored: true), loading: true));
-        Assert.Equal("History: stored, not loading", HistoryNotice.CloudLabel(St(stored: true), loading: false));
-        Assert.Equal("History: not stored", HistoryNotice.CloudLabel(St(), loading: true));
-        Assert.Equal("History: not stored", HistoryNotice.CloudLabel(null, loading: false));
+        Assert.Equal(("bi-cloud-check-fill", "History: stored"), (HistoryNotice.CloudIcon(St(stored: true)), HistoryNotice.CloudLabel(St(stored: true))));
+        foreach (var not in new[] { null, St() }) Assert.Equal(("bi-cloud-slash", "History: not stored"), (HistoryNotice.CloudIcon(not), HistoryNotice.CloudLabel(not)));
+    }
+
+    [Fact]
+    public void WhatRadiosWrite_IsLeftOut_ForAReasonTheRowNames()
+    {
+        Assert.Contains("an admin who is in this channel", HistoryNotice.RadiosLeftOut(new ServicesResult(200)));
+        Assert.Contains("another key already has history", HistoryNotice.RadiosLeftOut(new ServicesResult(409, ServicesErrors.NameTaken)));
+        Assert.Contains("the channel LongFast", HistoryNotice.RadiosLeftOut(new ServicesResult(409, ServicesErrors.SideTaken, TestIds.Channel("LongFast", "AQ=="))));
     }
 
     [Fact]

@@ -31,7 +31,7 @@ public sealed class DirectMessageTests
 
     private static async Task<HistoryPageResponse> PageAsync(HistoryFixture f, Person who, Person a, Person b, long? before = null, int limit = 500)
     {
-        var page = await f.Service.PageAsync(who.Caller, new HistoryPageRequest([Chans.Page(who, Person.Dm(a, b))], 0, before, limit));
+        var page = await f.Service.PageAsync(who.Caller, new HistoryPageRequest([Chans.Entry(who, Person.Dm(a, b))], 0, before, limit));
         Assert.True(page.IsOk);
         return page.Value;
     }
@@ -68,7 +68,7 @@ public sealed class DirectMessageTests
         var ackTopic = "web/1/dm/ack/" + Convert.ToHexStringLower(Alice.PublicKey) + "/" + Convert.ToHexStringLower(Bob.PublicKey);
         foreach (var member in new[] { Alice, Bob })
             Assert.Equal([ackTopic], (await PageAsync(f, member, Alice, Bob)).Packets.Select(p => p.Topic));
-        var third = await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(Person.Dm(Alice, Bob).ToString())], 0, null, 500));
+        var third = await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(Person.Dm(Alice, Bob).ToString())], 0, null, 500));
         Assert.False(third.IsOk);
     }
 
@@ -83,7 +83,7 @@ public sealed class DirectMessageTests
         var reactTopic = "web/1/dm/react/" + Convert.ToHexStringLower(Alice.PublicKey) + "/" + Convert.ToHexStringLower(Bob.PublicKey);
         foreach (var member in new[] { Alice, Bob })
             Assert.Equal([reactTopic], (await PageAsync(f, member, Alice, Bob)).Packets.Select(p => p.Topic));
-        var third = await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(Person.Dm(Alice, Bob).ToString())], 0, null, 500));
+        var third = await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(Person.Dm(Alice, Bob).ToString())], 0, null, 500));
         Assert.False(third.IsOk);
     }
 
@@ -100,7 +100,7 @@ public sealed class DirectMessageTests
         // its own DM with Bob has another key pair, so nothing of the first one is in it
         Assert.Empty((await PageAsync(f, SameNodeTwo, SameNodeTwo, Bob)).Packets);
         // and it cannot name the first one: the key is not in the id
-        var refused = await f.Service.PageAsync(SameNodeTwo.Caller, new HistoryPageRequest([new PageConversation(Person.Dm(SameNodeOne, Bob).ToString())], 0, null, 500));
+        var refused = await f.Service.PageAsync(SameNodeTwo.Caller, new HistoryPageRequest([new ConversationProof(Person.Dm(SameNodeOne, Bob).ToString())], 0, null, 500));
         Assert.Equal((403, ServicesErrors.Forbidden), (refused.Failure!.Status, refused.Failure.Code));
     }
 
@@ -215,7 +215,7 @@ public sealed class DirectMessageTests
             Assert.Equal([200L, 150L, 100L], page.Packets.Select(p => p.RelayTimeMs));
             Assert.Equal(["web/", "msh/", "msh/"], page.Packets.Select(p => p.Topic[..4]));
         }
-        var carol = await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(dm.ToString())], 0, null, 500));
+        var carol = await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(dm.ToString())], 0, null, 500));
         Assert.Equal(403, carol.Failure!.Status);
     }
 }

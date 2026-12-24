@@ -29,7 +29,8 @@ public class RelayQuestionsTests
         public volatile WebSocket? Socket;
         public string Url { get; private set; } = "";
 
-        public static async Task<FakeRelay> StartAsync(string basePath = "")
+        /// <param name="path">Of the MQTT endpoint beside it, as <c>Services:RelayUrl</c> has it.</param>
+        public static async Task<FakeRelay> StartAsync(string path = "/msh")
         {
             var relay = new FakeRelay();
             var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
@@ -45,7 +46,7 @@ public class RelayQuestionsTests
                 await SendAsync(socket, new ApprovalChallenge(Convert.ToBase64String(challenge)));
                 var login = JsonSerializer.Deserialize<ApprovalLogin>(await ReadAsync(socket), JsonSerializerOptions.Web)!;
                 relay.Logins.Enqueue(login.PublicKey!);
-                Assert.True(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.RelayAsServices, oneTime, TestBroker.Key.PublicKey, challenge, BroadcastCheck.LoginName, Convert.FromBase64String(login.Answer!)));
+                Assert.True(RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.RelayApproval, oneTime, TestBroker.Key.PublicKey, challenge, BroadcastCheck.LoginName, Convert.FromBase64String(login.Answer!)));
                 if (relay.RefusesKey) { await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, null, default); return; }
                 await SendAsync(socket, new ApprovalReady(true));
                 relay.Socket = socket;
@@ -53,7 +54,7 @@ public class RelayQuestionsTests
                 catch (OperationCanceledException) { }
             });
             await relay._app.StartAsync();
-            relay.Url = relay._app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single().Replace("http://", "ws://") + basePath + "/msh";
+            relay.Url = relay._app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single().Replace("http://", "ws://") + path;
             return relay;
         }
 
@@ -97,13 +98,15 @@ public class RelayQuestionsTests
     private static RelayQuestions Connection(string url, IBroadcastAnswers answers, ILogger? log = null, RelayConnectionRegistry? registry = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
         => new("admin", new Uri(url), TestBroker.Key, answers, log ?? new Lines(), registry, delay ?? ((_, ct) => Task.Delay(10, ct)));
 
-    [Theory, InlineData("", "/approval"), InlineData("/relay", "/relay/approval")]
-    public async Task LogsInBesideTheMqttEndpoint_AndAnswersEachQuestionByItsNumber(string basePath, string path)
+    /// <summary>A slash at the end of the address is no other endpoint: MQTT connects with it, too.</summary>
+    [Theory, InlineData("/msh", "/approval"), InlineData("/msh/", "/approval"), InlineData("/relay/msh", "/relay/approval"), InlineData("/relay/msh/", "/relay/approval")]
+    public async Task LogsInBesideTheMqttEndpoint_AndAnswersEachQuestionByItsNumber(string mqttPath, string path)
     {
-        await using var relay = await FakeRelay.StartAsync(basePath);
+        await using var relay = await FakeRelay.StartAsync(mqttPath);
         var answers = new Answers(q => Task.FromResult<bool?>(q.Channel == "Hikers"));
         var registry = new RelayConnectionRegistry();
-        using var connection = Connection(relay.Url, answers, registry: registry);
+        var log = new Lines();
+        using var connection = Connection(relay.Url, answers, log, registry);
         Assert.Equal([("admin", false)], registry.Snapshot());
         await connection.StartAsync(default);
         await Wait.UntilAsync(() => connection.IsConnected && relay.Socket is not null, "the connection");
@@ -111,9 +114,11 @@ public class RelayQuestionsTests
         Assert.Equal([("admin", true)], registry.Snapshot());
         Assert.Equal(Convert.ToBase64String(TestBroker.Key.PublicKey), Assert.Single(relay.Logins));
         Assert.Equal(path, Assert.Single(relay.Paths));
+        await Wait.UntilAsync(() => log.All.Count == 1, "the line of the connection");
         Assert.Equal("""{"allowed":true,"id":7}""", await relay.AskAsync("""{"channel":"Hikers","hash":113,"id":7}"""));
         Assert.Equal("""{"allowed":false,"id":8}""", await relay.AskAsync("""{"from":"07a3","to":"!00002601","id":8}"""));
         Assert.Equal([new BroadcastQuestion("Hikers", 113, Id: 7), new BroadcastQuestion(From: "07a3", To: "!00002601", Id: 8)], answers.Asked);
+        Assert.Single(log.All); // a line for each packet would drown the rest
         await connection.StopAsync(default);
         Assert.False(connection.IsConnected);
     }
@@ -161,13 +166,14 @@ public class RelayQuestionsTests
         var (log, waits) = (new Lines(), new ConcurrentQueue<TimeSpan>());
         using var connection = Connection(relay.Url, new Answers(_ => Task.FromResult<bool?>(true)), log, delay: (wait, ct) => { waits.Enqueue(wait); return Task.Delay(5, ct); });
         await connection.StartAsync(default);
-        await Wait.UntilAsync(() => waits.Count >= 7, "some attempts");
+        await Wait.UntilAsync(() => waits.Count >= 5, "some attempts");
+        Assert.Single(log.All); // one reason, one line, however often it is tried
         relay.Refuse = 0;
         relay.RefusesKey = false;
         await Wait.UntilAsync(() => connection.IsConnected, "the connection");
 
-        Assert.Equal([1, 2, 4, 8, 16, 30, 30], waits.Take(7).Select(w => (int)w.TotalSeconds));
-        Assert.Contains(log.All, l => l.Contains(named));
+        Assert.Equal([1, 2, 2, 2, 2], waits.Take(5).Select(w => (int)w.TotalSeconds)); // never long: without this connection no web app may broadcast
+        Assert.Contains(log.All, l => l.Contains(named) && l.Contains(new Uri(relay.Url).Authority + "/approval")); // the address that was tried
         if (status == 0) Assert.Contains(log.All, l => l.Contains(named) && l.Contains(Convert.ToBase64String(TestBroker.Key.PublicKey))); // what to put into the relay's settings
         Assert.DoesNotContain(log.All, l => l.Contains(Convert.ToBase64String(TestBroker.Key.PrivateKey)));
         await connection.StopAsync(default);

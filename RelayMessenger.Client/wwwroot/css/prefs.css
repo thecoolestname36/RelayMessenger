@@ -73,8 +73,6 @@
 .pref-summary-red { color: #ff8f8f; }
 .pref-switch .form-check-input:checked { background-color: var(--accent); border-color: var(--accent); }
 .pref-switch .form-check-input:checked:not(:focus) { --bs-form-switch-bg: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%23000'/%3e%3c/svg%3e"); }
-/* Off but available (the history load switch while the relay stores it): muted green, so it reads apart from a grey disabled one. */
-.pref-switch-muted .form-check-input:not(:checked):not(:disabled) { background-color: color-mix(in srgb, var(--accent) 30%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 55%, var(--surface)); }
 .pref-view .btn-success, .pref-view .btn-outline-success:hover { background-color: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .pref-view .btn-outline-success { color: var(--accent); border-color: var(--accent); }
 /* Disabled is plainly grey (Bootstrap only fades the green, which still reads as a live button). */

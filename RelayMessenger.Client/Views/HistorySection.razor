@@ -1,18 +1,11 @@
-@* Connection → Relay Services → History (in the group's body, after the sync row): what stored history is. It is asked for and
-   loaded per conversation, in that conversation's settings; what the user asked for is under Approvals. *@
+@* Connection → Relay Services → History (in the group's body, after the sync row): what stored history is. It is asked for
+   per conversation, in that conversation's settings, and holds for everybody in it; what the user asked for is under Approvals. *@
 <div class="pref-card" data-testid="history-section">
     <div class="pref-row">
         <span class="pref-icon"><i class="bi bi-cloud-check"></i></span>
         <span class="pref-text">
             <span class="pref-title">Stored history</span>
-            <span class="pref-summary">The server stores a conversation once the admin has approved it. You ask in the conversation's settings. Of a conversation between two people, either can end it.</span>
-        </span>
-    </div>
-    <div class="pref-row">
-        <span class="pref-icon"><i class="bi bi-chevron-down"></i></span>
-        <span class="pref-text">
-            <span class="pref-title">Load history</span>
-            <span class="pref-summary">In the same settings. It is per device: on unless you turn it off there.</span>
+            <span class="pref-summary">The server stores a conversation once the admin has approved it. It is on or off for everyone in the conversation: turned off, the server deletes all it has stored of it. You ask in the conversation's settings. Of a conversation between two people, either can end it.</span>
         </span>
     </div>
     <div class="pref-row">

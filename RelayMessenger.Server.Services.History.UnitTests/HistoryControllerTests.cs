@@ -117,16 +117,16 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     {
         var dm = Person.Dm(Alice, Bob);
         Approve(dm);
-        var ok = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([new PageConversation(dm.ToString())], 0, null, 10));
+        var ok = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([new ConversationProof(dm.ToString())], 0, null, 10));
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
         Assert.Empty((await ReadAsync<HistoryPageResponse>(ok)).Packets);
 
         var carol = Person.New();
-        var refused = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, carol, body: new HistoryPageRequest([new PageConversation(dm.ToString())], 0, null, 10));
+        var refused = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, carol, body: new HistoryPageRequest([new ConversationProof(dm.ToString())], 0, null, 10));
         Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
         Assert.Equal((ServicesErrors.Forbidden, 403), await ProblemAsync(refused));
 
-        var noCertificate = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([new PageConversation(Fast.ToString())], 0, null, 10));
+        var noCertificate = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([new ConversationProof(Fast.ToString())], 0, null, 10));
         Assert.Equal((ServicesErrors.Forbidden, 403), await ProblemAsync(noCertificate));
     }
 
@@ -136,7 +136,7 @@ public sealed class HistoryControllerTests : IAsyncLifetime
         Approve(Fast);
         await SendAsync(HttpMethod.Post, ServicesRoutes.HistorySync, Bob, body: Chans.Sync(Bob, Fast));
         await FeedAsync(id: 6, after: 5);
-        var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([Chans.Page(Bob, Fast)], 0, null, 10));
+        var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([Chans.Entry(Bob, Fast)], 0, null, 10));
         var page = await ReadAsync<HistoryPageResponse>(r);
         var p = Assert.Single(page.Packets);
         Assert.Equal(TestEnvelope.Channel(5, 6, "LongFast", Fast.ChannelHash), p.Payload);
@@ -159,7 +159,7 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     [Fact]
     public async Task Page_MoreThan200Conversations_Is400()
     {
-        var many = Enumerable.Repeat(Chans.Page(Alice, Fast), 201).ToArray();
+        var many = Enumerable.Repeat(Chans.Entry(Alice, Fast), 201).ToArray();
         var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Alice, body: new HistoryPageRequest(many, 0, null, 10));
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
     }

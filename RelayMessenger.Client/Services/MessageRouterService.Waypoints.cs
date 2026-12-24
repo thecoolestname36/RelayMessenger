@@ -210,9 +210,9 @@ public sealed partial class MessageRouterService
             foreach (var place in Pins.Get(id)?.Places ?? [])
                 if (place.State != PinSend.None) _supersededPinSends.Add(place.SendId);
         }
-        // A new id: it was never used for this version, so it can be sent under it later.
+        // A new id: it was never used for this version, so it can be sent under it later. What the other person's device said was about the version before.
         foreach (var (place, _) in blocked)
-            Pins.Update(id, place, p => p with { SendId = MeshCrypto.NewPacketId(), State = PinSend.NotSent, Refused = BroadcastRefusal.None, OnWeb = false, Noticed = false });
+            Pins.Update(id, place, p => p with { SendId = MeshCrypto.NewPacketId(), State = PinSend.NotSent, Refused = BroadcastRefusal.None, OnWeb = false, Noticed = false, Receipt = Receipt.None });
         foreach (var place in places.Where(p => blocked.All(b => b.Place != p)))
             await SendPinToAsync(me, id, content, place, MeshCrypto.NewPacketId(), onWeb: false, ct).ConfigureAwait(false);
     }

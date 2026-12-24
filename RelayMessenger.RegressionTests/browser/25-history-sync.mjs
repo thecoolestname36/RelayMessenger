@@ -22,7 +22,7 @@ const KEYFILE = path.join(RUN, 'admin.key');
 const ADMIN_KEY = fs.readFileSync(KEYFILE, 'utf8').trim();
 const adminIdentity = JSON.stringify(JSON.stringify({ LongName: 'Admin', ShortName: 'ADM', PrivateKey: ADMIN_KEY }));
 // Staged once per run (a reopened tab keeps what the checks changed). The sync state is cleared: a first run for the new channels.
-const initA = `try { if (localStorage.getItem('staged25') !== '${TAG}') { localStorage.setItem('staged25', '${TAG}'); localStorage.setItem('mesh_identity', ${adminIdentity}); localStorage.setItem('mesh_channels', ${JSON.stringify(chans)}); localStorage.setItem('mesh_participating', '1'); localStorage.removeItem('history_sync'); localStorage.removeItem('history_dm_choice'); } } catch {}`;
+const initA = `try { if (localStorage.getItem('staged25') !== '${TAG}') { localStorage.setItem('staged25', '${TAG}'); localStorage.setItem('mesh_identity', ${adminIdentity}); localStorage.setItem('mesh_channels', ${JSON.stringify(chans)}); localStorage.setItem('mesh_participating', '1'); localStorage.removeItem('history_sync'); } } catch {}`;
 const opts = { seed: false, init: initA };
 const on = (key, name) => ['--channel', `${name}:${key}`];
 

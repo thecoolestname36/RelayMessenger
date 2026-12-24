@@ -24,7 +24,6 @@ public class NotificationServiceTests
     private readonly ConversationIds _ids;
     private readonly AppNavigationState _nav = new();
     private readonly ApprovalsClient _approvals;
-    private readonly HistoryChoiceService _choices;
     private readonly Dictionary<(string What, string Id), string> _states = new();
     private readonly string _privatePsk = PushClientTests.PrivatePsk;
 
@@ -35,7 +34,6 @@ public class NotificationServiceTests
         _identity.GetAsync().GetAwaiter().GetResult();
         _services.IsReachable = true;
         _ids = new ConversationIds(_channels, _identity, _nodes, new ChannelKeyring());
-        _choices = new HistoryChoiceService(_channels, _storage, new Mock<IMqttService>().Object, _identity);
 
         _services.Handle = (method, route, body) => route switch
         {
@@ -65,7 +63,7 @@ public class NotificationServiceTests
     private NotificationService Service(bool url = true)
     {
         _services.IsAvailable = url;
-        return new NotificationService(_services, new PushClient(_services, _ids), _browser, _channels, _identity, _ids, _nav, _approvals, _choices,
+        return new NotificationService(_services, new PushClient(_services, _ids), _browser, _channels, _identity, _ids, _nav, _approvals,
             _directory, _storage, NullLogger<NotificationService>.Instance);
     }
 
@@ -256,9 +254,9 @@ public class NotificationServiceTests
     }
 
     [Fact]
-    public async Task TheNotificationsWords_FollowTheDevice()
+    public async Task TheNotificationsWords_FollowTheConversationsHistory()
     {
-        // The service worker says "New message" for a chat listed as loading its history here, "New activity" for any other.
+        // The service worker says "New message" for a chat listed with its history, "New activity" for any other.
         var channel = PrivateChannel();
         var service = await Started(channel);
         var key = "ch:" + Conv(channel)[3..];
@@ -267,17 +265,15 @@ public class NotificationServiceTests
         await Answer(service, ApprovalKinds.History, Conv(channel), ApprovalStates.Approved);
         Assert.Equal(new ChatEntry(key, "Private", true), _directory.Chats.Single());
 
-        await _choices.SetLoadAsync(ConversationKey.ForChannel("Private"), false);
-        await Idle(service);
+        await Answer(service, ApprovalKinds.History, Conv(channel), ApprovalStates.Denied); // turned off, for everybody
         Assert.Equal(new ChatEntry(key, "Private", false), _directory.Chats.Single());
 
         var dm = Dm(2);
         await Answer(service, ApprovalKinds.History, dm, ApprovalStates.Approved);
         var node = TestIds.Identity(2).NodeNum;
         Assert.Contains(new ChatEntry($"dm:{node}", null, true), _directory.Chats);
-        await _choices.SetLoadAsync(ConversationKey.ForDirect(node), false);
-        await Idle(service);
-        Assert.DoesNotContain(_directory.Chats, c => c.Key.StartsWith("dm:")); // not listed: the device does not load it
+        await Answer(service, ApprovalKinds.History, dm, ApprovalStates.None); // the other person ended it
+        Assert.DoesNotContain(_directory.Chats, c => c.Key.StartsWith("dm:"));
 
         var worker = File.ReadAllText(Path.Combine(ClientDirectory(), "wwwroot", "service-worker.js"));
         Assert.Contains("body: chat && chat.loads ? 'New message' : 'New activity'", worker);

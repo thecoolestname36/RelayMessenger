@@ -14,7 +14,7 @@ public sealed class StoreOutageTests
     private static readonly KeyedConversationId Hiking = HistoryFixture.Hiking;
     private static readonly Person Alice = Person.New();
 
-    private static HistoryPageRequest PageFast(Person who) => new([Chans.Page(who, Fast)], 0, null, 10);
+    private static HistoryPageRequest PageFast(Person who) => new([Chans.Entry(who, Fast)], 0, null, 10);
 
     [Fact]
     public async Task WhileTheStoreIsDown_ReadsAre503_AndPacketsAreSkippedWithoutAFailure()

@@ -143,6 +143,7 @@ public sealed class JsonRepositoryTests : RepositoryContract, IDisposable
             Entry("history", "\"junk\""),
             Entry("history", "7"),
             Entry("history", $"\"{ridge.Direct}\", \"{hikers.Direct}\""), // two channels
+            Entry("history", $"\"{ridge.Broadcast}\""), // what radios write alone is no channel
             Entry("history", $"\"{ridge.Direct}\"", "\"yes\""),
             Entry("history", $"\"{ridge.Direct}\"", more: ", \"number\": 1"),
             Entry("broadcast", $"\"{ridge.Direct}\", \"{ridge.Broadcast}\""), // no number

@@ -72,21 +72,22 @@ public static class ApprovalText
         return at.Date == DateTime.Now.Date ? at.ToString("t") : at.ToString("MMM d");
     }
 
-    public const string TakeBack = "Take back";
+    /// <summary>An admin's button on what is approved. History is a setting of the conversation, on or off.</summary>
+    public static string TakeBack(string what) => what == ApprovalKinds.History ? "Turn off" : "Take back";
     public const string Deny = "Deny";
 
-    /// <summary>The question before an admin takes an approval back, from a conversation's own settings. <paramref name="message"/>: between two people.</summary>
+    /// <summary>The question before an admin takes an approval back. <paramref name="message"/>: between two people.</summary>
     public static (string Title, string Body, string Action) TakeBackQuestion(string what, string conversation, bool message)
     {
         var both = message ? "both of you" : "all its members";
         var anyone = message ? "Either of you can ask again." : "Anyone in the channel can ask again.";
         var body = what switch
         {
-            ApprovalKinds.History => $"The server deletes the stored history at once, for {both}. This can't be undone. Messages on their devices stay.",
+            ApprovalKinds.History => $"The server deletes everything it has stored of this conversation at once, for {both}. This can't be undone. Messages on their devices stay.",
             ApprovalKinds.Notifications => $"Nothing alerts for it any more, for {both}.",
             _ => $"Web apps can no longer send on Broadcast there, for {both}.",
         };
-        return ($"Take back {Name(what).ToLowerInvariant()} for {conversation}?", $"{body} {anyone}", what == ApprovalKinds.History ? "Take back and delete" : TakeBack);
+        return ($"{TakeBack(what)} {Name(what).ToLowerInvariant()} for {conversation}?", $"{body} {anyone}", what == ApprovalKinds.History ? "Turn off and delete" : TakeBack(what));
     }
 
     public static string Icon(string what) => what switch

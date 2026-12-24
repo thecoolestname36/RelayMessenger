@@ -42,9 +42,10 @@ public static class RelayGuards
     /// </summary>
     public static readonly TimeSpan ClientTimeout = TimeSpan.FromSeconds(10);
 
+    /// <param name="devicePort">The port radios log in on, as it is now; -1 for none.</param>
     /// <param name="approval">Relay Services, when it is registered with this relay (<see cref="RelayServicesOptions"/>). Null: nobody approves anything.</param>
     /// <param name="door">Where Relay Services logs in, and with which key. Null: this relay has none.</param>
-    public static void Attach(MqttServer server, PublishRateLimiter limiter, RelayAuthOptions auth, RelayClock clock, int devicePort, ILogger logger, IBroadcastApproval? approval, ServicesDoor? door)
+    public static void Attach(MqttServer server, PublishRateLimiter limiter, RelayAuthOptions auth, RelayClock clock, Func<int> devicePort, ILogger logger, IBroadcastApproval? approval, ServicesDoor? door)
     {
         if (approval is not null)
             logger.LogInformation("Relay Services is registered (RelayServices): what a web app sends on msh/ passes only with an admin's approval. Radios always pass.");
@@ -78,7 +79,7 @@ public static class RelayGuards
             // one, and a radio never sends our auth method. Any auth method on a CONNECT that has a username is ignored,
             // so a login can never turn into a proven web session.
             var hasUser = !string.IsNullOrEmpty(e.UserName);
-            if (hasUser || ClientKinds.IsDevicePort(e.ChannelAdapter, devicePort))
+            if (hasUser || ClientKinds.IsDevicePort(e.ChannelAdapter, devicePort()))
             {
                 // Without a configured login nobody can connect this way (fail closed). Never log a password.
                 if (!auth.Device.IsConfigured || !hasUser || !Matches(auth.Device, e.UserName, e.RawPassword))

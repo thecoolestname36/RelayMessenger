@@ -1,8 +1,10 @@
 // HR2: a channel's history holds what radios write, also where everybody sends Direct and it was approved before any radio was heard.
-// With a public key the app names both sides from the start. With a key of its own the server learns the name only once a radio was heard:
-// until the admin adds that, the settings page says that messages from radios are not kept. A is the admin, B the one who is away.
+// With a public key the app names both sides from the start. With a key of its own the server learns the name only once a radio was heard: then
+// any member's app names that side by itself, and the approval covers it. Turned off, both sides are off and deleted. A is the admin, B a member.
 import crypto from 'node:crypto';
-import { sleep, ok, done, closeAll, radio, openCard, openHistory, closeHistory, answerAsAdmin, channelSpec, A_URL, B_URL } from './lib.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { sleep, ok, done, closeAll, radio, say, openCard, openHistory, closeHistory, answerAsAdmin, radioTry, pendingRequests, openAdmin, directConversation, channelConversation, channelSpec, A_URL, B_URL, RUN } from './lib.mjs';
 import { person, goOffline, goOnline, TAG } from './direct.mjs';
 
 const J = JSON.stringify;
@@ -13,6 +15,11 @@ const join = async (p, list = [open, own]) => {
   await p.ev(`(() => { const c = JSON.parse(localStorage.getItem('mesh_channels')); c.push(...${J(list)}); localStorage.setItem('mesh_channels', JSON.stringify(c)); return true; })()`);
   await p.send('Page.reload'); await p.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(4000);
 };
+/** The saved answers about the channel's history, each with the sides it holds for ("direct", "air"). */
+const answers = c => JSON.parse(fs.readFileSync(path.join(RUN, 'state', 'approvals.json'), 'utf8')).decisions.filter(d => d.what === 'history')
+  .map(d => ({ approved: d.approved, sides: d.conversations.map(id => id === directConversation(c.Name, c.Psk) ? 'direct' : id === channelConversation(c.Name, c.Psk) ? 'air' : '?').join('+') })).filter(d => /direct|air/.test(d.sides));
+/** How many stored packets the server hands a member of one side. */
+const paged = (c, side) => Number(/(\d+) packets per start/.exec(radioTry('webstream', '--channel', `${c.Name}:${c.Psk}`, '--side', side, '--keyfile', path.join(RUN, 'admin.key')).out)?.[1] ?? -1);
 const click = (p, id) => p.ev(`(() => { const b = document.querySelector('[data-testid=${id}]'); b?.click(); return !!b; })()`);
 const line = p => p.ev(`document.querySelector('[data-testid=history-radios]')?.innerText.replace(/\\s+/g, ' ').trim() ?? null`);
 /** The admin approves the channel's history on its settings page; what the page says of radios then. */
@@ -33,7 +40,7 @@ const missed = async (c, text) => {
 };
 
 await closeAll();
-const A = await person(A_URL, 'Hr Admin', 'HRA', { admin: true }), B = await person(B_URL, 'Hr Away', 'HRB', { gate: true });
+let A = await person(A_URL, 'Hr Admin', 'HRA', { admin: true }); const B = await person(B_URL, 'Hr Away', 'HRB', { gate: true });
 await join(A); await join(B);
 for (const c of [open, own]) radio('nodeinfo', 'canon', `HR${TAG}`, `Hr Radio ${TAG}`, '--channel', `${c.Name}:${c.Psk}`);
 
@@ -43,29 +50,40 @@ const m1 = await missed(open, `hr2 one ${TAG}`);
 ok('HR2.2 what a radio writes while B is away comes from the history', m1.none && m1.got, J(m1));
 
 const second = await approve(own);
-ok('HR2.3 the same for a channel with a key of its own', second.kept && second.said === null, J(second));
-says(own, `hr2 two ${TAG}`);
-await openCard(A, own.Name);
-const heard = await has(A, `hr2 two ${TAG}`);
-await openHistory(A);
-const told = await A.waitFor(`!!document.querySelector('[data-testid=history-radios]')`, 15000) && await line(A);
-ok('HR2.4 a radio was heard there: the page says that messages from radios are not kept yet, and offers to keep them', heard && told === 'Messages from radios are not kept yet. Keep them too', J([heard, told]));
-await click(A, 'history-radios-add');
-const gone = await A.waitFor(`!document.querySelector('[data-testid=history-radios]')`, 15000);
-await closeHistory(A);
-const m2 = await missed(own, `hr2 three ${TAG}`);
-ok('HR2.5 the admin keeps them too: the line goes, and the next one comes from the history', gone && m2.none && m2.got, J([gone, m2]));
+ok('HR2.3 the same for a channel with a key of its own: the server is told its Direct side only, not its name', second.kept && second.said === null && J(answers(own)) === J([{ approved: true, sides: 'direct' }]), J([second, answers(own)]));
 
-// A yes to an earlier no, on the settings page: it covers what the channel is now, not what the no was about.
-const early = { Name: `HT${TAG}`, Psk: crypto.randomBytes(32).toString('base64'), Mode: 1 };
-await join(A, [early]); await join(B, [early]);
-await approve(early);
-answerAsAdmin('history', channelSpec(early.Name, early.Psk), 'withdraw');
-radio('nodeinfo', 'canon', `HR${TAG}`, `Hr Radio ${TAG}`, '--channel', `${early.Name}:${early.Psk}`); says(early, `hr2 four ${TAG}`);
-await openCard(A, early.Name); await openCard(B, early.Name);
-const live = await has(A, `hr2 four ${TAG}`) && await has(B, `hr2 four ${TAG}`);
-const anew = await approve(early);
-const m3 = await missed(early, `hr2 five ${TAG}`);
-ok('HR2.6 taken back and approved again after a radio was heard: radios are included, nothing more to tap', live && anew.kept && anew.said === null && m3.none && m3.got, J([live, anew, m3]));
+// The admin's app is closed: B's alone hears the radio, and nobody is asked.
+await A.close();
+await openCard(B, own.Name);
+says(own, `hr2 two ${TAG}`);
+const heard = await has(B, `hr2 two ${TAG}`);
+let covered = [];
+for (let i = 0; i < 30 && covered[0]?.sides !== 'direct+air'; i++) { await sleep(500); covered = answers(own); }
+await sleep(1500); await openHistory(B); const row = await line(B); await closeHistory(B);
+ok('HR2.4 a radio is heard there: a member\'s app names that side by itself, the one approval covers both, and the settings page has nothing to say or to tap', heard && row === null && J(covered) === J([{ approved: true, sides: 'direct+air' }]), J([heard, row, covered]));
+const m2 = await missed(own, `hr2 three ${TAG}`);
+ok('HR2.5 the next one comes from the history', m2.none && m2.got, J(m2));
+
+// Off is off for all of it, and one answer turns it on again.
+A = await person(A_URL, 'Hr Admin', 'HRA', { admin: true }); // a browser that has never had the channel
+await join(A, [own]);
+await openAdmin(A);
+const nobodyAsked = (await pendingRequests(A)).filter(r => r.text.includes(own.Name)).length === 0;
+// The tool pages as the admin, who gets what is written from when they joined each side, which their app and this do now.
+paged(own, 'direct'); paged(own, 'broadcast');
+says(own, `hr2 four ${TAG}`); await openCard(B, own.Name); await say(B, `hr2 direct ${TAG}`); await sleep(1500);
+const on = [paged(own, 'direct'), paged(own, 'broadcast')];
+await openCard(A, own.Name); await openHistory(A);
+await A.waitFor(`!!document.querySelector('[data-testid=settings-take-back][data-what=history]')`, 10000);
+await click(A, 'settings-take-back'); await A.waitFor(`!!document.querySelector('[data-testid=take-back-dialog]')`, 5000);
+await A.ev(`document.querySelector('[data-testid=take-back-dialog] [data-testid=delete-confirm]').click(); true`);
+const off = await A.waitFor(`document.querySelector('[data-testid=history-approval]')?.dataset.state === 'denied'`, 15000);
+const left = [paged(own, 'direct'), paged(own, 'broadcast')], no = answers(own);
+ok('HR2.6 the admin turns it off: one answer for the whole channel, and what web apps and radios wrote is gone', nobodyAsked && on[0] > 0 && on[1] > 0 && off && J(left) === J([0, 0]) && J(no) === J([{ approved: false, sides: 'direct+air' }]), J({ nobodyAsked, on, off, left, no }));
+await closeHistory(A);
+const anew = await approve(own);
+await openCard(B, own.Name); await B.waitFor(`!!document.querySelector('.conv-thread .channel-history-cloud.stored')`, 20000);
+const m3 = await missed(own, `hr2 five ${TAG}`);
+ok('HR2.7 approved again: radios are included, nothing more to tap', anew.kept && anew.said === null && m3.none && m3.got && J(answers(own)) === J([{ approved: true, sides: 'direct+air' }]), J([anew, m3, answers(own)]));
 await A.close(); await B.close();
 done();

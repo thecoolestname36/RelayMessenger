@@ -35,7 +35,7 @@ public sealed class Program
 
         // All listening and TLS is Kestrel's own configuration (Kestrel:Endpoints, see Hosting in AGENTS.md). The only code is
         // "speak MQTT" on the endpoint named Radio; no Radio endpoint = no raw radio listener.
-        var endpoints = HostingEndpoints.Read(builder.Configuration);
+        var ports = new EndpointPorts(builder.Configuration);
         builder.WebHost.ConfigureKestrel((context, options) =>
             options.Configure(context.Configuration.GetSection("Kestrel"), reloadOnChange: true)
                 .Endpoint(HostingEndpoints.RadioEndpointName, e =>
@@ -46,9 +46,6 @@ public sealed class Program
                     if (e.IsHttps) e.ListenOptions.UseHttps(e.HttpsOptions);
                     e.ListenOptions.UsePacketSizeLimit().UseMqtt();
                 }));
-        // Connections on the radio port must log in as a radio; with no radio endpoint, only a username marks one (see ClientKinds).
-        var devicePort = HostingEndpoints.RadioPort(endpoints);
-        var servicesPort = HostingEndpoints.ServicesPort(endpoints);
 
         builder.Services.AddConnections(); // the /msh MQTT-over-WebSocket endpoint is a connection handler
 
@@ -71,7 +68,7 @@ public sealed class Program
         // relay alone. Without either it is one.
         var relayServices = builder.Configuration.GetSection(RelayServicesOptions.SectionName).Get<RelayServicesOptions>() ?? new RelayServicesOptions();
         var servicesKey = relayServices.ReadKey(); // throws on something that is no key
-        var hasServices = servicesKey is not null || servicesPort >= 0;
+        var hasServices = servicesKey is not null || ports.Services >= 0;
 
         // WebSocket & Kestrel connection handler for MQTTnet
         builder.Services.AddMqttConnectionHandler();
@@ -79,7 +76,8 @@ public sealed class Program
         var app = builder.Build();
 
         // No HTTPS redirection: the operator decides per endpoint (plain HTTP behind a proxy/tunnel, or https with a certificate).
-        HostingEndpoints.Log(endpoints, app.Logger);
+        HostingEndpoints.Log(ports.Endpoints, app.Logger);
+        using var following = ports.Follow(app.Logger);
 
         app.UseWebSockets();
 
@@ -95,7 +93,7 @@ public sealed class Program
         // No browser belongs on the endpoint for Relay Services, whatever its origin.
         app.Use((context, next) =>
         {
-            if (context.Connection.LocalPort != servicesPort || context.Request.Headers.Origin.Count == 0) return next(context);
+            if (context.Connection.LocalPort != ports.Services || context.Request.Headers.Origin.Count == 0) return next(context);
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return Task.CompletedTask;
         });
@@ -108,22 +106,23 @@ public sealed class Program
 
         var approval = !hasServices ? null : new SocketBroadcastApproval(servicesKey, relayServices.AsksForApproval, app.Services.GetRequiredService<TimeProvider>(),
             app.Services.GetRequiredService<ILogger<SocketBroadcastApproval>>(), app.Lifetime.ApplicationStopping);
-        if (hasServices && servicesPort < 0)
+        if (hasServices && ports.Services < 0)
             app.Logger.LogError("RelayServices:PublicKey is set, but there is no endpoint for Relay Services (Kestrel:Endpoints:Services:Url): it cannot connect.");
 
         app.UseMqttServer(server =>
         {
             var guardsLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("RelayMessenger.Server.Relay.Guards");
+            // Connections on the radio port must log in as a radio; with no radio endpoint, only a username marks one (see ClientKinds).
             RelayGuards.Attach(server, app.Services.GetRequiredService<PublishRateLimiter>(), relayAuth,
-                app.Services.GetRequiredService<RelayClock>(), devicePort, guardsLogger,
-                relayServices.AsksForApproval ? approval : null, hasServices ? new ServicesDoor(servicesKey, e => ClientKinds.IsPort(e.ChannelAdapter, servicesPort)) : null);
+                app.Services.GetRequiredService<RelayClock>(), () => ports.Radio, guardsLogger,
+                relayServices.AsksForApproval ? approval : null, hasServices ? new ServicesDoor(servicesKey, e => ClientKinds.IsPort(e.ChannelAdapter, ports.Services)) : null);
         });
 
         // Where Relay Services is asked, on their endpoint only. Apart from /msh: no MQTT, so nothing on it can become a packet.
         if (approval is not null)
             app.Map(BroadcastCheck.Route, context =>
             {
-                if (context.Connection.LocalPort == servicesPort) return approval.HandleAsync(context);
+                if (context.Connection.LocalPort == ports.Services) return approval.HandleAsync(context);
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return Task.CompletedTask;
             });

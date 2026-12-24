@@ -111,6 +111,25 @@ public class NodeServiceWebSinceTests
         Assert.Equal(1, raised);
     }
 
+    /// <summary>A fast chat: no two texts are a minute apart, and the time they were last heard is saved all the same.</summary>
+    [Fact]
+    public async Task HearingThemEvery40Seconds_IsSaved_ToAMinute()
+    {
+        var storage = new MemoryStorage();
+        var (nodes, node, key) = WithKey(storage);
+        var start = new DateTimeOffset(T0).ToUnixTimeMilliseconds();
+        nodes.NoteHeardOnWeb(node, key, start);
+        await nodes.FlushAsync();
+
+        var last = start;
+        for (var i = 0; i < 60; i++) nodes.NoteHeardOnWeb(node, key, last += 40_000);
+        await nodes.FlushAsync(); // the app is closed
+
+        var again = New(storage);
+        await again.LoadAsync();
+        Assert.InRange(DateTime.UnixEpoch.AddMilliseconds(last) - again.GetLastHeard(node)!.Value, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+    }
+
     [Fact]
     public void AChangeOfTheKeyOnRecord_ClearsWhenTheyWereSeen()
     {

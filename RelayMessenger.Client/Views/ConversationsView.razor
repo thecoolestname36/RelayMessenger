@@ -8,7 +8,6 @@
 @inject ChannelService Channels
 @inject NodeService Nodes
 @inject HistorySync Sync
-@inject HistoryChoiceService Choices
 @inject MessageArchive Archive
 @inject ApprovalsClient Approvals
 @inject RelayMessenger.Client.Services.Direct.DeliveryModeService Delivery
@@ -84,11 +83,11 @@
                         <div class="conv-card-bottom">
                             <span class="conv-preview">@c.Subtitle</span>
                             @* Only what is on is marked: no mark means off. *@
-                            @* The same icons as in the thread's settings pill, so that they mean the same: a hollow cloud is stored and not loaded here. *@
+                            @* The same icons as in the thread's settings pill, so that they mean the same. *@
                             @if (HistoryStored(c.Key))
                             {
                                 var stored = new ConversationStatus(string.Empty, true);
-                                <i class="bi @HistoryNotice.CloudIcon(stored, Choices.Loads(c.Key)) conv-mark" role="img" aria-label="@HistoryNotice.CloudLabel(stored, Choices.Loads(c.Key))" title="@HistoryNotice.CloudLabel(stored, Choices.Loads(c.Key))" data-testid="conv-mark-history"></i>
+                                <i class="bi @HistoryNotice.CloudIcon(stored) conv-mark" role="img" aria-label="@HistoryNotice.CloudLabel(stored)" title="@HistoryNotice.CloudLabel(stored)" data-testid="conv-mark-history"></i>
                             }
                             @if (NotificationsOn(c.Key)) { <i class="bi bi-bell-fill conv-mark" role="img" aria-label="Notifications are on" title="Notifications are on" data-testid="conv-mark-bell"></i> }
                             @if (c.UnreadCount > 0) { <span class="conv-badge" aria-label="@c.UnreadCount unread">@c.UnreadCount</span> }
@@ -150,9 +149,8 @@
             }
             @{
                 var cloudStatus = Sync.GetStatus(key);
-                var loads = Choices.Loads(key);
-                var cloudLabel = HistoryNotice.CloudLabel(cloudStatus, loads);
-                var historyCloud = $"bi {HistoryNotice.CloudIcon(cloudStatus, loads)} channel-history-cloud {(HistoryNotice.CloudStored(cloudStatus) ? "stored" : "")}";
+                var cloudLabel = HistoryNotice.CloudLabel(cloudStatus);
+                var historyCloud = $"bi {HistoryNotice.CloudIcon(cloudStatus)} channel-history-cloud {(HistoryNotice.CloudStored(cloudStatus) ? "stored" : "")}";
                 // Without RelayServices:Url there is no history or notification UI at all (docs/relay-services-plan.md §3).
                 var services = RelayServices.IsAvailable;
                 var bell = NotificationText.Row(ChatNotes.GetState(ServicesId(key) ?? ""));
@@ -325,7 +323,7 @@
             }
             @* Last in the markup = the top of the list (column-reverse). Opening a thread fetches nothing: the history stream
                (HistorySync) fills it from above while a hole is open. *@
-            @if (RelayServices.IsAvailable && HistoryNotice.ShowLoadingEarlier(Choices.Loads(key), Sync.HasHole(key)))
+            @if (RelayServices.IsAvailable && Sync.HasHole(key))
             {
                 <div class="conv-loading-earlier" role="status" data-testid="conv-loading-earlier">@HistoryNotice.LoadingEarlierText</div>
             }
@@ -797,7 +795,7 @@
         _topVisible = visible;
         if (!visible || Nav.OpenThread is not { } key) return;
         if (GrowAtTop()) { StateHasChanged(); return; }
-        var below = HistoryNotice.StreamBelowFrom(Conversations.GetMessages(key), Choices.Loads(key), StreamedBelow.Contains(key), Archive.WasTrimmed(key));
+        var below = HistoryNotice.StreamBelowFrom(Conversations.GetMessages(key), StreamedBelow.Contains(key), Archive.WasTrimmed(key));
         if (below is not { } relayMs) return;
         StreamedBelow.Add(key);
         // Not asked after all (offline, or the sync not ready yet): the next time the top comes into view may ask.
@@ -913,7 +911,6 @@
         Conversations.OnChanged += _throttle.Request;
         Sync.OnChanged += _throttle.Request;        // a hole opened or closed ("Loading earlier messages…")
         Sync.StatusesChanged += _throttle.Request;  // the header's history cloud
-        Choices.OnChanged += _throttle.Request;     // the load switch
         Nodes.OnNodesUpdated += _throttle.Request; // names and the key-mismatch warning
         Channels.OnChannelsChanged += OnPositionChannelChanged; // the header's location button
         Mqtt.OnChannelStatusChanged += _throttle.Request;       // a channel this connection holds, or not
@@ -1261,7 +1258,6 @@
             Conversations.OnChanged -= t.Request;
             Sync.OnChanged -= t.Request;
             Sync.StatusesChanged -= t.Request;
-            Choices.OnChanged -= t.Request;
             Nodes.OnNodesUpdated -= t.Request;
             ChatNotes.OnChanged -= t.Request;
             RelayServices.OnChanged -= t.Request;

@@ -1,5 +1,5 @@
 @* An admin's buttons for one service of one conversation, from its settings (docs/conversation-modes-plan.md §6): Approve and Deny for a
-   request that waits, Take back (after a question) for a yes, Approve to change a no. Each names what the admin was shown. *@
+   request that waits, Take back, for history Turn off (after a question) for a yes, Approve to change a no. Each names what the admin was shown. *@
 @using RelayMessenger.Client.Services.Approvals
 @inject ApprovalsClient Approvals
 
@@ -12,8 +12,8 @@
 }
 else if (Answer.Decision is { Approved: true } yes)
 {
-    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="settings-take-back" data-what="@What" disabled="@_busy" aria-label="Take back @Named"
-            @onclick="() => AskTakeBack(yes)">@ApprovalText.TakeBack</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="settings-take-back" data-what="@What" disabled="@_busy" aria-label="@ApprovalText.TakeBack(What) @Named"
+            @onclick="() => AskTakeBack(yes)">@ApprovalText.TakeBack(What)</button>
 }
 else if (Answer.Decision is { } no)
 {

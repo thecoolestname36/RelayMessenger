@@ -18,8 +18,9 @@ namespace RelayMessenger.Shared;
 /// <item>Relay: <see cref="Verify"/> recomputes it with X25519(one-time private, identity public) and compares in constant time.</item>
 /// </list>
 /// Relay Services check the same key the same way over REST (<c>/auth/challenge</c>, <c>/auth/token</c>, with the challenge's id
-/// for the client id), and Relay Services logs in to the relay this way, too. The label says which login an answer is for (<see cref="LoginTo"/>), so one of the two servers cannot
-/// hand on the other's challenge and log in there with the answer.
+/// for the client id), and Relay Services logs in to the relay this way, too, with one label for its MQTT sessions and one for the approval
+/// question. The label says which login an answer is for (<see cref="LoginTo"/>), so nobody who hands on a challenge of one login can open another
+/// one with the answer.
 /// <para>BouncyCastle only (no platform crypto), so the client computes the same thing in the browser.</para>
 /// </summary>
 public static class RelayIdentityProof
@@ -33,8 +34,11 @@ public static class RelayIdentityProof
         /// <summary>A web client at Relay Services.</summary>
         Services,
 
-        /// <summary>Relay Services at the relay.</summary>
+        /// <summary>Relay Services at the relay, for an MQTT session that reads.</summary>
         RelayAsServices,
+
+        /// <summary>Relay Services at the relay, to be asked for approvals (<see cref="BroadcastCheck"/>). No MQTT session comes of it.</summary>
+        RelayApproval,
     }
 
     private static byte[] Label(LoginTo login) => login switch
@@ -42,6 +46,7 @@ public static class RelayIdentityProof
         LoginTo.Relay => "relaymessenger login relay v1"u8.ToArray(),
         LoginTo.Services => "relaymessenger login services v1"u8.ToArray(),
         LoginTo.RelayAsServices => "relaymessenger login relay as services v1"u8.ToArray(),
+        LoginTo.RelayApproval => "relaymessenger login relay approval v1"u8.ToArray(),
         _ => throw new ArgumentOutOfRangeException(nameof(login)),
     };
 

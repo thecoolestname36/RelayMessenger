@@ -32,6 +32,13 @@ declare -F before_build > /dev/null || before_build() { :; }
 declare -F clean_output > /dev/null || clean_output() { :; }   # gets the release folder
 
 # ---- first run: account, folders, systemd unit ----
+ensure_account() {
+  if ! id "$RUN_AS" > /dev/null 2>&1; then
+    sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$RUN_AS"
+    say "created the service account $RUN_AS"
+  fi
+}
+
 install_service() {
   say "first run: installing the $SERVICE service (runs as $RUN_AS)"
   local dotnet; dotnet="$(readlink -f "$(command -v dotnet || true)")"
@@ -45,10 +52,7 @@ install_service() {
       protect_home=read-only ;;
   esac
 
-  if ! id "$RUN_AS" > /dev/null 2>&1; then
-    sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$RUN_AS"
-    say "created the service account $RUN_AS"
-  fi
+  ensure_account
   local group; group="$(id -gn "$RUN_AS")"
   # Releases belong to you and are readable by the service's group only; setgid (2750) gives new releases that group.
   sudo install -d -m 2750 -o "$ME" -g "$group" "$APP_DIR" "$RELEASES"

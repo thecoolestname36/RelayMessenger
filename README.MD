@@ -67,7 +67,8 @@ module. The relay never calls Relay Services.
   none. Nothing stored can get back to a radio on any of the three.
 - **The relay asks for each packet a web app sends on `msh/`** and passes it on only after a yes. No connection, or no answer within 2 seconds, is a no. Radios always
   pass, and `web/` is never asked about. Without Relay Services in its settings the relay asks nobody, and every web app may broadcast.
-- Each lost connection is opened again by itself, after 1 to 30 seconds. `/health/ready` on Relay Services says which one is down.
+- Each lost connection is opened again by itself: the one of Access every 2 seconds at most, because no web app may broadcast without it, those of History
+  and Push after 1 to 30 seconds. `/health/ready` on Relay Services says which one is down.
 
 The traffic between the two servers is not encrypted unless you put TLS on the port (an `https://` URL with a `Certificate`, and `wss://` in `Services:RelayUrl`). Messages
 are sealed either way.
@@ -138,7 +139,8 @@ Chat is stored in two places.
   another user, or your own other browser, never sees it.
 
 The app asks for the messages it is missing by itself (it proves that it has a channel's key by a signature, never by sending the
-key). "Load history" in the conversation's settings is a per-device switch (on unless turned off).
+key). **History is on or off for a whole conversation and everybody in it.** On, the server stores what is written there, by radios too, and every
+member's app loads it. Off, it stores nothing, and what it had is deleted at once. Nobody has a switch of their own.
 
 - **Radios never get history** (see Radio safety above), so old traffic cannot be put on the air.
 - **Privacy.** Messages stay encrypted where they are stored, but a conversation's members can download its stored history, and
@@ -182,7 +184,7 @@ with fake radios; see `RelayMessenger.RegressionTests/AGENTS.md`.
 
 All four parts are configured with `appsettings` JSON. Nothing is needed to try it locally (the Development files are
 committed); a deployment adds its own values in a git-ignored `appsettings.Production.json` (the servers also read an
-`appsettings.Local.json`), so secrets and hostnames stay out of the repository.
+`appsettings.Local.json`, which is for a development machine: the release scripts leave it out), so secrets and hostnames stay out of the repository.
 
 ### Relay (`RelayMessenger.Server.Relay`)
 
@@ -198,7 +200,7 @@ renewal): restart it after changing anything else.
 | `Kestrel:Endpoints:Services:Url` | none | The port for Relay Services alone, e.g. `http://192.168.1.11:5002`. It takes nobody else, and they can log in on no other. Let the firewall take it from their server only, and lead no tunnel or proxy to it |
 | `RelayServices:PublicKey` | none | The public key of Relay Services. They write it to their log at every start, and `scripts/release-services.sh --key` prints it. With this or the port set, the relay asks them before it passes on what a web app sends on `msh/`, and refuses while they are not connected. Without both, nothing needs an approval |
 | `RelayServices:AsksForApproval` | `true` | `false`: the relay never asks, and every web app may broadcast; Relay Services then serves history and notifications only |
-| `RelayAuth:Device:Username` / `Password` | none | The radio login. Both must be set, or no radio can connect (the relay warns at start-up). This is a secret: keep it in `appsettings.Local.json` or an environment variable |
+| `RelayAuth:Device:Username` / `Password` | none | The radio login. Both must be set, or no radio can connect (the relay warns at start-up). This is a secret: keep it in `appsettings.Production.json` (git-ignored) or an environment variable |
 | `RelayAuth:Web:AllowedOrigins` | `[]` | Browser origins allowed to open the `/msh` WebSocket (`https://relay-app.example.com`, or `*.example.com` for subdomains). **Empty allows every origin**: set it in production |
 | `RateLimit:Enabled` | `true` | Publish limits for web sessions (both below); a client over the limit is disconnected. Radios are not limited |
 | `RateLimit:Web:PermitsPerSecond` / `Burst` | `1` / `3` | Average publishes per second on `msh/`, and how many may go back to back |
@@ -208,9 +210,9 @@ renewal): restart it after changing anything else.
 Editors with JSON Schema support (Visual Studio, VS Code, Rider) complete and check these settings from
 [`RelayMessenger.Server.Relay/appsettings.schema.json`](RelayMessenger.Server.Relay/appsettings.schema.json): every section, type,
 default and limit is described there. The committed files point at it with `$schema`; add the same line to your
-`appsettings.Local.json` (`"$schema": "./appsettings.schema.json"` when it sits next to it).
+`appsettings.Production.json` (`"$schema": "./appsettings.schema.json"` when it sits next to it).
 
-Example `appsettings.Local.json` for a relay behind a tunnel on the same machine:
+Example `appsettings.Production.json` for a relay behind a tunnel on the same machine:
 
 ```json
 {
@@ -253,7 +255,7 @@ start-up with a message.
 
 The schema is [`RelayMessenger.Server.Services/appsettings.schema.json`](RelayMessenger.Server.Services/appsettings.schema.json).
 
-Example `appsettings.Local.json`:
+Example `appsettings.Production.json`:
 
 ```json
 {
@@ -277,7 +279,7 @@ branch: the newest `release/v*` tag on GitHub's `main`, checked out detached (`s
 before releasing it. A tag that moved after it was released is refused; to go back, use `--rollback`.
 
 **Connecting it to the relay.** Relay Services logs in with a key pair, not with a password ([how](#how-relay-services-talks-to-the-relay)).
-1. On the Relay Services server, run `scripts/release-services.sh --key`. It prints the public key, and makes the key pair first when there is none.
+1. On the Relay Services server, run `scripts/release-services.sh --key`. It prints the public key, and makes the key pair first when there is none. It works before the first release.
 2. In the relay's settings, put the public key in `RelayServices:PublicKey` and open a port with `Kestrel:Endpoints:Services:Url`. Restart the relay.
 3. On the relay's server, let the firewall take that port from the Relay Services server only.
 4. In Relay Services' settings, point `Services:RelayUrl` at that port and restart it. Its log then says "is connected on" for `admin` and "subscribed on" for

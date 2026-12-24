@@ -541,6 +541,8 @@ was approved for it in advance. Only a channel can be approved in advance.
 - **In the app each of the three has the same states:** "Ask the admin", "Waiting for approval", and then the thing itself: the
   channel on the air, the notification switch, the history kept. After a no: "Not approved by the admin", with "Ask again".
 - **Taken back:** the next packet is refused on `msh/`; nothing alerts any more; the stored history is deleted at once.
+- **History is on or off for a conversation, for all or for no one** (user, 2026-12-24). On, it is stored on the server, and every member's app
+  loads it. Off, all of it is removed from the server. The approval turns it on and off, and nobody has a setting of their own.
 - **Either of the two people can end the history of their conversation**, at any time (user, 2026-12-23), because one of them can ask
   for it for both. What is stored is deleted at once, the other person sees that it ended, and starting again needs a new request and
   approval. A channel's history only an admin ends: one member must not delete it for everybody.
@@ -558,9 +560,11 @@ was approved for it in advance. Only a channel can be approved in advance.
   certificate: there is none. A channel with a public key or none names both from the start: anybody can have it, so its name is no
   secret, and what radios write there is kept (user, 2026-12-23: it was not). While a channel with a key of its own was only used
   Direct, a request names its Direct side alone. Once anything of it was
-  on `msh/`, the server has seen the name there, and every request names both. If only the Direct side is approved for history then, its
-  settings page says that messages from radios are not kept, and offers to keep them too. If its history was approved before that, the
-  request for Broadcast adds the second side. The admin's yes then approves Broadcast and nothing else: a channel whose history
+  on `msh/`, the server has seen the name there, and every request names both. An approval that was given before that covers the second
+  side as soon as the server knows it: any member's app names it, with both certificates, and nobody is asked again. That follows from
+  the user's decision of 2026-12-24 that history is for all or for no one; before, a line in the settings offered to ask. For a channel on
+  a public key, or with none, only an admin's app does, because anybody can prove such a side. The request for Broadcast names it as well.
+  The admin's yes then approves Broadcast and nothing else: a channel whose history
   nobody approved still has none, and where it was approved before, that approval holds for what goes on the air, too, because it
   is the channel's. A Direct side has one Broadcast side: a request that pairs it with a second one is refused (`side-taken`). A
   channel that is only used Direct has one side, and the server does not learn its name.
@@ -611,7 +615,8 @@ share (`History.Storage`).
   on the air there is not encrypted, so the store holds it as readable text, and any signed-in web user who names the channel can
   load it: it is public, on the air and here. An open (`decoded`) upload is still never stored, because nothing tells which
   channel it belongs to.
-- **Unchanged:** only members read it, a message conversation's packets leave once both sides have them, "Load history" per device.
+- **Unchanged:** only members read it, a message conversation's packets leave once both sides have them.
+- **No "Load history" per device any more** (user, 2026-12-24): what the server stores, every member's app loads.
 - **The web app needs nothing new for a missing store.** It already says "The server does not offer history." when the routes are
   not there.
 
@@ -910,6 +915,8 @@ threads are on its second page.
   channel that is approved in advance is afforded the same permission set, and the same way of sending and receiving, as encrypted
   channels and messages (Q57).
 - If a channel is plain text and an admin has approved it to be stored, then it is stored, also what radios write there.
+- **2026-12-24:** a conversation has history enabled for all, or for no one. Enabled, it is stored on the server; disabled, it is all removed from
+  the server. Approvals enable and disable it, and all users conform to the conversation's setting.
 - The user selects the mode for each channel and each message conversation, and a message is sent on Broadcast or Direct by that
   mode, not on both (Q58). The receiver gets Broadcast when they have the channel's number, name and PSK filled in, and Direct as
   well.
@@ -1031,6 +1038,10 @@ None. Numbers stay: a new question gets 63.
 - **A history approval grows with its channel** (section 6): given while the channel was only used Direct, it also holds for what
   radios write once Broadcast is approved. Nobody is asked again.
 - **History by side** (section 7): a member joins each side of a channel for itself, at their first contact while history is approved.
+- **A member's word pairs the two sides of a channel that has its approval** (2026-12-24, sections 6 and 7): the certificates prove that they
+  are in both, not that the two are one. So not for a side on a public key or none, or anybody in one approved channel could have all of LongFast
+  stored. What is left: a member of two private channels can join them wrongly, which an admin undoes by turning the history off and on.
+- **"Turn off"** is what an admin's "Take back" is called for history.
 - **When a request names both sides** (section 6): once anything of the channel was on `msh/`, because the server has then seen
   its name.
 - **Found in the review of 2026-12-23, refined the same day** (sections 4.2, 6 and 7, contract 2.2 to 4): a Direct side has

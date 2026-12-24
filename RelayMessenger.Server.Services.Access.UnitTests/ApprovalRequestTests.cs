@@ -65,14 +65,18 @@ public class ApprovalRequestTests
             Hikers.DirectProof(bob),                                                // somebody else's
             new(Hikers.Direct, ridge.DirectProof(ann.Identity).Proof),              // another channel's
             new(Hikers.Direct, Hikers.BroadcastProof(ann.Identity).Proof),          // the other side's
-            new(Hikers.Broadcast),
-            new(Hikers.Broadcast, Hikers.DirectProof(ann.Identity).Proof),
             new(KeyedConversationId.Direct(bob.PublicKey, carol.PublicKey).ToString()), // a message between two others
-            new(KeyedConversationId.Channel("Open", 0x42, ChannelKeyId.Keyless).ToString()), // a hash that is not the name's: some channel that has a key
         ];
         foreach (var entry in notHers) Assert.Equal((403, ServicesErrors.Forbidden), await TestHost.ErrorOf(await ann.TryAskAsync(History, [entry])));
         // Both sides have to be hers.
-        Assert.Equal((403, ServicesErrors.Forbidden), await TestHost.ErrorOf(await ann.TryAskAsync(History, [Hikers.DirectProof(ann.Identity), ridge.BroadcastProof(bob)])));
+        ConversationProof[] notHersEither =
+        [
+            ridge.BroadcastProof(bob),
+            new(Hikers.Broadcast),
+            new(Hikers.Broadcast, Hikers.DirectProof(ann.Identity).Proof),
+            new(KeyedConversationId.Channel("Open", 0x42, ChannelKeyId.Keyless).ToString()), // a hash that is not the name's: some channel that has a key
+        ];
+        foreach (var entry in notHersEither) Assert.Equal((403, ServicesErrors.Forbidden), await TestHost.ErrorOf(await ann.TryAskAsync(History, [Hikers.DirectProof(ann.Identity), entry])));
         Assert.Equal((401, ServicesErrors.NotProven), await TestHost.ErrorOf(await host.Client.PostAsync(ServicesRoutes.ApprovalRequests, null)));
         Assert.Empty((await (await host.AsAsync(Admin)).OverviewAsync()).Requests);
     }
@@ -114,6 +118,7 @@ public class ApprovalRequestTests
             (Broadcast, Hikers.BothSides(me), -1),
             (Broadcast, Hikers.BothSides(me), 8),
             (Broadcast, [Hikers.DirectProof(me)], 1), // the relay asks by name and hash, which only the Broadcast side has
+            (Broadcast, [Hikers.BroadcastProof(me)], 1), // and a channel goes by its Direct side
             (Broadcast, [message], 1),
             (History, Hikers.BothSides(me), 1),
             (Notifications, [message], 0),
@@ -121,7 +126,7 @@ public class ApprovalRequestTests
         foreach (var (what, sides, number) in wrong) Assert.Equal((400, ServicesErrors.BadRequest), await TestHost.ErrorOf(await ann.TryAskAsync(what, sides, number)));
 
         Assert.Equal(ApprovalStates.Pending, (await ann.AskAsync(Broadcast, Hikers.BothSides(me), 0)).State); // 0 is a number
-        Assert.Equal(ApprovalStates.Pending, (await ann.AskAsync(Broadcast, [new TestChannel("Ridge").BroadcastProof(me)], 7)).State);
+        Assert.Equal(ApprovalStates.Pending, (await ann.AskAsync(Broadcast, new TestChannel("Ridge").BothSides(me), 7)).State);
         Assert.Equal(ApprovalStates.Pending, (await ann.AskAsync(Broadcast, [message])).State);
     }
 

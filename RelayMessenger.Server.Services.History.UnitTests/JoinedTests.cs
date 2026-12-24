@@ -43,8 +43,8 @@ public sealed class JoinedTests
         Assert.Equal([300L, 200L, 100L], await TimesAsync(f, Alice, side));
         foreach (var request in new[]
                  {
-                     new HistoryPageRequest([Chans.Page(Carol, side, fromMs: 0)], 0, 250, 500),
-                     new HistoryPageRequest([Chans.Page(Carol, side, fromMs: 50)], 50, 299, 1),
+                     new HistoryPageRequest([Chans.Entry(Carol, side)], 0, 250, 500),
+                     new HistoryPageRequest([Chans.Entry(Carol, side)], 50, 299, 1),
                  })
             Assert.Empty((await f.Service.PageAsync(Carol.Caller, request)).Value!.Packets);
     }
@@ -117,7 +117,7 @@ public sealed class JoinedTests
             var stolen = new ConversationProof(side.ToString(), Chans.Proof(Alice, side));
             await f.Service.SyncAsync(Carol.Caller, new HistorySyncRequest([stolen]));
             await f.Service.StatusAsync(Carol.Caller, new HistoryStatusRequest([stolen]));
-            await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new PageConversation(stolen.Id, null, stolen.Proof)], 0, null, 10));
+            await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(stolen.Id, stolen.Proof)], 0, null, 10));
         }
         Assert.Empty((await f.Repository.GetUsageAsync()).Buckets);
     }

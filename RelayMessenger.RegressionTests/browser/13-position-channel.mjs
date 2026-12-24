@@ -47,7 +47,7 @@ const requestsPin = p => p.ev(`document.querySelector('[data-testid=channel-sett
 const offPin = p => p.ev(`document.querySelector('[data-testid=channel-settings-button] [data-testid=channel-off-pin]')?.className ?? ''`);
 const pillTitle = p => q(p, '[data-testid=channel-settings-button]', 'title');
 // The pill's label: the position wording, how the user sends, then the history cloud's and the bell's (whatever Relay Services say about that channel).
-const REST = ' · (Direct|Broadcast) · History: (stored, loading|stored, not loading|not stored) · Notifications: .+';
+const REST = ' · (Direct|Broadcast) · History: (stored|not stored) · Notifications: .+';
 const titled = (title, position) => new RegExp('^' + position.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + REST + '$').test(title ?? '');
 await openThread(A, 'LongFast');
 ok('PC.1 the header has one settings pill with a gear and a green filled pin on the position channel, and no other location button',

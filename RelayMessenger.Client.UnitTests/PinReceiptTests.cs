@@ -1,6 +1,7 @@
 using Google.Protobuf;
 using Meshtastic.Protobufs;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared.Services;
@@ -88,6 +89,35 @@ public class PinReceiptTests
         a.DeliverWeb(late.Topic, late.Payload);
         await SettledAsync(a);
         Assert.Equal("Relayed, not confirmed by recipient", MapPinText.Title(Place(a, pin, b.Me)));
+    }
+
+    [Fact]
+    public async Task AChangedPin_ThatCannotGoToAPlaceAnyMore_IsNotSentThere_AndNoLongerDeliveredThere()
+    {
+        var a = await DirectPeer.StartAsync(_relay, "Ann", needsApproval: true);
+        var radio = MeshPacketCodecTests.NewIdentity();
+        a.Approvals.Set(Name, ApprovalState.Approved, 0);
+        a.Approvals.Set(To(radio), ApprovalState.Approved);
+        EverythingTheAppSends.Raise(a, MeshPacketCodec.BuildChannelPacket("US", radio, Mesh, MeshPacketCodec.NodeInfoData(radio)));
+        await SettledAsync(a);
+        a.Router.OpenThread(radio.NodeNum);
+        await a.Channels.SetModeAsync(Name, DeliveryMode.Broadcast);
+        var pin = await a.Router.SendWaypointAsync(Camp(ConversationKey.ForChannel(Name), To(radio)));
+        await SettledAsync(a);
+        Answer(a, radio, Place(a, pin, radio).SendId);
+        await DirectPeer.UntilAsync(() => Place(a, pin, radio).Receipt == Receipt.Delivered);
+
+        a.Approvals.Set(To(radio), ApprovalState.Denied); // the admin takes Broadcast back for the message
+        a.MeshPublished.Clear();
+        await a.Router.SendWaypointAsync(new WaypointDraft(pin, 47.5, 8.5, "Moved", "", 0, false, null));
+        await SettledAsync(a);
+
+        Assert.Empty(Sealed(a, radio, PortNum.WaypointApp)); // the radio got nothing of the change
+        Assert.NotEmpty(a.MeshPublished);                    // the channel did
+        var place = Place(a, pin, radio);
+        Assert.Equal((PinSend.NotSent, Receipt.None), (place.State, place.Receipt)); // the radio confirmed the version before, not this one
+        Assert.True(place.IsProblem);                        // so the map says it, and offers to send it again
+        Assert.Equal("Not sent", MapPinText.Title(place));
     }
 
     [Fact]
@@ -194,5 +224,30 @@ public class PinReceiptTests
         EverythingTheAppSends.Raise(a, live);
         await SettledAsync(a);
         Assert.Equal(live.Packet.Id, Assert.Single(Sealed(a, radio, PortNum.RoutingApp)).Data!.RequestId);
+    }
+    /// <summary>A pin locked to somebody else is not taken in and not acknowledged; the sender's radio repeats it, and nothing changes. One that was taken is answered again.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARepeatedPin_IsAcknowledgedOnlyWhenTheFirstWas(bool taken)
+    {
+        var a = await DirectPeer.StartAsync(_relay, "Ann");
+        var radio = MeshPacketCodecTests.NewIdentity();
+        EverythingTheAppSends.Raise(a, MeshPacketCodec.BuildChannelPacket("US", radio, Mesh, MeshPacketCodec.NodeInfoData(radio)));
+        await SettledAsync(a);
+        a.Router.OpenThread(radio.NodeNum);
+        var pin = new Waypoint { Id = 9, LatitudeI = 470000000, LongitudeI = 80000000, Name = "Theirs", LockedTo = taken ? radio.NodeNum : radio.NodeNum + 1 };
+        var sent = MeshPacketCodec.BuildPkiPacket("US", radio, a.Me.NodeNum, a.Me.PublicKey, MeshPacketCodec.WaypointData(pin), wantAck: true);
+        var envelope = ServiceEnvelope.Parser.ParseFrom(sent.Payload);
+        envelope.Packet.HopStart = envelope.Packet.HopLimit = 3; // straight from the sender
+        void Hear() => a.Mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(sent.Topic, envelope.ToByteArray(), DateTime.UtcNow, false));
+
+        Hear();
+        await SettledAsync(a);
+        Assert.Equal(taken ? 1 : 0, Sealed(a, radio, PortNum.RoutingApp).Count);
+        a.Router.Clock = () => DateTime.UtcNow.AddMinutes(1); // the sender's radio waited for an answer
+        Hear();
+        await SettledAsync(a);
+        Assert.Equal(taken ? 2 : 0, Sealed(a, radio, PortNum.RoutingApp).Count);
     }
 }

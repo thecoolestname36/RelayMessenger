@@ -126,6 +126,19 @@ const starts = [
     ok('RB.24 session storage blocked: the error page at once and no reload', said && s.pages() === 1 && s.times(SCRIPT) === 1, `pages ${s.pages()}, asked ${s.times(SCRIPT)} times`);
     await p.close(); s.close();
   },
+  // RB.27: a start that has failed keeps saying why: the check for a start that hangs must not put its own guess over that a minute
+  // later. From the error page on this page's clock runs 40 times as fast, so that minute passes within two of the check's 5 s turns,
+  // and the page never counts as hidden, which would hold the check up.
+  async () => {
+    const s = await serve(0, n => SCRIPT.test(n) ? 'missing' : null);
+    const p = await visit(s, `Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } }); Object.defineProperty(document, 'hidden', { get: () => false });`);
+    const said = await p.waitFor(FAILED, 20000), first = await words(p);
+    await p.ev(`(() => { const real = Date.now.bind(Date), t0 = real(); Date.now = () => t0 + (real() - t0) * 40; return true; })()`);
+    await sleep(12000);
+    const then = await words(p);
+    ok('RB.27 a start that failed keeps its reason, also after the minute a hanging start is given', said && /could not be downloaded/.test(first) && then === first, `first "${first.replace(/\s+/g, ' ')}", then "${then.replace(/\s+/g, ' ')}"`);
+    await p.close(); s.close();
+  },
   // RB.25: the network goes while it waits. A reload would lose the page to the browser's own.
   async () => {
     const s = await serve(0, n => SCRIPT.test(n) ? 'missing' : null), p = await visit(s);

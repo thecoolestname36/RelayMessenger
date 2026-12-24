@@ -1,12 +1,13 @@
 @* The History row of one conversation's settings (a channel's editor, a message's settings page): the status line, the approval (ask the
-   admin, a request waiting, an admin's answer) and, below, the load switch (this device only), for a message "End history", the confirm step
-   and any error. All act at once; none is part of a Save. A channel anybody can read says so.
+   admin, a request waiting, an admin's answer) and, below, for a message "End history", the confirm step and any error. History is on or off
+   for the whole conversation and everybody in it: nobody has a switch of their own. All act at once; none is part of a Save. A channel
+   anybody can read says so.
    How far it is approved comes from ApprovalsClient, what is stored from HistorySync.
    Wording is in Services/HistoryNotice and Approvals/ApprovalText, so it is unit-tested. *@
 @using RelayMessenger.Client.Services.Approvals
+@using RelayMessenger.Client.Services.History
 @implements IDisposable
-@inject RelayHistoryService History
-@inject RelayMessenger.Client.Services.History.HistorySync Sync
+@inject HistorySync Sync
 @inject ApprovalsClient Approvals
 @inject ChannelService Channels
 @inject IMqttService Mqtt
@@ -18,16 +19,14 @@
     var state = view.State;
     var approved = state == ApprovalState.Approved;
     var status = Sync.GetStatus(Key) ?? (approved ? new(string.Empty, true) : null);
-    var loads = History.LoadsHistory(Key);
-    var load = HistoryNotice.LoadSwitch(status, loads);
     var offline = !Services.IsReachable;
-    var notOffered = Sync.LastError == RelayHistoryService.NotOffered;
+    var notOffered = Sync.LastError == HistoryErrors.NotOffered;
     var admin = Services.Access == ServicesAccess.Admin;
     var request = admin ? Answer.Request : null;
     var decision = admin ? Answer.Decision : null;
     var open = DefaultKey || Keyless;
     <div data-testid="history-controls">
-        <ServiceRow Icon="@HistoryNotice.CloudIcon(status, loads)" Color="@(HistoryNotice.CloudStored(status) ? "notify-color-green" : "")" Title="History">
+        <ServiceRow Icon="@HistoryNotice.CloudIcon(status)" Color="@(HistoryNotice.CloudStored(status) ? "notify-color-green" : "")" Title="History">
             <Summary>
                 @if (offline)
                 {
@@ -35,7 +34,7 @@
                 }
                 else
                 {
-                    <span class="pref-summary" role="status" data-testid="history-status">@(notOffered ? HistorySyncText.Reason(RelayHistoryService.NotOffered) : HistoryNotice.StatusText(state, Direct))</span>
+                    <span class="pref-summary" role="status" data-testid="history-status">@(notOffered ? HistorySyncText.Reason(HistoryErrors.NotOffered) : HistoryNotice.StatusText(state, Direct))</span>
                     @if (request is not null)
                     {
                         <span class="pref-summary">@(string.IsNullOrWhiteSpace(request.Label) ? request.Node : request.Label) asked at @ApprovalText.When(request.AtMs).</span>
@@ -51,7 +50,6 @@
                 @if (!offline && !notOffered && state != ApprovalState.Unknown && request is null)
                 {
                     <span data-testid="history-approval" data-state="@state.ToString().ToLowerInvariant()">
-                        @* Not an earlier no: a yes to that approves what it was about, perhaps without the side radios are on. Asking anew names both. *@
                         @if (decision is { Approved: true })
                         {
                             <AdminAnswerButtons What="@ApprovalKinds.History" Answer="new AdminAnswer(null, decision)" Conversation="@(Name ?? Key.Channel ?? "")" IsMessage="Direct" Answered="Answered" />
@@ -81,25 +79,9 @@
                     <span class="svc-sub"><button type="button" class="btn btn-link notify-allow" disabled="@_busy" data-testid="history-cancel"
                             @onclick="() => RunAsync(() => Approvals.WithdrawAsync(ApprovalKinds.History, Key))">Cancel request</button></span>
                 }
-                @if (!offline && approved && Sync.LeavesOutRadios(Key))
+                @if (!offline && approved && Sync.RadiosLeftOut(Key) is { } why)
                 {
-                    <span class="svc-sub svc-switch" data-testid="history-radios">
-                        <span class="pref-title svc-warn" role="status">@(_radiosAsked ? HistoryNotice.RadiosAsked : HistoryNotice.RadiosLeftOut)</span>
-                        @if (!_radiosAsked)
-                        {
-                            <button type="button" class="btn btn-sm btn-outline-success" disabled="@_busy" data-testid="history-radios-add" @onclick="AddRadiosAsync">@(admin ? "Keep them too" : ApprovalText.Ask)</button>
-                        }
-                    </span>
-                }
-                @if (HistoryNotice.IsStored(status))
-                {
-                    <label class="svc-sub svc-switch">
-                        <span class="pref-title">Load history on this device</span>
-                        <span class="form-check form-switch pref-switch @(load.Look == HistoryNotice.LoadLook.Off ? "pref-switch-muted" : "")">
-                            <input class="form-check-input" type="checkbox" role="switch" checked="@load.On" aria-label="@load.Text" title="@load.Text" data-testid="history-load"
-                                   disabled="@(offline || !load.Enabled || _busy)" @onchange="e => OnLoadChangedAsync(e.Value is true)" />
-                        </span>
-                    </label>
+                    <span class="svc-sub pref-summary svc-warn" role="status" data-testid="history-radios">@HistoryNotice.RadiosLeftOut(why)</span>
                 }
                 @if (!offline && approved && Direct)
                 {
@@ -158,14 +140,10 @@
 
     private Step? _confirm;
     private bool _busy;
-    private bool _radiosAsked;
     private string? _error;
-
-    protected override async Task OnParametersSetAsync() => await Sync.LearnSidesAsync(Key);
 
     protected override void OnInitialized()
     {
-        History.OnChanged += Refresh;
         Sync.StatusesChanged += Refresh;
         Sync.OnChanged += Refresh;
         Approvals.Changed += Refresh;
@@ -176,28 +154,7 @@
     private void Refresh() => _ = InvokeAsync(StateHasChanged);
     private void OnConnection(bool _) => Refresh();
 
-    // The load switch is this device's choice: no relay call, no confirm.
-    private async Task OnLoadChangedAsync(bool load)
-    {
-        _error = null;
-        _busy = true; // the switch is disabled until the choice is saved, so a quick second tap cannot race it
-        try { await History.SetLoadHistoryAsync(Key, load); }
-        finally { _busy = false; }
-    }
-
-    // Asking for history also turns loading on, once the server has answered; a failed call changes nothing.
-    private Task AskAsync() => RunAsync(async () =>
-    {
-        await Approvals.AskAsync(ApprovalKinds.History, Key);
-        await History.SetLoadHistoryAsync(Key, true);
-    });
-
-    // The same request again, now with the side radios are on. An admin's own is approved at once, and the line goes.
-    private Task AddRadiosAsync() => RunAsync(async () =>
-    {
-        await Approvals.AskAsync(ApprovalKinds.History, Key);
-        _radiosAsked = Services.Access != ServicesAccess.Admin;
-    });
+    private Task AskAsync() => RunAsync(() => Approvals.AskAsync(ApprovalKinds.History, Key));
 
     private Task EndAsync() => RunAsync(() => Approvals.EndHistoryAsync(Key));
 
@@ -213,7 +170,6 @@
 
     public void Dispose()
     {
-        History.OnChanged -= Refresh;
         Sync.StatusesChanged -= Refresh;
         Sync.OnChanged -= Refresh;
         Approvals.Changed -= Refresh;

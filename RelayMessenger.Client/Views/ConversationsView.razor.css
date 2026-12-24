@@ -158,7 +158,7 @@
 .conv-pill[data-mode=broadcast] .mode-icon, ::deep .conv-pill[data-mode=broadcast] .mode-icon { color: var(--broadcast); }
 /* The notification bell: filled green = on, outline amber = something needed, crossed out grey = off or blocked. */
 .conv-bell.bell-on { color: var(--accent); }
-.conv-bell.bell-pending, .conv-bell.bell-ask { color: #e0b341; }
+.conv-bell.bell-pending, .conv-bell.bell-ask, .conv-bell.bell-allow { color: #e0b341; }
 .conv-bell.bell-denied { color: #ff6b6b; }
 /* The pill's history cloud follows HistoryNotice.CloudStored: green when the relay stores the conversation, grey otherwise. */
 .channel-history-cloud, ::deep .channel-history-cloud { color: var(--text-2); }

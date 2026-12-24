@@ -27,7 +27,7 @@ await openHistory(B);
 let h = await historyState(B), n = await notify();
 const section = await B.ev(`document.querySelector('[data-testid=approval-section]')?.innerText ?? ''`);
 ok('AP.4 the settings page says what needs the admin: History "Not stored on the server." with "Ask the admin" and the public key warning, Notifications "Not asked for yet." with "Ask the admin"',
-  /Needs the admin's approval/i.test(section) && /Not stored on the server/.test(h.status) && h.approval === 'none' && h.ask === 'Ask the admin' && h.loadChecked === null
+  /Needs the admin's approval/i.test(section) && /Not stored on the server/.test(h.status) && h.approval === 'none' && h.ask === 'Ask the admin' && !h.hasSwitch
     && /uses the public default key/.test(h.warning) && n.state === 'ask' && n.status === 'Not asked for yet.' && n.ask === 'Ask the admin', JSON.stringify([h, n]));
 const broadcastRow = await B.ev(`!!document.querySelector('[data-testid=channel-ask-admin]')`);
 ok('AP.4b there is nothing to ask for Broadcast: a relay alone needs no approval, and on the registered stack LongFast is approved in advance', !broadcastRow, `registered ${REGISTERED}`);
@@ -78,11 +78,11 @@ await openCard(B, 'LongFast');
 const stored = `!!document.querySelector('.conv-thread .channel-history-cloud.stored')`;
 const green = await B.waitFor(stored, 20000);
 pill = await pillCloud(B);
-ok('AP.12 B\'s cloud turns filled and green: stored, and B loads it', green && /bi-cloud-check-fill/.test(pill?.icon) && /History: stored, loading/.test(pill.label), JSON.stringify(pill));
+ok('AP.12 B\'s cloud turns filled and green: stored', green && /bi-cloud-check-fill/.test(pill?.icon) && /History: stored/.test(pill.label), JSON.stringify(pill));
 await openHistory(B);
 h = await historyState(B); n = await notify();
-ok('AP.13 the rows: history "Kept on the server for its members." with the load switch on, notifications "Not approved by the admin." with "Ask again"',
-  h.approval === 'approved' && /Kept on the server for its members/.test(h.status) && h.loadChecked === true && h.loadDisabled === false && !h.canEnd
+ok('AP.13 the rows: history "Kept on the server for its members." with no switch of B\'s own, notifications "Not approved by the admin." with "Ask again"',
+  h.approval === 'approved' && /Kept on the server for its members/.test(h.status) && !h.hasSwitch && !h.canEnd
     && n.state === 'denied' && n.status === 'Not approved by the admin.' && n.ask === 'Ask again', JSON.stringify([h, n]));
 await B.ev(`document.querySelector('[data-testid=notify-action]')?.click(); true`);
 ok('AP.14 whoever was told no can ask again', await notifyIs('pending'), JSON.stringify(await notify()));

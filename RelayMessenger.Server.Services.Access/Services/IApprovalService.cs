@@ -9,6 +9,9 @@ internal interface IApprovalService
 
     Task<Outcome<ApprovalStatus>> RequestAsync(string key, ApprovalRequestBody body, CancellationToken ct = default);
 
+    /// <summary>Names the Broadcast side of a channel that has its yes, which then covers it. Asks for nothing, and changes nothing without a yes.</summary>
+    Task<Outcome<ApprovalStatus>> NameSidesAsync(string key, ApprovalSidesBody body, CancellationToken ct = default);
+
     Task<Outcome<ApprovalStatusResponse>> StatusAsync(string key, ApprovalStatusRequest body, CancellationToken ct = default);
 
     Task<Outcome<ApprovalStatus>> WithdrawRequestAsync(string key, ApprovalBody body, CancellationToken ct = default);

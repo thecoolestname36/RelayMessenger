@@ -217,6 +217,9 @@ public static class SendBlockText
     /// <summary>The relay asks for approvals and the app has no address of Relay Services (<see cref="MessageRouterService.CannotAskForBroadcast"/>).</summary>
     public const string CannotAsk = "Broadcast needs an admin's approval on this server, and this app does not know where to ask for it.";
 
+    /// <summary>No connection since the page loaded (<see cref="IMqttService.RelayUnknown"/>): whether this relay asks for approvals is not known.</summary>
+    public const string RelayUnknown = "The app has not reached the server yet, so it cannot tell whether Broadcast needs an admin's approval here. Choose again once it is connected.";
+
     public static string? Of(SendBlock block, string name) => block switch
     {
         SendBlock.NoKey => "Waiting for this node's NODEINFO (public key) before you can message it",

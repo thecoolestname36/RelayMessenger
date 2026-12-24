@@ -236,10 +236,11 @@
             window.addEventListener('unhandledrejection', function (e) { window.relayMessengerNotStarted(e.reason, 3000); });
 
             // One that neither draws nor downloads anything new for a minute has stopped without an error (a download that hangs).
+            // A start that has failed says why already: that reason stays.
             if (window.performance && performance.setResourceTimingBufferSize) performance.setResourceTimingBufferSize(2000);
             var files = 0, since = Date.now();
             var watch = setInterval(function () {
-                if (app.firstElementChild) { clearInterval(watch); return; }
+                if (app.firstElementChild || gaveUp) { clearInterval(watch); return; }
                 var now = performance.getEntriesByType('resource').length;
                 if (now !== files || document.hidden) { files = now; since = Date.now(); return; }
                 if (Date.now() - since > 60000) window.relayMessengerFailed('It takes unusually long. Check the internet connection, then reload.');

@@ -43,7 +43,7 @@ public class ServicesWireTests
     {
         // MVC validates positional records through their constructor parameters (attributes on properties are refused).
         foreach (var type in new[] { typeof(TokenRequest), typeof(ApprovalRequestBody), typeof(ApprovalStatusRequest), typeof(ApprovalBody), typeof(HistorySyncRequest),
-                     typeof(HistoryStatusRequest), typeof(HistoryPageRequest), typeof(PageConversation), 
+                     typeof(HistoryStatusRequest), typeof(HistoryPageRequest),
                      typeof(PushRegistration),
                      typeof(PushUnregisterBody), typeof(ConversationProof) })
         {
@@ -98,7 +98,7 @@ public class ServicesWireTests
         var keyId = new string('c', ChannelKeyId.Length);
         var certificate = Convert.ToBase64String(new byte[ChannelSignature.Length]);
         var entries = Enumerable.Range(0, ServicesLimits.MaxConversations)
-            .Select(i => new PageConversation($"ch:255:{keyId}:{new string('n', 29)}{i:000}", long.MaxValue, certificate)).ToArray();
+            .Select(i => new ConversationProof($"ch:255:{keyId}:{new string('n', 29)}{i:000}", certificate)).ToArray();
         var body = ServicesJson.Serialize(new HistoryPageRequest(entries, long.MaxValue, long.MaxValue, ServicesLimits.MaxPageLimit));
         Assert.InRange(body.Length, 32 * 1024 + 1, ServicesLimits.MaxBodyBytes);
     }

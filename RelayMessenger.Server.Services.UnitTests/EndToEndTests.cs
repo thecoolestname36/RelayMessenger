@@ -137,6 +137,48 @@ public sealed class EndToEndTests
         Assert.Equal(0, (await store.GetUsageAsync()).Total);
     }
 
+    /// <summary>
+    /// History is on or off for a whole channel. It was approved while nothing had been on the air; a radio writes, a member's app names that side,
+    /// and what radios write is stored as well, with no second answer of the admin. Turned off, nothing of either side is left.
+    /// </summary>
+    [Fact]
+    public async Task AChannelsHistory_IsOneSetting_ForWhatIsDirectAndWhatRadiosWrite()
+    {
+        await using var stack = await ServicesStack.StartAsync(store: true);
+        var channel = new TestChannel("Hiking");
+        var user = TestIdentity.Create();
+        var (direct, air) = (channel.DirectProofFor(user), channel.ProofFor(user));
+        await stack.ApproveAsync(user, ApprovalKinds.History, [direct]);
+        await stack.SyncAsync(user, direct);
+        var (radio, gateway) = (await stack.Relay.RadioAsync(), await stack.Relay.RadioAsync());
+        await gateway.SubscribeAsync();
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
+
+        var (status, covered) = await stack.CallAsync<ApprovalStatus>(user, HttpMethod.Post, ServicesRoutes.ApprovalSides, new ApprovalSidesBody(ApprovalKinds.History, [direct, air]));
+        Assert.Equal((HttpStatusCode.OK, ApprovalStates.Approved), (status, covered!.State));
+        await stack.SyncAsync(user, direct, air);
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
+        await RadioSendsAsync(radio, 0x1001, 1, "Hiking", channel.Hash);
+        var session = await stack.Relay.WebAsync(user);
+        await session.JoinAsync(channel.Direct);
+        await SendToChannelAsync(session, channel, id: 7, "hello");
+        await stack.WaitStoredAsync(user, air, 1);
+        await stack.WaitStoredAsync(user, direct, 1);
+
+        using var http = new HttpClient();
+        var store = stack.StoreRepository(http);
+        Assert.Equal(2, (await store.GetUsageAsync()).Total);
+        await stack.TakeBackAsync(ApprovalKinds.History, direct);
+        Assert.Equal(0, (await store.GetUsageAsync()).Total);
+        Assert.Empty((await stack.PageAsync(user, direct, air)).Packets);
+        stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
+        await RadioSendsAsync(radio, 0x1001, 2, "Hiking", channel.Hash);
+        await SendToChannelAsync(session, channel, id: 8, "still there?");
+        await stack.Relay.SentinelAsync(radio, gateway); // the radio's has been through the relay, and the web app's was acknowledged
+        await Task.Delay(100);
+        Assert.Equal(0, (await store.GetUsageAsync()).Total);
+    }
+
     [Fact]
     public async Task ADirectChannelsTexts_AreStored_AndServedToMembersOnly_FromWhenTheyJoined()
     {

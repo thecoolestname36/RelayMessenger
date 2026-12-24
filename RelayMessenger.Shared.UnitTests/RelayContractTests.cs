@@ -56,11 +56,12 @@ public class RelayIdentityProofTests
     {
         var (priv, pub) = NewIdentity();
         var (oneTime, challenge) = RelayIdentityProof.CreateChallenge();
-        foreach (var (asked, used) in new[] { (RelayIdentityProof.LoginTo.Services, RelayIdentityProof.LoginTo.Relay), (RelayIdentityProof.LoginTo.Relay, RelayIdentityProof.LoginTo.Services) })
+        var logins = Enum.GetValues<RelayIdentityProof.LoginTo>();
+        foreach (var asked in logins)
         {
             var answer = RelayIdentityProof.Answer(asked, priv, challenge, "web-0123456789abcdef")!;
-            Assert.True(RelayIdentityProof.Verify(asked, oneTime, pub, challenge, "web-0123456789abcdef", answer));
-            Assert.False(RelayIdentityProof.Verify(used, oneTime, pub, challenge, "web-0123456789abcdef", answer));
+            // The two of Relay Services at the relay as well: an answer to be asked for approvals opens no MQTT session that reads.
+            foreach (var used in logins) Assert.Equal(asked == used, RelayIdentityProof.Verify(used, oneTime, pub, challenge, "web-0123456789abcdef", answer));
         }
     }
 

@@ -479,7 +479,7 @@ public class ScreenViewsTests
     public void TheDialogsOfATakeBack_SayForWhom_AndThatHistoryIsDeleted()
     {
         var history = ApprovalText.TakeBackQuestion(ApprovalKinds.History, "Hikers", message: false);
-        Assert.Equal(("Take back history for Hikers?", "Take back and delete"), (history.Title, history.Action));
+        Assert.Equal(("Turn off history for Hikers?", "Turn off and delete"), (history.Title, history.Action));
         Assert.Contains("all its members", history.Body);
         var broadcast = ApprovalText.TakeBackQuestion(ApprovalKinds.Broadcast, "Ann", message: true);
         Assert.Equal("Take back", broadcast.Action);

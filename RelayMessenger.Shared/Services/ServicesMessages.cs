@@ -54,6 +54,14 @@ public sealed record ApprovalRequestBody(
     [Range(0, ServicesLimits.MaxChannelNumber)] int? Number = null,
     [MaxLength(9)] string? PeerNode = null);
 
+/// <summary>
+/// The two sides of one channel, each with its certificate, for a service (<paramref name="What"/>) that is approved for it: the approval was
+/// given before the server knew the Broadcast side.
+/// </summary>
+public sealed record ApprovalSidesBody(
+    [Required, MaxLength(16)] string What,
+    [Required, MinLength(ServicesLimits.MaxSides), MaxLength(ServicesLimits.MaxSides)] ConversationProof[] Conversations);
+
 /// <summary>How far is this service approved for these conversations?</summary>
 public sealed record ApprovalStatusRequest(
     [Required, MaxLength(16)] string What,
@@ -137,22 +145,12 @@ public sealed record HistoryStatusRequest(
 public sealed record HistoryStatusResponse(HistoryStatus[] Statuses);
 
 /// <summary>
-/// One conversation of a page: nothing older than <paramref name="FromMs"/> (relay time; null = everything stored), and for a
-/// channel the caller's member certificate (<paramref name="Proof"/>). The caller must be a member of every conversation of a
-/// page, or the whole page is refused.
-/// </summary>
-public sealed record PageConversation(
-    [Required, MaxLength(KeyedConversationId.MaxLength)] string Id,
-    long? FromMs = null,
-    [MaxLength(ChannelSignature.Base64Length)] string? Proof = null);
-
-/// <summary>
 /// One page of a hole: packets with relay time in (<paramref name="After"/>, <paramref name="Before"/>] (null = now), newest
 /// first across the conversations, at most <paramref name="Limit"/>. The next page is asked only after this one was handled,
 /// with <c>Before</c> = <see cref="HistoryPageResponse.NextBeforeMs"/> (relay times are unique per bucket).
 /// </summary>
 public sealed record HistoryPageRequest(
-    [Required, MaxLength(ServicesLimits.MaxConversations)] PageConversation[] Conversations,
+    [Required, MaxLength(ServicesLimits.MaxConversations)] ConversationProof[] Conversations,
     long After,
     long? Before,
     [Range(1, ServicesLimits.MaxPageLimit)] int Limit);

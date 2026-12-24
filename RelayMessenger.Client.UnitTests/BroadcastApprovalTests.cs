@@ -186,6 +186,40 @@ public class BroadcastApprovalTests
         Assert.Single(a.MeshPublished);
     }
 
+    /// <summary>
+    /// "Radios do not get what you write" was dismissed while the request waited. Once the channel was on the air and the approval is taken
+    /// back, it is news again (docs/conversation-modes-plan.md §9).
+    /// </summary>
+    [Fact]
+    public async Task TheRadiosLine_ThatWasDismissedWhileTheRequestWaited_IsBack_OnceTheChannelWasOnTheAir()
+    {
+        var a = await AskedAsync();
+        a.Approvals.Set(Name, ApprovalState.Pending); // the user chose Broadcast, and the admin has not answered
+        Assert.Equal((null, DeliveryMode.Direct), (a.Channels.Find(Name)!.Number, a.Router.SendsAs(ConversationKey.ForChannel(Name))));
+        await a.Channels.HideRadiosNoteAsync(Name);
+
+        a.Approvals.Set(Name, ApprovalState.Approved, 3);
+        Assert.Equal(DeliveryMode.Broadcast, a.Router.SendsAs(ConversationKey.ForChannel(Name)));
+        a.Approvals.Set(Name, ApprovalState.Denied);
+
+        Assert.Equal(DeliveryMode.Direct, a.Router.SendsAs(ConversationKey.ForChannel(Name)));
+        Assert.False(a.Channels.Find(Name)!.RadiosNoteHidden);
+    }
+
+    /// <summary>A number alone puts nothing on the air where the member sends Direct: the line stays dismissed.</summary>
+    [Fact]
+    public async Task ANumber_ForAChannelTheMemberSendsDirectIn_LeavesTheRadiosLineDismissed()
+    {
+        var a = await AskedAsync();
+        await a.Channels.SetModeAsync(Name, DeliveryMode.Direct);
+        await a.Channels.HideRadiosNoteAsync(Name);
+
+        a.Approvals.Set(Name, ApprovalState.Approved, 3); // somebody else asked for Broadcast
+
+        Assert.Equal(3, a.Channels.Find(Name)!.Number);
+        Assert.True(a.Channels.Find(Name)!.RadiosNoteHidden);
+    }
+
     /// <summary>A link brings its own number; what the approval says replaces it as soon as it is known.</summary>
     [Fact]
     public async Task AJoinedChannel_KeepsTheLinksNumber_OnlyUntilTheApprovalIsKnown()
@@ -279,6 +313,33 @@ public class BroadcastApprovalTests
         Assert.True(a.Router.CannotAskForBroadcast);
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => a.Router.AskForBroadcastAsync(ConversationKey.ForChannel(Name), 1));
         Assert.Equal(SendBlockText.CannotAsk, ex.Message);
+        Assert.Empty(a.Approvals.Asked);
+    }
+
+    /// <summary>
+    /// Before the first connection the app does not know whether this relay asks. A choice made then would ask no admin where one is
+    /// needed, and the conversation would be closed for writing once the app connects.
+    /// </summary>
+    [Fact]
+    public async Task BeforeTheFirstConnection_BroadcastCannotBeChosen_AndNothingChanges()
+    {
+        var a = await DirectPeer.StartAsync(_relay, "Ann");
+        a.Mqtt.SetupGet(m => m.RelayUnknown).Returns(true);
+        var b = await DirectPeer.StartAsync(_relay, "Bob");
+        a.Know(b);
+        a.OpenThread(b);
+        await a.Channels.SetModeAsync(Name, DeliveryMode.Direct);
+        var (message, channel) = (With(b.Me), ConversationKey.ForChannel(Name));
+
+        foreach (var conversation in new[] { message, channel })
+            Assert.Equal(SendBlockText.RelayUnknown, (await Assert.ThrowsAsync<InvalidOperationException>(() => a.Router.ChooseBroadcastAsync(conversation, 1))).Message);
+        Assert.Empty(a.Approvals.Asked);
+        Assert.Equal((DeliveryMode.Direct, DeliveryMode.Direct), (a.Delivery.ModeOf(b.Me.NodeNum), a.Channels.Find(Name)!.Mode));
+
+        a.Mqtt.SetupGet(m => m.RelayUnknown).Returns(false); // connected, to a relay alone: the choice is the user's own
+        await a.Router.ChooseBroadcastAsync(channel, 1);
+        await a.Router.ChooseBroadcastAsync(message);
+        Assert.Equal((DeliveryMode.Broadcast, DeliveryMode.Broadcast), (a.Delivery.ModeOf(b.Me.NodeNum), a.Channels.Find(Name)!.Mode));
         Assert.Empty(a.Approvals.Asked);
     }
 

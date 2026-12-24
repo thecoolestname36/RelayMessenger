@@ -187,7 +187,7 @@ internal sealed class HistoryFixture : IDisposable
     /// <summary>Everything stored of these conversations that this person is given.</summary>
     public async Task<IReadOnlyList<HistoryPacket>> AllAsync(Person who, params KeyedConversationId[] conversations)
     {
-        var page = await Service.PageAsync(who.Caller, new HistoryPageRequest(conversations.Select(c => Chans.Page(who, c)).ToArray(), 0, null, 500));
+        var page = await Service.PageAsync(who.Caller, new HistoryPageRequest(conversations.Select(c => Chans.Entry(who, c)).ToArray(), 0, null, 500));
         Assert.True(page.IsOk);
         return page.Value.Packets;
     }

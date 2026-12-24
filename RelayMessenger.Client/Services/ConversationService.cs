@@ -126,6 +126,9 @@ public sealed class ConversationService : IDisposable
         if (changed) { SaveReadMarkers(); OnChanged?.Invoke(); }
     }
 
+    /// <summary>Tests: the conversation's read marker, null for none.</summary>
+    internal DateTime? ReadMarkerOf(ConversationKey key) { lock (_gate) return _readMarkers.TryGetValue(key, out var at) ? at : null; }
+
     /// <summary>
     /// The one list (docs/conversation-modes-plan.md §9): channels and messages together, the newest message first. What has no
     /// message stands at the end, by name.

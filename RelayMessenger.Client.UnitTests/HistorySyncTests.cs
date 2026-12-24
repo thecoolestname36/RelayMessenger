@@ -27,7 +27,6 @@ public class HistorySyncTests
     private readonly ChannelService _channels;
     private readonly MessageRouterService _router;
     private readonly ConversationService _conversations;
-    private readonly HistoryChoiceService _choices;
     private readonly FakeRelayServices _services = new();
     private readonly FakeVisibility _visibility = new();
     private readonly List<HistorySync> _created = new();
@@ -67,7 +66,6 @@ public class HistorySyncTests
         _router.InboundSlice = TimeSpan.MaxValue;
         _conversations = new ConversationService(_router, _channels, _nodes);
         _router.StartAsync().GetAwaiter().GetResult();
-        _choices = new HistoryChoiceService(_channels, _storage.Object, _mqtt.Object, _identity);
 
         _pages = _ => new HistoryPageResponse([], false, _asOf);
         _services.Handle = (method, route, body) => route switch
@@ -90,7 +88,7 @@ public class HistorySyncTests
             {
                 if (_beforeHandled is { } gate) await gate();
                 lock (_handled) _handled.Add((topic, at));
-            }, _channels, _conversations, _choices, _identity, _ids, _storage.Object, _approvals,
+            }, _channels, _conversations, _identity, _ids, _storage.Object, _approvals,
             addPageHideFlush: null, visibility: _visibility, logger: NullLogger<HistorySync>.Instance,
             saveHeld: () => { lock (_order) _order.Add("held"); return Task.CompletedTask; },
             flushArchive: () => { lock (_order) _order.Add("flush"); return Task.CompletedTask; })
@@ -184,7 +182,7 @@ public class HistorySyncTests
         // status
         _services.RaiseStatusChanged(AirId);
         await Until(() => _services.To(ServicesRoutes.HistoryStatus).Count > 0);
-        Assert.True(Certifies(AirId, ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus).Last().Body!).Conversations.Single().Proof));
+        Assert.True(Certifies(AirId, ((HistoryStatusRequest)_services.To(ServicesRoutes.HistoryStatus)[0].Body!).Conversations.Single().Proof));
     }
 
     [Fact]
@@ -503,7 +501,7 @@ public class HistorySyncTests
         Connect();
         await Until(() => sync.LastError is not null);
         await Task.Delay(150);
-        Assert.Equal(RelayHistoryService.NotOffered, sync.LastError);
+        Assert.Equal(HistoryErrors.NotOffered, sync.LastError);
         Assert.Single(Syncs());
     }
 
@@ -551,28 +549,113 @@ public class HistorySyncTests
         await Until(() => Pages().Count > seen && !sync.IsPending);
     }
 
-    [Fact]
-    public async Task HistoryApprovedForTheDirectSideAlone_LeavesOutRadios_UntilTheOtherSideIsStoredToo()
+    /// <summary>
+    /// A server that has the channel's history by its Direct side alone, and answers with <paramref name="named"/> when the app names both. Stored of
+    /// the Broadcast side: what <paramref name="radiosToo"/> says.
+    /// </summary>
+    private void ApprovedByTheDirectSideAlone(Func<bool> radiosToo, Func<(int, object?, string?)> named)
     {
-        await _identity.GetAsync();
         var answer = _services.Handle;
-        var radiosToo = false;
+        HistoryStatus Status(ConversationProof c) => new(c.Id, c.Id == ChanId || radiosToo());
         _services.Handle = (method, route, body) => route switch
         {
-            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, c.Id == ChanId)).ToArray(), _epoch), null),
-            ServicesRoutes.HistoryStatus => (200, new HistoryStatusResponse(((HistoryStatusRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, radiosToo)).ToArray()), null),
+            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(Status).ToArray(), _epoch), null),
+            ServicesRoutes.HistoryStatus => (200, new HistoryStatusResponse(((HistoryStatusRequest)body!).Conversations.Select(Status).ToArray()), null),
+            ServicesRoutes.ApprovalSides => named(),
             _ => answer!(method, route, body),
         };
-        var sync = NewSync();
-        Assert.False(sync.LeavesOutRadios(ChanKey)); // nobody has said
-        Connect();
-        await Until(() => !sync.IsPending && sync.Statuses.Count > 1);
-        Assert.True(sync.GetStatus(ChanKey)!.Stored);
-        Assert.True(sync.LeavesOutRadios(ChanKey));
+    }
 
-        radiosToo = true;
-        _services.RaiseStatusChanged(AirId);
-        await Until(() => !sync.LeavesOutRadios(ChanKey));
+    private List<ApprovalSidesBody> Named() => _services.To(ServicesRoutes.ApprovalSides).Select(c => (ApprovalSidesBody)c.Body!).ToList();
+
+    [Fact]
+    public async Task HistoryApprovedForTheDirectSideAlone_CoversRadios_OnceTheAppNamesBothSides_WithNobodyAsked()
+    {
+        await _identity.GetAsync();
+        var covered = false;
+        ApprovedByTheDirectSideAlone(() => covered, () => { covered = true; return (200, new ApprovalStatus(AirId, ApprovalStates.Approved), null); });
+        var sync = NewSync();
+        Connect();
+        await Until(() => sync.Statuses.GetValueOrDefault(AirId) is { Stored: true });
+
+        var named = Assert.Single(Named());
+        Assert.Equal((ApprovalKinds.History, ChanId, AirId), (named.What, named.Conversations[0].Id, named.Conversations[1].Id));
+        Assert.All(named.Conversations, c => Assert.True(Certifies(c.Id, c.Proof)));
+        Assert.Empty(_services.To(ServicesRoutes.ApprovalRequests)); // no request, so no admin has to answer
+        Assert.Null(sync.RadiosLeftOut(ChanKey));
+        for (var i = 0; i < 5; i++) _services.RaiseStatusChanged(ChanId);
+        await Task.Delay(100);
+        Assert.Single(Named());
+    }
+
+    [Fact]
+    public async Task WhenTheServerRefusesTheOtherSide_TheRowSaysWhy_AndItIsNamedAgainOnTheNextConnectionOnly()
+    {
+        await _identity.GetAsync();
+        ApprovedByTheDirectSideAlone(() => false, () => (409, null, ServicesErrors.NameTaken));
+        var sync = NewSync();
+        Assert.Null(sync.RadiosLeftOut(ChanKey)); // nobody has said
+        Connect();
+        await Until(() => sync.RadiosLeftOut(ChanKey) is not null);
+
+        Assert.Equal(ServicesErrors.NameTaken, sync.RadiosLeftOut(ChanKey)!.Code);
+        Assert.True(sync.GetStatus(ChanKey)!.Stored); // the history is on all the same
+        for (var i = 0; i < 5; i++) _services.RaiseStatusChanged(ChanId);
+        await Task.Delay(100);
+        Assert.Single(Named());
+
+        Connect();
+        await Until(() => Named().Count == 2);
+    }
+
+    [Fact]
+    public async Task AServerThatIsNotReadyForTheOtherSide_IsToldAgainAtTheNextStatus_AndNothingIsSaid()
+    {
+        await _identity.GetAsync();
+        var ready = false;
+        ApprovedByTheDirectSideAlone(() => ready, () => ready ? (200, new ApprovalStatus(AirId, ApprovalStates.Approved), null) : (503, null, ServicesErrors.NotReady));
+        var sync = NewSync();
+        Connect();
+        await Until(() => Named().Count == 1);
+        await Task.Delay(50);
+        Assert.Null(sync.RadiosLeftOut(ChanKey));
+
+        ready = true;
+        _services.RaiseStatusChanged(ChanId);
+        await Until(() => sync.Statuses.GetValueOrDefault(AirId) is { Stored: true });
+        Assert.Equal(2, Named().Count);
+    }
+
+    /// <summary>
+    /// The app was away while Ann wrote in a channel where only we had written; when it is back, a radio's side joins the set too. That is no new
+    /// conversation, so what Ann wrote is not taken for read.
+    /// </summary>
+    [Fact]
+    public async Task ASecondSideOfAChannelThatIsFollowed_LeavesItsReadMarkerAlone()
+    {
+        await _channels.SaveAsync([new ChannelConfig("Hikers", ConvertKey(7))]);
+        var key = ConversationKey.ForChannel("Hikers");
+        await _identity.GetAsync();
+        var sync = NewSync();
+        Connect();
+        await Until(() => !sync.IsPending && Syncs().Count == 1);
+        var before = _conversations.ReadMarkerOf(key);
+        Assert.NotNull(before); // the control: the channel's own first side did get one
+        await Task.Delay(20);
+
+        await _channels.SetNumberAsync("Hikers", 2); // it may broadcast: from now on both sides are in the set
+        await Until(() => Syncs().Any(s => s.Conversations.Length == 2) && !sync.IsPending);
+        Assert.Equal(before, _conversations.ReadMarkerOf(key));
+
+        // And the same for one that comes up while the app is away.
+        await _channels.SetNumberAsync("Hikers", null);
+        await Until(() => Syncs()[^1].Conversations.Length == 1 && !sync.IsPending);
+        _mqtt.SetupGet(m => m.IsConnected).Returns(false);
+        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, false);
+        await _channels.SetNumberAsync("Hikers", 2);
+        Connect();
+        await Until(() => Syncs()[^1].Conversations.Length == 2 && !sync.IsPending);
+        Assert.Equal(before, _conversations.ReadMarkerOf(key));
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.Extensions.Primitives;
 
 namespace RelayMessenger.Server.Relay.Hosting;
 
@@ -15,6 +16,40 @@ public sealed record HostedEndpoint(string Name, string Scheme, string Host, int
 
     /// <summary>True for <c>localhost</c> and loopback IP addresses; <c>*</c>, <c>+</c> and LAN addresses are reachable from the network.</summary>
     public bool IsLoopback => Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || (IPAddress.TryParse(Host, out var ip) && IPAddress.IsLoopback(ip));
+}
+
+/// <summary>
+/// The ports by which the relay tells who may log in, as the settings have them now. Kestrel binds a changed endpoint while the relay runs
+/// (<c>reloadOnChange</c>), so these are read again as well. Settings that cannot be used leave them as they were.
+/// </summary>
+public sealed class EndpointPorts
+{
+    private readonly IConfiguration _configuration;
+    private volatile IReadOnlyList<HostedEndpoint> _endpoints;
+
+    /// <summary>Throws on settings that cannot be used, so the relay does not start with them.</summary>
+    public EndpointPorts(IConfiguration configuration)
+    {
+        _configuration = configuration;
+        _endpoints = HostingEndpoints.Read(configuration);
+    }
+
+    public IReadOnlyList<HostedEndpoint> Endpoints => _endpoints;
+    public int Radio => HostingEndpoints.RadioPort(_endpoints);
+    public int Services => HostingEndpoints.ServicesPort(_endpoints);
+
+    /// <summary>Reads them again at each change of the settings, until the result is disposed.</summary>
+    public IDisposable Follow(ILogger logger) => ChangeToken.OnChange(_configuration.GetReloadToken, () =>
+    {
+        try
+        {
+            var next = HostingEndpoints.Read(_configuration);
+            if (next.SequenceEqual(_endpoints)) return;
+            _endpoints = next;
+            HostingEndpoints.Log(next, logger);
+        }
+        catch (InvalidOperationException ex) { logger.LogError("The changed endpoints cannot be used, the relay goes on with those it had: {Reason}", ex.Message); }
+    });
 }
 
 /// <summary>

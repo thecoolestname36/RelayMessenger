@@ -180,7 +180,7 @@ public sealed class HostTests : IDisposable
         var channel = new TestChannel("Hiking");
 
         var notAMember = await client.SendAsync(Authorized(HttpMethod.Post, ServicesRoutes.ApprovalRequests, aliceToken,
-            new ApprovalRequestBody(ApprovalKinds.Broadcast, [new ConversationProof(channel.Id.ToString())], "Alice", 2))); // no certificate
+            new ApprovalRequestBody(ApprovalKinds.Broadcast, [channel.DirectProofFor(alice), new ConversationProof(channel.Id.ToString())], "Alice", 2))); // no certificate for the second
         Assert.Equal(HttpStatusCode.Forbidden, notAMember.StatusCode);
         var asked = await client.SendAsync(Authorized(HttpMethod.Post, ServicesRoutes.ApprovalRequests, aliceToken,
             new ApprovalRequestBody(ApprovalKinds.Broadcast, channel.SidesFor(alice), "Alice", 2)));

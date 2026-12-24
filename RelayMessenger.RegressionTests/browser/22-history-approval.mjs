@@ -1,7 +1,7 @@
-// HS: history approval and the load switch (docs/conversation-modes-plan.md §6, §7, docs/history-sync-plan.md). On a conversation's
-// settings page (a channel's editor, a message's page) the History row asks an admin to have it stored; "Load history" is this device's
-// own switch. History is synced, not fetched: the app streams the holes of every loaded conversation on each connect, so a switch decides
-// whether a conversation is in the sync set, and turning it back on sets a starting point (fromMs = now) that older history never crosses.
+// HS: history approval (docs/conversation-modes-plan.md §6, §7, docs/history-sync-plan.md). On a conversation's
+// settings page (a channel's editor, a message's page) the History row asks an admin to have it stored. It is one setting for the whole
+// conversation and everybody in it: on, the server stores it and every member's app loads it; off, the server deletes all of it. Nobody has a
+// switch of their own. History is synced, not fetched: the app streams the holes of every conversation on each connect.
 // A member of a channel gets what was stored from the moment the server first saw it in the approved channel, so a newcomer gets nothing
 // from before; taking an approval back deletes what is stored; either of two people ends the history of their messages.
 // A is the admin (localhost, the run's admin key: an earlier script may have given A another identity), B a second user (127.0.0.1).
@@ -19,7 +19,7 @@ const NAME = `Hs${TAG.slice(0, 4)}`, ASK = `Rq${TAG.slice(0, 4)}`, JOIN = `Jn${T
 const chans = JSON.stringify([broadcastChannel('LongFast', 'AQ==', 0), broadcastChannel(NAME, KEY, 1), broadcastChannel(ASK, RKEY, 2), broadcastChannel(JOIN, JKEY, 3)]);
 // B has no JOIN channel: it joins it by a link. Staged once per run: a reopened tab keeps what the checks changed.
 const chansB = JSON.stringify([broadcastChannel(NAME, KEY, 1), broadcastChannel(ASK, RKEY, 2)]);
-const stage = (c, extra = '') => `try { if (localStorage.getItem('staged22') !== '${TAG}') { localStorage.setItem('staged22', '${TAG}'); ${extra} localStorage.setItem('mesh_channels', ${JSON.stringify(c)}); localStorage.setItem('mesh_participating', '1'); localStorage.removeItem('history_dm_choice'); localStorage.removeItem('history_sync'); } } catch {}`;
+const stage = (c, extra = '') => `try { if (localStorage.getItem('staged22') !== '${TAG}') { localStorage.setItem('staged22', '${TAG}'); ${extra} localStorage.setItem('mesh_channels', ${JSON.stringify(c)}); localStorage.setItem('mesh_participating', '1'); localStorage.removeItem('history_sync'); } } catch {}`;
 const KEYFILE = path.join(RUN, 'admin.key');
 const ADMIN_KEY = fs.readFileSync(KEYFILE, 'utf8').trim();
 const adminIdentity = JSON.stringify(JSON.stringify({ LongName: 'Admin', ShortName: 'ADM', PrivateKey: ADMIN_KEY }));
@@ -31,12 +31,8 @@ const saved = (p, name) => p.ev(`JSON.parse(localStorage.getItem('mesh_channels'
 const threadText = p => p.ev(`document.querySelector('.conv-messages')?.textContent ?? ''`);
 const click = (p, id) => p.ev(`(()=>{const e=document.querySelector('[data-testid=${id}]'); e?.click(); return !!e})()`);
 const textOf = (p, id) => p.ev(`document.querySelector('[data-testid=${id}]')?.innerText.replace(/\\s+/g, ' ').trim() ?? null`);
-const loadClick = p => click(p, 'history-load').then(() => sleep(800));
-const muted = p => p.ev(`!!document.querySelector('[data-testid=history-load]')?.closest('.pref-switch')?.classList.contains('pref-switch-muted')`);
 const stored = (p, ms = 20000) => p.waitFor(`!!document.querySelector('.conv-thread .channel-history-cloud.stored')`, ms);
 const approval = (p, state, ms = 20000) => p.waitFor(`document.querySelector('[data-testid=history-approval]')?.dataset.state === '${state}'`, ms);
-const loadShown = (p, ms = 20000) => p.waitFor(`!!document.querySelector('[data-testid=history-load]')`, ms);
-const loadGone = (p, ms = 20000) => p.waitFor(`!document.querySelector('[data-testid=history-load]')`, ms);
 /** A conversation card on the list: its preview line and unread badge (null when there is no such card). Goes back to the list first. */
 async function card(p, t) {
   await p.ev(`document.querySelector('.conv-thread .conv-back')?.click()`);
@@ -59,7 +55,7 @@ async function storedRows(p) {
   await p.waitFor(`/packets stored/.test(document.querySelector('[data-testid=admin-history]')?.textContent ?? '')`, 15000);
   return p.ev(`[...document.querySelectorAll('[data-testid=admin-history] .conn-admin-row .pref-title')].map(e => e.textContent.trim())`);
 }
-/** Takes the history approval of the open settings page back ("Take back", then the question's button), or cancels the question. */
+/** Turns the history off on the open settings page ("Turn off", then the question's button), or cancels the question. */
 async function takeBack(p, confirm) {
   await p.waitFor(`!!document.querySelector('[data-testid=settings-take-back][data-what=history]')`, 10000);
   await p.ev(`document.querySelector('[data-testid=settings-take-back][data-what=history]')?.click()`);
@@ -95,15 +91,15 @@ await click(A, 'history-ask');
 await A.waitFor(`!!document.querySelector('[data-testid=history-ask-confirm]')`, 5000);
 const own = await textOf(A, 'history-ask-confirm');
 await click(A, 'history-ask-no');
-ok('HS.1 nothing stored: the status says so, there is no load switch, the admin\'s button reads Approve, the cloud is slashed, and the confirm step warns who can read (own key)',
-  h.status === 'Not stored on the server.' && h.approval === 'none' && h.ask === 'Approve' && h.loadChecked === null && h.warning === null && /bi-cloud-slash/.test(pill0?.icon)
+ok('HS.1 nothing stored: the status says so, the admin\'s button reads Approve, the cloud is slashed, and the confirm step warns who can read (own key)',
+  h.status === 'Not stored on the server.' && h.approval === 'none' && h.ask === 'Approve' && !h.hasSwitch && h.warning === null && /bi-cloud-slash/.test(pill0?.icon)
     && own.includes('Only this conversation\'s members can download its history from the server.') && !/default key/.test(own), JSON.stringify([h, pill0, own]));
 await closeHistory(A);
 ok('HS.1b A approves it (settings page → History → Approve → confirm): an admin\'s own request is approved at once', (await askHistory(A)) === 'approved');
 await openHistory(A);
-await loadShown(A);
+await approval(A, 'approved');
 h = await historyState(A);
-ok('HS.2 approved: "Kept on the server for its members.", the load switch is there, on and enabled, no button asks', h.status === 'Kept on the server for its members.' && h.approval === 'approved' && h.ask === null && h.loadChecked === true && h.loadDisabled === false && !(await muted(A)), JSON.stringify(h));
+ok('HS.2 approved: "Kept on the server for its members.", no button asks, and there is no switch of one\'s own', h.status === 'Kept on the server for its members.' && h.approval === 'approved' && h.ask === null && !h.hasSwitch, JSON.stringify(h));
 await closeHistory(A);
 const pill1 = await pillCloud(A);
 ok('HS.2b the thread header\'s cloud is filled and green', /bi-cloud-check-fill/.test(pill1?.icon) && pill1.stored, JSON.stringify(pill1));
@@ -125,8 +121,8 @@ await openHistory(B);
 h = await historyState(B);
 await openAdmin(A);
 const askedForName = (await pendingRequests(A)).filter(r => r.what === 'history' && r.text.includes(NAME));
-ok('HS.3b B has asked nobody: the cloud is filled green, the status says kept, the switch is on, and B is offered no button to ask or to take back',
-  /bi-cloud-check-fill/.test(pill2.icon) && pill2.stored && h.approval === 'approved' && h.status === 'Kept on the server for its members.' && h.loadChecked === true && h.ask === null && !h.canEnd
+ok('HS.3b B has asked nobody: the cloud is filled green, the status says kept, and B is offered no switch and no button to ask or to turn it off',
+  /bi-cloud-check-fill/.test(pill2.icon) && pill2.stored && h.approval === 'approved' && h.status === 'Kept on the server for its members.' && !h.hasSwitch && h.ask === null && !h.canEnd
     && !(await B.ev(`!!document.querySelector('[data-testid=settings-take-back]')`)) && askedForName.length === 0, JSON.stringify([pill2, h, askedForName]));
 await closeHistory(B);
 
@@ -139,7 +135,7 @@ ok('HS.4a asking first confirms, with who can read what is stored, and the butto
 await approval(B, 'pending');
 await B.waitFor(`!!document.querySelector('[data-testid=history-cancel]')`, 5000); // the hub may tell of the request before the answer says that it is B's own
 h = await historyState(B);
-ok('HS.4b then it waits: "Waiting for the admin\'s approval.", nothing more to tap but "Cancel request"', h.approval === 'pending' && h.status === 'Waiting for the admin\'s approval.' && h.ask === null && h.canCancel && h.loadChecked === null, JSON.stringify(h));
+ok('HS.4b then it waits: "Waiting for the admin\'s approval.", nothing more to tap but "Cancel request"', h.approval === 'pending' && h.status === 'Waiting for the admin\'s approval.' && h.ask === null && h.canCancel, JSON.stringify(h));
 await openAdmin(A);
 let req = (await pendingRequests(A)).find(r => r.what === 'history' && r.text.includes(ASK));
 ok('HS.4 the request reaches the admin: B\'s node, the channel and what is asked for', !!req && req.text.includes(b.node) && /History for/.test(req.text), JSON.stringify(req));
@@ -152,12 +148,12 @@ await approval(B, 'pending');
 await openAdmin(A);
 ok('HS.6a the admin approves the second request', await answerRequest(A, 'history', ASK));
 await approval(B, 'approved');
-const live = await loadShown(B);
+const live = await B.waitFor(`document.querySelector('[data-testid=history-status]')?.textContent.trim() === 'Kept on the server for its members.'`, 20000);
 h = await historyState(B);
-ok('HS.6 the open page turns to kept with the load switch on, no reload, and the server says it is approved', live && h.approval === 'approved' && h.loadChecked === true && await B.ev(`window.__hs22 === 1`) && approvalStatus('history', channelSpec(ASK, RKEY)).out.startsWith('approved'), JSON.stringify(h));
+ok('HS.6 the open page turns to kept, no reload, and the server says it is approved', live && h.approval === 'approved' && await B.ev(`window.__hs22 === 1`) && approvalStatus('history', channelSpec(ASK, RKEY)).out.startsWith('approved'), JSON.stringify(h));
 await closeHistory(B);
 
-// ---- Taking back: a question first, then what is stored is deleted and every member's page follows ----
+// ---- Turning it off: a question first, then what is stored is deleted and every member's page follows ----
 await openConversation(B, NAME);
 await openHistory(B);
 await B.ev(`window.__hs22 = 1`);
@@ -166,92 +162,45 @@ await openConversation(A, NAME);
 await openHistory(A);
 const question = await takeBack(A, false);
 h = await historyState(A);
-ok('HS.7 "Take back" asks first, saying the stored history is deleted at once for all members; Cancel keeps it approved', /The server deletes the stored history at once, for all its members\. This can't be undone/.test(question) && h.approval === 'approved' && h.loadChecked === true, JSON.stringify([question, h]));
+ok('HS.7 "Turn off" asks first, saying that everything stored is deleted at once for all members; Cancel keeps it on', /^Turn off history for/.test(question) && /The server deletes everything it has stored of this conversation at once, for all its members\. This can't be undone/.test(question) && h.approval === 'approved', JSON.stringify([question, h]));
 await takeBack(A, true);
 await approval(A, 'denied');
 h = await historyState(A);
-ok('HS.8 taken back: "Not approved by the admin.", the load switch is gone, and the admin can approve again', h.status === 'Not approved by the admin.' && h.loadChecked === null && h.ask === 'Approve', JSON.stringify(h));
+ok('HS.8 turned off: "Not approved by the admin.", and the admin can approve again', h.status === 'Not approved by the admin.' && h.ask === 'Approve', JSON.stringify(h));
 await closeHistory(A);
 const after = await storedRows(A);
 ok('HS.8b what was stored of the channel is deleted: the admin\'s storage list held it before and holds it no more', before.includes(NAME) && !after.includes(NAME), JSON.stringify({ before, after }));
-const greyed = await loadGone(B);
+const greyed = await approval(B, 'denied');
 h = await historyState(B);
-ok('HS.9 B\'s open settings page follows with no reload: no load switch, "Not approved by the admin."', greyed && h.status === 'Not approved by the admin.' && await B.ev(`window.__hs22 === 1`), JSON.stringify(h));
-ok('HS.9b and B\'s own choice is kept (nothing wrote "off")', (await saved(B, NAME)).LoadHistory !== false, JSON.stringify(await saved(B, NAME)));
+ok('HS.9 B\'s open settings page follows with no reload: "Not approved by the admin."', greyed && h.status === 'Not approved by the admin.' && await B.ev(`window.__hs22 === 1`), JSON.stringify(h));
 await openConversation(A, NAME);
 await openHistory(A);
 await A.waitFor(`document.querySelector('[data-testid=history-ask]')?.disabled === false`, 10000);
-await askHere(A); // as for a first approval: it names what the channel is now
-const back = await loadShown(B);
-ok('HS.9c A approves again: B\'s switch comes back on and enabled, live', back && await B.waitFor(`document.querySelector('[data-testid=history-load]')?.disabled === false && document.querySelector('[data-testid=history-load]').checked`, 20000));
+await askHere(A);
+ok('HS.9c A approves again: B\'s page says so, live', await approval(B, 'approved') && await B.ev(`window.__hs22 === 1`));
 await closeHistory(B);
 ok('HS.9d B back in the thread: the pill cloud is filled', await B.waitFor(`document.querySelector('.channel-history-cloud')?.classList.contains('bi-cloud-check-fill')`, 15000));
 await takeBack(A, true);
-ok('HS.9e A takes it back again: the open thread\'s pill cloud turns slashed and grey without a reload', await B.waitFor(`document.querySelector('.channel-history-cloud')?.classList.contains('bi-cloud-slash')`, 20000) && await B.ev(`window.__hs22 === 1`));
+ok('HS.9e A turns it off again: the open thread\'s pill cloud turns slashed and grey without a reload', await B.waitFor(`document.querySelector('.channel-history-cloud')?.classList.contains('bi-cloud-slash')`, 20000) && await B.ev(`window.__hs22 === 1`));
 await closeHistory(A);
 answerAsAdmin('history', channelSpec(NAME, KEY));
 await stored(B);
 
-// ---- Loading off: nothing loads, live messages arrive; on again: nothing older, later ones load ----
-await openHistory(B);
-await loadClick(B);
-h = await historyState(B);
-const hollow = await pillCloud(B);
-ok('HS.10 loading turned off: the switch is off in the muted green, still enabled; the pill cloud is the hollow green one',
-  h.loadChecked === false && h.loadDisabled === false && await muted(B) && /Load history: off/.test(h.loadLabel) && (await saved(B, NAME)).LoadHistory === false, JSON.stringify([h, hollow]));
-await closeHistory(B);
-ok('HS.10b back in the thread the pill cloud is hollow and green', (await pillCloud(B)).icon.includes('bi-cloud-check ') && (await pillCloud(B)).stored, JSON.stringify(await pillCloud(B)));
+// ---- On: everybody's app loads it, the text in the thread and the position on the map; what was written while it was off is nowhere ----
+answerAsAdmin('history', channelSpec(NAME, KEY), 'withdraw');
+await B.waitFor(`document.querySelector('.channel-history-cloud')?.classList.contains('bi-cloud-slash')`, 20000);
 await B.close();
 radio('nodeinfo', 'canon', 'H2', 'Hist Two', '--short', 'HS2', ...onChannel());
 radio('position', 'canon', 'H2', '40.0300', '-105.2900', ...onChannel());
 radio('text', 'canon', 'H2', 'hs22 while off', ...onChannel()); await sleep(2500);
+answerAsAdmin('history', channelSpec(NAME, KEY));
 B = await open(B_URL, opts(initB));
 await stubMapHost(B);
 const syncedOff = await waitSynced(B);
 const offCard = await card(B, NAME);
 await openConversation(B, NAME); await sleep(2000);
-ok('HS.11 loading off: the conversation is not in the sync set, so nothing streams for it (up to date, no loading row, no unread; the message sent while B was away is not there)',
-  syncedOff && !(await loadingEarlier(B)) && offCard?.badge === '' && !(await threadText(B)).includes('hs22 while off'), JSON.stringify([offCard, (await threadText(B)).slice(0, 120)]));
-radio('text', 'canon', 'H2', 'hs22 live while off', ...onChannel());
-ok('HS.11b a live message still arrives in the open thread', await B.waitFor(`document.querySelector('.conv-messages')?.textContent.includes('hs22 live while off')`, 15000));
-await B.tab('Map');
-await B.waitFor(`window.relayMessenger?.meshMap?.inspect?.()?.styleReady === true`, 60000); await sleep(8000);
-ok('HS.11c loading off: the map loads nothing for the channel (the position sent while B was away is not on it)', !(await chips(B)).includes('HS2'), JSON.stringify(await chips(B)));
-const accent = await accentRgb(B);
-await B.ev(`document.querySelector('.map-toolbar [aria-label="Layers"]').click()`); await sleep(600);
-const mapCloud = await B.ev(`(()=>{const i=[...document.querySelectorAll('[data-testid=map-channels] .map-channel-name')].findIndex(e => e.textContent.trim() === ${JSON.stringify(NAME)}); const e=document.querySelector('[data-testid=map-channel-status-' + i + ']'); return e ? { icon: e.className, color: getComputedStyle(e).color, label: e.getAttribute('aria-label') } : null})()`);
-ok('HS.11d the Layers panel shows the hollow green cloud for it ("stored, not loading")', /bi-cloud-check /.test(mapCloud?.icon) && mapCloud.color === accent && /not loading/.test(mapCloud.label), JSON.stringify(mapCloud));
-await B.ev(`document.querySelector('.map-toolbar [aria-label="Layers"]').click()`);
-await B.tab('Conversations');
-await openConversation(B, NAME);
-await openHistory(B);
-await loadClick(B);
-h = await historyState(B);
-const fromMs = (await saved(B, NAME)).HistoryFromMs;
-ok('HS.12 turned on again: the switch is on and bright, and that moment is saved as the new starting point (HistoryFromMs)', h.loadChecked === true && !(await muted(B)) && Number.isFinite(fromMs) && fromMs > 0, JSON.stringify([h, fromMs]));
-await closeHistory(B);
-const syncedOn = await waitSynced(B);
-ok('HS.12b nothing older comes back: the starting point is "now", so the conversation joins with no hole to stream (up to date, no loading row); the thread still lacks what was sent while loading was off (what arrived live stays)',
-  syncedOn && !(await loadingEarlier(B)) && !(await threadText(B)).includes('hs22 while off') && (await threadText(B)).includes('hs22 live while off'));
-await B.send('Page.reload'); await B.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(5000);
-const syncedReload = await waitSynced(B);
-await openConversation(B, NAME); await sleep(1500);
-ok('HS.12c nor after a reload (the connect hole reaches back past the starting point, but the server is asked for nothing older than it)', syncedReload && !(await threadText(B)).includes('hs22 while off'));
-await B.tab('Map'); await B.waitFor(`window.relayMessenger?.meshMap?.inspect?.()?.styleReady === true`, 60000); await sleep(6000);
-ok('HS.12d the map does not bring back the older position either', !(await chips(B)).includes('HS2'), JSON.stringify(await chips(B)));
-// A text sent while B is away just before loading is turned on is inside the next connect hole (it reaches 60 s back past what B last heard),
-// so only the starting point keeps it out.
-await B.tab('Conversations');
-await openConversation(B, NAME); await openHistory(B); await loadClick(B); await closeHistory(B); // off
-await B.close();
-radio('text', 'canon', 'H2', 'hs22 away before on', ...onChannel()); await sleep(2500);
-B = await open(B_URL, opts(initB));
-await stubMapHost(B);
-await openConversation(B, NAME); await openHistory(B); await loadClick(B); await closeHistory(B); // on again: a newer starting point
-await B.send('Page.reload'); await B.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(5000);
-const syncedAgain = await waitSynced(B);
-await openConversation(B, NAME); await sleep(1500);
-ok('HS.12e a text from just before loading was turned on again does not come back either (it is inside the connect hole, but before the starting point)', syncedAgain && !(await threadText(B)).includes('hs22 away before on'), (await threadText(B)).slice(0, 160));
+ok('HS.10 what was written while history was off was not stored, so nobody gets it later (up to date, no loading row, no unread)',
+  syncedOff && await stored(B) && !(await loadingEarlier(B)) && offCard?.badge === '' && !(await threadText(B)).includes('hs22 while off'), JSON.stringify([offCard, (await threadText(B)).slice(0, 120)]));
 await B.close();
 radio('nodeinfo', 'canon', 'H3', 'Hist Three', '--short', 'HS3', ...onChannel());
 radio('position', 'canon', 'H3', '40.0400', '-105.3000', ...onChannel());
@@ -260,36 +209,17 @@ B = await open(B_URL, opts(initB));
 await stubMapHost(B);
 const syncedLater = await waitSynced(B);
 const laterCard = await card(B, NAME);
-ok('HS.13a only the time away counts as unread: of everything B holds for the channel, just the text sent while it was away is unread', syncedLater && laterCard?.badge === '1' && /hs22 after on/.test(laterCard.preview), JSON.stringify(laterCard));
+ok('HS.11 only the time away counts as unread: just the text sent while B was away', syncedLater && laterCard?.badge === '1' && /hs22 after on/.test(laterCard.preview), JSON.stringify(laterCard));
 await openConversation(B, NAME);
-ok('HS.13 later messages load: what was stored after the starting point streams in, what came before it still does not', (await threadText(B)).includes('hs22 after on') && !(await threadText(B)).includes('hs22 while off') && !(await threadText(B)).includes('hs22 away before on'), (await threadText(B)).slice(0, 160));
+ok('HS.11b it is in the thread, and still nothing from while history was off', (await threadText(B)).includes('hs22 after on') && !(await threadText(B)).includes('hs22 while off'), (await threadText(B)).slice(0, 160));
 await B.tab('Map'); await B.waitFor(`window.relayMessenger?.meshMap?.inspect?.()?.styleReady === true`, 60000);
-ok('HS.13b the map loads the later position and still not the older one', await B.waitFor(`[...document.querySelectorAll('.map-node-chip')].some(e => e.textContent === 'HS3')`, 30000) && !(await chips(B)).includes('HS2'), JSON.stringify(await chips(B)));
+ok('HS.11c the map loads the position from the history, and not the one from while it was off', await B.waitFor(`[...document.querySelectorAll('.map-node-chip')].some(e => e.textContent === 'HS3')`, 30000) && !(await chips(B)).includes('HS2'), JSON.stringify(await chips(B)));
+const accent = await accentRgb(B);
+await B.ev(`document.querySelector('.map-toolbar [aria-label="Layers"]').click()`); await sleep(600);
+const mapCloud = await B.ev(`(()=>{const i=[...document.querySelectorAll('[data-testid=map-channels] .map-channel-name')].findIndex(e => e.textContent.trim() === ${JSON.stringify(NAME)}); const e=document.querySelector('[data-testid=map-channel-status-' + i + ']'); return e ? { icon: e.className, color: getComputedStyle(e).color, label: e.getAttribute('aria-label') } : null})()`);
+ok('HS.11d the Layers panel shows the filled green cloud for it', /bi-cloud-check-fill/.test(mapCloud?.icon) && mapCloud.color === accent && mapCloud.label === 'History: stored', JSON.stringify(mapCloud));
+await B.ev(`document.querySelector('.map-toolbar [aria-label="Layers"]').click()`);
 await B.tab('Conversations');
-
-// ---- Asking turns loading on (a new starting point); a taking back leaves the switch as the user set it ----
-await openConversation(B, NAME);
-await openHistory(B);
-await loadClick(B); // off
-const beforeMs = (await saved(B, NAME)).HistoryFromMs;
-answerAsAdmin('history', channelSpec(NAME, KEY), 'withdraw');
-await approval(B, 'denied');
-await sleep(1500);
-await askHere(B);
-await approval(B, 'pending');
-answerAsAdmin('history', channelSpec(NAME, KEY));
-await loadShown(B);
-h = await historyState(B);
-const afterMs = (await saved(B, NAME)).HistoryFromMs;
-ok('HS.14 with loading off, asking again turns loading on with a new starting point (and the switch shows once approved)', h.loadChecked === true && !(await muted(B)) && afterMs > beforeMs, JSON.stringify([beforeMs, afterMs, h.loadChecked]));
-await loadClick(B); // off
-answerAsAdmin('history', channelSpec(NAME, KEY), 'withdraw');
-await loadGone(B);
-answerAsAdmin('history', channelSpec(NAME, KEY));
-await loadShown(B);
-ok('HS.14b taken back and approved again, the switch is still as B left it (off, muted)', (await historyState(B)).loadChecked === false && await muted(B));
-await loadClick(B);
-await closeHistory(B);
 
 // ---- A newcomer: joining by a link asks nothing, and nothing from before joining is served ----
 await openConversation(A, JOIN);
@@ -349,18 +279,15 @@ ok('HS.20 the message thread header has one settings pill with cloud, the mode\'
 await openHistory(A);
 const page = await A.ev(`({ title: document.querySelector('.pref-page-title')?.textContent.trim(), actions: !!document.querySelector('.pref-page-actions'), controls: !!document.querySelector('[data-testid=history-controls]'), footer: document.querySelector('[data-testid=approval-footer]')?.textContent.trim() })`);
 h = await historyState(A);
-ok('HS.21 its settings page has the other person\'s name as title, Back, no Save or other actions, and the same History row (nothing stored, no switch, Approve)',
-  page.title === 'Hs Direct' && !page.actions && page.controls && page.footer === 'Only the two of you can read the stored messages.' && h.status === 'Not stored on the server.' && h.loadChecked === null && h.ask === 'Approve' && !h.canEnd, JSON.stringify([page, h]));
+ok('HS.21 its settings page has the other person\'s name as title, Back, no Save or other actions, and the same History row (nothing stored, Approve)',
+  page.title === 'Hs Direct' && !page.actions && page.controls && page.footer === 'Only the two of you can read the stored messages.' && h.status === 'Not stored on the server.' && h.ask === 'Approve' && !h.canEnd, JSON.stringify([page, h]));
 await closeHistory(A);
 ok('HS.22 Back returns to the message thread (same title, in Conversations)', await A.ev(`document.querySelector('.conv-thread .conv-header-title')?.textContent.includes('Hs Direct') && document.querySelector('.app-bar-title')?.textContent.trim() === 'Conversations'`));
 ok('HS.22b approving its history works from its page', (await askHistory(A)) === 'approved');
 await openHistory(A);
-await loadShown(A);
+await approval(A, 'approved');
 h = await historyState(A);
-ok('HS.22c approved: "Kept on the server until both of you have it." (a message\'s words), the switch on, "End" offered', h.approval === 'approved' && h.status === 'Kept on the server until both of you have it.' && h.loadChecked === true && h.canEnd, JSON.stringify(h));
-await loadClick(A);
-ok('HS.22d turning loading off is saved on this device (history_dm_choice) and shows muted green', await muted(A) && /"Load":false|"load":false/.test(await A.ev(`localStorage.getItem('history_dm_choice') ?? ''`)), await A.ev(`localStorage.getItem('history_dm_choice') ?? ''`));
-await loadClick(A);
+ok('HS.22c approved: "Kept on the server until both of you have it." (a message\'s words), no switch, "End" offered', h.approval === 'approved' && h.status === 'Kept on the server until both of you have it.' && !h.hasSwitch && h.canEnd, JSON.stringify(h));
 await closeHistory(A);
 // From the chat docked on the map: the page opens over the Map tab and Back returns to it with the thread.
 await A.tab('Map');
@@ -442,5 +369,5 @@ await sleep(3000);
 ok('HS.25d ending deletes what the server still held: a text that waited for A is gone from the server and never reaches A', /last keys [1-9]\d* nodes/.test(held) && /last keys 0 nodes 0$/.test(gone) && !(await threadText(A)).includes(`hs22 held ${TAG}`), JSON.stringify({ held, gone }));
 
 // Leave the browsers as they were.
-for (const p of [A, B]) await p.ev(`localStorage.removeItem('mesh_channels'); localStorage.removeItem('staged22'); localStorage.removeItem('history_dm_choice'); localStorage.removeItem('map_chat_docked'); true`);
+for (const p of [A, B]) await p.ev(`localStorage.removeItem('mesh_channels'); localStorage.removeItem('staged22'); localStorage.removeItem('map_chat_docked'); true`);
 done();

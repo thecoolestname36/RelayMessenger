@@ -108,11 +108,13 @@ public sealed partial class MessageRouterService
     /// (<paramref name="number"/> is what the request carries). On a relay alone it gets <paramref name="number"/> when it has none.</item>
     /// <item>A message goes on Broadcast only once that is approved: until then it stays as it is, and the user chooses again.</item>
     /// </list>
-    /// Throws <see cref="InvalidOperationException"/> with a text for the user, changing nothing, when it could not be asked.
+    /// Throws <see cref="InvalidOperationException"/> with a text for the user, changing nothing, when it could not be asked, and before the
+    /// first connection: nobody knows yet whether this relay asks, and a choice made on a guess would ask no admin where one is needed.
     /// </summary>
     public async Task ChooseBroadcastAsync(ConversationKey conversation, int? number = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(conversation);
+        if (_mqtt.RelayUnknown) throw new InvalidOperationException(SendBlockText.RelayUnknown);
         if (!_rule.IsApproved(conversation, _mqtt.BroadcastNeedsApproval)) await AskForBroadcastAsync(conversation, number, ct).ConfigureAwait(false);
         if (conversation.DirectNode is { } peer)
         {

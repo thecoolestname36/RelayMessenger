@@ -261,8 +261,18 @@ public sealed partial class MessageRouterService
         else MarkReceipts(peer, ack.Ids, Receipt.Delivered, peerKey);
         if (!TakesSharesFrom(peer)) return;
         if (recorded is null) _nodes.RecordContact(peer, peerKey, null, null, relayMs);
-        _nodes.NoteHeardOnWeb(peer, peerKey, relayMs);
+        NoteOnWeb(peer, peerKey, relayMs, theirs: !fromOwn);
         ReleaseHeldReactions(peer);
+    }
+
+    /// <summary>
+    /// A Direct text or <c>ack</c> of this message arrived: the other person has the web app. Only what they sent themselves says when they
+    /// were heard: ours, from another device of this identity or from history, tells nothing about when they were there.
+    /// </summary>
+    private void NoteOnWeb(uint peer, byte[] key, long relayMs, bool theirs)
+    {
+        if (theirs) _nodes.NoteHeardOnWeb(peer, key, relayMs);
+        else _nodes.NoteSeenOnWeb(peer, key, relayMs);
     }
 
     private bool KnownMessage(uint from, uint id)
@@ -331,7 +341,7 @@ public sealed partial class MessageRouterService
         }
 
         // Nothing about the person is learned from a request until the user approves it.
-        if (standing is TextStanding.NoRequest or TextStanding.EndsRequest && a.Web is { } web) _nodes.NoteHeardOnWeb(a.Peer, web.Key, a.RelayMs);
+        if (standing is TextStanding.NoRequest or TextStanding.EndsRequest && a.Web is { } web) NoteOnWeb(a.Peer, web.Key, a.RelayMs, theirs: a.FromPeer);
         await _delivery.KeepModeAsync(a.Peer, a.FromRadio ? DeliveryMode.Broadcast : a.Web is not null ? DeliveryMode.Direct : _delivery.ModeOf(a.Peer)).ConfigureAwait(false);
         return true;
     }

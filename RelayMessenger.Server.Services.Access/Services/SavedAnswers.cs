@@ -9,6 +9,10 @@ namespace RelayMessenger.Server.Services.Access.Services;
 /// whoever reads sees one state. Conversations are told apart by their whole ids. Only the relay's question goes by a channel's name and
 /// hash, because a packet has nothing else.
 /// <para>
+/// <b>One conversation has one answer for a service</b>, a yes or a no, and it holds for all of it: both directions of a message, every side of
+/// a channel that is known. Its Direct side is in every answer about a channel (<see cref="Sides"/>).
+/// </para>
+/// <para>
 /// <b>Which sides are one channel</b> follows from what is approved: an approved answer that has both sides pairs them, for every service.
 /// A mere request or a no never does, so nobody ties somebody else's channel to a side by asking. The pair lasts as long as anything is
 /// approved for it; once an admin has taken everything back, nothing rests on it any more.
@@ -101,33 +105,29 @@ internal sealed class SavedAnswers
         return _otherSide.TryGetValue(broadcast, out var owner) && owner != direct ? broadcast : null;
     }
 
-    /// <summary>
-    /// The other services whose approval grows when these two sides become one channel, because an approval is the whole channel's. Not one
-    /// that an admin has denied for the other side: that no is changed only by an answer about that service.
-    /// </summary>
+    /// <summary>The other services whose approval grows when these two sides become one channel, because an approval is the whole channel's.</summary>
     public IEnumerable<string> Growing(string what, IReadOnlyList<KeyedConversationId> sides)
-        => sides.Count < 2 ? [] : ApprovalKinds.All.Where(other => other != what && !IsApproved(other, sides)
-            && sides.Any(id => ApprovalOf(other, id) is not null)
-            && sides.All(id => _byId.GetValueOrDefault((other, id)) is not { Approved: false }));
+        => sides.Count < 2 ? [] : ApprovalKinds.All.Where(other => other != what && ApprovalOf(other, sides[0]) is { } yes && !yes.Sides.Contains(sides[1]));
 
     // ---- Changing: each gives the list to save ----
 
     /// <summary>With this answer in place of what was saved for its sides, and with what grows by it.</summary>
     public IReadOnlyList<Decision> With(Decision answer)
     {
-        var next = Without(answer.What, answer.Sides);
-        next.Add(answer);
+        List<Decision> next = [.. Without(Decisions, answer), answer];
         if (!answer.Approved) return next;
-        foreach (var other in Growing(answer.What, answer.Sides))
-        {
-            var first = Decisions.First(d => d.What == other && d.Approved && d.Sides.Intersect(answer.Sides).Any());
-            next.RemoveAll(d => d.What == other && d.Sides.Intersect(answer.Sides).Any());
-            next.Add(first with { Sides = answer.Sides });
-        }
+        foreach (var other in Growing(answer.What, answer.Sides).Select(other => ApprovalOf(other, answer.Sides[0])! with { Sides = answer.Sides }))
+            next = [.. Without(next, other), other];
         return next;
     }
 
-    /// <summary>Without an answer for these sides. An answer that has another side as well stays for that one.</summary>
-    public List<Decision> Without(string what, IReadOnlyList<KeyedConversationId> sides)
-        => [.. Decisions.Select(d => d.What == what ? d with { Sides = [.. d.Sides.Except(sides)] } : d).Where(d => d.Sides.Count > 0)];
+    /// <summary>Without this answer.</summary>
+    public IReadOnlyList<Decision> Without(Decision answer) => [.. Without(Decisions, answer)];
+
+    /// <summary>
+    /// Without what is said about the sides of <paramref name="answer"/>. Another channel's no that named one of them stays for its own Direct
+    /// side; nothing stays for a Broadcast side alone.
+    /// </summary>
+    private static IEnumerable<Decision> Without(IReadOnlyList<Decision> decisions, Decision answer)
+        => decisions.Select(d => d.What == answer.What ? d with { Sides = [.. d.Sides.Except(answer.Sides)] } : d).Where(d => d.Sides.Count > 0 && !Sides.IsBroadcast(d.Sides[0]));
 }

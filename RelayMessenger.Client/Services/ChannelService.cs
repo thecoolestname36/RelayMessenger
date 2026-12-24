@@ -30,9 +30,6 @@ public enum ChannelMatch
 /// the member sends on Broadcast there (<see cref="AnswersRequests"/>). A broadcasting channel always answers requests too
 /// (<see cref="ChannelService"/> keeps that true when it saves).
 /// <paramref name="ShowOnMap"/> shows this channel's nodes and waypoints on the map (default on). A local choice: invite links never carry it.
-/// <paramref name="LoadHistory"/> is whether this device loads the channel's stored history (default on) and
-/// <paramref name="HistoryFromMs"/> the relay time it was last turned back on (null = no starting point: nothing older is
-/// loaded once set). Both are local choices too: invite links never carry them.
 /// <paramref name="Notify"/> is this device's notifications switch (default off; a link's <c>notify=1</c> only has the app ask).
 /// It is not part of <see cref="ChannelMatch"/> or of the conversation id.
 /// <paramref name="RadiosNoteHidden"/>: the user dismissed the line that radios do not get what they write here. A local choice as well.
@@ -44,7 +41,7 @@ public enum ChannelMatch
 /// </para>
 /// </summary>
 public sealed record ChannelConfig(string Name, string Psk, int PositionPrecision = Services.PositionPrecision.DefaultBits,
-    bool BroadcastPosition = false, bool PositionRequests = false, bool ShowOnMap = true, bool LoadHistory = true, long? HistoryFromMs = null, bool Notify = false,
+    bool BroadcastPosition = false, bool PositionRequests = false, bool ShowOnMap = true, bool Notify = false,
     int? Number = null, [property: JsonRequired] DeliveryMode Mode = DeliveryMode.Direct, bool RadiosNoteHidden = false)
 {
     /// <summary>Position requests are answered here: switched on, and the member sends on Broadcast. In a Direct channel nobody asks.</summary>
@@ -185,12 +182,13 @@ public sealed class ChannelService
     /// <summary>
     /// Gives a channel its number, or takes it away (null). The one place a number changes once the channel is there: it comes with
     /// the link (<see cref="JoinAsync"/>), else from the member who chooses Broadcast, and from the approval where this relay asks for one.
-    /// Whatever other channel has it, too, keeps it.
+    /// Whatever other channel has it, too, keeps it. A number for a channel the member sends on Broadcast in puts it on the air, as choosing
+    /// Broadcast does where it has one (<see cref="SetModeAsync"/>): the line that radios do not get what is written there is news again.
     /// </summary>
     public Task SetNumberAsync(string name, int? number, CancellationToken ct = default)
     {
         if (!IsNumber(number)) throw new ArgumentOutOfRangeException(nameof(number));
-        return ChangeAsync(name, c => c with { Number = number }, ct);
+        return ChangeAsync(name, c => c with { Number = number, RadiosNoteHidden = c.RadiosNoteHidden && !(number is not null && c.Mode == DeliveryMode.Broadcast) }, ct);
     }
 
     private static bool IsNumber(int? number) => number is null or (>= 0 and <= MaxNumber);
@@ -205,20 +203,12 @@ public sealed class ChannelService
     public Task ShowAllOnMapAsync(CancellationToken ct = default)
         => _configs.All(c => c.ShowOnMap) ? Task.CompletedTask : SaveLocalChoiceAsync(_configs.Select(c => c with { ShowOnMap = true }).ToList(), ct);
 
-    /// <summary>
-    /// Turns loading a channel's stored history on or off at once (it never reaches the mesh, so no Save step), with the
-    /// starting point <paramref name="fromMs"/> (relay time; null clears it). Saves the current list and raises the normal
-    /// change events; an unknown name or no change does nothing. <see cref="HistoryChoiceService"/> decides the starting point.
-    /// </summary>
-    public Task SetHistoryChoiceAsync(string name, bool load, long? fromMs, CancellationToken ct = default)
-        => ChangeAsync(name, c => c with { LoadHistory = load, HistoryFromMs = fromMs }, ct);
-
     /// <summary>Saves a channel's notifications switch at once (it never reaches the mesh). An unknown name or no change does nothing.</summary>
     public Task SetNotifyAsync(string name, bool notify, CancellationToken ct = default) => ChangeAsync(name, c => c with { Notify = notify }, ct);
 
     /// <summary>
     /// What the editor's Save writes: the channel as it is saved now, with the draft's position controls and map flag. Everything
-    /// else acts at once and is never part of a draft: how the member sends, the number, the history and notification choices may
+    /// else acts at once and is never part of a draft: how the member sends, the number and the notifications switch may
     /// have changed while the page was open.
     /// </summary>
     public static ChannelConfig MergeStored(ChannelConfig draft, ChannelConfig stored) => stored with

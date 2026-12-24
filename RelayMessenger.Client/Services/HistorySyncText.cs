@@ -1,3 +1,4 @@
+using RelayMessenger.Client.Services.History;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;
@@ -41,8 +42,8 @@ public static class HistorySyncText
     /// <summary>A short reason for <c>HistorySync.LastError</c> (a <see cref="ServicesErrors"/> code or one of the client's own).</summary>
     public static string Reason(string? error) => error switch
     {
-        RelayHistoryService.Unreachable => "The server did not answer.",
-        RelayHistoryService.NotOffered => "The server does not offer history.",
+        HistoryErrors.Unreachable => "The server did not answer.",
+        HistoryErrors.NotOffered => "The server does not offer history.",
         ServicesErrors.NotReady => "The server is starting. It is tried again.",
         ServicesErrors.Forbidden => "Not allowed.",
         ServicesErrors.Busy => "The server is busy.",

@@ -20,7 +20,14 @@ internal sealed class RelayQuestions : BackgroundService, IRelayLink
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
+    /// <summary>
+    /// The longest wait before the next attempt. Far shorter than the modules' own (<see cref="RelayConnection.MaxBackoff"/>): a packet they miss is
+    /// a gap in the history, but until this connection is back every broadcast of a web app is refused, and web apps are back within seconds.
+    /// </summary>
+    internal static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(2);
+
     private readonly Uri _url;
+    private string? _lastFailure; // told once, not at every attempt
     private readonly RelayKey _key;
     private readonly IBroadcastAnswers _answers;
     private readonly ILogger _log;
@@ -34,7 +41,8 @@ internal sealed class RelayQuestions : BackgroundService, IRelayLink
         RelayConnectionRegistry? registry = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         Module = module;
-        _url = new Uri(relayUrl, BroadcastCheck.Route[1..]);
+        // Beside it whether or not that ends with a slash, which makes no difference to MQTT.
+        _url = new Uri(new Uri(relayUrl.AbsoluteUri.TrimEnd('/')), BroadcastCheck.Route[1..]);
         _key = key;
         _answers = answers;
         _log = log;
@@ -45,7 +53,7 @@ internal sealed class RelayQuestions : BackgroundService, IRelayLink
     public string Module { get; }
     public bool IsConnected => _connected;
 
-    protected override Task ExecuteAsync(CancellationToken ct) => RelayConnection.KeepUpAsync(RunOnceAsync, _delay, ct);
+    protected override Task ExecuteAsync(CancellationToken ct) => RelayConnection.KeepUpAsync(RunOnceAsync, _delay, MaxBackoff, ct);
 
     private async Task<bool> RunOnceAsync(CancellationToken ct)
     {
@@ -62,6 +70,7 @@ internal sealed class RelayQuestions : BackgroundService, IRelayLink
                 await LogInAsync(socket, limit.Token);
             }
             _connected = true;
+            _lastFailure = null;
             _log.LogInformation("{Module} is connected on {Url}: the relay asks here before a web app broadcasts.", Module, _url);
             await AnswerAsync(socket, ct);
             _log.LogWarning("{Module} disconnected from the relay: no web app may broadcast until it is connected again.", Module);
@@ -69,12 +78,14 @@ internal sealed class RelayQuestions : BackgroundService, IRelayLink
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            _log.LogWarning("{Module} relay connection failed: {Message}", Module, socket.HttpStatusCode switch
+            var why = socket.HttpStatusCode switch
             {
                 HttpStatusCode.NotFound => "this is not the relay's endpoint for Relay Services (Services:RelayUrl, and Kestrel:Endpoints:Services at the relay)",
                 _ when ex is OperationCanceledException => $"the relay did not answer within {ConnectTimeout.TotalSeconds:0} s",
                 _ => ex.Message,
-            });
+            };
+            if (why != _lastFailure) _log.LogWarning("{Module} relay connection to {Url} failed: {Message} It is tried again every {Seconds:0} s.", Module, _url, why.TrimEnd('.') + ".", MaxBackoff.TotalSeconds);
+            _lastFailure = why;
         }
         var wasUp = _connected;
         _connected = false;
@@ -86,7 +97,7 @@ internal sealed class RelayQuestions : BackgroundService, IRelayLink
     {
         var buffer = new byte[BroadcastCheck.MaxMessageLength];
         var challenge = await ReadAsync(socket, buffer, ct) is { } first ? JsonSerializer.Deserialize<ApprovalChallenge>(first.Span, Json) : null;
-        var answer = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.RelayAsServices, _key.PrivateKey, Convert.FromBase64String(challenge?.Challenge ?? ""), BroadcastCheck.LoginName)
+        var answer = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.RelayApproval, _key.PrivateKey, Convert.FromBase64String(challenge?.Challenge ?? ""), BroadcastCheck.LoginName)
                      ?? throw new InvalidDataException("the relay's challenge cannot be read");
         await SendAsync(socket, new ApprovalLogin(Convert.ToBase64String(_key.PublicKey), Convert.ToBase64String(answer)), ct);
         if (await ReadAsync(socket, buffer, ct) is not { } second || JsonSerializer.Deserialize<ApprovalReady>(second.Span, Json) is not { Ready: true })

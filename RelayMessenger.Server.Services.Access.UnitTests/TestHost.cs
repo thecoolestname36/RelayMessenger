@@ -249,6 +249,10 @@ internal sealed class Who(TestHost host, TestIdentity identity, string token)
     /// <summary>Asks for the channel's Broadcast, as an app does: with both its sides and a number.</summary>
     public Task<ApprovalStatus> AskBroadcastAsync(TestChannel channel, int number = 1) => AskAsync(ApprovalKinds.Broadcast, channel.BothSides(Identity), number);
 
+    /// <summary>Names a channel's two sides for a service it has, as an app does once something of the channel was on the air.</summary>
+    public Task<HttpResponseMessage> TryNameSidesAsync(string what, params ConversationProof[] sides) => PostAsync(ServicesRoutes.ApprovalSides, new ApprovalSidesBody(what, sides));
+    public Task<ApprovalStatus> NameSidesAsync(string what, TestChannel channel) => ReadAsync<ApprovalStatus>(TryNameSidesAsync(what, channel.BothSides(Identity)));
+
     public Task<ApprovalStatus[]> StatusAsync(string what, params ConversationProof[] conversations)
         => ReadAsync<ApprovalStatusResponse>(PostAsync(ServicesRoutes.ApprovalStatus, new ApprovalStatusRequest(what, conversations))).ContinueWith(t => t.Result.Statuses);
 

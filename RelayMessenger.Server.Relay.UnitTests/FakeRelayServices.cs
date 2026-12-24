@@ -67,7 +67,7 @@ internal sealed class FakeRelayServices : IAsyncDisposable
     }
 
     /// <summary>Answers the relay's challenge with <paramref name="key"/>, showing <paramref name="shown"/> as its public half. Whether the relay takes it.</summary>
-    public static async Task<bool> LogInAsync(ClientWebSocket socket, TestIdentity key, byte[]? shown = null, RelayIdentityProof.LoginTo login = RelayIdentityProof.LoginTo.RelayAsServices, string name = BroadcastCheck.LoginName)
+    public static async Task<bool> LogInAsync(ClientWebSocket socket, TestIdentity key, byte[]? shown = null, RelayIdentityProof.LoginTo login = RelayIdentityProof.LoginTo.RelayApproval, string name = BroadcastCheck.LoginName)
     {
         var challenge = Convert.FromBase64String(JsonNode.Parse((await ReadTextAsync(socket))!)!["challenge"]!.GetValue<string>());
         var answer = RelayIdentityProof.Answer(login, key.PrivateKey, challenge, name)!;

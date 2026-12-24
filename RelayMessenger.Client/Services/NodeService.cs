@@ -84,7 +84,7 @@ public sealed class NodeService
     private readonly ConcurrentDictionary<uint, MeshWaypoint> _waypoints = new();
     private readonly ConcurrentDictionary<uint, NodeTelemetry> _telemetry = new();
     private readonly ConcurrentDictionary<uint, NodeHops> _hops = new();
-    private readonly ConcurrentDictionary<uint, DateTime> _heard = new(); // newest packet of any kind per node, on the mesh or Direct
+    private readonly ConcurrentDictionary<uint, HeardAt> _heard = new(); // newest packet of any kind per node, on the mesh or Direct
     // Newest position per node and channel. The map shows the primary channel only, and a newer report on another channel
     // must not hide the node's primary one (the single _nodes entry is the newest across all channels).
     private readonly ConcurrentDictionary<(uint Node, string Channel), NodeStateModel> _channelNodes = new();
@@ -257,17 +257,20 @@ public sealed class NodeService
         return old.Count > 0;
     }
 
+    /// <summary>When a node was last heard, and the time of that kind that was last news: packets that follow each other closely are measured from it.</summary>
+    private readonly record struct HeardAt(DateTime Newest, DateTime News);
+
     /// <summary>Notes that the node was heard. True when that is news worth saving and showing (<see cref="HeardDirtyStep"/>).</summary>
     private bool Heard(uint node, DateTime when)
     {
-        var advanced = true;
-        _heard.AddOrUpdate(node, when, (_, cur) =>
+        var news = true;
+        _heard.AddOrUpdate(node, new HeardAt(when, when), (_, cur) =>
         {
-            advanced = when - cur >= HeardDirtyStep;
-            return when > cur ? when : cur;
+            news = when - cur.News >= HeardDirtyStep;
+            return new HeardAt(when > cur.Newest ? when : cur.Newest, news ? when : cur.News);
         });
-        if (advanced) MarkDirty();
-        return advanced;
+        if (news) MarkDirty();
+        return news;
     }
 
     /// <param name="channel">The channel the position came from; null for a direct message or an unknown source (never on the map's primary channel).</param>
@@ -681,8 +684,9 @@ public sealed class NodeService
     public bool NoteLiveWebProven(uint node, ReadOnlySpan<byte> relayKey, long relayMs) => NoteWeb(node, relayKey, relayMs);
 
     /// <summary>
-    /// A contact link shows the person on the web app, with <paramref name="key"/>: the same check and result as
-    /// <see cref="NoteLiveWebProven"/>. It says nothing about when they were heard: that is <see cref="NoteHeardOnWeb"/>.
+    /// A contact link shows the person on the web app, with <paramref name="key"/>, and so does what another device of ours wrote or
+    /// confirmed to them on <c>web/</c>: the same check and result as <see cref="NoteLiveWebProven"/>. It says nothing about when they
+    /// were heard: that is <see cref="NoteHeardOnWeb"/>.
     /// </summary>
     public bool NoteSeenOnWeb(uint node, ReadOnlySpan<byte> key, long relayMs) => NoteWeb(node, key, relayMs);
 
@@ -899,7 +903,7 @@ public sealed class NodeService
     /// <summary>When anything was last heard from the node, on the mesh or Direct from its web app (rx time as the router sees it), or null.</summary>
     public DateTime? GetLastHeard(uint nodeNum)
     {
-        DateTime? best = _heard.TryGetValue(nodeNum, out var h) ? h : null;
+        DateTime? best = _heard.TryGetValue(nodeNum, out var h) ? h.Newest : null;
         if (_users.TryGetValue(nodeNum, out var u) && u.LastSeenUtc != default && (best is null || u.LastSeenUtc > best)) best = u.LastSeenUtc;
         if (_nodes.TryGetValue(nodeNum, out var p) && p.LastSeen != default && (best is null || p.LastSeen > best)) best = p.LastSeen;
         return best;
@@ -1115,7 +1119,7 @@ public sealed class NodeService
         // Only for the key it was seen with: when live data already holds another key, the saved time is not about it.
         if (n.WebSinceMs is { } w && n.Key is { Length: 32 } wk && HoldsKey(n.Num, wk))
             _webSince[n.Num] = _webSince.TryGetValue(n.Num, out var cur) ? Math.Min(cur, w) : w;
-        if (n.HeardMs is { } h) _heard.AddOrUpdate(n.Num, FromMs(h), (_, cur) => cur > FromMs(h) ? cur : FromMs(h));
+        if (n.HeardMs is { } h) _heard.AddOrUpdate(n.Num, new HeardAt(FromMs(h), FromMs(h)), (_, cur) => cur.Newest > FromMs(h) ? cur : new HeardAt(FromMs(h), FromMs(h)));
         if (n.UserAtMs is { } u)
         {
             var user = new MeshUser(n.Num, n.LongName ?? "", n.ShortName ?? "", _keys.GetValueOrDefault(n.Num)?.Key, n.HwModel ?? "", FromMs(u), n.Role ?? "");
@@ -1295,7 +1299,7 @@ public sealed class NodeService
             n.LongName = u.LongName; n.ShortName = u.ShortName; n.HwModel = u.HwModel; n.Role = u.Role; n.UserAtMs = ToMs(u.LastSeenUtc);
             if (_sealedNamesAt.TryGetValue(id, out var sealedAt)) n.SealedNamesAtMs = sealedAt;
         }
-        if (_heard.TryGetValue(id, out var h)) n.HeardMs = ToMs(h);
+        if (_heard.TryGetValue(id, out var h)) n.HeardMs = ToMs(h.Newest);
         if (_keys.TryGetValue(id, out var k))
         {
             n.Key = k.Key; n.KeyAtMs = k.KeyAtMs;

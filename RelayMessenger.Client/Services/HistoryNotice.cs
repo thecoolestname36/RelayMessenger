@@ -1,5 +1,6 @@
 using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.History;
+using RelayMessenger.Client.Services.RelayServices;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
@@ -29,18 +30,15 @@ public static class HistoryNotice
     /// <summary>The quiet row at the top of a thread while a stream still has older messages to bring.</summary>
     public const string LoadingEarlierText = "Loading earlier messages…";
 
-    /// <summary>Whether the thread shows <see cref="LoadingEarlierText"/>: this device loads the conversation and a hole of it is still open.</summary>
-    public static bool ShowLoadingEarlier(bool loads, bool hasHole) => loads && hasHole;
-
     /// <summary>
     /// Relay time (Unix ms) to stream a conversation below when its thread is scrolled to the top: the lowest relay time
-    /// among the messages the device holds, since the archive trims by relay time. Null when there is nothing to ask: the
-    /// device does not load the conversation, it was asked already in this page load, no message has a relay time, or the
+    /// among the messages the device holds, since the archive trims by relay time. Null when there is nothing to ask: it
+    /// was asked already in this page load, no message has a relay time, or the
     /// archive never trimmed it (<see cref="MessageArchive.WasTrimmed"/>): then the device already has everything the relay
     /// sent, and asking would only stream it again.
     /// </summary>
-    public static long? StreamBelowFrom(IReadOnlyList<ChatMessage> messages, bool loads, bool alreadyAsked, bool trimmed)
-        => !loads || alreadyAsked || !trimmed ? null : messages.Min(m => m.RelayMs);
+    public static long? StreamBelowFrom(IReadOnlyList<ChatMessage> messages, bool alreadyAsked, bool trimmed)
+        => alreadyAsked || !trimmed ? null : messages.Min(m => m.RelayMs);
 
     /// <summary>
     /// Messages a thread draws at first, and how many more each time its top is reached. Memory may hold far more, and
@@ -59,25 +57,6 @@ public static class HistoryNotice
 
     // ---- The history rows of a conversation's settings (docs/conversation-modes-plan.md §6, §9) ----
 
-    /// <summary>The load switch's look: bright green on, muted green off, grey and disabled when there is nothing to load.</summary>
-    public enum LoadLook { On, Off, Disabled }
-
-    /// <summary>The load switch: look, position, whether it can be tapped, and its accessible label.</summary>
-    public sealed record LoadSwitchState(LoadLook Look, bool On, bool Enabled, string Text);
-
-    /// <summary>
-    /// The load switch from the relay's status and this device's saved choice. A disabled switch is shown off but keeps the
-    /// saved choice: this never says "off" for anything but the user's own tap.
-    /// </summary>
-    public static LoadSwitchState LoadSwitch(ConversationStatus? status, bool loading)
-    {
-        if (!IsStored(status))
-            return new(LoadLook.Disabled, false, false, status is null ? "Load history: unknown (offline)" : "Load history: not stored on the server");
-        return loading
-            ? new(LoadLook.On, true, true, "Load history: on")
-            : new(LoadLook.Off, false, true, "Load history: off");
-    }
-
     /// <summary>The line under "History": how far it is approved. <paramref name="direct"/>: a conversation between two people.</summary>
     public static string StatusText(ApprovalState state, bool direct) => state switch
     {
@@ -88,22 +67,25 @@ public static class HistoryNotice
         _ => "Unknown (offline)",
     };
 
-    /// <summary>A channel's history was approved before the server knew that radios use the channel, so theirs is left out.</summary>
-    public const string RadiosLeftOut = "Messages from radios are not kept yet.";
-    public const string RadiosAsked = "Messages from radios: waiting for the admin's approval.";
+    /// <summary>
+    /// Why what radios write is left out of a channel's history (<see cref="HistorySync.RadiosLeftOut"/>), from the server's answer to this app
+    /// naming that side. An answer that is no refusal: anybody can have this channel, and there only an admin adds it.
+    /// </summary>
+    public static string RadiosLeftOut(ServicesResult answer)
+    {
+        const string LeftOut = "Messages from radios are not kept.";
+        if (answer.Ok) return $"{LeftOut} It takes an admin who is in this channel.";
+        return $"{LeftOut} {ApprovalText.Refusal(answer, KeyedConversationId.TryParse(answer.Side, out var other) ? other.ChannelName : null)}";
+    }
 
-    /// <summary>The cloud icon (thread header pills and the map). It follows the load switch.</summary>
-    public static string CloudIcon(ConversationStatus? status, bool loading) => IsStored(status)
-        ? (loading ? "bi-cloud-check-fill" : "bi-cloud-check")
-        : "bi-cloud-slash";
+    /// <summary>The cloud icon (the conversation list, thread header pills and the map).</summary>
+    public static string CloudIcon(ConversationStatus? status) => IsStored(status) ? "bi-cloud-check-fill" : "bi-cloud-slash";
 
     /// <summary>True when the cloud is drawn green (stored), false when grey.</summary>
     public static bool CloudStored(ConversationStatus? status) => IsStored(status);
 
     /// <summary>The cloud's accessible label, also part of the header pill's label.</summary>
-    public static string CloudLabel(ConversationStatus? status, bool loading) => !IsStored(status)
-        ? "History: not stored"
-        : loading ? "History: stored, loading" : "History: stored, not loading";
+    public static string CloudLabel(ConversationStatus? status) => IsStored(status) ? "History: stored" : "History: not stored";
 
     /// <summary>Connection → History, "Who can read stored history".</summary>
     public const string WhoCanReadSummary = "Only a conversation's members, each from when they joined. The messages stay encrypted, but the server sees who sent them and when. A channel with the default key is readable by anyone.";

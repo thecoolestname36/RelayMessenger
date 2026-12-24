@@ -125,6 +125,21 @@ public class ServiceAccountTests
         Assert.DoesNotContain(relay.Log.Snapshot(), l => l.Text.Contains(Convert.ToBase64String(good.PrivateKey)) || l.Text.Contains(Convert.ToBase64String(other.PrivateKey)));
     }
 
+    /// <summary>
+    /// Somebody between the two servers hands the relay's MQTT challenge to Relay Services as one of <c>/approval</c>, and its answer back,
+    /// under the name that answer is bound to. The answer opens no session that reads.
+    /// </summary>
+    [Fact]
+    public async Task AProofForTheApprovalQuestion_OpensNoMqttSession()
+    {
+        await using var relay = await TestRelay.StartAsync();
+        const byte success = 0, badUserNameOrPassword = 0x86;
+        using (var handedOn = await RawMqttClient.ConnectAsync(relay.Port, BroadcastCheck.LoginName, services: TestRelay.Services, proof: RelayIdentityProof.LoginTo.RelayApproval))
+            Assert.Equal(badUserNameOrPassword, handedOn.ConnackReason);
+        using var own = await RawMqttClient.ConnectAsync(relay.Port, BroadcastCheck.LoginName, services: TestRelay.Services); // the control: the proof for this login
+        Assert.Equal(success, own.ConnackReason);
+    }
+
     [Fact]
     public async Task TheKeyOfRelayServices_ProvenAsAWebClient_IsAWebSession()
     {

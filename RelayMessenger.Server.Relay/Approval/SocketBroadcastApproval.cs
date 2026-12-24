@@ -116,7 +116,7 @@ public sealed class SocketBroadcastApproval : IBroadcastApproval
             {
                 if (_key is null || !shown.AsSpan().SequenceEqual(_key))
                     _logger.LogWarning("Refused {Remote} on the endpoint for Relay Services: its public key {Key} is not RelayServices:PublicKey.", remote, Convert.ToBase64String(shown));
-                else if (!RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.RelayAsServices, oneTimePrivateKey, _key, challenge, BroadcastCheck.LoginName, answer))
+                else if (!RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.RelayApproval, oneTimePrivateKey, _key, challenge, BroadcastCheck.LoginName, answer))
                     _logger.LogWarning("Refused {Remote} on the endpoint for Relay Services: it does not hold the private key.", remote);
                 else
                 {

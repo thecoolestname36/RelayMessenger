@@ -36,6 +36,7 @@ public class SocketBroadcastApprovalTests
         Assert.False(await TryAsync(s => FakeRelayServices.LogInAsync(s, other, shown: good.PublicKey))); // the public key alone proves nothing
         // A proof made for another login is none here: of a web client, or for an MQTT session of Relay Services.
         Assert.False(await TryAsync(s => FakeRelayServices.LogInAsync(s, good, login: RelayIdentityProof.LoginTo.Relay)));
+        Assert.False(await TryAsync(s => FakeRelayServices.LogInAsync(s, good, login: RelayIdentityProof.LoginTo.RelayAsServices)));
         Assert.False(await TryAsync(s => FakeRelayServices.LogInAsync(s, good, name: "relay-history-1")));
         foreach (var junk in new[] { "", "null", "{}", "no json", """{"publicKey":"AAAA","answer":"AAAA"}""", new string('x', 2_000) })
             Assert.False(await TryAsync(async s => { await FakeRelayServices.ReadTextAsync(s); await FakeRelayServices.SendTextAsync(s, junk); return await FakeRelayServices.ReadTextAsync(s) is not null; }));
@@ -56,7 +57,7 @@ public class SocketBroadcastApprovalTests
         using var first = new ClientWebSocket();
         await first.ConnectAsync(relay.ApprovalUrl, default);
         var challenge = Convert.FromBase64String(System.Text.Json.Nodes.JsonNode.Parse((await FakeRelayServices.ReadTextAsync(first))!)!["challenge"]!.GetValue<string>());
-        var seen = $$"""{"publicKey":"{{TestRelay.Services.PublicKeyBase64}}","answer":"{{Convert.ToBase64String(RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.RelayAsServices, TestRelay.Services.PrivateKey, challenge, BroadcastCheck.LoginName)!)}}"}""";
+        var seen = $$"""{"publicKey":"{{TestRelay.Services.PublicKeyBase64}}","answer":"{{Convert.ToBase64String(RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.RelayApproval, TestRelay.Services.PrivateKey, challenge, BroadcastCheck.LoginName)!)}}"}""";
         await FakeRelayServices.SendTextAsync(first, seen);
         Assert.NotNull(await FakeRelayServices.ReadTextAsync(first)); // the control: it is the right answer to that challenge
 

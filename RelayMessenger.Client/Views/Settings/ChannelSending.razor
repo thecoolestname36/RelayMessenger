@@ -83,7 +83,8 @@
     {
         if (SendsAs == DeliveryMode.Broadcast) return;
         if (Channel.Mode == DeliveryMode.Broadcast && Router.BroadcastApproval(Key) == ApprovalState.Pending) return; // chosen and asked for: the row below says that it waits
-        (_asking, _error) = (!Router.CannotAskForBroadcast, Router.CannotAskForBroadcast ? SendBlockText.CannotAsk : null);
+        var cannot = Mqtt.RelayUnknown ? SendBlockText.RelayUnknown : Router.CannotAskForBroadcast ? SendBlockText.CannotAsk : null;
+        (_asking, _error) = (cannot is null, cannot);
     }
 
     public void Dispose()

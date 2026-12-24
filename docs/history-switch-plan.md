@@ -1,6 +1,6 @@
 # History: a load switch and a keeper button
 
-> **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md) §6** (built 2026-12-23): the Keeper button and leases are gone; history is asked of an admin. The load switch stands.
+> **Replaced in part by [conversation-modes-plan.md](conversation-modes-plan.md) §6** (built 2026-12-23): the Keeper button and leases are gone; history is asked of an admin. **The load switch is gone too** (user, 2026-12-24): history is on or off for a whole conversation and everybody in it (§7 there).
 
 Status: **built.**
 

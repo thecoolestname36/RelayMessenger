@@ -88,7 +88,7 @@ function chatOf(key) {
 
 // A push from the notification service: { v, kind, channel } for a channel text (the channel's id), { v, kind: 'dm', from: '!xxxxxxxx' }
 // for a direct message, never any message text or name. One entry per channel (or per sender), which alerts again (renotify). The
-// words follow the device: "New message" when it loads that chat's history, "New activity" when not, or when it does not know.
+// words follow the chat: "New message" when its history is on, so that the app has the message when it opens, else "New activity".
 // Nothing shows while a window of the app is visible (Chrome allows that, Safari does not: there it shows without a sound): a
 // message being read does not notify. A payload that can't be read still shows: a spare notification costs less than a hidden one.
 self.addEventListener('push', event => {

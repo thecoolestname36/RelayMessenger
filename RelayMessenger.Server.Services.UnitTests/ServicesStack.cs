@@ -233,7 +233,7 @@ internal sealed class ServicesStack : IAsyncDisposable
 
     public Task<(HttpStatusCode Status, HistoryPageResponse? Body)> TryPageAsync(TestIdentity who, params ConversationProof[] conversations)
         => CallAsync<HistoryPageResponse>(who, HttpMethod.Post, ServicesRoutes.HistoryPage,
-            new HistoryPageRequest([.. conversations.Select(c => new PageConversation(c.Id, null, c.Proof))], 0, null, ServicesLimits.MaxPageLimit));
+            new HistoryPageRequest(conversations, 0, null, ServicesLimits.MaxPageLimit));
 
     /// <summary>Waits until History has stored <paramref name="count"/> packets of <paramref name="conversation"/> (ingest is asynchronous).</summary>
     public async Task<HistoryPageResponse> WaitStoredAsync(TestIdentity who, ConversationProof conversation, int count)

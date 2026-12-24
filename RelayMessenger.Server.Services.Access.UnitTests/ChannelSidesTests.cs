@@ -5,8 +5,8 @@ using static RelayMessenger.Shared.Services.ApprovalKinds;
 namespace RelayMessenger.Server.Services.Access.UnitTests;
 
 /// <summary>
-/// A channel has two ids, one for each side (docs/conversation-modes-plan.md §6). An approved request that names both says that they are one
-/// channel, for every service; nothing less does.
+/// A channel has two ids, one for each side (docs/conversation-modes-plan.md §6), and one answer for each service, which holds for both. The
+/// server learns that they are one channel when an approved request names both, or a member names both for a service the channel has.
 /// </summary>
 public class ChannelSidesTests
 {
@@ -103,12 +103,9 @@ public class ChannelSidesTests
         Assert.True(await IsApproved(host, History, _hikers.Broadcast)); // part of the approved channel
         Assert.Contains(host.Rule.Checked, c => c.What == History && c.Sides.Contains(_hikers.Broadcast)); // it was asked
 
-        // History itself is refused as before, also a second side that is asked for as such.
-        Assert.Equal((503, ServicesErrors.NotReady), await TestHost.ErrorOf(await ann.TryAskAsync(History, _ridge.BothSides(ann.Identity))));
-        host.Rule.Refuse = (_, _) => null;
-        await ann.AskAsync(History, _ridge.BothSides(ann.Identity));
-        host.Rule.Refuse = (what, _) => what == History ? ServicesErrors.NotReady : null;
-        Assert.Equal((503, ServicesErrors.NotReady), await TestHost.ErrorOf(await boss.TryApproveAsync(History, _ridge.Direct)));
+        // History itself is refused as before, also a second side that is named for it.
+        Assert.Equal((503, ServicesErrors.NotReady), await TestHost.ErrorOf(await ann.TryNameSidesAsync(History, _ridge.BothSides(ann.Identity))));
+        Assert.Equal((503, ServicesErrors.NotReady), await TestHost.ErrorOf(await ann.TryAskAsync(History, [new TestChannel("Other").DirectProof(ann.Identity)])));
         Assert.False(await IsApproved(host, History, _ridge.Broadcast));
     }
 
@@ -165,29 +162,115 @@ public class ChannelSidesTests
             await TestHost.RefusalOf(await eve.TryAskAsync(Broadcast, [_ridge.DirectProof(eve.Identity), open.BroadcastProof(eve.Identity)], 1)));
     }
 
+    /// <summary>
+    /// History was approved while nothing of the channel had been on the air. A radio writes there, and a member's app names the side it writes on:
+    /// the approval is the channel's, so nobody is asked, and it is still the one answer it was.
+    /// </summary>
     [Fact]
-    public async Task ANoToAnAddedSide_LeavesTheApprovalThereIs()
+    public async Task ASideThatAMemberNames_IsCoveredByTheYesThereIs_AndTakingItBackTakesItFromBoth()
     {
         await using var host = await TestHost.StartAsync([Admin]);
-        var ann = await host.AsAsync();
-        var boss = await host.AsAsync(Admin);
+        var (ann, bob, boss) = (await host.AsAsync(), await host.AsAsync(), await host.AsAsync(Admin));
+        await ann.AskAsync(History, [_hikers.DirectProof(ann.Identity)]);
+        var given = Assert.Single((await boss.ApproveAsync(History, _hikers.Direct)).Decisions);
+        host.Notifier.Clear();
+        host.Rule.Checked.Clear();
+
+        Assert.Equal(new ApprovalStatus(_hikers.Broadcast, ApprovalStates.Approved), await bob.NameSidesAsync(History, _hikers));
+        var now = await boss.OverviewAsync();
+        Assert.Empty(now.Requests);
+        var covered = Assert.Single(now.Decisions);
+        Assert.Equal([_hikers.Direct, _hikers.Broadcast], covered.Conversations);
+        Assert.Equal((given.By, given.AtMs, true), (covered.By, covered.AtMs, covered.Approved));
+        Assert.Contains((History, true), host.Rule.Checked.Select(c => (c.What, c.Sides.Contains(_hikers.Broadcast)))); // the module had its say
+        Assert.Equal([new ApprovalNews(History, _hikers.Broadcast, ApprovalStates.Approved)], host.Notifier.ApprovalChanged.Select(n => n.News));
+        await ann.NameSidesAsync(History, _hikers); // every member's app does it
+        Assert.Single((await boss.OverviewAsync()).Decisions);
+
+        var refused = Assert.Single((await boss.TakeBackAsync(History, _hikers.Direct)).Decisions);
+        Assert.False(refused.Approved);
+        Assert.Equal([_hikers.Direct, _hikers.Broadcast], refused.Conversations);
+        Assert.False(await IsApproved(host, History, _hikers.Direct) || await IsApproved(host, History, _hikers.Broadcast));
+        Assert.Equal([_hikers.Direct, _hikers.Broadcast], Assert.Single(host.Rule.Gone).Sides); // both are deleted
+        Assert.Equal([ApprovalStates.Denied, ApprovalStates.Denied], (await bob.StatusAsync(History, _hikers.BothSides(bob.Identity))).Select(s => s.State));
+
+        // And one answer brings both back.
+        await boss.ApproveAsync(History, _hikers.Direct);
+        Assert.True(await IsApproved(host, History, _hikers.Direct) && await IsApproved(host, History, _hikers.Broadcast));
+    }
+
+    [Fact]
+    public async Task NamingTheSides_OfAChannelWithoutAYes_AsksForNothingAndChangesNothing()
+    {
+        await using var host = await TestHost.StartAsync([Admin]);
+        var (ann, boss) = (await host.AsAsync(), await host.AsAsync(Admin));
+        Assert.Equal(ApprovalStates.None, (await ann.NameSidesAsync(History, _hikers)).State);
+        Assert.Empty((await boss.OverviewAsync()).Requests);
+
+        await ann.AskAsync(History, [_hikers.DirectProof(ann.Identity)]);
+        await ann.NameSidesAsync(History, _hikers);
+        Assert.Equal([_hikers.Direct], Assert.Single((await boss.OverviewAsync()).Requests).Conversations);
+
+        await boss.ApproveAsync(History, _hikers.Direct);
+        await boss.TakeBackAsync(History, _hikers.Direct); // a moment before the member's app names them
+        await ann.NameSidesAsync(History, _hikers);
+        var now = await boss.OverviewAsync();
+        Assert.Empty(now.Requests);
+        Assert.False(Assert.Single(now.Decisions).Approved);
+    }
+
+    [Fact]
+    public async Task OnlyAMemberOfBoth_NamesTheSides_OfOneChannel()
+    {
+        await using var host = await TestHost.StartAsync([Admin]);
+        var (ann, boss) = (await host.AsAsync(), await host.AsAsync(Admin));
+        var me = ann.Identity;
         await boss.AskAsync(History, [_hikers.DirectProof(Admin)]);
 
-        // Asking for a side that is not approved yet is a request, and changes nothing before the yes.
-        Assert.Equal(ApprovalStates.Approved, (await ann.AskAsync(History, _hikers.BothSides(ann.Identity))).State);
-        Assert.Equal([new(_hikers.Direct, ApprovalStates.Approved), new ApprovalStatus(_hikers.Broadcast, ApprovalStates.Pending, ByMe: true)],
-            await ann.StatusAsync(History, _hikers.BothSides(ann.Identity)));
+        Assert.Equal((403, ServicesErrors.Forbidden), await TestHost.ErrorOf(await ann.TryNameSidesAsync(History, _hikers.DirectProof(me), new ConversationProof(_hikers.Broadcast))));
+        Assert.Equal((403, ServicesErrors.Forbidden), await TestHost.ErrorOf(await ann.TryNameSidesAsync(History, new ConversationProof(_hikers.Direct), _hikers.BroadcastProof(me))));
+        Assert.Equal((400, ServicesErrors.BadRequest), await TestHost.ErrorOf(await ann.TryNameSidesAsync("everything", _hikers.BothSides(me))));
+        Assert.Equal((400, ServicesErrors.BadRequest), await TestHost.ErrorOf(await ann.TryNameSidesAsync(History, _hikers.DirectProof(me), _ridge.DirectProof(me))));
+        Assert.Equal(HttpStatusCode.BadRequest, (await ann.TryNameSidesAsync(History, _hikers.DirectProof(me))).StatusCode);
         Assert.False(await IsApproved(host, History, _hikers.Broadcast));
 
-        await boss.DenyAsync(History, _hikers.Direct);
-        Assert.True(await IsApproved(host, History, _hikers.Direct));
-        Assert.Empty(host.Rule.Gone);
-        Assert.Equal([ApprovalStates.Approved, ApprovalStates.Denied], (await ann.StatusAsync(History, _hikers.BothSides(ann.Identity))).Select(s => s.State));
+        await boss.AskBroadcastAsync(_ridge); // the Broadcast side of another channel
+        Assert.Equal((409, ServicesErrors.SideTaken), await TestHost.ErrorOf(await ann.TryNameSidesAsync(History, _hikers.DirectProof(me), _ridge.BroadcastProof(me))));
+    }
 
+    /// <summary>
+    /// Everybody can prove a channel on a public key, or on none, so the word of a member of some approved channel is not enough: it would have
+    /// all that radios write in LongFast stored.
+    /// </summary>
+    [Fact]
+    public async Task ASideThatAnybodyCanProve_IsAddedByAnAdminOnly()
+    {
+        await using var host = await TestHost.StartAsync([Admin]);
+        var (ann, boss) = (await host.AsAsync(), await host.AsAsync(Admin));
+        foreach (var open in new[] { new TestChannel("LongFast", Convert.FromHexString("d4f1bb3a20290759f0bcffabcf4e6901")), new TestChannel("Open", []) })
+        {
+            await boss.AskAsync(History, [open.DirectProof(Admin)]);
+            await ann.NameSidesAsync(History, open);
+            await ann.AskAsync(History, open.BothSides(ann.Identity)); // nor by asking for both
+            Assert.False(await IsApproved(host, History, open.Broadcast));
+            Assert.Empty((await boss.OverviewAsync()).Requests);
+
+            await boss.NameSidesAsync(History, open);
+            Assert.True(await IsApproved(host, History, open.Broadcast));
+        }
+    }
+
+    /// <summary>Ann's app has heard a radio in the channel and the admin's has not: the admin's yes is the channel's, and Ann's request is answered by it.</summary>
+    [Fact]
+    public async Task AYesByTheDirectSideAlone_AnswersARequestThatNamedBoth()
+    {
+        await using var host = await TestHost.StartAsync([Admin]);
+        var (ann, boss) = (await host.AsAsync(), await host.AsAsync(Admin));
         await ann.AskAsync(History, _hikers.BothSides(ann.Identity));
-        await boss.ApproveAsync(History, _hikers.Direct);
-        Assert.True(await IsApproved(host, History, _hikers.Broadcast));
-        Assert.Equal([_hikers.Direct, _hikers.Broadcast], Assert.Single((await boss.OverviewAsync()).Decisions).Conversations);
+        await boss.AskAsync(History, [_hikers.DirectProof(Admin)]);
+        var now = await boss.OverviewAsync();
+        Assert.Empty(now.Requests); // so nothing is left to deny in part
+        Assert.True(Assert.Single(now.Decisions).Approved);
     }
 
     [Fact]
@@ -201,7 +284,7 @@ public class ChannelSidesTests
         await ann.AskAsync(Notifications, [_hikers.DirectProof(ann.Identity)]);
         Assert.Equal(ApprovalStates.Pending, await ann.StateAsync(Notifications, _hikers.BroadcastProof(ann.Identity)));
         Assert.Equal([_hikers.Direct, _hikers.Broadcast], Assert.Single((await boss.OverviewAsync()).Requests).Conversations);
-        await ann.AskAsync(Notifications, [_hikers.BroadcastProof(ann.Identity)]); // the same request
+        await ann.AskAsync(Notifications, _hikers.BothSides(ann.Identity)); // the same request
         Assert.Single((await boss.OverviewAsync()).Requests);
 
         await boss.ApproveAsync(Notifications, _hikers.Broadcast);
@@ -209,53 +292,60 @@ public class ChannelSidesTests
     }
 
     [Fact]
-    public async Task ANoAboutOneService_IsNotLiftedByAYesToAnother()
+    public async Task ANoAboutOneService_IsNotLiftedByAYesToAnother_AndIsTheWholeChannelsFromThenOn()
     {
         await using var host = await TestHost.StartAsync([Admin]);
-        var ann = await host.AsAsync();
-        var boss = await host.AsAsync(Admin);
+        var (ann, boss) = (await host.AsAsync(), await host.AsAsync(Admin));
         await ann.AskAsync(History, [_hikers.DirectProof(ann.Identity)]);
         await boss.DenyAsync(History, _hikers.Direct);
-        await boss.AskAsync(History, [_hikers.BroadcastProof(Admin)]); // the server does not know yet that this is the same channel
 
         await boss.AskBroadcastAsync(_hikers);
-        Assert.False(await IsApproved(host, History, _hikers.Direct));
-        Assert.True(await IsApproved(host, History, _hikers.Broadcast));
-        Assert.Empty(host.Rule.Gone);
+        Assert.False(await IsApproved(host, History, _hikers.Direct) || await IsApproved(host, History, _hikers.Broadcast));
+        Assert.Equal([ApprovalStates.Denied, ApprovalStates.Denied], (await ann.StatusAsync(History, _hikers.BothSides(ann.Identity))).Select(s => s.State));
 
+        // "Remove" takes it off the list at the first tap, and both sides are told.
+        host.Notifier.Clear();
+        await boss.ForgetAsync(History, _hikers.Direct);
+        Assert.Equal([new ApprovalNews(History, _hikers.Direct, ApprovalStates.None), new ApprovalNews(History, _hikers.Broadcast, ApprovalStates.None)],
+            host.Notifier.ApprovalChanged.Select(n => n.News));
+        Assert.DoesNotContain((await boss.OverviewAsync()).Decisions, d => d.What == History);
+
+        await ann.AskAsync(History, [_hikers.DirectProof(ann.Identity)]);
         await boss.ApproveAsync(History, _hikers.Direct); // an answer about history is one for the channel
         Assert.True(await IsApproved(host, History, _hikers.Direct) && await IsApproved(host, History, _hikers.Broadcast));
         Assert.Single((await boss.OverviewAsync()).Decisions, d => d.What == History);
     }
 
+    /// <summary>What radios write is part of a channel, and not one by itself: no answer can be about it alone.</summary>
     [Fact]
-    public async Task TwoApprovals_OfOneChannelsSides_BecomeOne()
+    public async Task ABroadcastSideAlone_IsNotAskedFor()
     {
         await using var host = await TestHost.StartAsync([Admin]);
-        var boss = await host.AsAsync(Admin);
-        await boss.AskAsync(History, [_hikers.DirectProof(Admin)]);
-        await boss.AskAsync(History, [_hikers.BroadcastProof(Admin)]);
-        Assert.Equal(2, (await boss.OverviewAsync()).Decisions.Length);
-
-        await boss.AskAsync(History, _hikers.BothSides(Admin));
-        Assert.Equal([_hikers.Direct, _hikers.Broadcast], Assert.Single((await boss.OverviewAsync()).Decisions).Conversations);
-        await boss.TakeBackAsync(History, _hikers.Direct);
-        Assert.False(await IsApproved(host, History, _hikers.Broadcast));
+        var (ann, boss) = (await host.AsAsync(), await host.AsAsync(Admin));
+        await boss.AskAsync(Notifications, _hikers.BothSides(Admin));
+        foreach (var what in new[] { History, Notifications })
+        {
+            Assert.Equal((400, ServicesErrors.BadRequest), await TestHost.ErrorOf(await ann.TryAskAsync(what, [_hikers.BroadcastProof(ann.Identity)])));
+            Assert.Equal((400, ServicesErrors.BadRequest), await TestHost.ErrorOf(await boss.TryAskAsync(what, [_hikers.BroadcastProof(Admin)])));
+        }
     }
 
+    /// <summary>A no to a request that pairs a side of somebody else's channel with one's own leaves that channel's answers as they are.</summary>
     [Fact]
-    public async Task ANoToARequest_ThatOnlyJoinsTwoApprovedSides_LeavesBothApproved()
+    public async Task ANoToARequestWithAnotherChannelsSide_IsAboutTheAskersOwn()
     {
         await using var host = await TestHost.StartAsync([Admin]);
-        var ann = await host.AsAsync();
-        var boss = await host.AsAsync(Admin);
-        await boss.AskAsync(History, [_hikers.DirectProof(Admin)]);
-        await boss.AskAsync(History, [_hikers.BroadcastProof(Admin)]);
-        await ann.AskAsync(History, _hikers.BothSides(ann.Identity));
-        await boss.DenyAsync(History, _hikers.Direct);
-        var overview = await boss.OverviewAsync();
-        Assert.Empty(overview.Requests);
-        Assert.All(overview.Decisions, d => Assert.True(d.Approved));
+        var (eve, boss) = (await host.AsAsync(), await host.AsAsync(Admin));
+        await eve.AskAsync(History, [_ridge.DirectProof(eve.Identity), _hikers.BroadcastProof(eve.Identity)]);
+        await boss.AskAsync(History, _hikers.BothSides(Admin));
+
+        await boss.DenyAsync(History, _ridge.Direct);
+
+        Assert.True(await IsApproved(host, History, _hikers.Broadcast));
+        Assert.Empty(host.Rule.Gone);
+        var now = await boss.OverviewAsync();
+        Assert.Equal([_ridge.Direct], Assert.Single(now.Decisions, d => !d.Approved).Conversations);
+        Assert.Equal([_hikers.Direct, _hikers.Broadcast], Assert.Single(now.Decisions, d => d.Approved).Conversations);
     }
 
     [Fact]
@@ -273,7 +363,7 @@ public class ChannelSidesTests
         await boss.AskBroadcastAsync(_hikers);
         Assert.True(await host.MayBroadcastAsync(_hikers));
         Assert.False(await host.MayBroadcastAsync(_ridge));
-        Assert.Equal(ApprovalStates.Denied, await boss.StateAsync(Broadcast, _ridge.BroadcastProof(Admin))); // the no stays for the side it is about
+        Assert.Equal(ApprovalStates.None, await boss.StateAsync(Broadcast, _ridge.BroadcastProof(Admin))); // the no was the mistaken channel's, and went with it
     }
 
     private static Task<bool> IsApproved(TestHost host, string what, string conversation)

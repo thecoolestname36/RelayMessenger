@@ -30,7 +30,6 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     private readonly ConversationIds _ids;
     private readonly AppNavigationState _nav;
     private readonly ApprovalsClient _approvals;
-    private readonly HistoryChoiceService _choices;
     private readonly IChatDirectory _directory;
     private readonly IStorageInterop _storage;
     private readonly ILogger<NotificationService> _logger;
@@ -49,7 +48,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
     private volatile bool _running; // StartCoreAsync got far enough: checks and registration may run
 
     public NotificationService(IRelayServicesClient services, PushClient client, INotificationInterop interop, ChannelService channels,
-        MeshIdentityService identity, ConversationIds ids, AppNavigationState nav, ApprovalsClient approvals, HistoryChoiceService choices,
+        MeshIdentityService identity, ConversationIds ids, AppNavigationState nav, ApprovalsClient approvals,
         IChatDirectory directory, IStorageInterop storage, ILogger<NotificationService> logger)
     {
         _services = services;
@@ -60,7 +59,6 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         _ids = ids;
         _nav = nav;
         _approvals = approvals;
-        _choices = choices;
         _directory = directory;
         _storage = storage;
         _logger = logger;
@@ -99,11 +97,9 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         Apply(await _interop.ReadAsync().ConfigureAwait(false));
         await _interop.ListenAsync(OpenAsync).ConfigureAwait(false);
         await _channels.EnsureLoadedAsync().ConfigureAwait(false);
-        await _choices.EnsureLoadedAsync().ConfigureAwait(false);
         _channels.OnChannelsChanged += Sync;
         _identity.OnIdentityChanged += OnIdentity;
         _approvals.Changed += Sync;
-        _choices.OnChanged += Sync;
         _services.OnChanged += Raise;
         _services.Reconnected += OnReconnected;
         _running = true;
@@ -258,16 +254,16 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         Background(RegisterAsync);
     }
 
-    // What the service worker needs to word a push: a channel's name, and whether this device loads the chat's history (it is
-    // approved, so stored, and the load switch is on). A message not listed counts as not loaded.
+    // What the service worker needs to word a push: a channel's name, and whether the chat's history is on, so that opening the app brings
+    // the message. A message not listed counts as one without.
     private async Task ListChatsAsync()
     {
         await _identity.GetAsync().ConfigureAwait(false);
-        bool Loads(ConversationKey key) => _approvals.Get(ApprovalKinds.History, key) == ApprovalState.Approved && _choices.Loads(key);
+        bool HasHistory(ConversationKey key) => _approvals.Get(ApprovalKinds.History, key) == ApprovalState.Approved;
         var chats = _channels.Configs
-            .Select(c => _ids.DirectSide(c)?.ChannelId is { } id ? new ChatEntry("ch:" + id, c.Name, Loads(ConversationKey.ForChannel(c.Name))) : null)
+            .Select(c => _ids.DirectSide(c)?.ChannelId is { } id ? new ChatEntry("ch:" + id, c.Name, HasHistory(ConversationKey.ForChannel(c.Name))) : null)
             .OfType<ChatEntry>()
-            .Concat(_approvals.StoredMessages().Where(Loads).Select(k => new ChatEntry($"dm:{k.DirectNode}", null, true)))
+            .Concat(_approvals.StoredMessages().Select(k => new ChatEntry($"dm:{k.DirectNode}", null, true)))
             .OrderBy(c => c.Key, StringComparer.Ordinal)
             .ToArray();
         var listed = JsonSerializer.Serialize(chats);
@@ -472,7 +468,6 @@ public sealed class NotificationService : IChatNotifications, IDisposable
         _channels.OnChannelsChanged -= Sync;
         _identity.OnIdentityChanged -= OnIdentity;
         _approvals.Changed -= Sync;
-        _choices.OnChanged -= Sync;
         _services.OnChanged -= Raise;
         _services.Reconnected -= OnReconnected;
     }

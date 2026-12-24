@@ -11,7 +11,11 @@ public static class BroadcastCheck
     /// <summary>Beside <c>/msh</c>, on the relay's endpoint for Relay Services and on no other.</summary>
     public const string Route = "/approval";
 
-    /// <summary>What the proof of the key is bound to here, in place of an MQTT client id: an answer given here opens no MQTT session, and none given there opens this.</summary>
+    /// <summary>
+    /// What the proof of the key is bound to here, in place of an MQTT client id. The proof has a label of its own as well
+    /// (<see cref="RelayIdentityProof.LoginTo.RelayApproval"/>): an answer given here opens no MQTT session, whatever its client id, and none
+    /// given there opens this.
+    /// </summary>
     public const string LoginName = "approval";
 
     /// <summary>The longest message in either direction, in bytes. A Meshtastic channel name is far shorter.</summary>

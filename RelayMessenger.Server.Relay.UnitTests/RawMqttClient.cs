@@ -19,7 +19,8 @@ internal sealed class RawMqttClient : IDisposable
     /// <summary>The CONNACK's reason code (0 = accepted).</summary>
     public byte ConnackReason => Connack[1];
 
-    public static async Task<RawMqttClient> ConnectAsync(int port, string clientId, string? user = null, string? password = null, bool cleanStart = true, bool readsSlowly = false, TestIdentity? services = null)
+    public static async Task<RawMqttClient> ConnectAsync(int port, string clientId, string? user = null, string? password = null, bool cleanStart = true, bool readsSlowly = false, TestIdentity? services = null,
+        RelayIdentityProof.LoginTo proof = RelayIdentityProof.LoginTo.RelayAsServices)
     {
         var client = new RawMqttClient();
         if (readsSlowly) client._tcp.ReceiveBufferSize = 4096;
@@ -41,10 +42,10 @@ internal sealed class RawMqttClient : IDisposable
         if (services is not null && header == 0xF0)
         {
             // AUTH: the challenge is the last property (0x16, its length in two bytes, its 64 bytes).
-            var proof = RelayIdentityProof.Answer(RelayIdentityProof.LoginTo.RelayAsServices, services.PrivateKey, ChallengeIn(answer), clientId)!;
+            var proven = RelayIdentityProof.Answer(proof, services.PrivateKey, ChallengeIn(answer), clientId)!;
             var reply = new List<byte> { 0x15 };
             Text(reply, Encoding.UTF8.GetBytes(RelayProtocol.ServiceAuthMethod));
-            reply.Add(0x16); Text(reply, proof);
+            reply.Add(0x16); Text(reply, proven);
             await client.SendAsync(0xF0, [0x18, .. VarInt(reply.Count), .. reply]);
             (_, answer) = await client.ReadAsync();
         }

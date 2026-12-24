@@ -441,8 +441,8 @@
                             <span class="pref-title">@subject</span>
                             <span class="pref-summary">@(d.Number is { } n ? $"Number {n} · " : "")@(d.PeerNodes is { Length: > 0 } nodes ? $"Node {string.Join(", ", nodes)} · " : "")By @AdminName(d.By) · @FmtMs(d.AtMs)@(d.PublicKey ? " · default key" : "")</span>
                         </span>
-                        <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="take-back" disabled="@_adminBusy" aria-label="Take back @ApprovalText.Name(what) for @subject"
-                                @onclick="() => AskTakeBack(d)">Take back</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="take-back" disabled="@_adminBusy" aria-label="@ApprovalText.TakeBack(what) @ApprovalText.Name(what) for @subject"
+                                @onclick="() => AskTakeBack(d)">@ApprovalText.TakeBack(what)</button>
                     </div>
                 }
                 @if (approved.Length > ApprovedShown)
@@ -492,16 +492,9 @@
 
     private void AskTakeBack(ApprovalDecision d)
     {
-        var subject = Label(d.Conversations);
-        var history = d.What == ApprovalKinds.History;
-        var body = d.What switch
-        {
-            ApprovalKinds.History => "The server deletes the stored history at once. This can't be undone. Messages on people's devices stay.",
-            ApprovalKinds.Notifications => "Nothing alerts for it any more.",
-            _ => "Web apps can no longer send on Broadcast there.",
-        };
-        _confirm = new ConfirmAsk($"Take back {ApprovalText.Name(d.What).ToLowerInvariant()} for {subject}?", body + " Anyone in it can ask again.",
-            history ? "Take back and delete" : "Take back", () => RunAdminAsync(() => Approvals.TakeBackAsync(d)));
+        var message = KeyedConversationId.TryParse(d.Conversations[0], out var id) && id.IsMessage;
+        var (title, body, action) = ApprovalText.TakeBackQuestion(d.What, Label(d.Conversations), message);
+        _confirm = new ConfirmAsk(title, body, action, () => RunAdminAsync(() => Approvals.TakeBackAsync(d)));
     }
 
     private sealed class PreApproval

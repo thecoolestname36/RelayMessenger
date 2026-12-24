@@ -131,12 +131,12 @@ ok('MX.5b the channel that shares our position is marked (only it), and each cha
   && await A.ev(`['0','1'].every(i => !!document.querySelector('[data-testid=map-channel-status-' + i + ']')?.getAttribute('aria-label'))`), await A.ev(`document.querySelector('[data-testid=map-channels]')?.innerText.replace(/\\n/g, ' | ')`));
 ok('MX.5e each channel is one line: the name, then icons only',
   await A.ev(`['0','1'].every(i => { const s = document.querySelector('[data-testid=map-channel-status-' + i + ']'); if (s.parentElement.textContent.trim() !== s.parentElement.querySelector('.map-channel-name').textContent.trim()) return false; const n = s.parentElement.querySelector('.map-channel-name').getBoundingClientRect(), r = s.getBoundingClientRect(); return r.left >= n.right && r.top < n.bottom && r.bottom > n.top; })`));
-// The cloud follows the load switch: stored and loading = filled green (LongFast's history is approved; Hike19's is not), not stored = slashed grey.
+// The cloud says whether the server stores it: stored = filled green (LongFast's history is approved; Hike19's is not), not stored = slashed grey.
 const cloudOf = i => A.ev(`(()=>{const e=document.querySelector('[data-testid=map-channel-status-${i}]'); return e ? { icon: e.className, color: getComputedStyle(e).color, label: e.getAttribute('aria-label') } : null})()`);
 await A.waitFor(`document.querySelector('[data-testid=map-channel-status-0]')?.classList.contains('bi-cloud-check-fill')`, 15000);
 const [c0, c1c, accent] = [await cloudOf(0), await cloudOf(1), await accentRgb(A)];
 ok('MX.5f the stored channel (LongFast, approved by the admin) has the filled cloud in the accent green, the unstored one (Hike19) the slashed cloud in grey',
-  /bi-cloud-check-fill/.test(c0?.icon) && c0.color === accent && /stored, loading/.test(c0.label) && /bi-cloud-slash/.test(c1c?.icon) && c1c.color !== accent && /not stored/.test(c1c.label), JSON.stringify([c0, c1c, accent]));
+  /bi-cloud-check-fill/.test(c0?.icon) && c0.color === accent && c0.label === 'History: stored' && /bi-cloud-slash/.test(c1c?.icon) && c1c.color !== accent && /not stored/.test(c1c.label), JSON.stringify([c0, c1c, accent]));
 ok('MX.5c "Show all" is disabled while every channel is checked', await A.ev(`document.querySelector('[data-testid=map-channels-all]').disabled === true`));
 const before = await toolbarCount(A);
 

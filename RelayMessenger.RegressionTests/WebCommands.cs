@@ -28,7 +28,7 @@ internal static class WebCommands
             while (true)
             {
                 var (status, page) = await services.PostAsync<HistoryPageResponse>(ServicesRoutes.HistoryPage,
-                    new HistoryPageRequest([new PageConversation(conversation, Proof: proof)], 0, before, ServicesLimits.MaxPageLimit));
+                    new HistoryPageRequest([new ConversationProof(conversation, proof)], 0, before, ServicesLimits.MaxPageLimit));
                 if (page is null) { Console.WriteLine($"refused at start {start} after {count} packets: HTTP {(int)status}"); return 4; }
                 count += page.Packets.Length;
                 if (!page.More || page.Packets.Length == 0) break;

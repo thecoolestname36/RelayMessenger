@@ -78,10 +78,13 @@ internal sealed class RelayConnection : BackgroundService, IRelayLink
         return builder.Build(); // no will: a will would be a publish
     }
 
-    protected override Task ExecuteAsync(CancellationToken ct) => KeepUpAsync(RunOnceAsync, _delay, ct);
+    protected override Task ExecuteAsync(CancellationToken ct) => KeepUpAsync(RunOnceAsync, _delay, MaxBackoff, ct);
 
-    /// <summary>Runs one connection after the other. <paramref name="once"/> is one from its start to its end, and says whether it was up.</summary>
-    internal static async Task KeepUpAsync(Func<CancellationToken, Task<bool>> once, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken ct)
+    /// <summary>
+    /// Runs one connection after the other. <paramref name="once"/> is one from its start to its end, and says whether it was up. The wait between
+    /// two doubles from <see cref="FirstBackoff"/> to <paramref name="longest"/>.
+    /// </summary>
+    internal static async Task KeepUpAsync(Func<CancellationToken, Task<bool>> once, Func<TimeSpan, CancellationToken, Task> delay, TimeSpan longest, CancellationToken ct)
     {
         var backoff = FirstBackoff;
         while (!ct.IsCancellationRequested)
@@ -90,7 +93,7 @@ internal sealed class RelayConnection : BackgroundService, IRelayLink
             if (ct.IsCancellationRequested) return;
             try { await delay(backoff, ct); }
             catch (OperationCanceledException) { return; }
-            backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, MaxBackoff.Ticks));
+            backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, longest.Ticks));
         }
     }
 

@@ -171,6 +171,37 @@ public class MessageRouterDirectTests
         Assert.Empty(a2.WebPublished);
     }
 
+    /// <summary>The same identity on a phone and a laptop: what the phone writes or confirms says nothing about when the other person was there.</summary>
+    [Fact]
+    public async Task WhatWeWriteOrConfirmOnAnotherDevice_DoesNotSayThatTheyWereJustHeard_OnlyWhatTheySendDoes()
+    {
+        var phone = await PeerAsync("Ann");
+        var laptop = await PeerAsync("Ann", Convert.ToBase64String(phone.Me.PrivateKey));
+        var bob = await PeerAsync("Bob");
+        bob.Online = false; // away: nothing of his arrives, and he confirms nothing
+        foreach (var mine in new[] { phone, laptop })
+        {
+            mine.Nodes.RecordContact(bob.Me.NodeNum, bob.Me.PublicKey, "Bob", "Bob", _relay.Next());
+            mine.Nodes.NoteSeenOnWeb(bob.Me.NodeNum, bob.Me.PublicKey, _relay.Next());
+            mine.OpenThread(bob);
+        }
+        Assert.Null(laptop.Nodes.GetLastHeard(bob.Me.NodeNum));
+
+        await phone.Router.SendDirectTextAsync(bob.Me.NodeNum, "are you there?");
+        await DirectPeer.UntilAsync(() => laptop.Thread(bob).Count == 1); // the laptop gets its copy
+        var confirmed = WebTopic.ForMessage(WebTopic.Ack, bob.Me.PublicKey, phone.Me.PublicKey); // and what the phone confirms to Bob
+        laptop.DeliverWeb(confirmed, WebMessage.Seal(phone.Me.PrivateKey, confirmed, MeshCrypto.NewPacketId(), DirectTexts.Ack(MeshCrypto.NewPacketId())));
+        await DirectPeer.QuietAsync();
+
+        Assert.Empty(bob.WebPublished);
+        Assert.Null(laptop.Nodes.GetLastHeard(bob.Me.NodeNum));
+        Assert.NotNull(laptop.Nodes.GetWebSinceMs(bob.Me.NodeNum)); // he still has the web app
+
+        var theirs = laptop.Seal(bob.Me, WebTopic.Text, DirectTexts.Text("here", "Bob"));
+        laptop.DeliverWeb(theirs.Topic, theirs.Payload);
+        await DirectPeer.UntilAsync(() => laptop.Nodes.GetLastHeard(bob.Me.NodeNum) is not null);
+    }
+
     [Fact]
     public async Task AFreshDeviceThatSyncsTheConversation_NamesThePersonByTheirOwnTexts_NeverByOurs()
     {

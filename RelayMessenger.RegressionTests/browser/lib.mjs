@@ -326,16 +326,15 @@ export async function closeHistory(p) {
 }
 /**
  * What the History row of the open settings page shows: its words, the approval ('approved', 'pending', 'denied', 'none', ...) and the label of the
- * button that asks (null: none), the load switch (null: nothing is stored yet), whether a request can be cancelled and a message's history
+ * button that asks (null: none), whether anything on it is a switch (there is none: history is the conversation's), whether a request can be cancelled and a message's history
  * ended, the confirm step's words, the error and the privacy warning.
  */
 export const historyState = p => p.ev(`(()=>{
   const q = s => document.querySelector('[data-testid=' + s + ']');
-  const l = q('history-load');
   return {
     status: q('history-status')?.textContent.trim() ?? null, offline: !!q('history-offline'),
     approval: q('history-approval')?.dataset.state ?? null, ask: q('history-ask')?.textContent.trim() ?? null,
-    loadChecked: l?.checked ?? null, loadDisabled: l?.disabled ?? null, loadLabel: l?.getAttribute('aria-label') ?? null,
+    hasSwitch: !!q('history-controls')?.querySelector('input'),
     canCancel: !!q('history-cancel'), canEnd: !!q('history-end'),
     confirm: (q('history-ask-confirm') ?? q('history-end-confirm'))?.innerText.trim() ?? null,
     error: q('history-error')?.textContent.trim() ?? null, warning: q('history-warning')?.textContent.trim() ?? null,

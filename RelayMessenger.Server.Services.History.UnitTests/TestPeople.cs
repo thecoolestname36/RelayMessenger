@@ -74,7 +74,5 @@ internal static class Chans
 
     public static ConversationProof Entry(Person who, KeyedConversationId id) => new(id.ToString(), Proof(who, id));
 
-    public static PageConversation Page(Person who, KeyedConversationId id, long? fromMs = null) => new(id.ToString(), fromMs, Proof(who, id));
-
     public static HistorySyncRequest Sync(Person who, params KeyedConversationId[] ids) => new(ids.Select(i => Entry(who, i)).ToArray());
 }

@@ -48,9 +48,8 @@ public class ApprovalViewsTests : IDisposable
         _mqtt.SetupGet(m => m.BrokerUrl).Returns("wss://relay.test/msh");
         _mqtt.SetupGet(m => m.Region).Returns("US");
         var router = new MessageRouterService(_mqtt.Object, nodes, identity, channels, NullLogger<MessageRouterService>.Instance, new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero));
-        var choices = new HistoryChoiceService(channels, _storage.Object, _mqtt.Object, identity);
         _approvals = new ApprovalsClient(_services, identity, channels, ids, _storage.Object);
-        _sync = new HistorySync(_mqtt.Object, _services, (_, _, _, _) => Task.CompletedTask, channels, new ConversationService(router, channels, nodes), choices, identity, ids, _storage.Object, _approvals);
+        _sync = new HistorySync(_mqtt.Object, _services, (_, _, _, _) => Task.CompletedTask, channels, new ConversationService(router, channels, nodes), identity, ids, _storage.Object, _approvals);
         _notifications.SetupGet(n => n.IsAvailable).Returns(true);
         _notifications.SetupGet(n => n.IsOffered).Returns(true);
         _notifications.SetupGet(n => n.Permission).Returns("granted");
@@ -74,7 +73,6 @@ public class ApprovalViewsTests : IDisposable
             .AddSingleton(ids)
             .AddSingleton(_approvals)
             .AddSingleton(_sync)
-            .AddSingleton(new RelayHistoryService(choices))
             .AddSingleton(new AppNavigationState())
             .AddSingleton(Mock.Of<IJSRuntime>())
             .AddSingleton(Microsoft.Extensions.Options.Options.Create(new MqttOptions()))

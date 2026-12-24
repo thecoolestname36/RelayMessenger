@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using RelayMessenger.Server.Relay.Hosting;
 
 namespace RelayMessenger.Server.Relay.UnitTests;
@@ -43,6 +44,26 @@ public class HostingEndpointsTests
         foreach (var taken in new[] { "http://192.168.1.11:5000", "http://192.168.1.11:1883" })
             Assert.Contains("port", Assert.Throws<InvalidOperationException>(() => HostingEndpoints.Read(Config([.. others, ("Kestrel:Endpoints:Services:Url", taken)]))).Message);
         Assert.Contains("Services", Assert.Throws<InvalidOperationException>(() => HostingEndpoints.Parse("Services", "http://unix:/tmp/s.sock")).Message);
+    }
+
+    /// <summary>Kestrel binds a changed endpoint while the relay runs, so the port that says who may log in changes with it.</summary>
+    [Fact]
+    public void ThePorts_FollowTheSettings_AndStayAsTheyWereForOnesThatCannotBeUsed()
+    {
+        var configuration = Config(("Kestrel:Endpoints:Radio:Url", "http://*:1883"), ("Kestrel:Endpoints:Services:Url", "http://*:5002"));
+        var ports = new EndpointPorts(configuration);
+        var log = new CapturingLogger();
+        using var following = ports.Follow(log);
+        void Change(string name, string url) { configuration[$"Kestrel:Endpoints:{name}:Url"] = url; ((IConfigurationRoot)configuration).Reload(); }
+
+        Change("Services", "http://*:5003");
+        Assert.Equal((1883, 5003), (ports.Radio, ports.Services));
+        Change("Radio", "http://*:5003"); // the same port: nobody could tell who may log in
+        Assert.Equal((1883, 5003), (ports.Radio, ports.Services));
+        Assert.Contains(log.Snapshot(), l => l.Level == LogLevel.Error && l.Text.Contains("5003"));
+        Change("Radio", "http://*:1884");
+        Assert.Equal((1884, 5003), (ports.Radio, ports.Services));
+        Assert.Throws<InvalidOperationException>(() => new EndpointPorts(Config(("Kestrel:Endpoints:Radio:Url", "http://unix:/tmp/s.sock"))));
     }
 
     [Theory]

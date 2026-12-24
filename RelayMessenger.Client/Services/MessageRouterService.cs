@@ -363,9 +363,10 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         {
             // A radio that missed our acknowledgment sends its message again: answer again, as the firmware does for a repeat
             // straight from the sender (NextHopRouter::shouldFilterReceived), not for a copy that was relayed.
-            // The same for a routing packet that asks for an acknowledgment (an answer repeated by a radio that missed ours).
+            // The same for a routing packet that asks for an acknowledgment (an answer repeated by a radio that missed ours), and for a pin
+            // that got one: what we did not take in was not acknowledged, and is not at its repeat.
             if (!replayed && provenKey is null && packet.HopStart > 0 && packet.HopStart == packet.HopLimit &&
-                (decoded.Data?.Portnum is PortNum.RoutingApp or PortNum.TextMessageApp || (decoded.Data?.Portnum == PortNum.WaypointApp && TakesSharesFrom(packet.From))))
+                (decoded.Data?.Portnum is PortNum.RoutingApp or PortNum.TextMessageApp || (decoded.Data?.Portnum == PortNum.WaypointApp && WasAcknowledged(packet.From, packet.Id))))
                 AnswerWantAck(decoded, me);
             return;
         }
@@ -423,6 +424,8 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         if (webProven)
             _nodes.NoteLiveWebProven(packet.From, provenKey, RelayMsOf(relayTimeUtc) ?? RelayNowMs);
     }
+
+    private bool WasAcknowledged(uint from, uint id) { lock (_gate) return _acked.ContainsKey((from, id)); }
 
     private bool MarkSeen(uint from, uint id)
     {

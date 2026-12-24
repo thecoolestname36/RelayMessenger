@@ -33,6 +33,13 @@ public static class ServicesRoutes
     /// </summary>
     public const string ApprovalRequests = Base + "/approvals/requests";
 
+    /// <summary>
+    /// POST <see cref="ApprovalSidesBody"/> (<c>Proven</c>, a member of both sides) → <see cref="ApprovalStatus"/> of the Broadcast side: a channel
+    /// that was approved by its Direct side alone is approved whole. No request: without an approval nothing changes. A Broadcast side on a
+    /// public key, or on none, only an admin adds; for anybody else nothing changes. 400, 403, 409 and 503 as <see cref="ApprovalRequests"/>.
+    /// </summary>
+    public const string ApprovalSides = Base + "/approvals/sides";
+
     /// <summary>POST <see cref="ApprovalStatusRequest"/> (<c>Proven</c>) → <see cref="ApprovalStatusResponse"/>; an entry the caller is not a member of is skipped.</summary>
     public const string ApprovalStatus = Base + "/approvals/status";
 
