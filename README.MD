@@ -322,7 +322,7 @@ To release, `scripts/release-client.sh` builds a clean Release into `publish/cli
 checks the result (one release stamp, no leftover placeholders, a filled import map, a `wss://` relay address in
 `appsettings.Production.json`, `_headers` present with its Content-Security-Policy filled in) and, after asking, uploads it to Cloudflare Pages with `npx wrangler`
 (no global install). Deploying needs `CLOUDFLARE_API_TOKEN` (a token with only Account → Cloudflare Pages → Edit),
-`CLOUDFLARE_ACCOUNT_ID` and `CF_PAGES_PROJECT` in your shell, never in the repo. `--build-only` stops before the upload,
+`CLOUDFLARE_ACCOUNT_ID` and `RELAYMESSENGER_PAGES_PROJECT` in your shell, never in the repo. `--build-only` stops before the upload,
 `--branch <name>` deploys a preview, `--help` lists the rest. Production gets a `release/v*` tag on `main` only, as the servers do:
 the checkout must be exactly that tag, with nothing uncommitted (`--allow-untagged` for a test build).
 

@@ -14,9 +14,10 @@
 # GitHub's main, with nothing uncommitted.
 #
 # Deploying needs, in your shell profile (never in the repo):
-#   CLOUDFLARE_API_TOKEN   an API token with only Account → Cloudflare Pages → Edit
-#   CLOUDFLARE_ACCOUNT_ID  your Cloudflare account id
-#   CF_PAGES_PROJECT       the Pages project name (or pass --project <name>)
+#   CLOUDFLARE_API_TOKEN          an API token with only Account → Cloudflare Pages → Edit
+#   CLOUDFLARE_ACCOUNT_ID         your Cloudflare account id
+#   RELAYMESSENGER_PAGES_PROJECT  the Pages project name (or pass --project <name>). A name of our own: a general one could hold
+#                                 another project's, and this would be uploaded over that site
 # Wrangler runs through npx (pinned major version, cached after the first run): no global install.
 set -euo pipefail
 
@@ -29,7 +30,7 @@ BUILT="$OUT/built-from" # beside wwwroot, so it is never uploaded: what the buil
 
 build=1 deploy=1 yes=0 allow_dirty=0 allow_untagged=0
 branch="main"
-project="${CF_PAGES_PROJECT:-}"
+project="${RELAYMESSENGER_PAGES_PROJECT:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-only) deploy=0 ;;
@@ -39,7 +40,7 @@ while [ $# -gt 0 ]; do
     --yes) yes=1 ;;
     --allow-dirty) allow_dirty=1 ;;
     --allow-untagged) allow_untagged=1 ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -128,7 +129,7 @@ echo "   folder   $WWW"
 [ "$deploy" -eq 1 ] || { echo "Built and checked; not deployed (--build-only)."; exit 0; }
 
 echo "== Deploy"
-[ -n "$project" ] || fail "no Pages project: set CF_PAGES_PROJECT or pass --project <name>"
+[ -n "$project" ] || fail "no Pages project: set RELAYMESSENGER_PAGES_PROJECT or pass --project <name>"
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || fail "CLOUDFLARE_API_TOKEN is not set"
 [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] || fail "CLOUDFLARE_ACCOUNT_ID is not set"
 command -v npx >/dev/null || fail "npx not found (install Node.js 20 or later)"
