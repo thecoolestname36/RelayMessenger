@@ -83,7 +83,7 @@ const gateway = await listen(); // a radio that subscribes, as a gateway does
 await send(A, sent);
 const delivered = await A.waitFor(`[...document.querySelectorAll('.conv-bubble')].find(b => b.querySelector('.conv-text')?.textContent === ${JSON.stringify(sent)})?.querySelector('[data-testid=conv-status]')?.dataset.status === 'Delivered'`, 20000);
 const out = await bubbleStatus(A, sent);
-ok('SD.5 the app\'s own message still goes out on Broadcast (delivered to the mesh)', delivered && out?.mode === 'broadcast' && out.words === 'Delivered to mesh', JSON.stringify(out));
+ok('SD.5 the app\'s own message still goes out on Broadcast (delivered to the relay)', delivered && out?.mode === 'broadcast' && out.words === 'Delivered to relay', JSON.stringify(out));
 const onAir = () => gateway.heard().some(h => h.channelId === 'LongFast' && openDefaultKey(h)?.payload.toString('utf8') === sent);
 for (let i = 0; i < 20 && !onAir(); i++) await sleep(250);
 ok('SD.5b and a radio that listens gets it: Services down does not touch Broadcast on a relay alone', onAir(), String(gateway.heard().length));

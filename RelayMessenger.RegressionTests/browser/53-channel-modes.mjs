@@ -80,7 +80,7 @@ await sleep(2000);
 const sent = air.heard().slice(airMark).filter(h => h.from === num(B.node)).map(openDefaultKey).filter(d => d?.portnum === 1).map(d => d.payload.toString('utf8'));
 ok('MO.7 B\'s text reaches the radio, once', J(sent) === J([t3]), J(sent));
 const r3 = await bubble(A, t3), s3 = await bubble(B, t3);
-ok('MO.8 and the other web app, once, marked "Broadcast"; B reads "Delivered to mesh"', g3 && await count(A, t3) === 1 && r3?.mode === 'broadcast' && s3?.words === 'Delivered to mesh', J([r3, s3]));
+ok('MO.8 and the other web app, once, marked "Broadcast"; B reads "Delivered to relay"', g3 && await count(A, t3) === 1 && r3?.mode === 'broadcast' && s3?.words === 'Delivered to relay', J([r3, s3]));
 const onWeb = (await received(A)).slice(rxMark).filter(t => t.startsWith('web/1/ch/text/'));
 ok('MO.9 nothing of it goes on web/', onWeb.length === 0, J(onWeb));
 

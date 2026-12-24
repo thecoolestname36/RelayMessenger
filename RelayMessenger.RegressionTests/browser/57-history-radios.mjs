@@ -30,9 +30,10 @@ const approve = async c => {
   await sleep(1500); const said = await line(A); await closeHistory(A);
   return { kept, said };
 };
-/** B is away while a radio writes; whether B has the text after coming back. */
+/** B is away while a radio writes; whether B has the text after coming back. B's app must know of the approval first: a member gets what is written from when it joined. */
 const missed = async (c, text) => {
-  await openCard(B, c.Name); await sleep(1500); await goOffline(B);
+  await openCard(B, c.Name); await B.waitFor(`!!document.querySelector('.conv-thread .channel-history-cloud.stored')`, 20000);
+  await sleep(1500); await goOffline(B);
   says(c, text); await sleep(1500);
   const none = !(await has(B, text, 1500));
   await goOnline(B);
@@ -70,7 +71,7 @@ await join(A, [own]);
 await openAdmin(A);
 const nobodyAsked = (await pendingRequests(A)).filter(r => r.text.includes(own.Name)).length === 0;
 // The tool pages as the admin, who gets what is written from when they joined each side, which their app and this do now.
-paged(own, 'direct'); paged(own, 'broadcast');
+const joined = [paged(own, 'direct'), paged(own, 'broadcast')]; // -1: the tool got no answer, so it has not joined
 says(own, `hr2 four ${TAG}`); await openCard(B, own.Name); await say(B, `hr2 direct ${TAG}`); await sleep(1500);
 const on = [paged(own, 'direct'), paged(own, 'broadcast')];
 await openCard(A, own.Name); await openHistory(A);
@@ -79,10 +80,9 @@ await click(A, 'settings-take-back'); await A.waitFor(`!!document.querySelector(
 await A.ev(`document.querySelector('[data-testid=take-back-dialog] [data-testid=delete-confirm]').click(); true`);
 const off = await A.waitFor(`document.querySelector('[data-testid=history-approval]')?.dataset.state === 'denied'`, 15000);
 const left = [paged(own, 'direct'), paged(own, 'broadcast')], no = answers(own);
-ok('HR2.6 the admin turns it off: one answer for the whole channel, and what web apps and radios wrote is gone', nobodyAsked && on[0] > 0 && on[1] > 0 && off && J(left) === J([0, 0]) && J(no) === J([{ approved: false, sides: 'direct+air' }]), J({ nobodyAsked, on, off, left, no }));
+ok('HR2.6 the admin turns it off: one answer for the whole channel, and what web apps and radios wrote is gone', nobodyAsked && joined.every(n => n >= 0) && on[0] > 0 && on[1] > 0 && off && J(left) === J([0, 0]) && J(no) === J([{ approved: false, sides: 'direct+air' }]), J({ nobodyAsked, joined, on, off, left, no }));
 await closeHistory(A);
 const anew = await approve(own);
-await openCard(B, own.Name); await B.waitFor(`!!document.querySelector('.conv-thread .channel-history-cloud.stored')`, 20000);
 const m3 = await missed(own, `hr2 five ${TAG}`);
 ok('HR2.7 approved again: radios are included, nothing more to tap', anew.kept && anew.said === null && m3.none && m3.got && J(answers(own)) === J([{ approved: true, sides: 'direct+air' }]), J([anew, m3, answers(own)]));
 await A.close(); await B.close();

@@ -22,6 +22,10 @@ ok('ID.4 a stray NodeNum/PublicKey in storage cannot change the node', a3.node =
 const adminKey = fs.readFileSync(path.join(RUN, 'admin.key'), 'utf8').trim();
 const adminPub = fs.readFileSync(path.join(RUN, 'admin.pub'), 'utf8').trim();
 await A.tab('Settings');
+await A.send('Browser.grantPermissions', { origin: new URL(A_URL).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+await A.ev(`document.querySelector('.copy-btn[aria-label="Copy private key"]')?.click()`); await sleep(400);
+ok('ID.4b Copy private key works while the key is hidden, and does not show it',
+  await A.ev(`(async()=>{ const key=${JSON.stringify(a.stored.PrivateKey)}, clip=await navigator.clipboard.readText().catch(()=>''); return clip===key && !document.querySelector('[data-testid=private-key]') && !document.body.textContent.includes(key) })()`));
 await A.clickText('button', 'Paste key'); await sleep(500);
 ok('ID.5 the paste warning says the node comes from the key', /node number comes from the key/i.test(await A.all()));
 ok('ID.5b the key field is no password field (the browser would offer to save a password) but is masked',

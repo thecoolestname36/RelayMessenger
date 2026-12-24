@@ -102,4 +102,16 @@ public class NotificationTextTests
         Assert.Contains("Ops", allow.Title);
         Assert.Equal("Approve", NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.AskAdmin), admin: true).Allow);
     }
+
+    [Fact]
+    public void AnUnknownDirectChannel_IsNamedByWhatIsApproved_ElseByAnotherRequest_AndTheWordsSayWhich()
+    {
+        string direct = "dc:" + new string('a', 64), other = "dc:" + new string('b', 64);
+        string OnAir(string name) => KeyedConversationId.Channel(name, 7, new string('c', 64)).ToString();
+        string[] alone = [direct], hikers = [direct, OnAir("Hikers")], elsewhere = [other, OnAir("Elsewhere")];
+
+        Assert.Equal("Id aaaaaaaa…, the server does not know its name", ApprovalText.UnknownName(direct, [elsewhere], [alone, elsewhere]));
+        Assert.Equal("Id aaaaaaaa…. Another request calls it Hikers: only its members can check that.", ApprovalText.UnknownName(direct, [elsewhere], [alone, hikers]));
+        Assert.Equal("Id aaaaaaaa…, approved on the air as Hikers", ApprovalText.UnknownName(direct, [hikers, hikers], [alone, [direct, OnAir("Mallory")]]));
+    }
 }

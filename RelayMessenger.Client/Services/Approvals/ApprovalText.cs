@@ -49,6 +49,24 @@ public static class ApprovalText
         };
     }
 
+    /// <summary>
+    /// What an admin sees of a request that names a Direct side alone, on a device without that channel: its id, and the name it has in what is
+    /// approved, else in another open request. Only a member can check a name from a request, so the words say where it comes from.
+    /// </summary>
+    public static string UnknownName(string direct, IEnumerable<string[]> approved, IEnumerable<string[]> requested)
+    {
+        var id = $"Id {direct.Substring(3, 8)}…";
+        if (Names(approved) is { Length: > 0 } known) return $"{id}, approved on the air as {known}";
+        if (Names(requested) is { Length: > 0 } claimed) return $"{id}. Another request calls it {claimed}: only its members can check that.";
+        return $"{id}, the server does not know its name";
+
+        string Names(IEnumerable<string[]> together) => string.Join(", ", together
+            .Where(sides => sides.Contains(direct, StringComparer.Ordinal))
+            .SelectMany(sides => sides)
+            .Select(side => KeyedConversationId.TryParse(side, out var parsed) ? parsed.ChannelName : null)
+            .OfType<string>().Distinct(StringComparer.Ordinal));
+    }
+
     /// <summary>The node numbers a yes for a message's Broadcast holds for, beside those of the two keys.</summary>
     public static string PeerNodes(IReadOnlyList<string> nodes)
         => $"Also approves node number{(nodes.Count == 1 ? "" : "s")} {string.Join(", ", nodes)}, which {(nodes.Count == 1 ? "does" : "do")} not come from the key (a radio with older firmware).";

@@ -675,7 +675,7 @@ threads are on its second page.
   It is Direct at first.
 - **Thread:** a channel's settings button has five icons: history, how you send, position, notifications, settings. The mock shows that
   they fit on a phone. A text of others is marked "Direct" or "Broadcast". The status line of the user's own Direct text says
-  "Relayed", not "Delivered to mesh".
+  "Relayed", not "Delivered to relay".
 - **A Broadcast text that radios did not get** says "Broadcast failed, sent Direct" on its status line. A tap shows what was intended,
   what happened on each way and why, and offers Resend (section 4.5).
 - **A radio's text in a Direct channel** is marked "Broadcast". Once a radio has written there, a line under the header says

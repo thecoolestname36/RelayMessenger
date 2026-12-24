@@ -53,11 +53,11 @@
                         <span class="pref-title">Key (PSK)</span>
                         <span class="pref-summary">@KeySummary(saved.Psk)</span>
                     </span>
+                    <CopyButton Text="@_keyText" Label="Copy key" Disabled="@(_keyText.Length == 0)" />
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="channel-key-show" aria-expanded="@(_reveal ? "true" : "false")" @onclick="() => _reveal = !_reveal">@(_reveal ? "Hide" : "Show")</button>
                 </div>
                 <div class="pref-field pref-psk @(_reveal ? "" : "d-none")">
                     <input class="form-control settings-mono @(_reveal ? "" : "secret-field")" type="text" readonly value="@_keyText" aria-label="Key (PSK, base64)" data-testid="channel-key" />
-                    <CopyButton Text="@_keyText" Label="Copy key" />
                 </div>
             </ChannelSending>
         </div>

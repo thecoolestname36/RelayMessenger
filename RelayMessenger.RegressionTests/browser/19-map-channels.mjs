@@ -265,8 +265,8 @@ await A.clickText('.maplibregl-popup button', 'Details');
 const statuses = () => A.ev(`[...document.querySelectorAll('[data-testid=pin-place]')].map(e => [e.dataset.place, e.querySelector('[data-testid=pin-status]')?.textContent.trim()])`);
 await A.waitFor(`[...document.querySelectorAll('[data-testid=pin-status]')].some(e => e.dataset.status === 'Confirmed')`, 15000);
 const told = await statuses();
-ok('MX.16b the pin\'s details: "Delivered to mesh" in the channel, and the message says that the other person\'s device has it',
-  told.length === 2 && told.some(([p, s]) => p === 'LongFast' && s === 'Delivered to mesh') && told.some(([p, s]) => p !== 'LongFast' && s === 'Delivered to recipient'), JSON.stringify(told));
+ok('MX.16b the pin\'s details: "Delivered to relay" in the channel, and the message says that the other person\'s device has it',
+  told.length === 2 && told.some(([p, s]) => p === 'LongFast' && s === 'Delivered to relay') && told.some(([p, s]) => p !== 'LongFast' && s === 'Delivered to recipient'), JSON.stringify(told));
 await A.ev(`[...document.querySelectorAll('dialog button, [role=dialog] button')].find(b => b.textContent.trim() === 'Close')?.click(); true`); await sleep(500);
 
 await editWaypoint('Camp Two');

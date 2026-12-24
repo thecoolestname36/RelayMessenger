@@ -38,8 +38,9 @@ public enum SendOffer
 public sealed record SendDetail(string Label, string Value, bool? Good = null);
 
 /// <summary>
-/// The status line under your own message and the dialog it opens, in the Meshtastic Android app's words: what happened to the
-/// message, with Close, and Resend when it failed. The line does not say how a DM went; the dialog does (docs/dm-confirmation-plan.md).
+/// The status line under your own message and the dialog it opens: what happened to the message, with Close, and Resend when it failed. The
+/// words are close to the Meshtastic Android app's, which says "to mesh": all we know is that the relay has it, so ours say "to relay".
+/// The line does not say how a DM went; the dialog does (docs/dm-confirmation-plan.md).
 /// For a refused Broadcast (docs/conversation-modes-plan.md §4.5) the dialog says what was intended (<see cref="Details"/>), what happened on
 /// each way, and why.
 /// </summary>
@@ -59,10 +60,10 @@ public static class SendStatusText
         SendStatus.Confirmed => "Delivered to recipient",
         SendStatus.Sending => "Sending...",
         SendStatus.FellBack => "Broadcast failed, sent Direct",
-        SendStatus.Failed => message.Mode == DeliveryMode.Direct ? "Failed to deliver" : "Failed to deliver to mesh",
+        SendStatus.Failed => message.Mode == DeliveryMode.Direct ? "Failed to deliver" : "Failed to deliver to relay",
         SendStatus.NotSent => "Not sent",
         SendStatus.NotReceived => "Not received",
-        _ => message.IsMessage ? "Relayed, not confirmed by recipient" : message.Mode == DeliveryMode.Direct ? "Relayed" : "Delivered to mesh",
+        _ => message.IsMessage ? "Relayed, not confirmed by recipient" : message.Mode == DeliveryMode.Direct ? "Relayed" : "Delivered to relay",
     };
 
     /// <summary>

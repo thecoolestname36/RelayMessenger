@@ -379,7 +379,7 @@
                     @WhatAYesHolds(r.What, r.Conversations, r.PublicKey, r.PeerNode is { } node1 ? [node1] : [])
                     @if (NameUnknown(r.Conversations))
                     {
-                        <span class="pref-summary">Id @r.Conversations[0].Substring(3, 8)…, the server does not know its name</span>
+                        <span class="pref-summary" data-testid="request-unknown-name">@ApprovalText.UnknownName(r.Conversations[0], _overview.Decisions.Where(d => d.Approved).Select(d => d.Conversations), requests.Select(o => o.Conversations))</span>
                     }
                 </span>
                 <span class="conn-request-actions">

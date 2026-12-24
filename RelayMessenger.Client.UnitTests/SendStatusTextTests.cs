@@ -87,7 +87,7 @@ public class SendStatusTextTests
     {
         Assert.Equal("bi-exclamation-circle-fill conv-status-failed", SendStatusText.Icon(SendStatus.Failed));
         Assert.Equal("Failed to deliver", SendStatusText.Title(SendStatus.Failed, Dm(Direct)));
-        Assert.Equal("Failed to deliver to mesh", SendStatusText.Title(SendStatus.Failed, Dm()));
+        Assert.Equal("Failed to deliver to relay", SendStatusText.Title(SendStatus.Failed, Dm()));
     }
 
     [Fact]
@@ -96,9 +96,9 @@ public class SendStatusTextTests
         // A channel message has no receipt, so it is only ever relayed, queued or failed.
         var status = SendStatusText.Of(InChannel(), queued: false, failed: false);
         Assert.Equal("bi-cloud-check-fill", SendStatusText.Icon(status));
-        Assert.Equal("Delivered to mesh", SendStatusText.Title(status, InChannel()));
+        Assert.Equal("Delivered to relay", SendStatusText.Title(status, InChannel()));
         Assert.Equal("Relayed", SendStatusText.Title(status, InChannel(Direct)));
-        Assert.Equal("Failed to deliver to mesh", SendStatusText.Title(SendStatus.Failed, InChannel()));
+        Assert.Equal("Failed to deliver to relay", SendStatusText.Title(SendStatus.Failed, InChannel()));
         Assert.Equal("Failed to deliver", SendStatusText.Title(SendStatus.Failed, InChannel(Direct)));
         Assert.Equal(["The relay has this message and passed it on."], SendStatusText.Lines(status, InChannel()));
     }

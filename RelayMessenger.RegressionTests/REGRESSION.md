@@ -53,6 +53,7 @@ Browser A (`http://localhost:5001/`).
 | ID.2 | Node ID in Settings | `crc32(public key)` (firmware 2.8) |
 | ID.3 | Reload | Same node and key |
 | ID.4 | Saved form with a stray `NodeNum` and wrong `PublicKey` | Ignored: node and key follow from the private key |
+| ID.4b | Settings → Security → Copy private key, without Show | The clipboard holds the key; the page still hides it |
 | ID.5 | Paste key warning | Says the node number comes from the key |
 | ID.5b | Paste key field | Not `type=password` (no browser "save password" prompt), `autocomplete=off`, masked by CSS |
 | ID.6–ID.7 | Paste the run's admin private key | Public key = admin key, node = `crc32(admin key)` |
@@ -327,6 +328,7 @@ sends on Broadcast, "Enable Position Requests" (`position-requests`; locked on w
 | PC.9 | The channel on the default key | Precision capped at 15: Precise disabled with "Not available on a channel that is not securely encrypted"; slider max 15 |
 | PC.3b | Tap the pill | The channel's settings at the top; name, number, key, then Position |
 | PC.9b–PC.9c | Name and key | Cannot be changed; the key is no password field, hidden and masked until Show |
+| PC.9d | Copy key, without Show | The clipboard holds the key; the page still hides it |
 | PC.4a | Both switches off | The precise switch and slider are hidden |
 | PC.4b | Both switches off | "Enable Position Requests" is off and can be changed |
 | PC.4d | Requests on alone (a draft) | The precision controls show, no note about moving, nothing saved |
@@ -377,7 +379,7 @@ uses right-click (`contextmenu`), which selects the same way.
 |---|---|---|
 | SM.0 | Setup | Channel text and my message show in the thread |
 | SM.1–SM.4 | Reload | The channel card shows its last message at once; the DM thread is back and still unread; a thread I had read is still read; the thread holds both messages once |
-| SM.5–SM.7 | Failed | A message still queued when the page closed comes back as "Failed to deliver to mesh" (red); its status dialog offers Resend; Resend sends it |
+| SM.5–SM.7 | Failed | A message still queued when the page closed comes back as "Failed to deliver to relay" (red); its status dialog offers Resend; Resend sends it |
 | SM.8–SM.11 | Delete messages | Right-click selects ("1 selected", Delete); "Delete message?"; the message is gone and stays gone after a reload |
 | SM.12–SM.16 | Delete conversations | Right-click selects a card, a tap adds one, Cancel leaves; "Delete conversation?"; the DM thread leaves the list, a channel is emptied but stays; both after a reload |
 | SM.17–SM.21 | Delete all | New traffic after a deletion shows; Settings → Device has "Delete all saved messages" with a confirm; every thread is empty, DM threads gone, the storage empty, also after a reload |
@@ -739,7 +741,7 @@ NodeInfo only. For the last rows a second web app, B, has a message conversation
 | MX.14 | Node details of CH3 (no position) | No mini map, no "Show on map", "No position known" |
 | MX.15 | New waypoint: untick Hike19, tick LongFast and the message with B | Both can be ticked; "Locked" is on and cannot be changed (more than one place) |
 | MX.16 | Send it | A radio listening as a gateway hears it on LongFast (decrypted); B has it from the message; A's map and B's map show one pin each |
-| MX.16b | Its details | LongFast "Delivered to mesh"; the message with B "Delivered to recipient": B's app confirmed it |
+| MX.16b | Its details | LongFast "Delivered to relay"; the message with B "Delivered to recipient": B's app confirmed it |
 | MX.17 | Edit it, change the name, Send | The editor shows both places, ticked and fixed; B's pin has the new name, and the radio hears it |
 | MX.18 | Delete, "Delete for all?" | The pin is gone from A's map and B's; the radio hears it sent again with `expire = 1` |
 
@@ -810,12 +812,12 @@ again is tested in `RadioSafetyTests` (`RelayMessenger.Server.Relay.UnitTests`).
 
 | ID | Check | Expected |
 |---|---|---|
-| SC.1 | A sends on a good link | "Delivered to mesh" at once; B has it |
+| SC.1 | A sends on a good link | "Delivered to relay" at once; B has it |
 | SC.2 | The link dies unnoticed, A sends | The message says "Sending...", not delivered |
 | SC.3 | The app is left alone | Within seconds it replaces the link and sends the message; B has it once |
 | SC.4 | The relay's answers are lost, A sends | B has the message; A's still says "Sending..." |
 | SC.5 | The app is left alone | Sent again and confirmed; A and B have every message exactly once |
-| SC.6 | The link dies and the relay cannot be reached, A sends | "Failed to deliver to mesh" after about 30 s |
+| SC.6 | The link dies and the relay cannot be reached, A sends | "Failed to deliver to relay" after about 30 s |
 | SC.7 | The relay can be reached again | The message does not go out by itself |
 | SC.8 | Tap the status, Resend | The dialog says it failed; then delivered, B has it once |
 | SC.9 | The relay got a message but could never confirm it | Failed; then delivered (its copy in the history where that is stored, or Resend), once on both sides |
@@ -946,7 +948,7 @@ A is the admin and has LongFast's history approved; a fake radio sends traffic d
 | SD.3 | The channel page | History says "Relay Services offline" and nothing asks or turns it off; the notification row says the same (state `offline`) with no switch or button to act |
 | SD.3b | The thread header's bell | The `offline` bell |
 | SD.4 | A radio's text | Still arrives live |
-| SD.5 | The app's own text | Still goes out on Broadcast ("Delivered to mesh"), and a radio that listens gets it (SD.5b) |
+| SD.5 | The app's own text | Still goes out on Broadcast ("Delivered to relay"), and a radio that listens gets it (SD.5b) |
 | SD.6 | A DM from a radio | Decrypted and shown |
 | SD.7 | A radio reports its position | The map shows it |
 | SD.8–SD.9 | Services start again; the app is left alone | The offline row goes by itself, the sync row returns and says "Up to date" |
@@ -1269,7 +1271,7 @@ as a gateway does.
 | MO.5b | Where it stands; ✕; a reload | Under the header, over the messages. Dismissed, it is gone and stays away on this device, until A has sent on Broadcast there |
 | MO.6 | B chooses Broadcast and number 2 | B's card says "Broadcast" and has the number 2 |
 | MO.7 | B writes | The radio gets the text once |
-| MO.8 | A, still Direct | Gets it once, marked "Broadcast"; B reads "Delivered to mesh" |
+| MO.8 | A, still Direct | Gets it once, marked "Broadcast"; B reads "Delivered to relay" |
 | MO.9 | What A receives on `web/` meanwhile | No text of the channel |
 | MO.10 | A writes, Direct | B, on Broadcast, reads it, marked "Direct" |
 | MO.11 | The listening radio, the whole time | Nothing of A on `msh/` |
@@ -1292,7 +1294,7 @@ The admin's app also has another channel, approved with number 5.
 | RB.5 | B writes | Still Direct, the radio nothing |
 | RB.6 | B asks again (number 5), the admin approves | The channel has number 5 in B's app |
 | RB.7 | The admin's app | The same number, although its other channel has it too, and keeps it |
-| RB.8 | B writes | The radio gets it once, the member once, marked "Broadcast"; "Delivered to mesh" |
+| RB.8 | B writes | The radio gets it once, the member once, marked "Broadcast"; "Delivered to relay" |
 | RB.9 | The approval is taken back | The number is gone in both apps |
 | RB.10 | B writes | Direct, the radio nothing |
 | RB.10b | The admin removes that no on the Connection page ("Remove") | It leaves the list, the server says nobody asked, and what B writes still goes Direct, the radio nothing |
@@ -1300,7 +1302,7 @@ The admin's app also has another channel, approved with number 5.
 | RB.12 | B | Has number 3 at once, chooses Broadcast without asking, and the radio gets the text |
 | RB.13 | Relay Services stopped, B writes there | "Broadcast failed, sent Direct"; the member has it Direct, the radio nothing |
 | RB.14 | The status dialog | Sent as Broadcast, web apps sent, radios not sent, "The server could not check the approval.", Resend |
-| RB.15 | Relay Services back, Resend | The radio gets the text; "Delivered to mesh" |
+| RB.15 | Relay Services back, Resend | The radio gets the text; "Delivered to relay" |
 | RB.16 | Both threads | The text once |
 
 ## 55-registered-radio: a radio writes to a web user (`browser/55-registered-radio.mjs`)

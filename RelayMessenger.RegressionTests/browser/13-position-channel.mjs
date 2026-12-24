@@ -81,6 +81,11 @@ ok('PC.3b the pill opens the channel\'s settings at the top, with position after
   await q(A, '[data-testid=channel-name]', 'value') === HIKE && await A.ev(`(()=>{const after=(a,b)=>!!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING), s=x=>document.querySelector('[data-testid='+x+']'); const n=s('channel-number-value'), k=s('channel-key'), p=s('position-precision-editor'); return !!p && after(s('channel-name'),n) && after(n,k) && after(k,p)})()`));
 ok('PC.9b name and key cannot be changed, and the key is no password field: it is hidden and masked until Show',
   await A.ev(`(()=>{const n=document.querySelector('[data-testid=channel-name]'), i=document.querySelector('[data-testid=channel-key]'); return n.readOnly && i.readOnly && !document.querySelector('input[type=password]') && i.type==='text' && i.offsetParent===null && getComputedStyle(i).webkitTextSecurity==='disc'})()`));
+await A.send('Browser.grantPermissions', { origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+await A.send('Page.bringToFront'); // the clipboard needs the focused tab, and B was opened last
+await click(A, '.copy-btn[aria-label="Copy key"]'); await settle();
+ok('PC.9d Copy key works while the key is hidden, and does not show it',
+  await A.ev(`(async()=>await navigator.clipboard.readText().catch(()=>'')===${JSON.stringify(KEY)} && document.querySelector('[data-testid=channel-key]').offsetParent===null)()`));
 await click(A, '[data-testid=channel-key-show]'); await settle();
 ok('PC.9c Show reveals it', await A.ev(`(()=>{const i=document.querySelector('[data-testid=channel-key]'); return i.offsetParent!==null && i.value===${JSON.stringify(KEY)} && getComputedStyle(i).webkitTextSecurity!=='disc'})()`));
 

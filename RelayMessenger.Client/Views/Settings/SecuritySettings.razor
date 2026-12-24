@@ -21,14 +21,13 @@
                     @if (_reveal)
                     {
                         <code class="pref-key" data-testid="private-key">@PrivateKey</code>
-                        <CopyButton Text="@PrivateKey" Label="Copy private key" />
-                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="HideKey">Hide</button>
                     }
                     else
                     {
-                        <code class="pref-key">••••••••••••••••••••••••••••••••••••••••••••</code>
-                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="RevealKey">Show</button>
+                        <code class="pref-key">••••••••••••</code>
                     }
+                    <CopyButton Text="@PrivateKey" Label="Copy private key" />
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="private-key-show" aria-expanded="@(_reveal ? "true" : "false")" @onclick="ToggleKey">@(_reveal ? "Hide" : "Show")</button>
                 </div>
                 @if (!_editKey)
                 {
@@ -135,6 +134,12 @@
             _reveal = false;
             StateHasChanged();
         }), TaskScheduler.Default);
+    }
+
+    private void ToggleKey()
+    {
+        if (_reveal) HideKey();
+        else RevealKey();
     }
 
     private void HideKey() { _reveal = false; _revealCount++; }

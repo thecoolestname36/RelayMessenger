@@ -66,7 +66,7 @@ await sleep(300);
 B = await reload(B, B_URL);
 await openConversation(B, NAME);
 const failed = await B.ev(`document.querySelectorAll('.conv-status-failed').length`);
-ok('SM.5 a message that never left shows the red "Failed to deliver to mesh" status after the reload', failed >= 1, `${failed} not sent; ${(await bubbles(B)).join('|')}`);
+ok('SM.5 a message that never left shows the red "Failed to deliver to relay" status after the reload', failed >= 1, `${failed} not sent; ${(await bubbles(B)).join('|')}`);
 await B.ev(`document.querySelector('.conv-status-failed')?.closest('button')?.click()`); await sleep(500);
 const statusText = await B.ev(`document.querySelector('.app-modal')?.innerText ?? ''`);
 ok('SM.6 its status dialog offers Resend, and Resend sends it', /Resend/.test(statusText) && await B.clickExact('.app-modal button', 'Resend'));

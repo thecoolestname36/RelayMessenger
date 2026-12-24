@@ -71,7 +71,7 @@ public sealed record WebPublish(string Topic, byte[] Payload, uint Id);
 /// a text there is given up at once as failed and the rest is dropped; while not connected all of it waits.
 /// </para>
 /// <para>
-/// A packet is given up (and reported by <see cref="IsFailed"/>, so its bubble shows "Failed to deliver to mesh") when it can never
+/// A packet is given up (and reported by <see cref="IsFailed"/>, so its bubble shows "Failed to deliver to relay") when it can never
 /// go out: the relay rejects it as invalid (<see cref="ArgumentException"/>), or it fails <see cref="MaxConnectedFailures"/>
 /// times while we are connected (the relay refuses it), or it stayed unconfirmed (above). So is one whose Broadcast was refused
 /// (<see cref="BroadcastRefusedException"/>), of any kind and at once; <see cref="OnGivenUp"/> says why, and the router sends a text Direct

@@ -38,7 +38,7 @@ const plain = `sc plain ${TAG}`, dead = `sc dead ${TAG}`, deaf = `sc deaf ${TAG}
 const SENT = t => `${status(t)} === 'Delivered'`;
 
 await send(A, plain);
-ok('SC.1 on a good link a message is confirmed at once, says "Delivered to mesh", and the other user has it', await A.waitFor(SENT(plain), 8000) && (await A.ev(label(plain))) === 'Delivered to mesh' && await B.waitFor(`${texts(plain)}.length === 1`, 8000), await A.ev(status(plain)));
+ok('SC.1 on a good link a message is confirmed at once, says "Delivered to relay", and the other user has it', await A.waitFor(SENT(plain), 8000) && (await A.ev(label(plain))) === 'Delivered to relay' && await B.waitFor(`${texts(plain)}.length === 1`, 8000), await A.ev(status(plain)));
 
 await sleep(3000);
 await A.ev(`window.__fail('dead'); true`);
@@ -68,7 +68,7 @@ await A.ev(`window.__net.refuse = true; window.__fail('dead'); true`);
 await send(A, lost);
 t0 = Date.now();
 const failed = await A.waitFor(`${status(lost)} === 'Failed'`, 50000), failedAfter = (Date.now() - t0) / 1000;
-ok('SC.6 a message that cannot get through says "Failed to deliver to mesh" after about 30 s', failed && failedAfter > 20 && failedAfter < 40 && (await A.ev(label(lost))) === 'Failed to deliver to mesh', `after ${failedAfter.toFixed(1)} s`);
+ok('SC.6 a message that cannot get through says "Failed to deliver to relay" after about 30 s', failed && failedAfter > 20 && failedAfter < 40 && (await A.ev(label(lost))) === 'Failed to deliver to relay', `after ${failedAfter.toFixed(1)} s`);
 await A.ev(`window.__net.refuse = false; window.dispatchEvent(new Event('online')); true`);
 await A.waitFor(UP, 30000); await sleep(5000);
 ok('SC.7 it does not go out by itself once the relay is back', (await times(B, lost)) === 0 && await A.ev(status(lost)) === 'Failed');
@@ -76,7 +76,7 @@ await A.send('Page.captureScreenshot', { format: 'png' }).then(r => writeFileSyn
 await A.ev(`${texts(lost)}[0].closest('.conv-bubble').querySelector('.conv-status-btn').click(); true`); await sleep(600);
 const dialog = await A.ev(`document.querySelector('.app-modal')?.innerText ?? ''`);
 await A.clickText('.app-modal button', 'Resend');
-ok('SC.8 tapping the status opens the dialog, and Resend sends it', /Failed to deliver to mesh/.test(dialog) && await A.waitFor(SENT(lost), 10000) && await B.waitFor(`${texts(lost)}.length === 1`, 8000), dialog.replace(/\n/g, ' | '));
+ok('SC.8 tapping the status opens the dialog, and Resend sends it', /Failed to deliver to relay/.test(dialog) && await A.waitFor(SENT(lost), 10000) && await B.waitFor(`${texts(lost)}.length === 1`, 8000), dialog.replace(/\n/g, ' | '));
 
 // The relay got it but could never say so: failed here, though it arrived. Resending it must not show it twice.
 await sleep(3000);

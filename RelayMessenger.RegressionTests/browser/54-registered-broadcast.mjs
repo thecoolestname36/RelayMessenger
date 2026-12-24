@@ -104,7 +104,7 @@ ok('RB.6 asked again and approved: the channel has number 5 in B\'s app', again 
 ok('RB.7 and the same in the other member\'s app, which has another channel with that number; that one keeps it', sa.number === '5' && so.number === '5', J([sa, so]));
 w = await write(hikers, `rb three ${TAG}`);
 ok('RB.8 approved: the next text reaches the radio, once, and the member once, both marked Broadcast',
-  J(onAir(hikers)) === J([`rb three ${TAG}`]) && w.got && await count(A, `rb three ${TAG}`) === 1 && w.mine?.words === 'Delivered to mesh' && w.theirs?.mode === 'broadcast', J([onAir(hikers), w]));
+  J(onAir(hikers)) === J([`rb three ${TAG}`]) && w.got && await count(A, `rb three ${TAG}`) === 1 && w.mine?.words === 'Delivered to relay' && w.theirs?.mode === 'broadcast', J([onAir(hikers), w]));
 
 const withdrawn = answerAsAdmin('broadcast', channelSpec(hikers, 'AQ=='), 'withdraw');
 const gb = await settings(B, hikers, numberIs('None')), ga = await settings(A, hikers, numberIs('None'));
@@ -174,7 +174,7 @@ await B.ev(`document.querySelector('[data-testid=msg-status-offer]')?.click(); t
 await becomes(B, lost, 'Delivered');
 await sleep(2000);
 const r = await bubble(B, lost);
-ok('RB.15 they are back: Resend puts it on the air, where the radio gets it', J(onAir(early).filter(x => x === lost)) === J([lost]) && r?.words === 'Delivered to mesh' && r.mode === 'broadcast', J([onAir(early), r]));
+ok('RB.15 they are back: Resend puts it on the air, where the radio gets it', J(onAir(early).filter(x => x === lost)) === J([lost]) && r?.words === 'Delivered to relay' && r.mode === 'broadcast', J([onAir(early), r]));
 ok('RB.16 and no member sees it twice', await count(A, lost) === 1 && await count(B, lost) === 1, `${await count(A, lost)} ${await count(B, lost)}`);
 
 air.close();
