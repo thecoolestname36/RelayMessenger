@@ -552,7 +552,8 @@ answers down (one per second) and to count the packets the pages carry.
 ## 31-release: the Release build (`browser/31-release.mjs`)
 
 Publishes the client in Release from a copy of the tracked files (so never with an operator's git-ignored settings), serves it as
-static files on `http://localhost:5080` and goes through the basics.
+static files on `http://localhost:5080` and goes through the basics. Before that, the starts that go wrong (RB.17, RB.21 to RB.26) run side by
+side, each on a site and in a browser context of its own; an unknown path answers as Cloudflare Pages does, 404 with an HTML page and `no-store`.
 A channel is Direct until it is put on Broadcast. The page refuses any WebSocket that is not to this machine.
 
 | Check | Action | Expected |
@@ -560,7 +561,14 @@ A channel is Direct until it is put on Broadcast. The page refuses any WebSocket
 | RB.1 | Publish | One release (the meta and the `r/<release>/` links agree), no `?v=` link left, no placeholder, a filled import map |
 | RB.14 | The published `_headers`, `404.html` and `index.html` | `/_framework/*` and `/r/*` rules (immutable caching), a `404.html`; Bootstrap and its icons linked from `lib/` folders named by version |
 | RB.16 | The published `_headers`, served as Cloudflare Pages does | A Content-Security-Policy with the hash of every inline script of `index.html`, no `unsafe-inline` for scripts, `frame-ancestors 'none'` |
-| RB.17 | First visit while the runtime's files cannot be fetched | "RelayMessenger could not start" with the reason and Reload; Reload starts the app |
+| RB.17 | First visit while the runtime's files cannot be fetched | After its tries (about a minute) "RelayMessenger could not start" with the reason and Reload; Reload starts the app |
+| RB.21 | First visit just after a deployment: a runtime file, a module of the runtime, one of our scripts, the stylesheet, or every new file answers 404 with an HTML page for 5 s, then it is there (one line each) | The loading screen stays, never the error page or the error bar; the app starts without a tap, with every file it lacked, after one or two reloads; the count of tries is forgotten |
+| RB.22–RB.22b | One of our scripts missing for good | The loading screen, 7 more requests for the script on the same page, then the error page and no more requests; Reload starts the app once the script is there |
+| RB.23 | A script that is there each time the page asks for it and gone each time the page loads | The reloads end: 7, then the error page |
+| RB.24 | A script missing, session storage blocked | The error page at once, no reload |
+| RB.25 | A script missing, then the network goes while the page waits | The error page, no reload; back online, Reload starts the app |
+| RB.26 | A normal first visit | One page load, no file asked for twice, no try |
+| RB.26b | A script that the running app cannot load | No reload, not asked for again |
 | RB.2–RB.3 | First visit | Starts, connects, "Up to date" |
 | RB.4–RB.5 | A radio's text on LongFast, which the Release build has on Direct; a message of its own | Shown; arrives in another browser |
 | RB.20 | The other browser, put on Direct, answers; a fake radio listens as a gateway does | A Direct text in a channel works both ways in the trimmed build: each reads the other's, marked Direct, and the radio hears nothing from the Release build |

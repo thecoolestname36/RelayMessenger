@@ -40,7 +40,7 @@ UseSharedCompilation=false MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERV
 
 Needs: .NET 10 SDK, Node 22+ (built-in `fetch` and `WebSocket`), Chromium (`chromium`, `chromium-browser` or
 `google-chrome`, or set `CHROME`), `ss` and `setsid`. The ports above must be free, and 5080 (31 serves the Release
-build there). A full run takes about 28 minutes, much longer with `--serial` (12 and 25 send and stream thousands of texts, 18 waits out the app's 30 s "No reply yet" twice, 16 its 30 s update gap, 21 the reconnect backoffs and a 31 s silence).
+build there). A full run takes about 28 minutes, much longer with `--serial` (12 and 25 send and stream thousands of texts, 18 waits out the app's 30 s "No reply yet" twice, 16 its 30 s update gap, 31 the minute in which a page with missing files tries again, 21 the reconnect backoffs and a 31 s silence).
 
 ## What is here
 

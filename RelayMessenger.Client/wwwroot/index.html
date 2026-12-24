@@ -11,6 +11,25 @@
     <link rel="icon" type="image/png" href="favicon.png" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <script>
+        // Notes each script and stylesheet of this page that cannot be loaded, from the first one on: without one the app would start
+        // half broken, and nothing else says so. relayMessengerRetry (below the body) then tries again.
+        window.relayMessengerLost = [];
+        window.addEventListener('error', function (e) {
+            var el = e.target, url = !el ? '' : el.tagName === 'SCRIPT' ? el.src : el.tagName === 'LINK' && el.rel === 'stylesheet' ? el.href : '';
+            if (!url || url.indexOf(location.origin + '/') !== 0) return;
+            window.relayMessengerLost.push(url);
+            if (url.indexOf('/css/app.css') > 0) document.documentElement.classList.add('no-css'); // the skeleton cannot be drawn: the style below
+            if (window.relayMessengerRetry) window.relayMessengerRetry();
+        }, true);
+    </script>
+    <!-- Only while css/app.css is missing: a plain loading screen, and a readable error page. -->
+    <style>
+        .no-css body { margin: 0; background: #202020; color: #ddd; font-family: system-ui, sans-serif; }
+        .no-css .boot { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; }
+        .no-css .boot:not(.failed)::before { content: "Loading…"; }
+        .no-css .app-shell, .no-css .app-failed-bar { display: none !important; }
+    </style>
     <link rel="stylesheet" href="lib/bootstrap-5.3.3/bootstrap.min.css" />
     <link rel="stylesheet" href="lib/bootstrap-icons-1.11.3/bootstrap-icons.min.css" />
     <link rel="stylesheet" href="css/app.css?v={build-version}" />
@@ -132,25 +151,89 @@
             new MutationObserver(function (_, observer) {
                 if (!app.firstElementChild) return;
                 observer.disconnect();
+                tries(0);
                 boot.classList.add('done');
                 setTimeout(function () { boot.remove(); }, 200); // not transitionend: it never comes in a hidden tab or with reduced motion
             }).observe(app, { childList: true });
 
             // A start that fails says so. Called with the reason; an app that draws after all takes the message away with the skeleton.
+            var gaveUp = false;
             window.relayMessengerFailed = function (why) {
                 if (app.firstElementChild) return;
+                gaveUp = true; // from here only the button reloads, and it gets all the tries again
+                tries(0);
                 document.getElementById('boot-failed-why').textContent = why;
                 document.getElementById('boot-failed').hidden = false;
                 boot.classList.add('failed');
             };
             document.getElementById('boot-reload').addEventListener('click', function () { location.reload(); });
-
-            // A runtime file that cannot be fetched leaves Blazor.start() waiting for ever; all it gives is an unhandled rejection.
-            // The wait: something else may have failed, and an app that draws meanwhile is fine.
-            window.addEventListener('unhandledrejection', function () {
-                if (!app.firstElementChild) setTimeout(function () { window.relayMessengerFailed(window.relayMessengerNoDownload); }, 3000);
-            });
             window.relayMessengerNoDownload = 'Part of the app could not be downloaded or started. Check the internet connection, then reload.';
+
+            // Files missing: in the first seconds after a deployment the new page can be there before all of its files. The skeleton
+            // stays; after each pause (seconds) the missing files are asked for again, and once they are all there the page is
+            // reloaded (a module that failed cannot be loaded again in the same page). Never once the app has drawn. The limit holds
+            // across reloads: the number of tries is in session storage (rm_boot_retry). When that is blocked, or the device is
+            // offline (a reload would then lose this page), or the tries are used up, the start has failed.
+            var PAUSES = [1, 2, 3, 5, 8, 13, 21], retrying = false;
+            /** The tries made so far, or with a number: saves it (0: forgets them). -1 when session storage is blocked. */
+            function tries(set) {
+                try {
+                    if (set) sessionStorage.setItem('rm_boot_retry', set);
+                    else if (set === 0) sessionStorage.removeItem('rm_boot_retry');
+                    return Number(sessionStorage.getItem('rm_boot_retry')) || 0;
+                } catch (e) { return -1; }
+            }
+            function lose(url) { if (window.relayMessengerLost.indexOf(url) < 0) window.relayMessengerLost.push(url); }
+            /**
+             * Adds the runtime's files that failed: the ones the error names, and what the browser recorded as refused (0: no usable
+             * answer). Safari names no file when a module fails, so there it can be any in the import map.
+             */
+            function noteLost(reason) {
+                var text = String(reason && reason.message || reason), named = text.match(/https?:[/][/][^ '"]+/g) || [];
+                if (/module script failed/i.test(text) && !named.length) {
+                    var map = JSON.parse(document.querySelector('script[type=importmap]').textContent || '{}').imports || {};
+                    named = Object.keys(map).map(function (name) { return new URL(map[name], document.baseURI).href; });
+                }
+                named.forEach(function (url) { if (url.indexOf(location.origin + '/') === 0) lose(url); });
+                performance.getEntriesByType('resource').forEach(function (file) {
+                    if (file.name.indexOf(location.origin + '/_framework/') === 0 && (file.responseStatus === 0 || file.responseStatus >= 400)) lose(file.name);
+                });
+            }
+            /** Whether a file is there now. 'reload' goes past the browser's cache and replaces what it holds, should it have kept a 404. */
+            function isThere(url) {
+                return fetch(url, { cache: 'reload' }).then(function (response) {
+                    var page = /text[/]html/.test(response.headers.get('content-type')); // a host's error page, whatever its status
+                    return response.ok && !page && response.arrayBuffer().then(function () { return true; });
+                }).catch(function () { return false; });
+            }
+            window.relayMessengerRetry = function () {
+                if (retrying || gaveUp || app.firstElementChild) return;
+                retrying = true;
+                boot.classList.add('retrying');
+                (function next() {
+                    var made = tries();
+                    if (made < 0 || made >= PAUSES.length || navigator.onLine === false || tries(made + 1) < 0) return window.relayMessengerFailed(window.relayMessengerNoDownload);
+                    setTimeout(function () {
+                        if (navigator.onLine === false) return next();
+                        noteLost();
+                        Promise.all(window.relayMessengerLost.map(isThere)).then(function (there) {
+                            if (gaveUp || app.firstElementChild) return;
+                            if (there.every(Boolean)) location.reload(); else next();
+                        });
+                    }, PAUSES[made] * 1000);
+                })();
+            };
+
+            // Blazor could not start: over missing files it tries again, over anything else it has failed. A runtime file that cannot
+            // be fetched leaves Blazor.start() waiting for ever; all it gives is an unhandled rejection. That one may be about
+            // something else, and an app that draws meanwhile is fine, hence the wait.
+            window.relayMessengerNotStarted = function (reason, wait) {
+                if (app.firstElementChild) return;
+                noteLost(reason);
+                if (window.relayMessengerLost.length) return window.relayMessengerRetry();
+                setTimeout(function () { if (!retrying) window.relayMessengerFailed(window.relayMessengerNoDownload); }, wait);
+            };
+            window.addEventListener('unhandledrejection', function (e) { window.relayMessengerNotStarted(e.reason, 3000); });
 
             // One that neither draws nor downloads anything new for a minute has stopped without an error (a download that hangs).
             if (window.performance && performance.setResourceTimingBufferSize) performance.setResourceTimingBufferSize(2000);
@@ -182,11 +265,12 @@
         window.relayMessengerBoot.then(function () {
             try { window.localStorage.getItem('mesh_identity'); }
             catch (e) { window.relayMessengerFailed('This browser blocks storage for this site. The app keeps your key and messages there, so it needs it: allow site data (cookies) for this address, then reload.'); return; }
+            if (window.relayMessengerLost.length) return window.relayMessengerRetry(); // it would start half broken
             if (!window.Blazor) throw new Error('blazor.webassembly.js did not load');
             return Blazor.start();
         }).catch(function (e) {
             console.error('The app did not start', e);
-            window.relayMessengerFailed(window.relayMessengerNoDownload);
+            window.relayMessengerNotStarted(e, 0);
         });
     </script>
     <script>

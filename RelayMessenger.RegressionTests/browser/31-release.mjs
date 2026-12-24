@@ -36,7 +36,6 @@ const headers = fs.existsSync(path.join(WWW, '_headers')) ? fs.readFileSync(path
 ok('RB.14 versioned files are cached for good: _headers has /_framework/* and /r/*, a 404.html answers unknown paths, and the vendored styles come from folders named by version', /^\/_framework\/\*$/m.test(headers) && /^\/r\/\*$/m.test(headers) && fs.existsSync(path.join(WWW, '404.html')) && /href="lib\/bootstrap-\d[^"]*\/bootstrap\.min\.css"/.test(index) && /href="lib\/bootstrap-icons-\d[^"]*\/bootstrap-icons\.min\.css"/.test(index) && !index.includes('href="css/bootstrap'));
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
-const missing = [];
 // _headers as Cloudflare Pages applies it: every rule that matches a path adds its headers. The Content-Security-Policy allows
 // encrypted addresses only, and this stack's relay and Services have none, so they are added to it here; nothing else changes.
 const rules = []; for (const line of headers.split('\n')) {
@@ -47,28 +46,109 @@ const headersOf = name => Object.assign({}, ...rules.filter(r => r.path.test(nam
 const csp = headersOf('/')['Content-Security-Policy'] ?? '';
 const inline = [...index.matchAll(/<script(?![^>]* src=)[^>]*>(.*?)<\/script>/gs)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
 ok('RB.16 _headers: only our own scripts run (each inline one by its hash, nothing "unsafe" but compiling the runtime), nobody frames the app', inline.length > 0 && inline.every(h => csp.includes(h)) && !/script-src[^;]*'unsafe-(inline|eval)'/.test(csp) && /frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp), csp);
-let refuse = null; // a pattern of files that "cannot be fetched"
-const server = http.createServer((req, res) => {
-  const name = decodeURIComponent(new URL(req.url, URL_).pathname), f = path.join(WWW, name === '/' ? 'index.html' : name);
-  if (refuse?.test(name)) { req.socket.destroy(); return; }
-  if (!f.startsWith(WWW) || !fs.existsSync(f) || !fs.statSync(f).isFile()) { missing.push(name); res.writeHead(404).end(); return; }
-  res.writeHead(200, { 'Content-Type': types[path.extname(f)] ?? 'application/octet-stream', ...headersOf(name) });
-  fs.createReadStream(f).pipe(res);
-}).listen(PORT, '127.0.0.1');
-await new Promise((r, e) => { server.on('listening', r); server.on('error', e); });
+/**
+ * The published files on a port (0: any free one). `answer(name, req)` may say otherwise for a file: 'refuse' (cannot be fetched), 'missing'
+ * (404 with an HTML page and no-store, as Cloudflare Pages answers) or 'uncached' (the file, not to be kept). Counts: `asked` (every path, in
+ * order), `missing` (the paths that were not there).
+ */
+async function serve(port, answer = () => null) {
+  const site = { answer, asked: [], missing: [] };
+  const server = http.createServer((req, res) => {
+    const name = decodeURIComponent(new URL(req.url, URL_).pathname), f = path.join(WWW, name === '/' ? 'index.html' : name), how = site.answer(name, req);
+    site.asked.push(name);
+    if (how === 'refuse') { req.socket.destroy(); return; }
+    if (how === 'missing' || !f.startsWith(WWW) || !fs.existsSync(f) || !fs.statSync(f).isFile()) { site.missing.push(name); res.writeHead(404, { ...headersOf(name), 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }).end('<!DOCTYPE html><p>Not found.</p>'); return; }
+    res.writeHead(200, { 'Content-Type': types[path.extname(f)] ?? 'application/octet-stream', ...headersOf(name), ...(how === 'uncached' ? { 'Cache-Control': 'no-store' } : {}) });
+    fs.createReadStream(f).pipe(res);
+  }).listen(port, '127.0.0.1');
+  await new Promise((r, e) => { server.on('listening', r); server.on('error', e); });
+  return Object.assign(site, { url: `http://localhost:${server.address().port}/`, pages: () => site.asked.filter(n => n === '/').length, times: re => site.asked.filter(n => re.test(n)).length, close: () => server.close() });
+}
+const site = await serve(PORT), missing = site.missing;
 
 const LOCAL = `(() => { window.__csp = []; document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI + ' ' + (e.sourceFile ?? ''))); })(); (() => { const Real = window.WebSocket; window.WebSocket = class extends Real { constructor(url, p) { if (!['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('not a local relay: ' + url); super(url, p); } }; })();`;
 await closeAll();
 const A = await open(A_URL); // the Debug app, another user
 const R = await open('about:blank', { app: false, seed: false, init: LOCAL }); // its own first start: Direct everywhere
 await stubMapHost(R);
-// RB.17 first: a first visit on which a runtime file cannot be fetched says so and offers Reload, which starts it.
-refuse = /^\/_framework\/.*[.]wasm$/;
-const F = await open('about:blank', { app: false, seed: false, init: LOCAL }); await F.send('Page.navigate', { url: URL_ });
-const said = await F.waitFor(`document.getElementById('boot-failed')?.hidden === false`, 30000), words = await F.ev(`document.getElementById('boot-failed')?.innerText ?? ''`);
-refuse = null; await F.ev(`document.getElementById('boot-reload')?.click(); true`);
-ok('RB.17 a start that fails says so, and Reload starts the app', said && /could not start/.test(words) && await F.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000), words);
-await F.close();
+// The starts that go wrong, side by side, each on a site and in a browser context of its own: the page tries again for about a minute.
+const FAILED = `document.getElementById('boot-failed')?.hidden === false`, DRAWN = `document.querySelectorAll('.app-tab').length > 0`;
+// Notes the error page across reloads (rb_failed).
+const NOTE = `setInterval(() => { if (${FAILED}) try { sessionStorage.setItem('rb_failed', '1'); } catch {} }, 50);`;
+/** Opens a site in a new context: the first visit. */
+async function visit(s, init = '') { const p = await open('about:blank', { app: false, seed: false, context: true, init: LOCAL + NOTE + init }); await p.send('Page.navigate', { url: s.url }); return p; }
+const tapReload = p => p.ev(`document.getElementById('boot-reload')?.click(); true`);
+const words = p => p.ev(`document.getElementById('boot-failed')?.innerText ?? ''`);
+const RUNTIME = /^\/_framework\/System[.]Private[.]CoreLib[.].*[.]wasm$/, MODULE = /^\/_framework\/dotnet[.]runtime[.].*[.]js$/, SCRIPT = /^\/r\/.*\/js\/ui[.]js$/, STYLE = /^\/r\/.*\/css\/app[.]css$/;
+const TRIES = 7; // PAUSES in index.html
+const starts = [
+  // RB.17: a runtime file cannot be fetched. It says so, when it has tried often enough, and Reload starts the app.
+  async () => {
+    const s = await serve(0, n => /^\/_framework\/.*[.]wasm$/.test(n) ? 'refuse' : null), p = await visit(s);
+    const said = await p.waitFor(FAILED, 120000), text = await words(p);
+    s.answer = () => null; await tapReload(p);
+    ok('RB.17 a start that fails says so, and Reload starts the app', said && /could not start/.test(text) && await p.waitFor(DRAWN, 60000), text);
+    await p.close(); s.close();
+  },
+  // RB.21: just after a deployment. Some new files answer 404 for 5 s from the first request for one, then they are all there.
+  ...[['a runtime file', RUNTIME], ['a module of the runtime', MODULE], ['one of our scripts', SCRIPT], ['the stylesheet', STYLE], ['every new file', /^\/(r|_framework)\//]].map(([what, re]) => async () => {
+    let since = null; const late = new Set();
+    const s = await serve(0, n => { if (!re.test(n)) return null; since ??= Date.now(); if (Date.now() - since < 5000) { late.add(n); return 'missing'; } late.delete(n); return null; });
+    const p = await visit(s), drawn = await p.waitFor(DRAWN, 60000), tookMs = Date.now() - since; await sleep(1500);
+    const failed = await p.ev(`sessionStorage.getItem('rb_failed')`), left = await p.ev(`sessionStorage.getItem('rm_boot_retry')`), bar = await p.ev(`getComputedStyle(document.getElementById('blazor-error-ui')).display`);
+    // `late` is empty when every file that was missing has been fetched since: an app that starts without one is half broken.
+    ok(`RB.21 ${what} missing for 5 s: the loading screen stays, and the app starts by itself and whole`, drawn && failed === null && late.size === 0 && s.missing.length > 0 && s.pages() >= 2 && s.pages() <= 3 && left === null && bar === 'none',
+      `drawn ${drawn} after ${(tookMs / 1000).toFixed(1)} s, error page ${failed !== null}, never fetched ${[...late].length}, pages ${s.pages()}, tries kept ${left}, error bar ${bar}`);
+    await p.close(); s.close();
+  }),
+  // RB.22: missing for good. A limited number of tries on one page, then the error page, and quiet.
+  async () => {
+    const s = await serve(0, n => SCRIPT.test(n) ? 'missing' : null), p = await visit(s);
+    await sleep(8000);
+    const waits = await p.ev(`!${FAILED} && !(${DRAWN}) && !!document.getElementById('boot')`);
+    const said = await p.waitFor(FAILED, 120000), text = await words(p), asked = s.asked.length; await sleep(6000);
+    ok('RB.22 a file missing for good: the loading screen, a limited number of tries, then the error page and no more requests', waits && said && /could not start/.test(text) && s.times(SCRIPT) === 1 + TRIES && s.pages() === 1 && s.asked.length === asked, `asked ${s.times(SCRIPT)} times, pages ${s.pages()}, requests after the error page ${s.asked.length - asked}`);
+    s.answer = () => null; await tapReload(p);
+    ok('RB.22b Reload on that page starts the app', await p.waitFor(DRAWN, 60000));
+    await p.close(); s.close();
+  },
+  // RB.23: the check finds the file and the page that follows does not, again and again: the worst case for a loop.
+  async () => {
+    const s = await serve(0, (n, req) => !SCRIPT.test(n) ? null : req.headers['sec-fetch-dest'] === 'script' ? 'missing' : 'uncached'), p = await visit(s);
+    const said = await p.waitFor(FAILED, 150000), pages = s.pages(); await sleep(6000);
+    ok('RB.23 a file that is there when asked for and gone when the page loads: the reloads end', said && pages === 1 + TRIES && s.pages() === pages, `pages ${pages}, then ${s.pages()}`);
+    await p.close(); s.close();
+  },
+  // RB.24: nothing to count the reloads with, so there is none.
+  async () => {
+    const s = await serve(0, n => SCRIPT.test(n) ? 'missing' : null), p = await visit(s, `Object.defineProperty(window, 'sessionStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } });`);
+    const said = await p.waitFor(FAILED, 20000); await sleep(4000);
+    ok('RB.24 session storage blocked: the error page at once and no reload', said && s.pages() === 1 && s.times(SCRIPT) === 1, `pages ${s.pages()}, asked ${s.times(SCRIPT)} times`);
+    await p.close(); s.close();
+  },
+  // RB.25: the network goes while it waits. A reload would lose the page to the browser's own.
+  async () => {
+    const s = await serve(0, n => SCRIPT.test(n) ? 'missing' : null), p = await visit(s);
+    await p.waitFor(`document.getElementById('boot')?.classList.contains('retrying')`, 20000);
+    const network = offline => p.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await p.send('Network.enable'); await network(true);
+    const said = await p.waitFor(FAILED, 20000), text = await words(p), pages = s.pages();
+    s.answer = () => null; await network(false); await tapReload(p);
+    ok('RB.25 offline: the error page, no reload; back online, Reload starts the app', said && /could not start/.test(text) && pages === 1 && await p.waitFor(DRAWN, 60000), `pages ${pages}`);
+    await p.close(); s.close();
+  },
+  // RB.26: a normal start, and a running app that cannot load a script.
+  async () => {
+    const s = await serve(0), p = await visit(s, `(() => { window.__retry = []; const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'rm_boot_retry') window.__retry.push(v); return set.call(this, k, v); }; })();`);
+    const drawn = await p.waitFor(DRAWN, 60000); await sleep(3000);
+    const own = s.asked.filter(n => /^\/(r|_framework|lib)\//.test(n)), twice = own.filter((n, i) => own.indexOf(n) !== i), tried = await p.ev(`window.__retry.length`);
+    ok('RB.26 a normal start: one page load, no file asked for twice, no try', drawn && s.pages() === 1 && twice.length === 0 && tried === 0, `pages ${s.pages()}, ${s.asked.length} requests, twice ${twice.join() || 'none'}, tries ${tried}`);
+    await p.ev(`(() => { const e = document.createElement('script'); e.src = 'r/none/js/gone.js'; document.head.append(e); return true; })()`); await sleep(5000);
+    ok('RB.26b a running app that cannot load a script does not reload or ask again', s.pages() === 1 && s.times(/gone[.]js$/) === 1 && await p.ev(DRAWN) && await p.ev(`window.__retry.length`) === 0, `pages ${s.pages()}, asked ${s.times(/gone[.]js$/)} times`);
+    await p.close(); s.close();
+  },
+];
+await Promise.all(starts.map(start => start()));
 t0 = Date.now();
 await R.send('Page.navigate', { url: URL_ });
 const tabs = await R.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000);
@@ -181,6 +261,6 @@ ok('RB.9 every script of ours comes from the release folder, the ones .NET impor
 ok('RB.10 nothing was missing on the server and the app shows no error', lost.length === 0 && await R.ev(`(() => { const e = document.getElementById('blazor-error-ui'); return !e || getComputedStyle(e).display === 'none'; })()`), lost.join(', '));
 await setSending(A, 'LongFast', 'broadcast'); // as the scripts after this one expect it
 await R.close(); await A.close();
-server.close();
+site.close();
 fs.rmSync(DIR, { recursive: true, force: true });
 done();
