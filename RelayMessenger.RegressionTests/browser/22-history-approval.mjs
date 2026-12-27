@@ -9,7 +9,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { radioKey, approveRequest, open, sleep, ok, done, closeAll, identity, access, radio, openConversation, openAdmin, openHistory, closeHistory, historyState, pillCloud, askHistory, answerAsAdmin, approvalStatus, answerRequest, pendingRequests, messageNode, say, channelSpec, dmConversation, broadcastChannel, accentRgb, stubMapHost, waitSynced, loadingEarlier, A_URL, B_URL, RUN } from './lib.mjs';
+import { radioKey, approveRequest, open, sleep, ok, done, closeAll, identity, access, radio, openConversation, openAdmin, openHistory, closeHistory, historyState, pillCloud, askHistory, answerAsAdmin, approvalStatus, answerRequest, pendingRequests, messageNode, say, channelSpec, dmConversation, broadcastChannel, accentRgb, stubMapHost, waitSynced, loadingEarlier, A_URL, B_URL, RUN, channelLink } from './lib.mjs';
 
 const rnd = () => crypto.randomBytes(32).toString('base64');
 const KEY = rnd(), RKEY = rnd(), JKEY = rnd();
@@ -226,10 +226,7 @@ await openConversation(A, JOIN);
 ok('HS.15a A approves history for another channel', (await askHistory(A)) === 'approved' && await stored(A));
 radio('nodeinfo', 'canon', 'H1', 'Hist One', '--short', 'HS1', ...onChannel(JKEY, JOIN));
 radio('text', 'canon', 'H1', 'hs22 join old', ...onChannel(JKEY, JOIN)); await sleep(2500);
-await A.ev(`document.querySelector('.conv-thread .conv-share').click()`);
-await A.waitFor(`!!document.querySelector('[data-testid=share-link] .share-link-url')`, 5000);
-const link = await A.ev(`document.querySelector('[data-testid=share-link] .share-link-url').textContent.trim()`);
-await A.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(500);
+const link = (await channelLink(A)).replace(/&history=[^&]*/, ''); // as one made before the channel had history: 58 has those that give it
 const linkFor = to => link.replace(new URL(A_URL).origin, new URL(to).origin);
 const joinByLink = async () => {
   B = await open(linkFor(B_URL), opts(initB));

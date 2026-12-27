@@ -72,6 +72,8 @@ public interface IMqttService
     /// <see cref="InvalidOperationException"/> unless <see cref="WebDm"/> is <see cref="WebDmStatus.Ready"/>.
     /// </summary>
     Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default);
+    /// <summary>As the other, with app headers: only a <see cref="WebTopic.Share"/> has one (<see cref="AppHeaders.Link"/>).</summary>
+    Task PublishWebAsync(string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken ct = default);
     /// <summary>
     /// A packet (<c>msh/</c> or <c>web/</c>) crossed the relay link: one of ours (after <see cref="PublishAsync"/> or
     /// <see cref="PublishWebAsync"/> was confirmed, never when it threw) or a live one that came in. For show (the light in the Connection icon): a
@@ -822,10 +824,15 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         return PublishCoreAsync(topic, payload, headers, _meshBucket, () => PassGate(topic, payload), ct);
     }
 
-    public async Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default)
+    public Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default) => PublishWebAsync(topic, payload, MeshPublish.NoHeaders, ct);
+
+    public async Task PublishWebAsync(string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(topic);
         ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(headers);
+        if (headers.Keys.Any(name => name != AppHeaders.Link))
+            throw new ArgumentException("No other header goes with a web/ publish.", nameof(headers));
         if (!WebTopic.TryParse(topic, out var parsed))
             throw new ArgumentException("Topic must be a web/ topic.", nameof(topic));
         if (!parsed.IsMessage)
@@ -841,7 +848,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             throw new ArgumentException("A web/ message goes out only from the key this connection proved.", nameof(topic));
         if (!parsed.IsMessage && ChannelStatus(parsed.Address) != WebChannelStatus.Ready)
             throw new ArgumentException("This connection does not hold the channel.", nameof(topic));
-        await PublishCoreAsync(topic, payload, MeshPublish.NoHeaders, _webBucket, null, ct).ConfigureAwait(false);
+        await PublishCoreAsync(topic, payload, headers, _webBucket, null, ct).ConfigureAwait(false);
     }
 
     /// <summary>The send both lanes share: its own turn in the bucket, QoS 1, the relay's confirmation, and what its silence means.</summary>

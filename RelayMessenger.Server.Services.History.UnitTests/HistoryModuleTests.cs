@@ -23,6 +23,7 @@ public sealed class HistoryModuleTests
         services.AddLogging();
         services.AddSingleton(Mock.Of<IHubNotifier>());
         services.AddSingleton<IApprovals>(new FakeApprovals());
+        services.AddSingleton(Mock.Of<IHostEnvironment>(e => e.ContentRootPath == Path.Combine(Path.GetTempPath(), "no-such-folder"))); // where the state files would be
         services.AddHistoryModule(new ConfigurationBuilder().AddInMemoryCollection(settings.Select(s => new KeyValuePair<string, string?>(s.Key, s.Value))).Build());
         return services;
     }

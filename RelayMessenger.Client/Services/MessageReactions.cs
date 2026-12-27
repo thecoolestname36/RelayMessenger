@@ -91,6 +91,7 @@ public static class MessageReactions
         foreach (var m in thread)
         {
             if (m.IsReaction) { any = true; continue; }
+            if (m.IsLinkNote) continue; // no message: nobody reacts to it or answers it
             if (m.ReplyId != 0) any = true;
             byId ??= new();
             if (!byId.TryAdd(m.PacketId, m)) (shared ??= new()).Add(m.PacketId);
@@ -134,7 +135,7 @@ public static class MessageReactions
         var shared = new HashSet<uint>();
         foreach (var m in thread)
         {
-            if (m.IsReaction) continue;
+            if (m.IsReaction || m.IsLinkNote) continue;
             if (!any.Add(m.PacketId)) shared.Add(m.PacketId);
             if (m.IsOutgoing) ours.Add(m.PacketId);
         }

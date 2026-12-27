@@ -135,11 +135,12 @@ public class ChannelSignatureTests
     [Fact]
     public void AppHeaders_NamesAndLongestValues()
     {
-        Assert.All(new[] { AppHeaders.Kind, AppHeaders.Channel, AppHeaders.Signature, AppHeaders.To }, n => Assert.True(AppHeaders.IsAppOwned(n)));
+        Assert.All(new[] { AppHeaders.Kind, AppHeaders.Channel, AppHeaders.Signature, AppHeaders.To, AppHeaders.Link }, n => Assert.True(AppHeaders.IsAppOwned(n)));
         Assert.Equal(16, AppHeaders.MaxLengthOf(AppHeaders.Kind));
         Assert.Equal(64, AppHeaders.MaxLengthOf(AppHeaders.Channel));
         Assert.Equal(88, AppHeaders.MaxLengthOf(AppHeaders.Signature));
         Assert.Equal(64, AppHeaders.MaxLengthOf(AppHeaders.To));
+        Assert.Equal(64, AppHeaders.MaxLengthOf(AppHeaders.Link));
         Assert.Null(AppHeaders.MaxLengthOf("app-other"));
         Assert.False(AppHeaders.IsAppOwned(RelayProperties.Source));
         Assert.Equal("text", AppHeaders.KindText);

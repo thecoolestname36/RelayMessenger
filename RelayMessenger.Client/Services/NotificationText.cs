@@ -67,11 +67,6 @@ public static class NotificationText
         }
     }
 
-    /// <summary>Main-button label, title and body of the popup. <paramref name="admin"/>: an admin approves where a user asks.</summary>
-    public static (string Title, string Body, string Allow) Ask(NotificationAsk ask, bool admin = false) => (
-        $"Notify about {ask.Title}?",
-        ask.Action != NotificationAskAction.AskAdmin ? "Get a notification when a new message arrives."
-            : admin ? "Notifications are not approved for this chat yet. As an admin you approve them for everyone in it."
-            : "An admin has to approve notifications for this chat first. The admin will be asked.",
-        ask.Action == NotificationAskAction.AskAdmin ? ApprovalText.Button(admin, refused: false) : "Allow");
+    /// <summary>The popup's title and body.</summary>
+    public static (string Title, string Body) Ask(NotificationAsk ask) => ($"Notify about {ask.Title}?", "Get a notification when a new message arrives.");
 }

@@ -10,16 +10,12 @@ namespace RelayMessenger.Server.Store;
 /// otherwise the oldest of the busiest sender in the biggest bucket, so a quiet conversation is not trimmed because a busy
 /// one is busy. One lock; nothing scans all packets (only the buckets, a few hundred, and one bucket's senders).
 /// Beside the packets each bucket has its readers' cursors (docs/dm-history-cursors-plan.md §2.2), which a bucket emptied by them
-/// keeps and a purge drops, and the times its members joined (docs/conversation-modes-plan.md §7), which only
-/// <see cref="ForgetAsync"/> drops. Eviction leaves both.
+/// keeps and a purge drops. Eviction leaves them. Who may read, and from when, is not known here.
 /// </summary>
 public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
 {
     /// <summary>The memory a full store may take, per packet: most packets are some 200 bytes, the largest 4 KB.</summary>
     public const long BytesPerPacket = 1024;
-
-    /// <summary>The most members a bucket remembers. An identity costs nothing to make, and any may join an unencrypted channel.</summary>
-    public const int MaxJoined = 10_000;
 
     private sealed class Entry(StoredPacket packet)
     {
@@ -44,7 +40,6 @@ public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
     private long? _epochMs;
     private long? _newestMs; // the highest relay time ever stored, kept when that packet goes
     private readonly Dictionary<ConversationId, Dictionary<string, long>> _cursors = new(); // bucket → reader key → cursor
-    private readonly Dictionary<ConversationId, Dictionary<string, long>> _joined = new(); // bucket → member key → when it joined
 
     public Task<bool> AddAsync(StoredPacket packet, IReadOnlyList<string>? readers = null, CancellationToken ct = default)
     {
@@ -130,24 +125,6 @@ public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
         }
     }
 
-    public Task<IReadOnlyList<long>> JoinAsync(string key, IReadOnlyList<ConversationId> buckets, long nowMs, CancellationToken ct = default)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(key);
-        ArgumentNullException.ThrowIfNull(buckets);
-        lock (_gate)
-        {
-            var times = new long[buckets.Count];
-            for (var i = 0; i < times.Length; i++)
-            {
-                var joined = TimesLocked(_joined, buckets[i]);
-                if (joined.TryGetValue(key, out times[i])) continue;
-                times[i] = Math.Max(nowMs, _newestMs ?? nowMs); // whatever is here already was there before this member
-                if (joined.Count < MaxJoined) joined.Add(key, times[i]);
-            }
-            return Task.FromResult<IReadOnlyList<long>>(times);
-        }
-    }
-
     public Task<int> PurgeAsync(ConversationId? bucket, CancellationToken ct = default)
     {
         lock (_gate)
@@ -160,22 +137,11 @@ public sealed class MemoryHistoryRepository(int maxPackets) : IHistoryRepository
         }
     }
 
-    public Task<int> ForgetAsync(ConversationId bucket, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(bucket);
-        lock (_gate)
-        {
-            _cursors.Remove(bucket);
-            _joined.Remove(bucket);
-            return Task.FromResult(DropBucketLocked(bucket));
-        }
-    }
-
     public Task<HistoryUsage> GetUsageAsync(CancellationToken ct = default)
     {
         lock (_gate)
         {
-            var usage = _buckets.Keys.Union(_cursors.Keys).Union(_joined.Keys)
+            var usage = _buckets.Keys.Union(_cursors.Keys)
                 .Select(id => _buckets.TryGetValue(id, out var b)
                     ? new BucketUsage(id, b.List.Count, b.Unproven.Count, b.List[0].Packet.RelayTimeMs, b.List[^1].Packet.RelayTimeMs)
                     : new BucketUsage(id, 0, 0, null, null))

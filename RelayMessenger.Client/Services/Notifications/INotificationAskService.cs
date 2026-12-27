@@ -12,13 +12,10 @@ public interface INotificationAskService
 
     event Action? OnChanged;
 
-    /// <summary>After joining a channel whose link proposes notifications (<c>notify=1</c>). <paramref name="conversation"/> is its id.</summary>
-    void AskAfterJoin(string conversation, string title);
-
-    /// <summary>On opening a push-enabled DM while the browser permission is still <c>default</c>.</summary>
+    /// <summary>On opening a push-enabled DM while the browser permission is still <c>default</c>. <paramref name="conversation"/> is its id.</summary>
     void AskOnOpenDirect(string conversation, string title);
 
-    /// <summary>The main button (<see cref="NotificationAsk.Action"/>); closes the popup with its result.</summary>
+    /// <summary>Allow: requests the browser permission; closes the popup with its result.</summary>
     Task AllowAsync();
 
     /// <summary>Skip: closes the popup, remembers it was asked, and turns that chat's notifications off.</summary>

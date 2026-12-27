@@ -10,6 +10,7 @@ using RelayMessenger.Server.Services.Common.Hub;
 using RelayMessenger.Server.Services.Common.Membership;
 using RelayMessenger.Server.Services.Common.Options;
 using RelayMessenger.Server.Services.Common.Relay;
+using RelayMessenger.Server.Services.Common.Storage;
 using RelayMessenger.Server.Services.History.Hosted;
 using RelayMessenger.Server.Services.History.Options;
 using RelayMessenger.Server.Services.History.Services;
@@ -43,7 +44,7 @@ public static class HistoryModule
 
         var enabled = configuration.GetSection(Section).GetValue(nameof(HistoryOptions.Enabled), true);
         var hasStore = !string.IsNullOrEmpty(configuration[$"{StoreOptions.Section}:Url"]);
-        services.AddSingleton<IApprovalRule>(sp => new HistoryApprovalRule(enabled && hasStore, sp.GetService<HistoryCleanup>(),
+        services.AddSingleton<IApprovalRule>(sp => new HistoryApprovalRule(enabled && hasStore, sp.GetService<HistoryCleanup>(), sp.GetService<ChannelMembers>(),
             sp.GetRequiredService<IHubNotifier>(), sp.GetRequiredService<ILogger<HistoryApprovalRule>>()));
         if (!hasStore)
         {
@@ -59,6 +60,7 @@ public static class HistoryModule
             return new RemoteHistoryRepository(new HttpClient(handler) { BaseAddress = new Uri(store.Url), Timeout = StoreTimeout }, store.Key,
                 sp.GetRequiredService<TimeProvider>());
         });
+        services.TryAddSingleton(sp => new ChannelMembers(StateFiles.PathOf(sp, ChannelMembers.FileName), sp.GetRequiredService<ILogger<ChannelMembers>>()));
         services.TryAddSingleton<HistoryCleanup>();
         if (!enabled) return services;
 

@@ -7,7 +7,7 @@ namespace RelayMessenger.Client.Services;
 /// <summary>
 /// The <c>NotificationAsk</c> popup's queue (docs/relay-services-plan.md §3), after <see cref="LocationSharingService"/>'s ask and
 /// queued behind it. Asked once per chat, remembered per conversation (localStorage) whatever the answer; Allow turns that chat's
-/// notifications on, Skip turns them off (DM: muted, channel: <c>Notify</c> saved off).
+/// notifications on, Skip turns them off (muted).
 /// </summary>
 public sealed class NotificationAskService : INotificationAskService
 {
@@ -49,28 +49,20 @@ public sealed class NotificationAskService : INotificationAskService
         lock (_gate) return _asked?.Contains(conversation) ?? false;
     }
 
-    public void AskAfterJoin(string conversation, string title) => _ = QueueAsync(conversation, title, onOpen: false);
+    public void AskOnOpenDirect(string conversation, string title) => _ = QueueAsync(conversation, title);
 
-    public void AskOnOpenDirect(string conversation, string title) => _ = QueueAsync(conversation, title, onOpen: true);
-
-    private async Task QueueAsync(string conversation, string title, bool onOpen)
+    private async Task QueueAsync(string conversation, string title)
     {
         try
         {
             await LoadAsync().ConfigureAwait(false);
             if (!_notifications.IsAvailable || WasAsked(conversation)) return;
-            // A chat just joined is not in the last statuses yet: without asking, an enabled one would look like it needs the admin.
-            if (!onOpen && !await _notifications.UpdateStateAsync(conversation).ConfigureAwait(false)) return;
-            var state = _notifications.GetState(conversation);
-            if (state.Availability is ChatNotificationAvailability.Hidden or ChatNotificationAvailability.Offline
-                or ChatNotificationAvailability.Blocked) return;
-            var enabled = state.Availability == ChatNotificationAvailability.Enabled;
-            if (onOpen && (!enabled || _notifications.Permission != "default")) return; // an approved DM, permission still to ask
-            var askAdmin = state.Availability == ChatNotificationAvailability.NeedsApproval;
+            // An approved DM, permission still to ask.
+            if (_notifications.GetState(conversation).Availability != ChatNotificationAvailability.Enabled || _notifications.Permission != "default") return;
             lock (_gate)
             {
                 if (_queue.Any(a => a.Conversation == conversation)) return;
-                _queue.Enqueue(new NotificationAsk(conversation, title, askAdmin ? NotificationAskAction.AskAdmin : NotificationAskAction.Allow));
+                _queue.Enqueue(new NotificationAsk(conversation, title));
             }
             Raise();
         }
@@ -82,14 +74,7 @@ public sealed class NotificationAskService : INotificationAskService
         NotificationAsk? ask;
         lock (_gate) { ask = _queue.TryPeek(out var a) ? a : null; }
         if (ask is null) return;
-        // Straight from the tap: the permission request is the first call (asking the admin makes it itself).
-        if (ask.Action == NotificationAskAction.AskAdmin)
-        {
-            var asking = _notifications.AskAdminAsync(ask.Conversation);
-            await CloseAsync(ask).ConfigureAwait(false);
-            await asking.ConfigureAwait(false);
-            return;
-        }
+        // Straight from the tap: the permission request is the first call.
         var permission = _notifications.RequestPermissionAsync();
         await CloseAsync(ask).ConfigureAwait(false);
         await _notifications.SetMineAsync(ask.Conversation, true).ConfigureAwait(false);

@@ -32,6 +32,9 @@ internal sealed class ApprovalBook(IApprovalRepository repository) : IApprovals,
     public async Task<bool> IsApprovedAsync(string what, KeyedConversationId conversation, CancellationToken ct = default)
         => (await GetAsync(ct)).ApprovalOf(what, conversation) is not null;
 
+    public async Task<IReadOnlyList<KeyedConversationId>> GetSidesAsync(string what, KeyedConversationId conversation, CancellationToken ct = default)
+        => (await GetAsync(ct)).ApprovalOf(what, conversation)?.Sides ?? [];
+
     public async Task<IReadOnlyList<KeyedConversationId>> GetApprovedAsync(string what, CancellationToken ct = default)
         => (await GetAsync(ct)).Approved(what);
 

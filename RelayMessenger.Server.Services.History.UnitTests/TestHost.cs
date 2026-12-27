@@ -44,14 +44,15 @@ internal sealed class TestHost : IAsyncDisposable
 {
     private readonly WebApplication _app;
     private readonly TestStore _store;
+    private readonly string _state;
 
     public HttpClient Client { get; }
     public IServiceProvider Services => _app.Services;
     public FakeApprovals Approvals { get; }
 
-    private TestHost(WebApplication app, TestStore store, FakeApprovals approvals)
+    private TestHost(WebApplication app, TestStore store, string state, FakeApprovals approvals)
     {
-        (_app, _store, Approvals) = (app, store, approvals);
+        (_app, _store, _state, Approvals) = (app, store, state, approvals);
         Client = app.GetTestClient();
     }
 
@@ -65,6 +66,8 @@ internal sealed class TestHost : IAsyncDisposable
             ["Store:Url"] = "http://store",
         });
         var store = TestStore.Start();
+        var state = Directory.CreateTempSubdirectory("history-").FullName;
+        builder.Services.Configure<Common.Options.ServicesOptions>(o => o.StateDirectory = state);
         builder.Services.AddSingleton<IHistoryRepository>(store.Repository(null));
         var others = builder.Services.Where(s => s.ServiceType == typeof(IHostedService)).ToArray();
         builder.Services.AddHistoryModule(builder.Configuration);
@@ -88,7 +91,7 @@ internal sealed class TestHost : IAsyncDisposable
         await app.StartAsync();
         if (connected) await app.Services.GetRequiredService<HistoryIngest>()
             .OnConnectedAsync(new Common.Relay.RelayConnected(HistoryFixture.Epoch, Common.Relay.Moment.Now(TimeProvider.System)), CancellationToken.None);
-        return new TestHost(app, store, approvals);
+        return new TestHost(app, store, state, approvals);
     }
 
     public HttpRequestMessage Request(HttpMethod method, string url, Person? who, string? trust = null, object? body = null)
@@ -109,5 +112,6 @@ internal sealed class TestHost : IAsyncDisposable
         Client.Dispose();
         await _app.DisposeAsync();
         _store.Dispose();
+        Directory.Delete(_state, recursive: true);
     }
 }

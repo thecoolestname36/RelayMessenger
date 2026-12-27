@@ -39,7 +39,7 @@ public static class ApprovalStates
 
 /// <summary>
 /// The <c>code</c> extension of an RFC 9457 <c>ProblemDetails</c> error, so the client can tell refusals apart without
-/// parsing text. Status codes as the push POC: 400, 401, 403, 409, 413, 429, 503.
+/// parsing text. Status codes as the push POC: 400, 401, 403, 404, 409, 413, 429, 503.
 /// </summary>
 public static class ServicesErrors
 {
@@ -60,6 +60,9 @@ public static class ServicesErrors
 
     /// <summary>403 at token issue: the key's node belongs to an admin's key.</summary>
     public const string NodeBound = "node-bound";
+
+    /// <summary>404: no such link was made in this channel while its history was stored, or it is forgotten.</summary>
+    public const string UnknownLink = "unknown-link";
 
     /// <summary>409: history is approved for a channel with another key and the same <c>(name, hash)</c>, and the two could not be told apart.</summary>
     public const string NameTaken = "name-taken";

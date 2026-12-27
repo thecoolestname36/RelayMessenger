@@ -6,7 +6,7 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.History.Controllers;
 
-/// <summary>Sync, status, paging and cursors (any proven identity). Binds, authorises, calls the service, maps the result.</summary>
+/// <summary>Sync, status, links, paging and cursors (any proven identity). Binds, authorises, calls the service, maps the result.</summary>
 internal sealed class HistoryController(IHistoryService history) : HistoryControllerBase
 {
     [HttpPost(ServicesRoutes.HistorySync)]
@@ -18,6 +18,11 @@ internal sealed class HistoryController(IHistoryService history) : HistoryContro
     [Authorize(Policy = ServicesAuth.Proven)]
     public async Task<ActionResult<HistoryStatusResponse>> Status(HistoryStatusRequest request, CancellationToken ct)
         => From(await history.StatusAsync(Caller, request, ct));
+
+    [HttpPost(ServicesRoutes.HistoryLinks)]
+    [Authorize(Policy = ServicesAuth.Proven)]
+    public async Task<ActionResult> Links(HistoryLinkRequest request, CancellationToken ct)
+        => NoContentFrom(await history.UseLinkAsync(Caller, request, ct));
 
     [HttpPost(ServicesRoutes.HistoryPage)]
     [Authorize(Policy = ServicesAuth.Proven)]

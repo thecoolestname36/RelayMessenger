@@ -93,7 +93,7 @@ Read in the code, 2026-12-22. Each is to change:
 | From then on NodeInfo repeats on the primary channel at each start and every 3 hours, and answers requests | no repeats. It goes before the user's first Broadcast in a channel, before the next one when their name or key has changed, and as the answer to a request there (section 4.7) |
 | A Broadcast message, a waypoint or a position request announces NodeInfo on the primary channel | on the channel used, and only where the user sends on Broadcast. A message to a radio announces nothing outside such a channel (section 4.3) |
 | Saving a name, or making or pasting a key, announces at once | saves only; "Announce node" is a button of its own |
-| A channel link that carries a position precision turns "Enable Position Requests" on | off until the user turns it on; the page says that the link asks for it |
+| A channel link that carries a position precision turns "Enable Position Requests" on | off until the user turns it on; the popup after joining offers a switch for it |
 | A radio's message is acknowledged as soon as the app has announced itself anywhere | on a relay alone as today. Where there is Relay Services, only once an admin approved the conversation: an acknowledgment is a broadcast too (section 4.3) |
 
 **Stays as it is** (user, 2026-12-22): a message to somebody who was only seen on a radio is on Broadcast by itself, because a
@@ -139,6 +139,9 @@ or QR code carries them** (user, 2026-12-23):
 - **A channel that is there already**, by name and key, is just opened.
 - **Only a name that is there with another key asks**, because names are unique on a device: "Ridge is on this device with another
   key." "Replace" removes that channel, with its messages on this device, and adds the one from the link. "Cancel" changes nothing.
+- **What a link proposes is in one popup after joining** (user, 2026-12-24): a switch for sharing the location and one for notifications,
+  both off, and a field for the name of a user who still has the one the app made up (who gets the popup whatever the link proposes). Each switch asks the browser every time it is
+  turned on; when that fails it is off again, says why, and can be tried again.
 - **More than eight channels are allowed** (user, 2026-12-23): those without a number are for web apps only, and more than eight
   approved ones share numbers. Messages between people have no number and no such limit.
 - **Two kinds of link**, because Meshtastic's format has no field for a number (read in `apponly.proto`):
@@ -428,7 +431,7 @@ asking, so a copied one is worth nothing.
   stays `1` and nothing tells the two forms apart, because this plan keeps nothing backwards compatible (user, 2026-12-22).
   This takes the place of "Topics" in [direct-delivery-plan.md](direct-delivery-plan.md).
 - **Kinds.** A channel has `text`, `react`, `pos` (a member's position), `pin` (section 4.8) and `nodeinfo` (a member's node info,
-  by "Announce node", section 4.7), and no `ack`: there is no single recipient. A message has `text`, `ack`, `react`, `pin`, and
+  by "Announce node", section 4.7), since 2026-12-25 `share` ([history-link-plan.md](history-link-plan.md)), and no `ack`: there is no single recipient. A message has `text`, `ack`, `react`, `pin`, and
   `nodeinfo`, which asks for a name and answers it (section 4.7); its `mode` goes (section 4.3).
 - **What comes later fits the shape.** A new kind or a new scope is one more entry in the relay's rules, and a release of the
   relay first: it lets nothing through that it does not know (user, 2026-12-22).
@@ -606,11 +609,11 @@ share (`History.Storage`).
 - **`History:MaxPackets` leaves Relay Services' settings** and their schema. The store has its own.
 - **History has no file left.** Which conversations are stored is the approvals of section 6.
 - **A store that does not answer** is handled as today: 503 `not-ready`, and a packet that arrives meanwhile is not stored.
-- **A new member of a channel is served history from the moment they joined, and nothing from before** (user, 2026-12-23). For the
-  server they have joined when History first sees their member certificate for a side of the channel while its history is
-  approved, for each of the two sides apart. The store keeps that time for each member and side. An app shows its certificate as
-  soon as it learns that history is approved, so only a member whose app was off at that moment loses the stretch until it is
-  back, once. A member who was away gets everything since they were last there, as far as the server has it.
+- **A new member of a channel is served what is sent from when they joined on, or from when the link they came with was made**
+  (user, 2026-12-25; [history-link-plan.md](history-link-plan.md)). For the server they have joined when History first sees their member
+  certificate for a side of the channel while its history is approved, for both sides at once. Relay Services keeps that time for each
+  member (`history-members.json`). An app shows its certificate as soon as it learns that history is approved, so only a member whose app
+  was off at that moment loses something, once. A member who was away gets everything since they were last there, as far as the server has it.
 - **An unencrypted channel's history is stored as any channel's** (user, 2026-12-23). What web members write is sealed. What goes
   on the air there is not encrypted, so the store holds it as readable text, and any signed-in web user who names the channel can
   load it: it is public, on the air and here. An open (`decoded`) upload is still never stored, because nothing tells which
@@ -718,11 +721,9 @@ threads are on its second page.
 - **One key for everything.** Whoever has a radio with the channel's key can also read its Direct texts, by entering name and key
   in a web app. The key stays with the channel, so leaving somebody or a lost radio out takes a new channel with a new key. So
   does correcting a key that was wrong. The old channel keeps its approvals until an admin takes them back.
-- **A newcomer sees nothing from before they joined**, not even the message they were invited for. Whoever loses their key is a
-  newcomer again, because a member is a key.
-- **A member whose app was off when history was approved** gets nothing from the time until it is back.
-- **After a restart of the store everybody joins anew**, because it keeps the times in its memory too. Who was offline then gets nothing of
-  what was stored between the restart and their return.
+- **Whoever gets a channel's link can read everything from then on**, and with one that gives history everything since it was made, the
+  places its members shared among them. Whoever loses their key is a newcomer again, because a member is a key.
+- **A member whose app was off when history was approved** gets nothing from before it is back.
 - **The stored history of an unencrypted channel is readable** by whoever runs the store, and any signed-in web user who knows the
   channel's name can load it. On the air anyone can read it already.
 - **A radio can be without a name for up to 3 hours** for a user on Direct, whose app may not ask on the air.
@@ -887,7 +888,7 @@ threads are on its second page.
   shown as a partial success, and the user can tap to resend it on Broadcast if they are allowed to (Q28).
 - A user who joined a channel broadcasts their node info before their first message there, automatically. When somebody writes who is
   unknown to the client, it automatically requests the node info from that sender (Q3).
-- If a channel has history enabled, a new user is served it only from the point they joined.
+- If a channel has history enabled, a new user is served it from the point they joined, or from when the link they came with was made (2026-12-25).
 - A web user asks another web user for their node info directly. Asking somebody else has to conform to the rules for broadcasts,
   approved where that is needed.
 - What arrives on Broadcast gets a reply from the client only if the channel is approved for Broadcast and the user has enabled it
@@ -1037,7 +1038,7 @@ None. Numbers stay: a new question gets 63.
 - **"Pre-approve a channel"** on the admin's page, beside the buttons in the channel's own settings (section 9).
 - **A history approval grows with its channel** (section 6): given while the channel was only used Direct, it also holds for what
   radios write once Broadcast is approved. Nobody is asked again.
-- **History by side** (section 7): a member joins each side of a channel for itself, at their first contact while history is approved.
+- **History by channel** (section 7): a member joins a channel with both its sides, at their first contact while history is approved (until 2026-12-25 each side for itself).
 - **A member's word pairs the two sides of a channel that has its approval** (2026-12-24, sections 6 and 7): the certificates prove that they
   are in both, not that the two are one. So not for a side on a public key or none, or anybody in one approved channel could have all of LongFast
   stored. What is left: a member of two private channels can join them wrongly, which an admin undoes by turning the history off and on.

@@ -348,6 +348,13 @@ public class ApprovalAnswerTests
         Assert.Same(approved, await host.Approvals.GetApprovedAsync(Notifications));
         Assert.Empty(await host.Approvals.GetApprovedAsync(Broadcast));
 
+        async Task<IEnumerable<string>> SidesAsync(string what, string id) => (await host.Approvals.GetSidesAsync(what, KeyedConversationId.TryParse(id, out var parsed) ? parsed : throw new ArgumentException(id))).Select(s => s.ToString());
+        Assert.Equal([Hikers.Direct, Hikers.Broadcast], await SidesAsync(Notifications, Hikers.Direct)); // the Direct side first, whichever was named
+        Assert.Equal([Hikers.Direct, Hikers.Broadcast], await SidesAsync(Notifications, Hikers.Broadcast));
+        Assert.Equal([boss.With(ann.Identity).Id], await SidesAsync(Notifications, boss.With(ann.Identity).Id));
+        Assert.Empty(await SidesAsync(History, Hikers.Direct));
+        Assert.Empty(await SidesAsync(Notifications, twin.Broadcast));
+
         Assert.Equal([boss.With(ann.Identity).Id], (await host.Approvals.GetApprovedMessagesAsync(Notifications, ann.Identity.PublicKey)).Select(id => id.ToString()));
         Assert.Empty(await host.Approvals.GetApprovedMessagesAsync(History, ann.Identity.PublicKey));
         Assert.Empty(await host.Approvals.GetApprovedMessagesAsync(Notifications, new TestIdentity().PublicKey));

@@ -418,6 +418,17 @@ public sealed class LocationSharingService : IAsyncDisposable
     }
 
     /// <summary>
+    /// Sends the location we have to <paramref name="channel"/> now, where it is the one that shares it. Asks the browser nothing, and does
+    /// nothing while sharing is off or has no location yet.
+    /// </summary>
+    public async Task SendLatestAsync(string channel, CancellationToken ct = default)
+    {
+        if (!IsSharing || LatestFix is not { } fix || BroadcastChannel?.Name != channel) return;
+        try { await SendAsync(fix, PositionSendReason.None, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "The location was not sent"); } // the loop sends it when it is due
+    }
+
+    /// <summary>
     /// One position for a share in a DM. Reuses the sharing fix when sharing is on and it is at most <see cref="MaxFixAge"/> old;
     /// otherwise asks the browser once. Changes nothing: sharing is not switched on, nothing is saved, <see cref="LatestFix"/>,
     /// our own pin and the status are left alone, and nothing is sent. The browser call is the first await (no await precedes the

@@ -157,7 +157,9 @@ public class RadioSafetyTests
         // connects, which would put an old packet on the air. The relay clears the flag, so nothing is kept.
         await using var relay = await TestRelay.StartAsync(asDevicePort: !byWebClient);
         var pub = byWebClient ? await relay.WebAsync() : await relay.RadioAsync();
-        await pub.Client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(TestRelay.TopicOf()).WithPayload(TestEnvelope.Build(9, 9)).WithRetainFlag(true).Build());
+        // Confirmed, so the relay has passed it on before anybody subscribes: whoever got it later would have it from what was kept.
+        Assert.True((await pub.Client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(TestRelay.TopicOf()).WithPayload(TestEnvelope.Build(9, 9))
+            .WithRetainFlag(true).WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).Build())).IsSuccess);
 
         var radio = await relay.RadioAsync();
         await radio.SubscribeAsync();

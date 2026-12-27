@@ -72,6 +72,8 @@ internal sealed class DirectPeer
     public readonly FakeMessageStore Store = new();
     public readonly PublishLog WebPublished = new();
     public readonly PublishLog MeshPublished = new();
+    /// <summary>The headers of what went on <c>web/</c> with any.</summary>
+    public readonly List<IReadOnlyDictionary<string, string>> WebHeaders = new();
     /// <summary>The same publishes with the app headers each carried.</summary>
     public readonly List<(string Topic, byte[] Payload, IReadOnlyDictionary<string, string> Headers)> MeshSent = new();
     /// <summary>What the app asked to publish on <c>msh/</c> and its own gate held back (the real <see cref="MeshGate"/>): the router asks for none of it.</summary>
@@ -157,6 +159,8 @@ internal sealed class DirectPeer
         Mqtt.SetupGet(m => m.BroadcastNeedsApproval).Returns(() => NeedsApproval);
         Mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .Returns((string topic, byte[] payload, CancellationToken _) => { WebPublished.Add((topic, payload)); _relay.RouteWeb(this, topic, payload); return Task.CompletedTask; });
+        Mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
+            .Returns((string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken ct) => { WebHeaders.Add(headers); return Mqtt.Object.PublishWebAsync(topic, payload, ct); });
         Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
             .Returns((string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken _) => PublishMesh(topic, payload, headers));
 

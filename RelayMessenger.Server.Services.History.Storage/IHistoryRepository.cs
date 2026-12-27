@@ -28,28 +28,13 @@ public interface IHistoryRepository
     Task<int> SetCursorsAsync(string key, IReadOnlyList<CursorMove> moves, CancellationToken ct = default);
 
     /// <summary>
-    /// When <paramref name="key"/> (a member's public identity key, base64) joined each of these buckets, in relay time and in their
-    /// order: a page for that member starts after it (docs/conversation-modes-plan.md §7). Who is not known in a bucket yet joins it
-    /// now, at <paramref name="nowMs"/> or at the newest time stored so far, whichever is later, so nothing that is there already is
-    /// theirs. The time then stays until the bucket is forgotten. A bucket remembers a limited number of members: past it a new one is
-    /// not remembered and joins anew at every call.
-    /// </summary>
-    Task<IReadOnlyList<long>> JoinAsync(string key, IReadOnlyList<ConversationId> buckets, long nowMs, CancellationToken ct = default);
-
-    /// <summary>
     /// The packets of these buckets, each strictly after its <see cref="PageSource.AfterMs"/> and at or before
     /// <paramref name="beforeMs"/> (null = no upper bound), newest first across the buckets, at most <paramref name="limit"/>.
     /// </summary>
     Task<PageResult> GetPageAsync(IReadOnlyList<PageSource> sources, long? beforeMs, int limit, CancellationToken ct = default);
 
-    /// <summary>
-    /// Deletes the packets and cursors of one bucket, or of all (null). Who joined it, and when, stays: they are members still. Returns
-    /// how many packets went.
-    /// </summary>
+    /// <summary>Deletes the packets and cursors of one bucket, or of all (null). Returns how many packets went.</summary>
     Task<int> PurgeAsync(ConversationId? bucket, CancellationToken ct = default);
-
-    /// <summary>Deletes everything of a bucket, the joined times too: its conversation is stored no longer. Returns how many packets went.</summary>
-    Task<int> ForgetAsync(ConversationId bucket, CancellationToken ct = default);
 
     Task<HistoryUsage> GetUsageAsync(CancellationToken ct = default);
 

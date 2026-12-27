@@ -42,12 +42,12 @@ public sealed class StoreOutageTests
     public async Task ServicesRestarts_TheStoreKeepsItsPacketsItsEpochAndItsMembers()
     {
         using var before = new HistoryFixture();
-        await before.ApproveAsync(Fast);
+        await before.ApproveAsync(Fast, Chans.DirectSide(Fast));
         await before.SyncAsync(Alice, Fast);
         await before.FeedChannelAsync(Fast, 1, 1, HistoryFixture.Epoch + 10);
 
-        using var after = new HistoryFixture(connected: false, store: before.Store);
-        after.Approvals.Add(ApprovalKinds.History, Fast); // Access has it saved
+        using var after = new HistoryFixture(connected: false, store: before.Store, state: before.State);
+        after.Approvals.Add(ApprovalKinds.History, Fast, Chans.DirectSide(Fast)); // Access has it saved
         after.Connect(HistoryFixture.Epoch + 60_000);
         await after.Service.TidyAsync(); // deletes nothing of it
         Assert.Equal(HistoryFixture.Epoch, (await after.SyncAsync(Alice, Fast)).EpochMs);

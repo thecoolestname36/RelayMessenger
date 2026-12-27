@@ -93,17 +93,6 @@ public class NotificationTextTests
     }
 
     [Fact]
-    public void Popup_AllowOrAskTheAdmin()
-    {
-        var allow = NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.Allow));
-        var ask = NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.AskAdmin));
-        Assert.Equal("Allow", allow.Allow);
-        Assert.Equal("Ask the admin", ask.Allow);
-        Assert.Contains("Ops", allow.Title);
-        Assert.Equal("Approve", NotificationText.Ask(new NotificationAsk("c", "Ops", NotificationAskAction.AskAdmin), admin: true).Allow);
-    }
-
-    [Fact]
     public void AnUnknownDirectChannel_IsNamedByWhatIsApproved_ElseByAnotherRequest_AndTheWordsSayWhich()
     {
         string direct = "dc:" + new string('a', 64), other = "dc:" + new string('b', 64);

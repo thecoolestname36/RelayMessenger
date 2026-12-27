@@ -1,8 +1,12 @@
 @* "Share channel" (a thread's header): the channel's link for a web app, as a QR code and to copy, and a Meshtastic link for a radio.
-   For a channel with its own key both are the key. *@
+   For a channel with its own key both are the key. Where the server stores the channel's history the link gives history from when it is
+   made on (docs/history-link-plan.md). Making one tells the channel, so it takes a tap: opening this dialog sends nothing. *@
+@using RelayMessenger.Client.Services.History
 @inject NavigationManager NavManager
+@inject HistoryLinks Links
+@implements IDisposable
 
-<ShareDialog Title="@($"Share \"{Channel.Name}\"")" Url="@ChannelLink.ShareUrl(NavManager.BaseUri, Channel)" QrLabel="@($"QR code to join {Channel.Name}")"
+<ShareDialog Title="@($"Share \"{Channel.Name}\"")" Url="@_url" QrLabel="@($"QR code to join {Channel.Name}")"
              ShareTitle="@($"Join {Channel.Name}")" ShareBody="@($"Join the \"{Channel.Name}\" channel on RelayMessenger")" OnClose="OnClose">
     <ChildContent>
         @if (ChannelKey.KindOf(Channel.Psk) == ChannelKeyKind.Secret)
@@ -10,7 +14,14 @@
             @* The app's danger look (prefs.css .pref-danger, #ff6b6b). *@
             <div class="share-danger" role="alert" data-testid="share-danger">
                 <i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i>
-                <span><strong>This link and QR code contain the channel's key.</strong> Anyone who has either one can read and send on this channel. Share them only with people you want in it.</span>
+                @if (_url is null)
+                {
+                    <span><strong>A link to this channel contains its key.</strong> Anyone who has one can read and send on this channel. Share it only with people you want in it.</span>
+                }
+                else
+                {
+                    <span><strong>This link and QR code contain the channel's key.</strong> Anyone who has either one can read and send on this channel. Share them only with people you want in it.</span>
+                }
             </div>
         }
         else
@@ -19,6 +30,32 @@
             <p>@ChannelInviteText.OpenChannel(Channel.Psk)</p>
         }
         <p class="share-position" data-testid="share-position">@ChannelInviteText.Includes(Channel)</p>
+        <div role="status">
+            @if (_made is { } made)
+            {
+                <div class="share-note" data-testid="share-history-ready"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                    <span><strong>@ChannelInviteText.LinkReady(MessageTimeText.Text(made.AtUtc, DateTime.UtcNow))</strong> @ChannelInviteText.LinkReadyMore</span></div>
+            }
+            else if (_failed)
+            {
+                <div class="share-note failed" data-testid="share-history-failed"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> <span>@ChannelInviteText.LinkFailed</span></div>
+            }
+            else if (_url is null)
+            {
+                <div class="share-note" data-testid="share-history"><i class="bi bi-clock-history" aria-hidden="true"></i> <span><strong>@ChannelInviteText.FromNowOn</strong> @ChannelInviteText.FromNowOnMore</span></div>
+            }
+        </div>
+        @if (_url is null && _failed)
+        {
+            <div class="share-choices">
+                <button type="button" class="btn btn-sm btn-success" data-testid="share-create" disabled="@_busy" @onclick="CreateAsync">@(_busy ? ChannelInviteText.Creating : "Try again")</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="share-without-history" disabled="@_busy" @onclick="WithoutHistory">Share without history</button>
+            </div>
+        }
+        else if (_url is null)
+        {
+            <button type="button" class="btn btn-success share-create" data-testid="share-create" disabled="@_busy" @onclick="CreateAsync"><i class="bi bi-link-45deg" aria-hidden="true"></i> @(_busy ? ChannelInviteText.Creating : "Create link")</button>
+        }
     </ChildContent>
     <Below>
         <div class="share-radio">
@@ -33,4 +70,36 @@
     [Parameter, EditorRequired] public ChannelConfig Channel { get; set; } = default!;
 
     [Parameter, EditorRequired] public EventCallback OnClose { get; set; }
+
+    private readonly CancellationTokenSource _closed = new();
+    private string? _url;            // null until a link that gives history is made
+    private MadeHistoryLink? _made;
+    private bool _busy, _failed;
+
+    // Once, when the dialog opens: what is on the screen, and perhaps scanned already, does not change under the user.
+    protected override void OnInitialized()
+    {
+        if (!Links.IsFor(Channel)) WithoutHistory();
+    }
+
+    private void WithoutHistory()
+    {
+        _failed = false;
+        _url = ChannelLink.ShareUrl(NavManager.BaseUri, Channel);
+    }
+
+    private async Task CreateAsync()
+    {
+        _busy = true;
+        try
+        {
+            _made = await Links.MakeAsync(Channel, _closed.Token);
+            _failed = _made is null;
+            if (_made is { } made) _url = ChannelLink.ShareUrl(NavManager.BaseUri, Channel, made.Key);
+        }
+        catch (OperationCanceledException) { } // closed meanwhile
+        finally { _busy = false; }
+    }
+
+    public void Dispose() => _closed.Cancel();
 }

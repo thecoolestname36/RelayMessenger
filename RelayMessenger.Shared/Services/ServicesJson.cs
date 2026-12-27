@@ -49,6 +49,7 @@ public static class ServicesJson
 [JsonSerializable(typeof(HistoryStatus))]
 [JsonSerializable(typeof(HistoryStatusRequest))]
 [JsonSerializable(typeof(HistoryStatusResponse))]
+[JsonSerializable(typeof(HistoryLinkRequest))]
 [JsonSerializable(typeof(HistoryPageRequest))]
 [JsonSerializable(typeof(HistoryCursorsRequest))]
 [JsonSerializable(typeof(HistoryPageResponse))]
@@ -65,5 +66,6 @@ public static class ServicesJson
 [JsonSerializable(typeof(WebPin))]
 [JsonSerializable(typeof(WebAck))]
 [JsonSerializable(typeof(WebReaction))]
+[JsonSerializable(typeof(WebShare))]
 [JsonSerializable(typeof(string[]))]
 public sealed partial class ServicesJsonContext : JsonSerializerContext;

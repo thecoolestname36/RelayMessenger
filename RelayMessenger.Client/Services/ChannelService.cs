@@ -33,6 +33,8 @@ public enum ChannelMatch
 /// <paramref name="Notify"/> is this device's notifications switch (default off; a link's <c>notify=1</c> only has the app ask).
 /// It is not part of <see cref="ChannelMatch"/> or of the conversation id.
 /// <paramref name="RadiosNoteHidden"/>: the user dismissed the line that radios do not get what they write here. A local choice as well.
+/// <paramref name="LinkKey"/>: the private half of the link this device joined with, for a link that gives history
+/// (<see cref="HistoryLinkKey"/>). <see cref="History.HistorySync"/> shows the server that we have it and then drops it; it is never sent or handed on.
 /// <para>
 /// <paramref name="Number"/> is the channel's number, 0 to 7, Meshtastic's eight places, or null (docs/conversation-modes-plan.md
 /// §4.2). It is the channel's, not this device's, and two channels may have the same one: it is in no packet. Only a channel with a
@@ -42,7 +44,8 @@ public enum ChannelMatch
 /// </summary>
 public sealed record ChannelConfig(string Name, string Psk, int PositionPrecision = Services.PositionPrecision.DefaultBits,
     bool BroadcastPosition = false, bool PositionRequests = false, bool ShowOnMap = true, bool Notify = false,
-    int? Number = null, [property: JsonRequired] DeliveryMode Mode = DeliveryMode.Direct, bool RadiosNoteHidden = false)
+    int? Number = null, [property: JsonRequired] DeliveryMode Mode = DeliveryMode.Direct, bool RadiosNoteHidden = false,
+    string? LinkKey = null)
 {
     /// <summary>Position requests are answered here: switched on, and the member sends on Broadcast. In a Direct channel nobody asks.</summary>
     [JsonIgnore]
@@ -206,6 +209,10 @@ public sealed class ChannelService
     /// <summary>Saves a channel's notifications switch at once (it never reaches the mesh). An unknown name or no change does nothing.</summary>
     public Task SetNotifyAsync(string name, bool notify, CancellationToken ct = default) => ChangeAsync(name, c => c with { Notify = notify }, ct);
 
+    /// <summary>The server has taken the link this device joined with, or never will: its key is not needed any more.</summary>
+    public Task DropLinkKeyAsync(string name, string linkKey, CancellationToken ct = default)
+        => ChangeAsync(name, c => c.LinkKey == linkKey ? c with { LinkKey = null } : c, ct);
+
     /// <summary>
     /// What the editor's Save writes: the channel as it is saved now, with the draft's position controls and map flag. Everything
     /// else acts at once and is never part of a draft: how the member sends, the number and the notifications switch may
@@ -338,13 +345,14 @@ public sealed class ChannelService
     /// </summary>
     internal static ChannelConfig ApplyOffer(ChannelConfig offered)
     {
-        var made = new ChannelConfig(offered.Name.Trim(), offered.Psk?.Trim() ?? string.Empty, Number: offered.Number);
+        var made = new ChannelConfig(offered.Name.Trim(), offered.Psk?.Trim() ?? string.Empty, Number: offered.Number, LinkKey: offered.LinkKey);
         return offered.BroadcastPosition || offered.PositionRequests ? made with { PositionPrecision = offered.PositionPrecision } : made;
     }
 
     /// <summary>
     /// Joins channels from a link (docs/conversation-modes-plan.md §4.2). One that is new here is added after the others
-    /// (<see cref="ApplyOffer"/>), whatever other channel has its number. One that is here already, by name and key, stays as it is.
+    /// (<see cref="ApplyOffer"/>), whatever other channel has its number. One that is here already, by name and key, stays as it is, but for the
+    /// link's history, which may begin earlier than what this device has.
     /// A name that is here with another key stays, too, unless the user said yes to replacing it (<paramref name="replace"/>): then
     /// that channel goes and the link's takes its name (<see cref="OnChannelReplaced"/>). Saves nothing when nothing changes.
     /// </summary>
@@ -357,6 +365,12 @@ public sealed class ChannelService
         foreach (var offered in channels.Select(Trimmed))
         {
             var match = Match(list, offered);
+            if (match == ChannelMatch.Joined && offered.LinkKey is not null)
+            {
+                var here = list.FindIndex(c => c.Name == offered.Name);
+                list[here] = list[here] with { LinkKey = offered.LinkKey };
+                added++;
+            }
             if (match == ChannelMatch.Joined || (match == ChannelMatch.KeyDiffers && !replace)) continue;
             if (list.RemoveAll(c => c.Name == offered.Name) > 0) replaced.Add(offered.Name);
             list.Add(ApplyOffer(offered));

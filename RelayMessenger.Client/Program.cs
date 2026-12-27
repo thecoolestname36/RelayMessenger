@@ -129,6 +129,7 @@ builder.Services.AddScoped<HistorySync>(sp =>
 });
 builder.Services.AddScoped<GeolocationInterop>();
 builder.Services.AddScoped<LocationSharingService>();
+builder.Services.AddScoped<HistoryLinks>();
 builder.Services.AddScoped<MeshMapInterop>();
 builder.Services.AddScoped(_ => new HttpClient { BaseAddress = new Uri(builder.HostEnvironment.BaseAddress) });
 builder.Services.AddScoped<ILayerStore, LayerStoreInterop>();

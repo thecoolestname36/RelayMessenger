@@ -220,6 +220,11 @@
                     var pin = pins[nextPin++];
                     <LocationPinLine @key="pin.PinId" Line="pin" />
                 }
+                if (m.IsLinkNote)
+                {
+                    <LinkNoteLine @key="(m.From, m.PacketId)" Name="@(m.IsOutgoing ? null : SenderName(m))" Time="@MessageTime(m)" />
+                    continue;
+                }
                 var continues = ThreadGroups.Continues(i + 1 < drawn.Count ? drawn[i + 1] : null, m);
                 var chips = _reactions.ChipsOf(m);
                 @* Before its bubble in the markup = under it (column-reverse): one chip per emoji, with a count, as in the Meshtastic Android app. *@

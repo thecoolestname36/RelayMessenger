@@ -3,6 +3,7 @@ using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
 using RelayMessenger.Client.Services.Approvals;
+using RelayMessenger.Client.Services.History;
 using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Shared.Services;
 using Xunit;
@@ -236,10 +237,17 @@ public class SendingHeadersTests
             await a.Router.SendTextAsync("quietly in " + name, name);
             await a.Router.SendReactionAsync(a.Router.Messages.Single(m => m.Text == "quietly in " + name), "👍");
         }
-        await DirectPeer.UntilAsync(() => a.WebPublished.Count == 6);
+        // A link that gives history: its key is in the link, the channel and the servers get the public half and a signature.
+        var link = HistoryLinkKey.New();
+        Assert.True(HistoryLinkKey.TryParse(link.Text, out _));
+        secrets.Add(Convert.FromBase64String(link.Text.Replace('-', '+').Replace('_', '/') + "="));
+        await a.Router.TellOfLinkAsync("Private", link.Id);
+        await DirectPeer.UntilAsync(() => a.WebPublished.Count == 7);
 
         var captured = new List<(string What, byte[] Bytes)>();
         foreach (var (topic, payload) in a.WebPublished) captured.AddRange([(topic, System.Text.Encoding.UTF8.GetBytes(topic)), ("payload of " + topic, payload)]);
+        foreach (var header in a.WebHeaders.SelectMany(h => h)) captured.Add(($"header {header.Key}", System.Text.Encoding.UTF8.GetBytes(header.Key + "\n" + header.Value)));
+        Assert.Contains(captured, c => c.What == "header " + AppHeaders.Link);
         // What a SUBSCRIBE shows for each channel.
         var ring = new ChannelKeyring();
         captured.AddRange(a.Channels.Channels.Select(c => ("proof of " + c.Name, System.Text.Encoding.UTF8.GetBytes(ring.DirectProofOf(c.Name, c.Key, a.Me.PublicKey)))));
@@ -273,6 +281,9 @@ public class SendingHeadersTests
         await approvals.PreApproveAsync("Private", PrivatePsk, ApprovalKinds.All.ToArray(), 2);
         await approvals.RefreshAsync();
         await approvals.IdleAsync();
+        using (var sync = new HistorySync(a.Mqtt.Object, services, (_, _, _, _) => Task.CompletedTask, a.Channels, a.Conversations, a.Identity, ids, new Mock<IStorageInterop>().Object, approvals))
+            Assert.True((await sync.UseLinkAsync(a.Channels.Find("Private")!, link)).Ok);
+        Assert.Contains(services.Calls, c => c.Route == ServicesRoutes.HistoryLinks);
         await services.SendAsync(HttpMethod.Post, ServicesRoutes.HistoryCursors, new HistoryCursorsRequest([new HistoryCursor(TestIds.Dm(1, 2), 1_000)]));
         lock (services.Calls)
             foreach (var (method, route, body) in services.Calls)

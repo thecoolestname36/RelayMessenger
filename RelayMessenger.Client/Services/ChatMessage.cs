@@ -13,6 +13,7 @@ namespace RelayMessenger.Client.Services;
 /// <paramref name="ReplyId"/>: the id of the message of the same conversation it answers (Meshtastic's <c>reply_id</c>), 0 for none;
 /// with <paramref name="IsReaction"/> it is a reaction to that message and <paramref name="Text"/> is the emoji
 /// (docs/reactions-plan.md). A reaction is never drawn as a bubble: it shows under its message.
+/// <paramref name="IsLinkNote"/>: no message, but the line that somebody shared a link to the channel (docs/history-link-plan.md); it has no text.
 /// </summary>
 public sealed record ChatMessage(
     uint PacketId,
@@ -30,7 +31,8 @@ public sealed record ChatMessage(
     uint ReplyId = 0,
     bool IsReaction = false,
     BroadcastRefusal Refused = BroadcastRefusal.None,
-    bool OnWeb = false)
+    bool OnWeb = false,
+    bool IsLinkNote = false)
 {
     /// <summary>Their device said that it could not take it: it can be sent again.</summary>
     public bool NotReceived => Receipt.IsRefusal();

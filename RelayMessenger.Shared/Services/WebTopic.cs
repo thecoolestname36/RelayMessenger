@@ -37,8 +37,14 @@ public sealed record WebTopic
     /// </summary>
     public const string NodeInfo = "nodeinfo";
 
+    /// <summary>
+    /// A member made a link to the channel whose history begins here (<see cref="HistoryLink"/>). The members see it as a line in the thread;
+    /// to History it is the stamp the link is checked against. Channels only. Never alerts.
+    /// </summary>
+    public const string Share = "share";
+
     private static readonly string[] MessageKinds = [Text, Ack, React, Pin, NodeInfo];
-    private static readonly string[] ChannelKinds = [Text, React, Position, Pin, NodeInfo];
+    private static readonly string[] ChannelKinds = [Text, React, Position, Pin, NodeInfo, Share];
 
     private const int KeyHexLength = 64;
 

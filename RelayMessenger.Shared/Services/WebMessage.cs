@@ -53,6 +53,9 @@ public sealed record WebAck(uint[] Ids);
 /// </summary>
 public sealed record WebReaction(uint ReplyId, string Emoji, long SentMs, string Name, string ShortName);
 
+/// <summary>The content of a <see cref="WebTopic.Share"/>: the sender's names. What makes the link valid is not in it: a member is not to know it from the thread.</summary>
+public sealed record WebShare(long SentMs, string Name, string ShortName);
+
 /// <summary>
 /// The sealed payload of everything on <c>web/</c> (docs/direct-delivery-plan.md, Message format; docs/conversation-modes-plan.md §5.3):
 /// <c>version (1) ‖ id (u32 LE) ‖ nonce (13) ‖ ciphertext ‖ tag (16)</c>. AES-256-CCM with the topic ‖ version ‖ id as associated
@@ -238,6 +241,13 @@ public static class WebMessage
     {
         var reaction = ServicesJson.Deserialize<WebReaction>(content);
         return reaction is { ReplyId: not 0, Emoji.Length: > 0 } && Fits(reaction.Emoji, MaxReactionBytes) && AreNames(reaction.Name, reaction.ShortName) ? reaction : null;
+    }
+
+    /// <summary>The content of a <see cref="WebTopic.Share"/>; null for bad JSON, or a name missing or too long.</summary>
+    public static WebShare? ReadShare(ReadOnlySpan<byte> content)
+    {
+        var share = ServicesJson.Deserialize<WebShare>(content);
+        return share is not null && AreNames(share.Name, share.ShortName) ? share : null;
     }
 
     /// <summary>The key of a message's two parties, from our private key; null for a channel's topic, if we are neither, or the other key is low-order.</summary>

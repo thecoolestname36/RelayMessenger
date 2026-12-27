@@ -241,7 +241,7 @@ start-up with a message.
 | `Services:PrivateKey` | generated | The private key for the relay (base64 X25519). Leave it empty: it is then made at the first start and kept in `relay.key` in the state folder. A lost or new key means a new `RelayServices:PublicKey` at the relay |
 | `Services:Region` | `US` | The root-topic region. It must match the client's `MqttSettings:Region` |
 | `Services:AllowedOrigins` | `[]` | Web app origins allowed. **Empty refuses every browser** |
-| `Services:StateDirectory` | `.` | Where `relay.key` (the private key for the relay), `approvals.json` (what the admins answered) and `subscriptions.json` are saved. Back them up |
+| `Services:StateDirectory` | `.` | Where `relay.key` (the private key for the relay), `approvals.json` (what the admins answered), `history-members.json` (who is in which channel since when, and the links with history) and `subscriptions.json` are saved. Back them up |
 | `Access:AdminKeys` | `[]` | Admins: base64 X25519 **public** keys (see below) |
 | `Access:MaxApprovalRequests` | `100` | Most approval requests waiting for an admin at once |
 | `History:Enabled` | `true` | Turn history off: its routes answer 404 and nothing is stored |

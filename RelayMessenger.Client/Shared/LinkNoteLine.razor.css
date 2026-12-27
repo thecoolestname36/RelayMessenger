@@ -1,0 +1,5 @@
+.link-note { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; margin: 14px 4px; color: var(--text-2); font-size: .8rem; }
+.link-note::before, .link-note::after { content: ""; flex: 1 1 0; min-width: 16px; border-top: 1px solid var(--text-2); opacity: .5; }
+.link-note-words { min-width: 0; text-align: center; line-height: 1.35; overflow-wrap: anywhere; }
+.link-note-words > i { font-size: 1rem; vertical-align: -2px; }
+.link-note small { font-size: inherit; opacity: .75; }

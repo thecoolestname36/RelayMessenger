@@ -6,7 +6,7 @@ namespace RelayMessenger.Server.Services.History.UnitTests;
 
 /// <summary>
 /// A member of a channel is served history from the moment they joined, and nothing from before (docs/conversation-modes-plan.md §7).
-/// Each side of a channel is joined for itself, at the first sync, status or page that names it while its history is approved.
+/// Both sides of a channel are one channel: it is joined at the first sync, status or page that names either while its history is approved.
 /// </summary>
 public sealed class JoinedTests
 {
@@ -82,7 +82,7 @@ public sealed class JoinedTests
     }
 
     [Fact]
-    public async Task EachSideOfAChannel_IsJoinedForItself()
+    public async Task BothSidesOfAChannel_AreJoinedAtOnce()
     {
         using var f = new HistoryFixture();
         await f.ApproveAsync(Fast, FastDirect);
@@ -91,7 +91,7 @@ public sealed class JoinedTests
         await FeedAsync(f, Fast, 2, at: 200);
         await f.SyncAsync(Alice, FastDirect, Fast);
         await FeedAsync(f, Fast, 3, at: 300);
-        Assert.Equal([300L, 100L], await TimesAsync(f, Alice, Fast, FastDirect));
+        Assert.Equal([300L, 200L, 100L], await TimesAsync(f, Alice, Fast, FastDirect)); // she was there when the radio wrote, though her app had not named that side
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public sealed class JoinedTests
     {
         using var f = new HistoryFixture();
         await f.SyncAsync(Alice, FastDirect); // she is a member, but nothing is stored yet
-        Assert.Empty((await f.Repository.GetUsageAsync()).Buckets);
+        Assert.Null(f.Members.AfterOf(FastDirect, Alice.Key));
         await f.ApproveAsync(FastDirect);
         await FeedAsync(f, FastDirect, 1, at: 100); // her app was off
         await f.SyncAsync(Alice, FastDirect);
@@ -119,7 +119,7 @@ public sealed class JoinedTests
             await f.Service.StatusAsync(Carol.Caller, new HistoryStatusRequest([stolen]));
             await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(stolen.Id, stolen.Proof)], 0, null, 10));
         }
-        Assert.Empty((await f.Repository.GetUsageAsync()).Buckets);
+        Assert.Null(f.Members.AfterOf(FastDirect, Carol.Key));
     }
 
     [Fact]
@@ -190,6 +190,37 @@ public sealed class JoinedTests
         Assert.Equal(2, (await TimesAsync(f, Alice, FastDirect)).Count());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AfterABurst_WhoseStampsRanAheadOfTheRelaysClock_WeAreNotAheadOfIt(bool moreCame)
+    {
+        // The relay stamps no two packets with one millisecond, so 8,000 within 0.8 s have stamps up to 7.2 s ahead of its clock.
+        using var f = new HistoryFixture();
+        f.Time.Advance(TimeSpan.FromSeconds(1));
+        for (uint i = 0; i < 8_000; i++)
+        {
+            await f.FeedChannelAsync(HistoryFixture.Hiking, 1, i + 1, at: 1_000 + i);
+            f.Time.Advance(TimeSpan.FromMicroseconds(100));
+        }
+        f.Time.Advance(TimeSpan.FromSeconds(20)); // the relay's clock says 21.8 s
+        if (moreCame) await f.FeedChannelAsync(HistoryFixture.Hiking, 1, 9_000, at: 21_800);
+        Assert.InRange(f.Relay.NowMs!.Value, 21_800 - HistoryRelayState.AliveMarginMs - 1, 21_800);
+        Assert.InRange(f.Relay.JoinMs!.Value, 21_800 - HistoryRelayState.AliveMarginMs - 1, 21_800);
+    }
+
+    [Fact]
+    public async Task AfterTheRelaysClockWasSetBack_WeAreNotAheadOfItsStamps()
+    {
+        using var f = new HistoryFixture();
+        f.Time.Advance(TimeSpan.FromMinutes(1));
+        await FeedAsync(f, FastDirect, 1, at: 60_000);
+        f.Time.Advance(TimeSpan.FromSeconds(10)); // set back by a minute meanwhile: the relay counts on until its clock is there again
+        await FeedAsync(f, FastDirect, 2, at: 60_001);
+        f.Time.Advance(TimeSpan.FromSeconds(4));
+        Assert.InRange(f.Relay.JoinMs!.Value, 0, 60_001 + 14_000 - HistoryRelayState.AliveMarginMs);
+    }
+
     [Fact]
     public async Task AStatus_IsNotReady_WhileAMemberCannotJoin_AndOnlyThen()
     {
@@ -211,17 +242,16 @@ public sealed class JoinedTests
     }
 
     [Fact]
-    public async Task AnApprovalThatGoesWhileAMemberJoins_LeavesNothingBehind()
+    public async Task ARestart_OfRelayServicesOrOfTheStore_MakesNoMemberANewcomer()
     {
-        using var f = new HistoryFixture();
-        await f.ApproveAsync(FastDirect);
-        f.Link.Before = async path =>
-        {
-            if (path != "/history/joined") return;
-            f.Link.Before = null;
-            await f.TakeBackAsync(FastDirect);
-        };
-        await f.SyncAsync(Alice, FastDirect);
-        Assert.Empty((await f.Repository.GetUsageAsync()).Buckets);
+        using var before = new HistoryFixture();
+        await before.ApproveAsync(FastDirect);
+        await before.SyncAsync(Alice, FastDirect);
+        using var after = new HistoryFixture(connected: false, state: before.State); // a new process, and an empty store
+        after.Approvals.Add(ApprovalKinds.History, FastDirect); // Access has it saved
+        after.Connect(1_000);
+        await FeedAsync(after, FastDirect, 1, at: 2_000); // Alice's app is off
+        Assert.Equal([2_000L], await TimesAsync(after, Alice, FastDirect));
+        Assert.Empty(await TimesAsync(after, Carol, FastDirect));
     }
 }

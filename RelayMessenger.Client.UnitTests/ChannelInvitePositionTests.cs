@@ -241,14 +241,19 @@ public class ChannelInvitePositionTests
         => Assert.Equal($"Includes position sharing: {PositionPrecision.RadiusLabel(15)}", ChannelInviteText.Includes(new ChannelConfig("LongFast", "AQ==", 32, PositionRequests: true, Number: 1, Mode: DeliveryMode.Broadcast)));
 
     [Fact]
-    public void AsksForPosition_SaysThatTheLinkAsks_AndThatItStaysOff()
-        => Assert.Equal($"The link asks for your position in Ops ({PositionPrecision.RadiusLabel(16)}). It stays off until you turn it on.",
-            ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own, 16, PositionRequests: true)));
+    public void AsksForPosition_IsWhatTheLinkAsks()
+    {
+        Assert.True(ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own, 16, PositionRequests: true)));
+        Assert.True(ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own, 32, BroadcastPosition: true)));
+        Assert.False(ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own)));
+        Assert.False(ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own, 16))); // a remembered precision while off does not count
+    }
 
     [Fact]
-    public void AsksForPosition_IsNothingWhenTheLinkDoesNotAsk()
+    public void TheJoinPopup_SaysHowFinely_AndWhereItStops()
     {
-        Assert.Null(ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own)));
-        Assert.Null(ChannelInviteText.AsksForPosition(new ChannelConfig("Ops", Own, 16))); // a remembered precision while off does not count
+        Assert.Equal("Members see your precise position on the map.", ChannelInviteText.WouldShareLocation(new ChannelConfig("Ops", Own, 32), null));
+        Assert.Equal($"Members see your position to {PositionPrecision.RadiusLabel(16)} on the map. It stops in Hike: one channel at a time.",
+            ChannelInviteText.WouldShareLocation(new ChannelConfig("Ops", Own, 16), "Hike"));
     }
 }

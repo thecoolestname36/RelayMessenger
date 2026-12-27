@@ -239,7 +239,8 @@ code is checked for being drawn for the link, not decoded.
 | IN.2b | Link and QR code | Carry `&number=` when the channel has a number, else none |
 | IN.2c | Below them | A Meshtastic link for a radio (`https://meshtastic.org/e/?add=true#…`) with the name and key, and a Copy button |
 | IN.2d | A channel that shares no position | "This link does not share a position" |
-| IN.4 | B opens the link | Joins and opens the thread, asking nothing |
+| IN.4 | B opens the link | Joins and opens the thread, asking nothing first |
+| IN.4b | The popup after it, for a user with the made-up name | Asks for a name, and nothing else: this link proposes nothing |
 | IN.6 | B's channels | Name, key and number as the link says, Direct, after the others; the channel that already had number 1 keeps it |
 | IN.5 | B's address bar | The invite is gone from it |
 | IN.6b | Back | The conversation list, not the invite and not out of the app |
@@ -254,10 +255,13 @@ code is checked for being drawn for the link, not decoded.
 | IN.14 | A Meshtastic set of two channels | Both joined without a question, numbers 0 and 1 |
 | IN.14b–IN.14c | A set where one name is here with another key; Cancel | A dialog listing both; neither is joined |
 | IN.16 | A link reaches the app while it is open (only the fragment changes) | Joined without a reload, the link and its key out of the address |
-| IN.19–IN.19b | A link with `notify=1`; Skip | Joined, then "Notify about Note09?" with "Ask the admin" and Skip; Skip leaves notifications off |
+| IN.19–IN.19b | A link with `notify=1`; Done | Joined, then the popup "You joined Note09" with a switch for notifications, off, that says an admin has to approve them; Done leaves them off |
 | IN.11 | Share dialog of a channel that shares a position (16 bits) | "Includes position sharing: ±… m/km" |
-| IN.12–IN.12b | B opens that link; Close | Joined, then "The link asks for your position in InvPos09 (±…). It stays off until you turn it on."; nothing shared or answered, the link's precision kept |
-| IN.15–IN.15b | "Position settings", switch on and Save with location off; Skip | "Turn on location?" over the thread; the pin stays as it was (grey, crossed out) and the bar green, with the question open and after Skip |
+| IN.12–IN.12b | B opens that link; Done | Joined, then the popup with a switch for the location, off: "Members see your position to ±… on the map."; nothing shared or answered, the link's precision kept |
+| IN.12c | The browser refuses the location; the switch turned on twice | Asked each time; off again each time, with the reason and how to allow it; the channel shares nothing |
+| IN.12f | The name field, for a user with the made-up name | Saved, with a short name made from it |
+| IN.12d–IN.12e | Allowed, turned on; turned off | On, the channel shares the position; off, nothing is shared and the location is off again |
+| IN.15–IN.15b | The channel's settings, switch on and Save with location off; Skip | "Turn on location?" over the thread; the pin stays as it was (grey, crossed out) and the bar green, with the question open and after Skip |
 | IN.15c–IN.15d | Enable, refused; Enable, allowed | One attempt, then the thread: pin red and the bar says the browser blocks it; pin green, no bar |
 | IN.15e–IN.15f | Turn sharing on in another channel while location works; then with location switched off | Nothing asked; asked, over the channel's thread |
 
@@ -969,8 +973,9 @@ Stubbed Web Push (`lib.mjs` `pushInit`): permission and a subscription whose end
 | NT.4b | Connection, Relay Services, Notifications | The row `radio-notify-note` ("Messages from radios": a radio's message does not notify) |
 | NT.5–NT.6 | The thread and the list | The header bell is on; the card has the bell mark and no history mark; A's device registered with the fake push service with no popup |
 | NT.7 | A's share dialog | The link ends `&number=1&notify=1` |
-| NT.8–NT.9 | B opens the link | It joins without a question and **only asks**: no browser request, no subscription, B still Anonymous; the ask offers "Allow" (the channel is approved) |
-| NT.10 | B taps Allow | The browser permission is requested and the device registered |
+| NT.8–NT.9 | B opens the link | It joins without a question and **only offers a switch**: no browser request, no subscription, B still Anonymous; the popup names no admin (the channel is approved) |
+| NT.9b–NT.9c | The switch turned on while the browser refuses, twice; then while it allows | Asked each time, off again with the reason, `Notify` stays false; then on |
+| NT.10 | That one tap | The browser permission is requested and the device registered |
 | NT.11 | The admin's side | **No request from B.** |
 | NT.12 | B's channel page | Notifications `on`, own switch on |
 | NT.13 | A radio's text on the channel | It shows live and **no push** for either endpoint |
@@ -1012,10 +1017,10 @@ Same stubbed Web Push as 38. A admin, B a new anonymous identity, never more tha
 | ID | Check | Expected |
 |---|---|---|
 | NR.0 | Setup | A Admin, B Anonymous, permission not asked yet |
-| NR.1 | B joins a link that says `notify=1` for a channel without the approval | It only asks, once, as "Ask the admin"; the browser has not been asked |
-| NR.2 | B taps Skip | The popup closes; the saved channel has `Notify: false`; `notify_asked` holds the chat; no browser request (NR.2b: the admin has no request from B) |
+| NR.1 | B joins a link that says `notify=1` for a channel without the approval | It only offers a switch and says that an admin has to approve them; the browser has not been asked |
+| NR.2 | B taps Done | The popup closes; the saved channel has `Notify: false`; no browser request (NR.2b: the admin has no request from B) |
 | NR.3 | Reload, reopen the thread | No popup again |
-| NR.4–NR.5 | A approves the chat meanwhile | On B the row is `muted` ("Off for me", own switch off), still no popup: a skipped chat stays off |
+| NR.4–NR.5 | A approves the chat meanwhile | On B the row is `muted` ("Off for me", own switch off), still no popup: what was left off stays off |
 | NR.6 | B, whose browser was never asked, turns it on in the chat's settings | The switch is on and saved on; "Not allowed in this browser yet" (`allow`) with "Allow notifications in this browser."; no popup |
 | NR.7–NR.8 | Another key has history approved for a channel of the same name and 1-byte hash; A, holding the other key, approves history | Refused: "A channel with this name and another key already has history on this server. For history here, make a new channel with another name and share its link."; still not stored |
 | NR.9 | A approves notifications for the same channel | `on`: each service has an approval of its own |
@@ -1347,9 +1352,25 @@ and carries A's position.
 | ID | Check | Expected |
 |---|---|---|
 | HR2.1 | Public key, all Direct, no radio heard yet: the admin approves the history | Kept, and nothing is said to be left out |
-| HR2.2 | A radio writes while B is away | B gets it from the history |
+| HR2.2 | A radio writes while B is away, in a channel with the key and the hash of LongFast | B gets it from the history, in that channel and not in LongFast |
 | HR2.3 | The same approval for a channel with a key of its own | Kept; `approvals.json` holds its Direct side only, not its name |
 | HR2.4 | The admin's app is closed; a radio writes there and B's app hears it | B's app names the other side by itself: the one approval in `approvals.json` covers both; the settings page says nothing and offers nothing |
 | HR2.5 | A radio writes while B is away | B gets it from the history |
 | HR2.6 | The admin turns the history off | Nobody had asked the admin; one answer for the channel, a no for both sides; the server holds nothing any more of what web apps and radios wrote |
 | HR2.7 | Approved again | Both sides at once; B gets a radio's next text from the history |
+
+## 58-history-link: a channel link that gives history (`browser/58-history-link.mjs`)
+
+docs/history-link-plan.md. A shares a position in a channel whose history is stored, writes a text, makes a link, writes another and closes the app.
+
+| ID | Check | Expected |
+|---|---|---|
+| HL.1 | The share dialog opens | It says what a link will do; no link and no QR code yet, and nothing in the thread |
+| HL.2 | "Create link" | The link has a `history` key; A's thread says "You shared a link" and that its history starts here |
+| HL.3 | A's location | Sent again right after it |
+| HL.4 | B opens the link while A is away | What was sent since is there and nothing older; the first thing in the thread is who shared the link |
+| HL.5 | B's saved channel, and the unread marks | The key is gone from it; nothing is unread |
+| HL.6 | B's map | A has its pin |
+| HL.7 | A link without history, and one with a key nobody made | The channel is joined; nothing from before |
+| HL.8 | Who joined with that one makes a link of their own, and somebody opens it | It begins when it was made: they cannot pass on what they do not have |
+| HL.9 | The server does not answer while a link is made | "The server did not confirm the link", and the channel was told nothing; "Share without history" gives the plain link |

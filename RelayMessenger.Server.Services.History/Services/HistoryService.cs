@@ -10,8 +10,8 @@ namespace RelayMessenger.Server.Services.History.Services;
 /// <summary>
 /// History's rules (docs/conversation-modes-plan.md §6, §7, docs/no-server-keys-plan.md §2.7), transport-free. What is stored is what an
 /// admin approved (<see cref="ApprovedHistory"/>), and every packet of it is in the store: nothing stays here. Who may read is
-/// <see cref="IMembership"/>'s answer, served only while the exact id that was named is approved, and of a channel only from when the
-/// member joined that side of it.
+/// <see cref="IMembership"/>'s answer, served only while the exact id that was named is approved, and of a channel from
+/// when the member joined it, or from when the link they came with was made (<see cref="ChannelMembers"/>).
 /// <para>
 /// RADIO SAFETY (fundamental): stored packets leave only in <see cref="PageAsync"/>'s answer, which becomes an HTTPS
 /// response. Nothing here can publish to MQTT, and nothing hands a packet to the broker.
@@ -21,12 +21,13 @@ public sealed class HistoryService(
     ApprovedHistory approved,
     IHistoryRepository repository,
     HistoryCleanup cleanup,
+    ChannelMembers members,
     HistoryRelayState relay,
     IMembership membership,
     IHubNotifier hub,
     ILogger<HistoryService> logger) : IHistoryService
 {
-    // ---- Sync, status, page ----
+    // ---- Sync, status, links, page ----
 
     public async Task<HistoryResult<HistorySyncResponse>> SyncAsync(HistoryCaller caller, HistorySyncRequest request, CancellationToken ct = default)
     {
@@ -64,6 +65,21 @@ public sealed class HistoryService(
         return HistoryResult<HistoryStatusResponse>.Ok(new HistoryStatusResponse(StatusesOf(index, asked)));
     }
 
+    public async Task<HistoryResult<bool>> UseLinkAsync(HistoryCaller caller, HistoryLinkRequest request, CancellationToken ct = default)
+    {
+        if (relay.NowMs is null) return HistoryResult<bool>.Fail(HistoryFailures.NotReady);
+        if (request.Channel is null || !KeyedConversationId.TryParse(request.Channel.Id, out var id) || id.ChannelId is null
+            || !ChannelSignature.TryDecode(request.Signature, out var signature))
+            return HistoryResult<bool>.Fail(HistoryFailures.BadRequest("A link needs its channel's Direct side and a signature."));
+        if (!membership.IsMember(caller.KeyBytes, id, request.Channel.Proof) || !HistoryLink.Verify(request.Link, id.ChannelId, caller.KeyBytes, signature))
+            return HistoryResult<bool>.Fail(HistoryFailures.Forbidden);
+
+        var index = await approved.GetAsync(ct).ConfigureAwait(false);
+        if (!index.Contains(id) || members.LinkTimeOf(id, request.Link) is not { } made) return HistoryResult<bool>.Fail(HistoryFailures.UnknownLink);
+        members.Join(id, caller.Key, made - 1); // so with the line in the thread that says so
+        return HistoryResult<bool>.Ok(true);
+    }
+
     public async Task<HistoryResult<HistoryPageResponse>> PageAsync(HistoryCaller caller, HistoryPageRequest request, CancellationToken ct = default)
     {
         if (relay.NowMs is null) return HistoryResult<HistoryPageResponse>.Fail(HistoryFailures.NotReady);
@@ -93,8 +109,13 @@ public sealed class HistoryService(
             var sources = new Dictionary<ConversationId, PageSource>();
             foreach (var id in served)
             {
-                // Nothing from before the caller joined. A message conversation is its two people's from the start, in both of its buckets.
-                var after = id.IsMessage ? request.After : Math.Max(request.After, joined[id]);
+                // A message conversation is its two people's from the start, in both of its buckets.
+                var after = request.After;
+                if (!id.IsMessage)
+                {
+                    if (!joined.TryGetValue(id, out var start)) continue; // its approval went meanwhile
+                    after = Math.Max(after, start);
+                }
                 foreach (var bucket in HistoryIndex.BucketsOf(id)) sources.TryAdd(bucket, new PageSource(bucket, after));
             }
             page = sources.Count == 0
@@ -158,23 +179,29 @@ public sealed class HistoryService(
         return asked;
     }
 
-    /// <summary>One side of a channel is joined, while its history is approved. A message conversation is its two people's own.</summary>
+    /// <summary>A channel is joined, while its history is approved. A message conversation is its two people's own.</summary>
     private static bool Joins(HistoryIndex index, KeyedConversationId id) => !id.IsMessage && index.Contains(id);
 
     /// <summary>
-    /// The caller, a member of all of these, shows up in them: when it joined each side of a channel whose history is approved
-    /// (docs/conversation-modes-plan.md §7), which is now for one it was never seen in. Not before the first CONNACK.
+    /// The caller, a member of all of these, shows up in them: after what time it is served each side of a channel whose history is
+    /// approved (docs/conversation-modes-plan.md §7), which is now for a channel it was never seen in. Not before the first CONNACK.
     /// </summary>
-    private async Task<Dictionary<KeyedConversationId, long>> JoinAsync(HistoryCaller caller, HistoryIndex index, IEnumerable<KeyedConversationId> members, CancellationToken ct)
+    private async Task<Dictionary<KeyedConversationId, long>> JoinAsync(HistoryCaller caller, HistoryIndex index, IEnumerable<KeyedConversationId> sides, CancellationToken ct)
     {
-        var sides = members.Where(id => Joins(index, id)).ToArray();
-        if (sides.Length == 0) return [];
-        var now = relay.JoinMs ?? throw new InvalidOperationException("The relay's time is not known yet.");
-        var buckets = sides.Select(s => s.Bucket).ToArray();
-        var joined = await repository.JoinAsync(caller.Key, buckets, now, ct).ConfigureAwait(false);
-        await cleanup.AfterWriteAsync(approved, index, buckets).ConfigureAwait(false);
-        return sides.Zip(joined).ToDictionary(p => p.First, p => p.Second);
+        var joined = new Dictionary<KeyedConversationId, long>();
+        long? now = null;
+        foreach (var side in sides.Where(id => Joins(index, id)))
+        {
+            if (await approved.ChannelOfAsync(side, ct).ConfigureAwait(false) is not { } channel) continue;
+            joined[side] = members.AfterOf(channel, caller.Key) ?? members.Join(channel, caller.Key, now ??= await JoinTimeAsync(ct).ConfigureAwait(false));
+        }
+        return joined;
     }
+
+    /// <summary>Now, or the newest time stored so far when that is later: whatever is here already was there before a new member.</summary>
+    private async Task<long> JoinTimeAsync(CancellationToken ct)
+        => Math.Max(relay.JoinMs ?? throw new InvalidOperationException("The relay's time is not known yet."),
+            await repository.GetNewestRelayTimeAsync(ct).ConfigureAwait(false) ?? 0);
 
     private static HistoryStatus[] StatusesOf(HistoryIndex index, IEnumerable<KeyedConversationId> conversations)
         => conversations.Select(c => new HistoryStatus(c.ToString(), index.Contains(c))).ToArray();

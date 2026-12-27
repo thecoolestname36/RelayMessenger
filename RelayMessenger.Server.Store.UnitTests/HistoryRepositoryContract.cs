@@ -142,7 +142,7 @@ public abstract class HistoryRepositoryContract
         Assert.True(await r.AddAsync(Pkt(1, 1, 20, bucket: ridge)));
         Assert.True(await r.AddAsync(Pkt(1, 1, 30, bucket: ConversationId.Channel("Hikers", 1)))); // a channel's two sides are two buckets
         Assert.Equal(hikers, Assert.Single((await r.GetPageAsync([new PageSource(hikers, 0)], null, 10)).Packets).Bucket);
-        Assert.Equal(1, await r.ForgetAsync(hikers));
+        Assert.Equal(1, await r.PurgeAsync(hikers));
         Assert.Empty(await IdsAsync(r, hikers));
         Assert.Equal(new uint[] { 1 }, await IdsAsync(r, ridge));
     }
@@ -380,67 +380,14 @@ public abstract class HistoryRepositoryContract
         Assert.Equal(new uint[] { 6, 5, 4, 3 }, await IdsAsync(r, Fast));
     }
 
-    // ---- when a member joined (docs/conversation-modes-plan.md §7) ----
-
-    private static async Task<long> JoinAsync(IHistoryRepository r, string key, ConversationId bucket, long now) => Assert.Single(await r.JoinAsync(key, [bucket], now));
-
     [Fact]
-    public async Task AMember_JoinsOnce_AndTheTimeStays()
+    public async Task Usage_ListsABucketThatHoldsNoPacket_SoThatItCanBeDeleted()
     {
         var r = Create();
-        Assert.Equal(100, await JoinAsync(r, "A", Fast, 100));
-        Assert.Equal(100, await JoinAsync(r, "A", Fast, 500));
-        Assert.Equal(500, await JoinAsync(r, "B", Fast, 500));
-        Assert.Equal(100, await JoinAsync(r, "A", Fast, 50));
-    }
-
-    [Fact]
-    public async Task AMember_JoinsEachBucketForItself_InTheOrderAsked()
-    {
-        var r = Create();
-        await JoinAsync(r, "A", Hiking, 100);
-        Assert.Equal(new long[] { 300, 100 }, await r.JoinAsync("A", [Fast, Hiking], 300));
-        Assert.Equal(new long[] { 100, 300 }, await r.JoinAsync("A", [Hiking, Fast], 900));
-        Assert.Empty(await r.JoinAsync("A", [], 900));
-    }
-
-    [Fact]
-    public async Task AMember_NeverJoinsBeforeWhatIsThereAlready()
-    {
-        var r = Create();
-        await r.AddAsync(Pkt(1, 1, 200));
-        Assert.Equal(200, await JoinAsync(r, "A", Fast, 150)); // whoever asks may be a little behind the newest packet
-        await r.PurgeAsync(Fast);
-        Assert.Equal(200, await JoinAsync(r, "B", Hiking, 150)); // any bucket's, and also when that packet is gone
-    }
-
-    [Fact]
-    public async Task APurge_LeavesTheJoinedTimes_ForgettingTheBucketDoesNot()
-    {
-        var r = Create();
-        await r.AddAsync(Pkt(1, 1, 10), ["A", "B"]);
-        await r.AddAsync(Pkt(1, 2, 20, bucket: Hiking));
-        await r.JoinAsync("A", [Fast, Hiking], 100);
-        await r.PurgeAsync(Fast);
-        await r.PurgeAsync(null);
-        Assert.Equal(new long[] { 100, 100 }, await r.JoinAsync("A", [Fast, Hiking], 300));
-
-        await r.AddAsync(Pkt(1, 3, 310), ["A", "B"]);
-        Assert.Equal(1, await r.ForgetAsync(Fast));
-        Assert.Equal(new long[] { 400, 100 }, await r.JoinAsync("A", [Fast, Hiking], 400)); // Hiking's is not touched
-        await r.AddAsync(Pkt(1, 4, 410));
-        Assert.Equal(1, await r.SetCursorsAsync("A", [new CursorMove(Fast, 410)])); // the cursors went too: B is waited for no longer
-    }
-
-    [Fact]
-    public async Task Usage_ListsABucketThatHoldsNoPacket_SoThatItCanBeForgotten()
-    {
-        var r = Create();
-        await JoinAsync(r, "A", Fast, 100);
-        await r.SetCursorsAsync("A", [new CursorMove(Hiking, 0)]);
+        await r.SetCursorsAsync("A", [new CursorMove(Hiking, 0), new CursorMove(Fast, 0)]);
         Assert.Equal([new BucketUsage(Hiking, 0, 0, null, null), new BucketUsage(Fast, 0, 0, null, null)], (await r.GetUsageAsync()).Buckets);
-        await r.ForgetAsync(Fast);
-        await r.ForgetAsync(Hiking);
+        await r.PurgeAsync(Fast);
+        await r.PurgeAsync(Hiking);
         Assert.Empty((await r.GetUsageAsync()).Buckets);
     }
 

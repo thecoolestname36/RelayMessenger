@@ -81,4 +81,20 @@ public class MeshIdentityServiceTests
         if (fits) Assert.Equal((longName, shortName), (await identity.UpdateNamesAsync(longName, shortName)) is var me ? (me.LongName, me.ShortName) : default);
         else await Assert.ThrowsAsync<ArgumentException>(() => identity.UpdateNamesAsync(longName, shortName));
     }
+
+    [Theory]
+    [InlineData("Relay 63da", "63da", true)]
+    [InlineData("Ryan", "63da", false)]
+    [InlineData("Relay 63da", "RY", false)]
+    [InlineData("Relay race", "race", false)]
+    public void HasDefaultName_IsTheNameTheAppMadeUp(string longName, string shortName, bool expected)
+        => Assert.Equal(expected, MeshIdentityService.HasDefaultName(MeshPacketCodecTests.NewIdentity() with { LongName = longName, ShortName = shortName }));
+
+    [Theory]
+    [InlineData("Ryan", "Ryan")]
+    [InlineData("Christina", "Chri")]
+    [InlineData("  Ann  Lee ", "AL")]
+    [InlineData("\u042e\u043b\u0438\u044f", "\u042e\u043b")] // two bytes a letter
+    [InlineData("\U0001F468\u200D\U0001F469\u200D\U0001F467", null)] // one emoji of 18 bytes
+    public void ShortNameFor_FitsInFourBytes(string longName, string? expected) => Assert.Equal(expected, MeshIdentityService.ShortNameFor(longName));
 }

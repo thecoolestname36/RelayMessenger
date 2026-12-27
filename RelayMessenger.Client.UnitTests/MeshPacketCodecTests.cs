@@ -129,6 +129,25 @@ public class MeshPacketCodecTests
         Assert.Empty(MeshChannel.FromBase64("Open", "AA==").Key);
     }
 
+    // Two channels with one key and one hash read the same packets. Over the air nothing tells them apart; what comes from the relay names its channel.
+    [Theory]
+    [InlineData("AQ==", "FastLong")] // the same letters, so the same hash
+    [InlineData("", "FastLong")]
+    public void OfTwoChannelsThatReadAPacket_ItIsTheOneItNames_WhateverTheirOrder(string psk, string name)
+    {
+        var (first, second) = (MeshChannel.FromBase64("LongFast", psk), MeshChannel.FromBase64(name, psk));
+        Assert.Equal(first.Hash, second.Hash);
+        foreach (var channel in new[] { first, second })
+        {
+            var sent = MeshPacketCodec.BuildChannelPacket("US", NewIdentity(), channel, MeshPacketCodec.TextData("hi"));
+            Assert.Equal(channel.Name, MeshPacketCodec.TryDecode(sent.Payload, [first, second])!.ChannelName);
+            Assert.Equal(channel.Name, MeshPacketCodec.TryDecode(sent.Payload, [second, first])!.ChannelName);
+            // A name we do not hold (a gateway calls the channel something else): any that reads it, as before.
+            var other = Envelope(sent.Topic, sent.Packet, "Elsewhere", sent.Packet.From);
+            Assert.Equal(first.Name, MeshPacketCodec.TryDecode(other.Payload, [first, second])!.ChannelName);
+        }
+    }
+
     // Firmware Router.cpp perhapsDecode: a channel whose key length is 0 "decrypts" by parsing the bytes as they are, found by
     // the hash in MeshPacket.channel (the same hash generateHash gives).
     [Fact]

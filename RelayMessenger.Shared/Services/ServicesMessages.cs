@@ -145,6 +145,15 @@ public sealed record HistoryStatusRequest(
 public sealed record HistoryStatusResponse(HistoryStatus[] Statuses);
 
 /// <summary>
+/// The caller joined the channel <paramref name="Channel"/> (its Direct side) with a link that has history (<see cref="HistoryLink"/>):
+/// <paramref name="Link"/> is the link's public key, <paramref name="Signature"/> what its private key signed for the caller's own key.
+/// </summary>
+public sealed record HistoryLinkRequest(
+    [Required] ConversationProof Channel,
+    [Required, MaxLength(ChannelKeyId.Length)] string Link,
+    [Required, MaxLength(ChannelSignature.Base64Length)] string Signature);
+
+/// <summary>
 /// One page of a hole: packets with relay time in (<paramref name="After"/>, <paramref name="Before"/>] (null = now), newest
 /// first across the conversations, at most <paramref name="Limit"/>. The next page is asked only after this one was handled,
 /// with <c>Before</c> = <see cref="HistoryPageResponse.NextBeforeMs"/> (relay times are unique per bucket).

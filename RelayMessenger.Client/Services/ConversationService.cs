@@ -321,14 +321,14 @@ public sealed class ConversationService : IDisposable
 
     /// <summary>
     /// The message a card shows (the last one that counts) and how many received ones after <paramref name="marker"/> are unread.
-    /// A reaction counts only when it is someone's on one of our messages (docs/reactions-plan.md).
+    /// A reaction counts only when it is someone's on one of our messages (docs/reactions-plan.md), and that somebody shared a link never does.
     /// </summary>
     internal static (ChatMessage? Last, int Unread) Count(IReadOnlyList<ChatMessage> msgs, DateTime marker)
     {
         // Whether a message counts for the list (unread, preview, time): every text, and someone's reaction on one of ours. Ours
         // are looked up once, at the first reaction met, not once per reaction.
         IReadOnlySet<uint>? ours = null;
-        bool Counts(ChatMessage m) => !m.IsReaction || (!m.IsOutgoing && (ours ??= MessageReactions.OursIn(msgs)).Contains(m.ReplyId));
+        bool Counts(ChatMessage m) => !m.IsLinkNote && (!m.IsReaction || !m.IsOutgoing && (ours ??= MessageReactions.OursIn(msgs)).Contains(m.ReplyId));
 
         ChatMessage? last = null;
         for (var i = msgs.Count - 1; i >= 0 && last is null; i--)

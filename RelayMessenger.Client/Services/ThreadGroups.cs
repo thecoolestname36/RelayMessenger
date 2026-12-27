@@ -3,6 +3,7 @@ namespace RelayMessenger.Client.Services;
 /// <summary>
 /// Which messages of a thread share one sender line (name chip and long name), as in the Meshtastic Android app
 /// (<c>isSameGroup</c>): messages in a row from one sender, each within ten minutes of the one before and on the same local day.
+/// A line that a link was shared stands between two groups.
 /// </summary>
 public static class ThreadGroups
 {
@@ -12,7 +13,7 @@ public static class ThreadGroups
     public static bool Continues(ChatMessage? above, ChatMessage message, TimeZoneInfo? zone = null)
     {
         ArgumentNullException.ThrowIfNull(message);
-        return above is not null && above.From == message.From && above.IsOutgoing == message.IsOutgoing
+        return above is { IsLinkNote: false } && above.From == message.From && above.IsOutgoing == message.IsOutgoing
             && (message.TimestampUtc - above.TimestampUtc).Duration() <= Window
             && !MessageTimeText.DifferentDays(above.TimestampUtc, message.TimestampUtc, zone);
     }

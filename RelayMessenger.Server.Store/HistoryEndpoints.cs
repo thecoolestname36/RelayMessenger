@@ -42,18 +42,6 @@ public static class HistoryEndpoints
             return Results.Ok(new StoreCountResponse(await history.SetCursorsAsync(request.Key, moves, ct)));
         });
 
-        app.MapPost(StoreHistoryRoutes.Joined, async (StoreJoinRequest request, IHistoryRepository history, CancellationToken ct) =>
-        {
-            if (string.IsNullOrEmpty(request.Key) || request.Buckets is null) return Results.BadRequest();
-            var buckets = new List<ConversationId>(request.Buckets.Length);
-            foreach (var text in request.Buckets)
-            {
-                if (!ConversationId.TryParse(text, out var bucket)) return Results.BadRequest();
-                buckets.Add(bucket);
-            }
-            return Results.Ok(new StoreJoinResponse([.. await history.JoinAsync(request.Key, buckets, request.NowMs, ct)]));
-        });
-
         app.MapPost(StoreHistoryRoutes.Page, async (StorePageRequest request, IHistoryRepository history, CancellationToken ct) =>
         {
             if (request.Sources is null || request.Limit < 1) return Results.BadRequest();
@@ -73,11 +61,6 @@ public static class HistoryEndpoints
             if (!request.Everything && !ConversationId.TryParse(request.Bucket, out bucket)) return Results.BadRequest();
             return Results.Ok(new StoreCountResponse(await history.PurgeAsync(bucket, ct)));
         });
-
-        app.MapPost(StoreHistoryRoutes.Forget, async (StoreForgetRequest request, IHistoryRepository history, CancellationToken ct) =>
-            ConversationId.TryParse(request.Bucket, out var bucket)
-                ? Results.Ok(new StoreCountResponse(await history.ForgetAsync(bucket, ct)))
-                : Results.BadRequest());
 
         app.MapGet(StoreHistoryRoutes.Usage, async (IHistoryRepository history, CancellationToken ct) =>
         {

@@ -14,7 +14,8 @@ namespace RelayMessenger.Server.Services.History.Services;
 /// </summary>
 /// <param name="isOn">History is on: enabled, with a store.</param>
 /// <param name="cleanup">Null without a store.</param>
-public sealed class HistoryApprovalRule(bool isOn, HistoryCleanup? cleanup, IHubNotifier hub, ILogger<HistoryApprovalRule> logger) : IApprovalRule
+/// <param name="members">Null without a store.</param>
+public sealed class HistoryApprovalRule(bool isOn, HistoryCleanup? cleanup, ChannelMembers? members, IHubNotifier hub, ILogger<HistoryApprovalRule> logger) : IApprovalRule
 {
     public async Task<string?> CheckAsync(string what, IReadOnlyList<KeyedConversationId> sides, IReadOnlyList<KeyedConversationId> approved, CancellationToken ct = default)
     {
@@ -33,6 +34,7 @@ public sealed class HistoryApprovalRule(bool isOn, HistoryCleanup? cleanup, IHub
         ArgumentNullException.ThrowIfNull(sides);
         ArgumentNullException.ThrowIfNull(approved);
         if (what != ApprovalKinds.History || cleanup is null) return;
+        members?.Forget(sides);
         await cleanup.DeleteAsync(NotOwned(sides, approved)).ConfigureAwait(false);
         await hub.TellAsync(sides, logger).ConfigureAwait(false);
     }

@@ -127,17 +127,24 @@ const link = await shareLink(A);
 ok('NT.7 the channel\'s link carries its number and says the sharer has notifications on', /#channel=[^&]+&number=1&notify=1$/.test(link ?? ''), link);
 await A.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(500);
 
-// B opens the link: it joins and asks only about notifications; nothing is granted until Allow.
+// B opens the link: it joins and offers only notifications; nothing is granted until their switch is on.
 await B.close();
 const bLink = link.replace(new URL(A_URL).origin, new URL(B_URL).origin);
 B = await open(bLink, { seed: false, init: initB });
-const asked = await B.waitFor(`!!document.querySelector('[data-testid=notification-ask]')`, 15000);
-const popup = await q(B, 'notification-ask', 'innerText');
-ok('NT.8 the link joins without a question and only asks about notifications: nothing is granted, no browser permission asked, no subscription, B still Anonymous',
+const asked = await B.waitFor(`!!document.querySelector('[data-testid=join-notify]')`, 15000);
+const popup = await q(B, 'join-options', 'innerText');
+ok('NT.8 the link joins without a question and only offers notifications: nothing is granted, no browser permission asked, no subscription, B still Anonymous',
   asked && !(await q(B, 'invite-dialog')) && await B.ev(`window.__push.requests === 0 && window.__push.subscribes === 0`) && await B.ev(`Notification.permission`) === 'default', popup);
-ok('NT.9 the ask offers "Allow" (the channel is approved, so nothing to ask an admin)', /Notify about /.test(popup) && /Allow/.test(popup) && !/Ask the admin/.test(popup), popup);
-await B.ev(`document.querySelector('[data-testid=notification-ask-allow]').click(); true`);
-ok('NT.10 one Allow tap: the browser permission was requested and the device registered', await B.waitFor(`window.__push.requests >= 1 && window.__push.subscribes >= 1`, 20000) && await B.ev(`Notification.permission`) === 'granted', await B.ev(`JSON.stringify(window.__push)`));
+ok('NT.9 the popup has a switch for notifications (the channel is approved, so it names no admin)', /You joined/.test(popup) && /Notifications/.test(popup) && !/admin/.test(popup), popup);
+const flip = async () => { await B.ev(`document.querySelector('[data-testid=join-notify]').click(); true`); await sleep(1200); return B.ev(`({ on: document.querySelector('[data-testid=join-notify]').checked, note: document.querySelector('[data-testid=join-notify-note]').innerText, requests: window.__push.requests })`); };
+await B.ev(`localStorage.setItem('__perm', 'denied'); true`);
+const refused = [await flip(), await flip()], mine = await B.ev(`JSON.parse(localStorage.getItem('mesh_channels')).find(c => c.Name === ${JSON.stringify(PRIV)})?.Notify`);
+ok('NT.9b refused, the switch is off again with the reason and nothing is saved; each time it is turned on the browser is asked again', refused.every((r, i) => r.on === false && r.requests === i + 1 && /Blocked for this site/.test(r.note)) && mine === false, JSON.stringify([refused, mine]));
+await B.ev(`localStorage.setItem('__perm', 'default'); true`);
+const taken = await flip();
+ok('NT.9c allowed at the next try: on', taken.on === true && /^On:/.test(taken.note), JSON.stringify(taken));
+await B.ev(`document.querySelector('[data-testid=join-done]').click(); true`);
+ok('NT.10 that one tap: the browser permission was requested and the device registered', await B.waitFor(`window.__push.requests >= 1 && window.__push.subscribes >= 1`, 20000) && await B.ev(`Notification.permission`) === 'granted', await B.ev(`JSON.stringify(window.__push)`));
 await sleep(1500);
 await openAdmin(A);
 const requests = (await pendingRequests(A)).filter(x => x.text.includes(b.node));

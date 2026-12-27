@@ -23,7 +23,7 @@ const composer = p => p.ev(`(() => { const q = x => document.querySelector('[dat
   return { field: f ? (f.disabled ? 'closed' : 'open') : null, block: q('conv-blocked')?.dataset.block ?? null, words: q('conv-blocked')?.innerText.trim() ?? null,
     ask: q('conv-ask-admin')?.textContent.trim() ?? null, approval: q('conv-approval')?.dataset.state ?? null, note: q('conv-not-delivered')?.innerText.trim() ?? null,
     request: !!q('request-approve') }; })()`);
-const skipAsk = p => p.ev(`document.querySelector('[data-testid=notification-ask-skip]')?.click(); true`);
+const skipAsk = p => p.ev(`document.querySelector('[data-testid=join-done], [data-testid=notification-ask-skip]')?.click(); true`);
 
 await closeAll();
 ok('RR.0 setup: this stack\'s relay has Relay Services registered', REGISTERED);

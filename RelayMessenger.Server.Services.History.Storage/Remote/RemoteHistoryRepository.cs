@@ -48,16 +48,6 @@ public sealed class RemoteHistoryRepository : IHistoryRepository
         return (await PostAsync<StoreCursorsRequest, StoreCountResponse>(StoreHistoryRoutes.Cursors, request, ct).ConfigureAwait(false)).Count;
     }
 
-    public async Task<IReadOnlyList<long>> JoinAsync(string key, IReadOnlyList<ConversationId> buckets, long nowMs, CancellationToken ct = default)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(key);
-        ArgumentNullException.ThrowIfNull(buckets);
-        var request = new StoreJoinRequest(key, buckets.Select(b => b.ToString()).ToArray(), nowMs);
-        var joined = (await PostAsync<StoreJoinRequest, StoreJoinResponse>(StoreHistoryRoutes.Joined, request, ct).ConfigureAwait(false)).JoinedMs;
-        // Never guess: without its time a member would be served what was there before it.
-        return joined?.Length == buckets.Count ? joined : throw new StoreUnavailableException("The store did not say when a member joined.");
-    }
-
     public async Task<PageResult> GetPageAsync(IReadOnlyList<PageSource> sources, long? beforeMs, int limit, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(sources);
@@ -69,12 +59,6 @@ public sealed class RemoteHistoryRepository : IHistoryRepository
 
     public async Task<int> PurgeAsync(ConversationId? bucket, CancellationToken ct = default)
         => (await PostAsync<StorePurgeRequest, StoreCountResponse>(StoreHistoryRoutes.Purge, new StorePurgeRequest(bucket?.ToString(), Everything: bucket is null), ct).ConfigureAwait(false)).Count;
-
-    public async Task<int> ForgetAsync(ConversationId bucket, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(bucket);
-        return (await PostAsync<StoreForgetRequest, StoreCountResponse>(StoreHistoryRoutes.Forget, new StoreForgetRequest(bucket.ToString()), ct).ConfigureAwait(false)).Count;
-    }
 
     public async Task<HistoryUsage> GetUsageAsync(CancellationToken ct = default)
     {

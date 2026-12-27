@@ -587,10 +587,25 @@ export async function named(url, longName, shortName, opts = {}) {
   return p;
 }
 
-/** Answers "Notify about X?" (the app asks once per conversation) with Skip, so it does not stand over what the script taps next. */
+/** Closes what a link proposed after joining (Done), and answers "Notify about X?" (the app asks once per conversation) with Skip, so it does not stand over what the script taps next. */
 export async function skipNotifyAsk(p) {
+  if (await p.ev(`(() => { const b = document.querySelector('[data-testid=join-done]'); b?.click(); return !!b; })()`)) await sleep(500);
   if (await p.ev(`/^Notify about/.test(document.querySelector('.app-modal h3, .app-modal')?.innerText ?? '')`)) { await p.clickExact('.app-modal button', 'Skip'); await sleep(500); }
 }
+
+/** The open channel's link for a web app, as its share dialog gives it: with history where the server stores it, which tells the channel (58). Closes the dialog. */
+export async function channelLink(p) {
+  await p.ev(`document.querySelector('.conv-thread .conv-share').click(); true`);
+  await p.waitFor(`!!document.querySelector('[data-testid=share-dialog]')`, 5000);
+  await p.ev(`document.querySelector('[data-testid=share-create]')?.click(); true`);
+  await p.waitFor(`!!document.querySelector('[data-testid=share-link] .share-link-url')`, 15000);
+  const link = await p.ev(`document.querySelector('[data-testid=share-link] .share-link-url')?.textContent.trim() ?? ''`);
+  await p.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(500);
+  return link;
+}
+
+/** The lines "... shared a link" in the open thread, oldest first. */
+export const linkNotes = p => p.ev(`[...document.querySelectorAll('[data-testid=conv-link-note]')].reverse().map(e => e.innerText.trim())`);
 
 /** Types into the open thread's composer and sends. */
 export async function say(p, text) {

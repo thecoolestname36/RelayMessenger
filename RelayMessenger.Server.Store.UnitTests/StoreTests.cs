@@ -24,7 +24,7 @@ public sealed class StoreTests
         using var store = TestStore.Start("secret");
         using var http = store.Client();
         if (given is not null) http.DefaultRequestHeaders.Authorization = new("Bearer", given);
-        foreach (var route in new[] { StoreHistoryRoutes.Packets, StoreHistoryRoutes.Page, StoreHistoryRoutes.Purge, StoreHistoryRoutes.Cursors, StoreHistoryRoutes.Joined, StoreHistoryRoutes.Forget })
+        foreach (var route in new[] { StoreHistoryRoutes.Packets, StoreHistoryRoutes.Page, StoreHistoryRoutes.Purge, StoreHistoryRoutes.Cursors })
             Assert.Equal(HttpStatusCode.Unauthorized, (await http.PostAsJsonAsync(route, new { })).StatusCode);
         foreach (var route in new[] { StoreHistoryRoutes.Usage, StoreHistoryRoutes.Newest, "/" })
             Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync(route)).StatusCode);
@@ -60,11 +60,6 @@ public sealed class StoreTests
     [InlineData("/history/cursors", "{}")]
     [InlineData("/history/cursors", """{"key":"A","moves":[{"bucket":"nonsense","upToMs":100}]}""")]
     [InlineData("/history/cursors", """{"moves":[{"bucket":"ch:8:LongFast","upToMs":100}]}""")]
-    [InlineData("/history/joined", "{}")]
-    [InlineData("/history/joined", """{"key":"A","buckets":["nonsense"],"nowMs":100}""")]
-    [InlineData("/history/joined", """{"buckets":["ch:8:LongFast"],"nowMs":100}""")]
-    [InlineData("/history/forget", "{}")]
-    [InlineData("/history/forget", """{"bucket":"dc:nonsense"}""")]
     [InlineData("/history/page", "{}")]
     [InlineData("/history/page", """{"sources":[{"bucket":"nonsense"}],"limit":5}""")]
     [InlineData("/history/page", """{"sources":[],"limit":0}""")]

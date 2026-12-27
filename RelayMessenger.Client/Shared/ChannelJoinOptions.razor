@@ -1,0 +1,191 @@
+@* After joining with a link, one popup (docs/conversation-modes-plan.md §4.2): the user's name, for who still has the one the
+   app made up, and what the link proposed: a switch for our location and one for notifications. Nothing is on until its switch is. Turning one on asks the browser straight from the tap, every time: a request that
+   is refused, dismissed or fails puts the switch back to off with the reason under it, so it can be tried again. *@
+@implements IDisposable
+@inject ChannelService Channels
+@inject LocationSharingService Location
+@inject IChatNotifications Notifications
+@inject IRelayServicesClient Services
+@inject MeshIdentityService Identity
+@inject IJSRuntime Js
+
+<Modal LabelledBy="join-title" TestId="join-options" Alert OnClose="OnClose">
+    <h3 id="join-title">@ChannelInviteText.Joined(Joined)</h3>
+    @if (Offers.Count > 0) { <p>@ChannelInviteText.Proposes</p> }
+    @if (_asksName)
+    {
+        @* Saved when the field is left, so it is there before a switch sends anything. Saving sends nothing by itself. *@
+        <div class="join-name">
+            <label class="pref-title" for="join-name">Your name</label>
+            <input id="join-name" class="form-control form-control-sm" data-testid="join-name" autocomplete="off" maxlength="@MeshIdentityService.MaxLongNameBytes"
+                   placeholder="@Identity.Current?.LongName" value="@_name" aria-describedby="join-name-note" @onchange="e => SaveNameAsync(e.Value?.ToString())" />
+            <span id="join-name-note" class="pref-summary @(_nameError is null ? "" : Failed)" role="status" data-testid="join-name-note">@(_nameError ?? ChannelInviteText.NameNote(_name.Length == 0 ? null : Identity.Current?.ShortName))</span>
+        </div>
+    }
+    @foreach (var offer in Offers)
+    {
+        @if (offer.Position && Channels.Find(offer.Name) is { } channel)
+        {
+            var (note, tone) = LocationNote(channel);
+            <label class="join-row" @key="@("l:" + offer.Name)">
+                <i class="bi bi-geo-alt-fill join-icon" aria-hidden="true"></i>
+                <span class="pref-text">
+                    <span class="pref-title">@Title("Share my location", offer)</span>
+                    <span class="pref-summary @tone" role="status" data-testid="join-location-note">@note</span>
+                    @if (tone == Failed && Location.IsBlocked) { <span class="pref-summary" data-testid="join-location-help">@LocationHelp.BlockedSteps(_device)</span> }
+                </span>
+                <span class="form-check form-switch pref-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" data-testid="join-location" disabled="@(Location.Availability != LocationAvailability.Available)"
+                           @bind:get="Shares(channel)" @bind:set="on => SwitchLocationAsync(offer.Name, on)" />
+                </span>
+            </label>
+        }
+        @if (offer.Conversation is { } chat && Notifications.GetState(chat) is { Availability: not ChatNotificationAvailability.Hidden } state)
+        {
+            var (note, tone) = NotifyNote(chat, state);
+            <label class="join-row" @key="@("n:" + offer.Name)">
+                <i class="bi bi-bell-fill join-icon" aria-hidden="true"></i>
+                <span class="pref-text">
+                    <span class="pref-title">@Title("Notifications", offer)</span>
+                    <span class="pref-summary @tone" role="status" data-testid="join-notify-note">@note</span>
+                </span>
+                <span class="form-check form-switch pref-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" data-testid="join-notify" disabled="@(_asking == chat || state.Availability == ChatNotificationAvailability.Offline)"
+                           @bind:get="_asking == chat || Notifies(state)" @bind:set="on => SwitchNotifyAsync(chat, on)" />
+                </span>
+            </label>
+        }
+    }
+    <div class="app-modal-actions">
+        <button type="button" class="btn btn-sm btn-success" data-testid="join-done" @onclick="OnClose">Done</button>
+    </div>
+</Modal>
+
+@code {
+    /// <summary>What a link proposed for one channel. <paramref name="Conversation"/>: its id for notifications; null when they are not proposed.</summary>
+    public sealed record Offer(string Name, bool Position, string? Conversation);
+
+    private const string On = "join-on", Waits = "join-waits", Failed = "join-failed";
+
+    /// <summary>The channels joined just now.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<string> Joined { get; set; } = [];
+
+    [Parameter, EditorRequired] public IReadOnlyList<Offer> Offers { get; set; } = [];
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private string? _tried;                   // the channel whose switch asked for the location last
+    private string? _before;                  // the channel that shared our position before that
+    private bool _started;                    // the location was off before that
+    private string? _asking;                  // the chat whose switch waits for the browser's answer
+    private (string Chat, string Reason)? _notifyFailed;
+    private string? _device;
+    private bool _asksName;                   // decided once: the field stays while its name is being given
+    private string _name = "";
+    private string? _nameError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Location.OnChanged += OnLocation;
+        Notifications.OnChanged += Refresh;
+        Channels.OnChannelsChanged += Refresh;
+        _asksName = MeshIdentityService.HasDefaultName(await Identity.GetAsync());
+        try { _device = await Js.InvokeAsync<string>("relayMessenger.ui.device"); }
+        catch (JSException) { } // the steps for a computer then
+    }
+
+    private string Title(string what, Offer offer) => Joined.Count == 1 ? what : $"{what}: {offer.Name}";
+
+    private async Task SaveNameAsync(string? name)
+    {
+        _name = name?.Trim() ?? "";
+        _nameError = null;
+        if (_name.Length == 0) return; // the name there is stays
+        try { await Identity.UpdateNamesAsync(_name, MeshIdentityService.ShortNameFor(_name) ?? (await Identity.GetAsync()).ShortName); }
+        catch (ArgumentException ex) { _nameError = ErrorText.Of(ex); }
+    }
+
+    // ---- Location ----
+
+    private bool Shares(ChannelConfig c) => c.BroadcastPosition && Location.IsSharing;
+
+    private (string, string) LocationNote(ChannelConfig c)
+        => LocationHelp.UnavailableText(Location.Availability) is { } unavailable ? (unavailable, Failed)
+            : Shares(c) ? Location.Signal switch
+            {
+                LocationSignal.Working => (ChannelInviteText.SharesLocation(c), On),
+                LocationSignal.Looking => (ChannelInviteText.WaitsForLocation, Waits),
+                _ => (Location.LastError ?? ChannelInviteText.NoLocation, Failed),
+            }
+            : _tried == c.Name && !Location.IsSharing && Location.LastError is { } error ? (error, Failed)
+            : (ChannelInviteText.WouldShareLocation(c, Channels.BroadcastChannel is { } other && other.Name != c.Name ? other.Name : null), "");
+
+    private async Task SwitchLocationAsync(string name, bool on)
+    {
+        if (!on) { await TakeBackAsync(name); return; }
+        if (_tried != name || Location.IsSharing) (_before, _started) = (Channels.BroadcastChannel?.Name, !Location.IsSharing);
+        _tried = name;
+        // The browser is asked first, straight from the tap. One that is asked already, or has a location, is not asked anew.
+        var start = Location.Signal is LocationSignal.Working or LocationSignal.Looking ? Task.CompletedTask : Location.StartSharingAsync();
+        await Channels.SetBroadcastAsync(name);
+        await start;
+        OnLocation();
+    }
+
+    /// <summary>Off again: our position goes where it went before, and the location is off if it was.</summary>
+    private async Task TakeBackAsync(string name)
+    {
+        await RestoreAsync(name);
+        if (_tried == name && _started && Location.IsSharing) await Location.StopSharingAsync();
+        _tried = null;
+    }
+
+    private Task RestoreAsync(string name)
+        => Channels.BroadcastChannel?.Name != name ? Task.CompletedTask
+            : Channels.SetBroadcastAsync(_tried == name && _before != name && Channels.Find(_before) is not null ? _before : null);
+
+    // Refused, or no location: the switch is off again, and so is what it saved.
+    private void OnLocation() => _ = InvokeAsync(async () =>
+    {
+        if (_tried is { } name && !Location.IsSharing && Location.LastError is not null) await RestoreAsync(name);
+        StateHasChanged();
+    });
+
+    // ---- Notifications ----
+
+    private bool Notifies(ChatNotificationState state) => state.Mine && Notifications.Permission == "granted";
+
+    private (string, string) NotifyNote(string chat, ChatNotificationState state)
+    {
+        if (_asking == chat) return (ChannelInviteText.WaitsForPermission, Waits);
+        if (state.Availability == ChatNotificationAvailability.Offline) return (NotificationText.Offline, Failed);
+        if (Notifies(state))
+            return state.Availability == ChatNotificationAvailability.Enabled ? (ChannelInviteText.Notifies, On) : (ChannelInviteText.NotifiesOnceApproved, Waits);
+        if (_notifyFailed is { } failed && failed.Chat == chat) return (failed.Reason, Failed);
+        return (ChannelInviteText.WouldNotify(state.Availability == ChatNotificationAvailability.NeedsApproval, Services.Access == ServicesAccess.Admin), "");
+    }
+
+    private async Task SwitchNotifyAsync(string chat, bool on)
+    {
+        _notifyFailed = null;
+        if (!on) { await Notifications.SetMineAsync(chat, false); return; }
+        _asking = chat;
+        try
+        {
+            await Notifications.RequestPermissionAsync(); // first, straight from the tap
+            // Without it nothing is saved and no admin is asked.
+            if (Notifications.Permission != "granted") _notifyFailed = (chat, ChannelInviteText.NotAllowed(Notifications.Permission == "denied"));
+            else if (Notifications.GetState(chat).Availability != ChatNotificationAvailability.NeedsApproval) await Notifications.SetMineAsync(chat, true);
+            else if (await Notifications.AskAdminAsync(chat) is { } error) _notifyFailed = (chat, error);
+        }
+        finally { _asking = null; }
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Location.OnChanged -= OnLocation;
+        Notifications.OnChanged -= Refresh;
+        Channels.OnChannelsChanged -= Refresh;
+    }
+}

@@ -8,7 +8,10 @@ import { sleep, ok, done, closeAll, radio, say, openCard, openHistory, closeHist
 import { person, goOffline, goOnline, TAG } from './direct.mjs';
 
 const J = JSON.stringify;
-const open = { Name: `HO${TAG}`, Psk: 'AQ==', Mode: 1 }, own = { Name: `HS${TAG}`, Psk: crypto.randomBytes(32).toString('base64'), Mode: 1 };
+// The public channel has LongFast's key and, by its name, its hash too: only the name a packet carries tells the app where it belongs.
+const hash = name => Buffer.from(name).reduce((x, b) => x ^ b, 0);
+let clash; do clash = `HO${crypto.randomBytes(4).toString('hex')}`; while (hash(clash) !== hash('LongFast'));
+const open = { Name: clash, Psk: 'AQ==', Mode: 1 }, own = { Name: `HS${TAG}`, Psk: crypto.randomBytes(32).toString('base64'), Mode: 1 };
 const has = (p, t, ms = 30000) => p.waitFor(`[...document.querySelectorAll('.conv-text')].some(e => e.textContent === ${J(t)})`, ms);
 const says = (c, t) => radio('text', 'canon', `HR${TAG}`, t, '--channel', `${c.Name}:${c.Psk}`);
 const join = async (p, list = [open, own]) => {
@@ -19,7 +22,7 @@ const join = async (p, list = [open, own]) => {
 const answers = c => JSON.parse(fs.readFileSync(path.join(RUN, 'state', 'approvals.json'), 'utf8')).decisions.filter(d => d.what === 'history')
   .map(d => ({ approved: d.approved, sides: d.conversations.map(id => id === directConversation(c.Name, c.Psk) ? 'direct' : id === channelConversation(c.Name, c.Psk) ? 'air' : '?').join('+') })).filter(d => /direct|air/.test(d.sides));
 /** How many stored packets the server hands a member of one side. */
-const paged = (c, side) => Number(/(\d+) packets per start/.exec(radioTry('webstream', '--channel', `${c.Name}:${c.Psk}`, '--side', side, '--keyfile', path.join(RUN, 'admin.key')).out)?.[1] ?? -1);
+const paged = (c, side, keyfile = path.join(RUN, 'admin.key')) => Number(/(\d+) packets per start/.exec(radioTry('webstream', '--channel', `${c.Name}:${c.Psk}`, '--side', side, '--keyfile', keyfile).out)?.[1] ?? -1);
 const click = (p, id) => p.ev(`(() => { const b = document.querySelector('[data-testid=${id}]'); b?.click(); return !!b; })()`);
 const line = p => p.ev(`document.querySelector('[data-testid=history-radios]')?.innerText.replace(/\\s+/g, ' ').trim() ?? null`);
 /** The admin approves the channel's history on its settings page; what the page says of radios then. */
@@ -30,14 +33,17 @@ const approve = async c => {
   await sleep(1500); const said = await line(A); await closeHistory(A);
   return { kept, said };
 };
-/** B is away while a radio writes; whether B has the text after coming back. B's app must know of the approval first: a member gets what is written from when it joined. */
+/** B is away while a radio writes; whether B has the text after coming back. B's app must know of the approval first: what this checks is written after it joined. */
 const missed = async (c, text) => {
   await openCard(B, c.Name); await B.waitFor(`!!document.querySelector('.conv-thread .channel-history-cloud.stored')`, 20000);
   await sleep(1500); await goOffline(B);
   says(c, text); await sleep(1500);
   const none = !(await has(B, text, 1500));
   await goOnline(B);
-  return { none, got: await has(B, text) };
+  const got = await has(B, text);
+  if (got) return { none, got };
+  const key = path.join(RUN, 'hr-away.key'); fs.writeFileSync(key, B.who.key); // what the server has for B: nothing means that B joined too late, else B's app missed it
+  return { none, got, server: [paged(c, 'direct', key), paged(c, 'broadcast', key)] };
 };
 
 await closeAll();
@@ -73,14 +79,14 @@ const nobodyAsked = (await pendingRequests(A)).filter(r => r.text.includes(own.N
 // The tool pages as the admin, who gets what is written from when they joined each side, which their app and this do now.
 const joined = [paged(own, 'direct'), paged(own, 'broadcast')]; // -1: the tool got no answer, so it has not joined
 says(own, `hr2 four ${TAG}`); await openCard(B, own.Name); await say(B, `hr2 direct ${TAG}`); await sleep(1500);
-const on = [paged(own, 'direct'), paged(own, 'broadcast')];
+const live = await has(B, `hr2 four ${TAG}`, 3000), on = [paged(own, 'direct'), paged(own, 'broadcast')]; // live but not stored: the history lost it, not the radio
 await openCard(A, own.Name); await openHistory(A);
 await A.waitFor(`!!document.querySelector('[data-testid=settings-take-back][data-what=history]')`, 10000);
 await click(A, 'settings-take-back'); await A.waitFor(`!!document.querySelector('[data-testid=take-back-dialog]')`, 5000);
 await A.ev(`document.querySelector('[data-testid=take-back-dialog] [data-testid=delete-confirm]').click(); true`);
 const off = await A.waitFor(`document.querySelector('[data-testid=history-approval]')?.dataset.state === 'denied'`, 15000);
 const left = [paged(own, 'direct'), paged(own, 'broadcast')], no = answers(own);
-ok('HR2.6 the admin turns it off: one answer for the whole channel, and what web apps and radios wrote is gone', nobodyAsked && joined.every(n => n >= 0) && on[0] > 0 && on[1] > 0 && off && J(left) === J([0, 0]) && J(no) === J([{ approved: false, sides: 'direct+air' }]), J({ nobodyAsked, joined, on, off, left, no }));
+ok('HR2.6 the admin turns it off: one answer for the whole channel, and what web apps and radios wrote is gone', nobodyAsked && joined.every(n => n >= 0) && live && on[0] > 0 && on[1] > 0 && off && J(left) === J([0, 0]) && J(no) === J([{ approved: false, sides: 'direct+air' }]), J({ nobodyAsked, joined, live, on, off, left, no }));
 await closeHistory(A);
 const anew = await approve(own);
 const m3 = await missed(own, `hr2 five ${TAG}`);

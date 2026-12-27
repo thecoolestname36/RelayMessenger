@@ -65,7 +65,7 @@ public class WebTopicTests
     {
         var (a, b) = (Convert.FromHexString(KeyA), Convert.FromHexString(KeyB));
         Assert.Equal(["dm", "ch"], WebTopic.Scopes);
-        Assert.Equal(["text", "react", "pos", "pin", "nodeinfo"], WebTopic.KindsOf(WebTopic.Channel));
+        Assert.Equal(["text", "react", "pos", "pin", "nodeinfo", "share"], WebTopic.KindsOf(WebTopic.Channel));
         Assert.Equal(["text", "ack", "react", "pin", "nodeinfo"], WebTopic.KindsOf(WebTopic.Message));
         Assert.Empty(WebTopic.KindsOf("xx"));
         Assert.Empty(WebTopic.KindsOf(null));

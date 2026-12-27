@@ -88,7 +88,7 @@ public static class HistoryNotice
     public static string CloudLabel(ConversationStatus? status) => IsStored(status) ? "History: stored" : "History: not stored";
 
     /// <summary>Connection → History, "Who can read stored history".</summary>
-    public const string WhoCanReadSummary = "Only a conversation's members, each from when they joined. The messages stay encrypted, but the server sees who sent them and when. A channel with the default key is readable by anyone.";
+    public const string WhoCanReadSummary = "Only a conversation's members, each from when they joined, or from when the link they came with was made. The messages stay encrypted, but the server sees who sent them and when. A channel with the default key is readable by anyone.";
 
     /// <summary>The privacy warning of stored history. A default-key channel, and one with no key, is readable by anyone, so it says so.</summary>
     public static string StoreWarning(bool defaultKey, bool direct = false, bool keyless = false) => keyless

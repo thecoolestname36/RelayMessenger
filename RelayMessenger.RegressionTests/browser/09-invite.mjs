@@ -1,7 +1,7 @@
 // IN: channel links. A shares channels from their thread headers: a link and a QR code for a web app (the key, and the number if
 // the channel has one) and a link for a radio. B opens them: joining asks nothing, also where the number is taken, and B reads what
-// A sends Direct and on Broadcast. Only a name that is there with another key asks. A link that asks for a position says so and
-// shares none; one with notify=1 has the app ask. The key stays in the URL fragment and leaves the address bar at once.
+// A sends Direct and on Broadcast. Only a name that is there with another key asks. What a link proposes, sharing a
+// position and notifications (notify=1), is a switch in one popup. The key stays in the URL fragment and leaves the address bar at once.
 import crypto from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { open, ok, done, closeAll, sleep, openCard, say, setSending, broadcastChannel, directChannel, pushInit, A_URL, B_URL, RUN } from './lib.mjs';
@@ -72,6 +72,9 @@ await B.close();
 B = await open(toB(named.url), { init: push });
 const joinedOpen = await opened(B, NAME);
 ok('IN.4 opening the link joins and opens the thread, asking nothing', joinedOpen && !(await asks(B)), await threadTitle(B));
+const nameOnly = await B.ev(`({ name: !!document.querySelector('[data-testid=join-name]'), switches: document.querySelectorAll('[data-testid=join-options] [role=switch]').length })`);
+ok('IN.4b who has no name of their own yet is asked for one, also when the link proposes nothing else', nameOnly.name && nameOnly.switches === 0, JSON.stringify(nameOnly));
+await press(B, 'join-done');
 let joined = await channels(B);
 const got = joined.at(-1), own = joined.find(c => c.Name === 'Own09');
 ok('IN.6 the channel has the link\'s name, key and number and starts Direct, after the others; the channel that had that number keeps it',
@@ -150,27 +153,30 @@ ok('IN.16 a link that reaches the open app is joined without a reload, and it an
   reached && await B.ev(`!!window.__same && !location.href.includes('#') && !location.href.includes('push')`), await B.ev(`location.href`));
 
 // notify=1: the sharer has notifications on, so the app asks after joining.
+const switchOn = id => B.ev(`document.querySelector('[data-testid=${id}]')?.checked ?? null`);
 const note = await share(A, NOTE);
 await paste(B, toB(note.url));
-const popped = await B.waitFor(`!!document.querySelector('[data-testid=notification-ask]')`, 15000);
-const popup = await text(B, 'notification-ask');
-ok('IN.19 a link with notify=1 joins, then asks about notifications: "Ask the admin" or "Skip"',
-  note.url.endsWith('&notify=1') && popped && popup.includes(`Notify about ${NOTE}?`) && /Ask the admin/.test(popup) && /Skip/.test(popup) && (await find(B, NOTE))?.Psk === NOTEKEY, `${note.url} | ${popup.replace(/\n/g, ' | ')}`);
-await press(B, 'notification-ask-skip');
-ok('IN.19b Skip closes it and leaves notifications off', await B.ev(`!document.querySelector('[data-testid=notification-ask]')`) && (await find(B, NOTE))?.Notify === false);
+const popped = await B.waitFor(`!!document.querySelector('[data-testid=join-notify]')`, 15000);
+const popup = await text(B, 'join-options');
+ok('IN.19 a link with notify=1 joins, then offers a switch for notifications that is off and says that an admin has to approve them',
+  note.url.endsWith('&notify=1') && popped && popup.includes(`You joined ${NOTE}`) && /An admin has to approve them first/.test(popup) && !popup.includes('Share my location') && !(await switchOn('join-notify')) && (await find(B, NOTE))?.Psk === NOTEKEY, `${note.url} | ${popup.replace(/\n/g, ' | ')}`);
+await press(B, 'join-done');
+ok('IN.19b Done closes it and leaves notifications off', await B.ev(`!document.querySelector('[data-testid=join-options]')`) && (await find(B, NOTE))?.Notify === false);
 
-// A link that asks for a position: joining shares none, and the app says so.
+// A link that asks for a position: joining shares none, and the app offers a switch.
 const pos = await share(A, POS);
 ok('IN.11 the share dialog says what the link carries: position sharing and its radius', /^Includes position sharing: ±\d+(\.\d+)? (m|km)$/.test(pos.position), pos.position);
 await paste(B, toB(pos.url));
-let said = await text(B, 'invite-position-text');
-await shot(B, 'invite-position');
-ok('IN.12 the channel is joined, and the app says that the link asks for your position and that it stays off', new RegExp(`^The link asks for your position in ${POS} \\(±\\d+(\\.\\d+)? (m|km)\\)\\. It stays off until you turn it on\\.$`).test(said) && await threadTitle(B) === POS, said);
-await press(B, 'invite-position-close');
+await B.waitFor(`!!document.querySelector('[data-testid=join-location]')`, 15000);
+let said = await text(B, 'join-location-note');
+await shot(B, 'join-options');
+ok('IN.12 the channel is joined, and a popup offers a switch for the location, off, with how finely it is shared', /^Members see your position to ±\d+(\.\d+)? (m|km) on the map\.$/.test(said) && await switchOn('join-location') === false && await threadTitle(B) === POS, said);
+await press(B, 'join-done');
 c = await find(B, POS);
-ok('IN.12b Close: nothing is shared or answered there, only the link\'s precision is kept', c?.BroadcastPosition === false && c.PositionRequests === false && c.PositionPrecision === 16 && await B.ev(`!document.querySelector('[data-testid=invite-position]')`), JSON.stringify(c));
+ok('IN.12b Done: nothing is shared or answered there, only the link\'s precision is kept', c?.BroadcastPosition === false && c.PositionRequests === false && c.PositionPrecision === 16 && await B.ev(`!document.querySelector('[data-testid=join-options]')`), JSON.stringify(c));
 
-// "Position settings" leads to the switch; saving it with location off asks to turn location on.
+// The switch asks the browser each time it is turned on: refused, it is off again and nothing is saved; allowed, the position is shared.
+// Sharing it from the channel's settings with location off asks to turn location on.
 const state = () => B.ev(`(() => { const d = document.querySelector('[data-testid=location-ask]'), p = document.querySelector('.app-bar .app-loc'); return { text: d?.innerText.replace(/\\n+/g, ' | ') ?? '', colour: (p.className.match(/\\b(ok|wait|off|idle)\\b/) || [])[1], icon: (p.querySelector('i').className.match(/(pos-[a-z-]+|bi-geo-alt(-fill)?)/) || [])[1], green: !!document.querySelector('.loc-bar.info'), bar: document.querySelector('[data-testid=location-bar-open]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '', thread: document.querySelector('.conv-thread .conv-title')?.textContent.trim() ?? '' }; })()`);
 const shareOn = async () => {
   await B.waitFor(`!!document.querySelector('[data-testid=position-enabled]')`, 10000);
@@ -188,11 +194,34 @@ const again = async setting => {
 };
 await B.ev(`localStorage.setItem('mesh_channels', JSON.stringify(JSON.parse(localStorage.getItem('mesh_channels')).filter(c => c.Name !== '${POS}'))); ['location_sharing', 'location_skipped'].forEach(k => localStorage.removeItem(k)); true`);
 await B.send('Page.reload'); await B.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(3000);
+const geo = setting => B.send('Browser.setPermission', { origin: bOrigin, permission: { name: 'geolocation' }, setting });
+await geo('denied');
+await B.send('Emulation.setGeolocationOverride', { latitude: 40.005, longitude: -105.25, accuracy: 10 });
+await B.ev(`(() => { window.__geo = 0; const g = navigator.geolocation, w = g.watchPosition.bind(g); g.watchPosition = (...x) => { window.__geo++; return w(...x); }; return true; })()`);
 await paste(B, toB(pos.url));
-await press(B, 'invite-position-settings');
+await B.waitFor(`!!document.querySelector('[data-testid=join-location]')`, 15000);
+const tries = [];
+for (let i = 0; i < 2; i++) { await press(B, 'join-location'); await sleep(700); tries.push([await switchOn('join-location'), await B.ev(`window.__geo`), await text(B, 'join-location-note'), (await find(B, POS)).BroadcastPosition]); }
+ok('IN.12c the switch asks the browser each time it is turned on; refused, it is off again with the reason, and nothing is shared', tries.every(([on, asked, why, shares], i) => on === false && asked === i + 1 && /denied/.test(why) && shares === false) && !!(await text(B, 'join-location-help')), JSON.stringify(tries));
+await shot(B, 'join-refused');
+await geo('granted');
+const giveName = async name => { await B.ev(`(() => { const i = document.querySelector('[data-testid=join-name]'); if (!i) return false; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(name)}); i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await sleep(700); return B.ev(`(({ LongName, ShortName }) => LongName + '/' + ShortName)(JSON.parse(localStorage.getItem('mesh_identity')))`); };
+const was = await B.ev(`localStorage.getItem('mesh_identity')`), given09 = await giveName('Ryan Hill');
+ok('IN.12f who still has the name the app made up is asked for one in the same popup; it is saved with a short name made from it', /"LongName":"Relay [0-9a-f]{4}"/.test(was) && given09 === 'Ryan Hill/RH' && /short name is RH/.test(await text(B, 'join-name-note')), given09);
+await press(B, 'join-location');
+const given = await B.waitFor(`/^On: members see your position/.test(document.querySelector('[data-testid=join-location-note]')?.innerText ?? '')`, 15000);
+ok('IN.12d allowed at the next try: on, and the channel shares the position', given && await switchOn('join-location') && (await find(B, POS)).BroadcastPosition === true, await text(B, 'join-location-note'));
+await shot(B, 'join-on');
+await press(B, 'join-location');
+ok('IN.12e off again: nothing is shared, and the location is off as before', await switchOn('join-location') === false && (await find(B, POS)).BroadcastPosition === false && !(await B.ev(`document.querySelector('.app-bar .app-loc').classList.contains('ok')`)));
+await press(B, 'join-done');
+await B.send('Browser.resetPermissions');
+await B.ev(`localStorage.setItem('mesh_identity', ${JSON.stringify(was)}); ['location_sharing', 'location_skipped'].forEach(k => localStorage.removeItem(k)); true`);
+await B.send('Page.reload'); await B.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(3000);
+await openCard(B, POS); await press(B, 'channel-settings-button');
 await shareOn();
 let q = await state();
-ok('IN.15 "Position settings", the switch and Save with location off: a question over the thread offers Skip and Enable; nothing turned red meanwhile (grey pin, green bar)',
+ok('IN.15 the channel\'s settings, the switch and Save with location off: a question over the thread offers Skip and Enable; nothing turned red meanwhile (grey pin, green bar)',
   q.colour === 'idle' && q.icon === 'pos-off' && q.green && q.thread === POS && /"InvPos09" is set to share your approximate position/.test(q.text) && /Skip/.test(q.text) && /Enable/.test(q.text), JSON.stringify(q));
 await shot(B, 'location-ask');
 await press(B, 'location-ask-skip'); q = await state();

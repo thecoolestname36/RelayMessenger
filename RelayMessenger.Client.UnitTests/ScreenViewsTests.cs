@@ -392,7 +392,7 @@ public class ScreenViewsTests
     }
 
     [Fact]
-    public async Task JoiningWithALinkThatAsksForAPosition_SaysSo_AndSharesNothing()
+    public async Task JoiningWithALinkThatAsksForAPosition_OffersASwitch_AndSharesNothing()
     {
         var a = await StartAsync();
         var link = ChannelLink.ShareUrl("https://host/", new ChannelConfig("Hike", OwnKey, 16, BroadcastPosition: true));
@@ -400,8 +400,10 @@ public class ScreenViewsTests
 
         var html = await _view.RenderAsync<ChannelJoinDialog>(a);
 
-        Assert.True(Has(html, "invite-position"));
-        Assert.Contains("The link asks for your position in Hike", html);
+        Assert.True(Has(html, "join-location") && !Has(html, "join-notify"));
+        Assert.Contains("You joined Hike", html);
+        Assert.Contains("Members see your position to", html);
+        Assert.DoesNotContain(" checked", html);
         Assert.False(a.Channels.Find("Hike")!.SharesPosition);
         Assert.False(a.Channels.Find("Hike")!.PositionRequests);
     }
@@ -423,16 +425,58 @@ public class ScreenViewsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ALinkThatProposesNotifications_TurnsNothingOn_AndHasThePopupAsk(bool proposes)
+    public async Task ALinkThatProposesNotifications_TurnsNothingOn_AndOffersASwitch(bool proposes)
     {
         var a = await StartAsync();
         WithServices((_, _) => ApprovalStates.None);
+        _view.Notes.Setup(n => n.UpdateStateAsync(It.IsAny<string>())).ReturnsAsync(true);
+        _view.Notes.Setup(n => n.GetState(It.IsAny<string>())).Returns(new ChatNotificationState(ChatNotificationAvailability.NeedsApproval, false, ApprovalState.None));
         _view.Invites.Offer(ChannelLink.ShareUrl("https://host/", new ChannelConfig("Hike", "", Notify: proposes)));
 
-        await _view.RenderAsync<ChannelJoinDialog>(a);
+        var html = await _view.RenderAsync<ChannelJoinDialog>(a);
 
         Assert.False(a.Channels.Find("Hike")!.Notify);
-        _view.Ask.Verify(n => n.AskAfterJoin(SideOf(a, "Hike"), "Hike"), proposes ? Times.Once : Times.Never);
+        Assert.Equal(proposes, Has(html, "join-notify"));
+        Assert.Equal(proposes, html.Contains("An admin has to approve them first."));
+        Assert.DoesNotContain(" checked", html);
+        _view.Notes.Verify(n => n.RequestPermissionAsync(), Times.Never);
+        _view.Notes.Verify(n => n.AskAdminAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhoHasTheDefaultName_IsAskedForOneAfterJoining_WhateverTheLinkProposes(bool proposes)
+    {
+        var a = await StartAsync();
+        var link = ChannelLink.ShareUrl("https://host/", new ChannelConfig("Hike", OwnKey, 32, BroadcastPosition: proposes));
+        await a.Identity.UpdateNamesAsync("Relay 63da", "63da");
+        _view.Invites.Offer(link);
+        var html = await _view.RenderAsync<ChannelJoinDialog>(a);
+        Assert.True(Has(html, "join-name") && html.Contains("You joined Hike"));
+        Assert.Equal(proposes, Has(html, "join-location") && html.Contains(ChannelInviteText.Proposes));
+
+        // A link for a channel that is here already joins nothing, and asks nothing.
+        _view.Invites.Offer(link);
+        Assert.DoesNotContain("app-modal", await _view.RenderAsync<ChannelJoinDialog>(a));
+    }
+
+    [Fact]
+    public async Task WhoHasANameOfTheirOwn_IsNotAskedForOne()
+    {
+        var a = await StartAsync();
+        _view.Invites.Offer(ChannelLink.ShareUrl("https://host/", new ChannelConfig("Hike", OwnKey, 32, BroadcastPosition: true)));
+        Assert.False(Has(await _view.RenderAsync<ChannelJoinDialog>(a), "join-name"));
+    }
+
+    [Fact]
+    public async Task ALinkThatProposesNotifications_WithNoAnswerFromTheServer_OffersNothing()
+    {
+        var a = await StartAsync();
+        WithServices((_, _) => ApprovalStates.None);
+        _view.Invites.Offer(ChannelLink.ShareUrl("https://host/", new ChannelConfig("Hike", "", Notify: true)));
+        Assert.DoesNotContain("app-modal", await _view.RenderAsync<ChannelJoinDialog>(a));
+        Assert.NotNull(a.Channels.Find("Hike"));
     }
 
     [Fact]

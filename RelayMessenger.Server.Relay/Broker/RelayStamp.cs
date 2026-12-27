@@ -19,7 +19,7 @@ namespace RelayMessenger.Server.Relay.Broker;
 /// publish, so they never get a stamp.
 /// </para>
 /// <para>
-/// Of everything else a client sent, nothing stays, but the app headers of a proven web session on an envelope topic
+/// Of everything else a client sent, nothing stays, but the app headers of a proven web session on the topics they belong on
 /// (<see cref="AppHeaderFilter.Accepted"/>). A publish is never refused for one.
 /// </para>
 /// <para>

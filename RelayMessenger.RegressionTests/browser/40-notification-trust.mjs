@@ -51,7 +51,7 @@ const me = await identity(A), b = await identity(B);
 ok('NR.0 setup: A is Admin, B a new anonymous identity (permission not asked yet)', (await access(A)) === 'Admin' && (await access(B)) === 'Anonymous' && await B.ev(`Notification.permission`) === 'default', `${me.node} ${b.node}`);
 await waitSynced(A, 60000); await waitSynced(B, 60000);
 
-// ---- A skipped chat is never asked again ----
+// ---- What was left off when joining stays off, and is not offered again ----
 await openConversation(A, SK);
 await A.ev(`document.querySelector('.conv-thread .conv-share').click()`); await sleep(800);
 const plain = await shareLink(A);
@@ -59,16 +59,15 @@ await A.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(50
 const skLink = plain.replace(new URL(A_URL).origin, new URL(B_URL).origin) + '&notify=1'; // a link that says the sharer has notifications on, though nobody has approved them
 await B.close();
 B = await open(skLink, { seed: false, init: initB });
-const popup = await B.waitFor(`!!document.querySelector('[data-testid=notification-ask]')`, 15000);
-const text = await q(B, 'notification-ask', 'innerText');
-ok('NR.1 joining a link that says notify=1 for a channel without the approval only asks, once, as "Ask the admin" (B is not an admin); the browser has not been asked',
-  popup && /Notify about /.test(text) && /Ask the admin/.test(text) && await B.ev(`window.__push.requests === 0`), text);
-await B.ev(`document.querySelector('[data-testid=notification-ask-skip]').click(); true`);
+const popup = await B.waitFor(`!!document.querySelector('[data-testid=join-notify]')`, 15000);
+const text = await q(B, 'join-options', 'innerText');
+ok('NR.1 joining a link that says notify=1 for a channel without the approval only offers a switch, and says that an admin has to approve them; the browser has not been asked',
+  popup && /An admin has to approve them first/.test(text) && await B.ev(`window.__push.requests === 0`), text);
+await B.ev(`document.querySelector('[data-testid=join-done]').click(); true`);
 await sleep(1500);
-const cid = directConversation(SK, SKKEY);
 const cfg = await saved(B, SK);
-ok('NR.2 Skip closes it, turns the chat\'s notifications off in the saved channel, remembers the ask per chat, and asks neither the browser nor the admin',
-  !(await q(B, 'notification-ask')) && cfg?.Notify === false && (await asked(B)).includes(cid) && await B.ev(`window.__push.requests === 0`) && (await access(B)) === 'Anonymous', JSON.stringify([cfg, await asked(B)]));
+ok('NR.2 Done closes it with the chat\'s notifications off in the saved channel, and asks neither the browser nor the admin',
+  !(await q(B, 'join-options')) && cfg?.Notify === false && await B.ev(`window.__push.requests === 0`) && (await access(B)) === 'Anonymous', JSON.stringify(cfg));
 await openAdmin(A);
 const skAsked = (await pendingRequests(A)).filter(r => r.text.includes(SK));
 ok('NR.2b the admin has no request from B for it', skAsked.length === 0, JSON.stringify(skAsked));
@@ -78,7 +77,7 @@ await B.send('Page.reload');
 await B.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(4000);
 await openConversation(B, SK);
 await sleep(3000);
-ok('NR.3 after a reload and reopening the thread there is no popup again', !(await q(B, 'notification-ask')) && (await asked(B)).includes(cid));
+ok('NR.3 after a reload and reopening the thread there is no popup again', !(await q(B, 'join-options')) && !(await q(B, 'notification-ask')));
 await openConversation(A, SK);
 await openSettings(A);
 await A.ev(`document.querySelector('[data-testid=notify-action]').click()`);
@@ -87,7 +86,7 @@ await closeHistory(A);
 await openSettings(B);
 const ready = await rowIs(B, 'muted');
 let r = await row(B);
-ok('NR.5 on B the chat is now approved but stays off for B, as skipped: "Off for me" with its own switch off, still no popup', ready && r.status === 'Off for me' && r.switchOn === false && r.switchDisabled === false && !(await q(B, 'notification-ask')), JSON.stringify(r));
+ok('NR.5 on B the chat is now approved but stays off for B, as left: "Off for me" with its own switch off, still no popup', ready && r.status === 'Off for me' && r.switchOn === false && r.switchDisabled === false && !(await q(B, 'notification-ask')), JSON.stringify(r));
 await B.ev(`document.querySelector('[data-testid=notify-switch]').click()`);
 const unasked = await rowIs(B, 'allow');
 r = await row(B);

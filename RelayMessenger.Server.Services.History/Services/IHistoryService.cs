@@ -4,8 +4,8 @@ namespace RelayMessenger.Server.Services.History.Services;
 
 /// <summary>
 /// History's rules, transport-free: what the controllers call. Conversations come as their text form
-/// (<see cref="KeyedConversationId"/>). Sync, status and page are where a member joins a side of a channel: at the first of them that
-/// names it while its history is approved.
+/// (<see cref="KeyedConversationId"/>). Sync, status and page are where a member joins a channel: at the first of them that names a
+/// side of it while its history is approved.
 /// </summary>
 public interface IHistoryService
 {
@@ -20,9 +20,15 @@ public interface IHistoryService
 
     /// <summary>
     /// One page of a hole, newest first across the conversations. The caller must be a member of every conversation (the call is
-    /// stateless), and gets nothing of a channel from before it joined.
+    /// stateless), and gets nothing of a channel from before it joined, or from before the link was made that it came with.
     /// </summary>
     Task<HistoryResult<HistoryPageResponse>> PageAsync(HistoryCaller caller, HistoryPageRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// The caller came with a link that has history (<see cref="HistoryLink"/>): served from when it was made on, unless it is served more
+    /// already. Whoever has made a link asks too, to learn that it works.
+    /// </summary>
+    Task<HistoryResult<bool>> UseLinkAsync(HistoryCaller caller, HistoryLinkRequest request, CancellationToken ct = default);
 
     /// <summary>
     /// The caller's device has these message conversations up to these relay times: its cursor moves on each stored one's two buckets, and

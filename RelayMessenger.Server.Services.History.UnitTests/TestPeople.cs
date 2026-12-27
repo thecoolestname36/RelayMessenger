@@ -52,8 +52,8 @@ internal static class Chans
         return id;
     }
 
-    /// <summary>The Direct side of the channel with this Broadcast side.</summary>
-    public static KeyedConversationId DirectSide(KeyedConversationId broadcastSide) => KeyedConversationId.DirectChannel(Made[broadcastSide].Direct.ChannelId);
+    /// <summary>The Direct side of the channel with this side.</summary>
+    public static KeyedConversationId DirectSide(KeyedConversationId side) => KeyedConversationId.DirectChannel(Made[side].Direct.ChannelId);
 
     /// <summary>The same name and hash on another key: another group that chose the same name.</summary>
     public static KeyedConversationId Sibling(KeyedConversationId id)

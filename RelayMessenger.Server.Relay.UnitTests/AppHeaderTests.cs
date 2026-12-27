@@ -163,6 +163,38 @@ public class AppHeaderTests
     }
 
     [Fact]
+    public async Task AppLink_IsKeptOnAMembersShareOnly_AndNoMemberIsHandedIt()
+    {
+        await using var relay = await TestRelay.StartAsync();
+        var (ann, ben) = (TestIdentity.Create(), TestIdentity.Create());
+        var hikers = WebDirect.Channel("Hikers");
+        var (sender, member, service) = (await relay.WebAsync(ann), await relay.WebAsync(ben), await relay.ServiceAsync());
+        await sender.JoinAsync(hikers);
+        await member.JoinAsync(hikers);
+        foreach (var kind in new[] { WebTopic.Share, WebTopic.Text }) await service.SubscribeAsync(WebTopic.ServiceFilter(WebTopic.Channel, kind));
+        await service.SubscribeAsync();
+
+        foreach (var kind in new[] { WebTopic.Share, WebTopic.Text })
+        {
+            var message = new MqttApplicationMessageBuilder().WithTopic(WebDirect.Topic(kind, hikers, ann).Topic).WithPayload(WebDirect.Payload())
+                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce);
+            foreach (var name in new[] { AppHeaders.Link, AppHeaders.Kind, AppHeaders.To, AppHeaders.Channel }) message.WithUserProperty(name, (ReadOnlyMemory<byte>)Encoding.UTF8.GetBytes(Key64));
+            Assert.True((await sender.Client.PublishAsync(message.Build())).IsSuccess);
+        }
+        await PublishWithAsync(sender, TestRelay.TopicOf(), ann.Node, 1, (AppHeaders.Link, Key64));
+        await member.WaitForWebAsync(2);
+        await service.WaitForWebAsync(2);
+        await service.WaitForMeshAsync(1);
+
+        var share = service.WebMessages().Single(m => m.Topic.Contains("/share/"));
+        Assert.Equal((Key64, Convert.ToBase64String(ann.PublicKey)), (share.Get(AppHeaders.Link), share.Get(RelayProperties.Key))); // who made the link is proven
+        Assert.Equal([AppHeaders.Link], Names(share));
+        Assert.Empty(Names(service.WebMessages().Single(m => m.Topic.Contains("/text/"))));
+        Assert.Empty(Names(service.Mesh().Single()));
+        Assert.All(member.WebMessages(), m => Assert.Empty(Names(m)));
+    }
+
+    [Fact]
     public async Task ALongOrRepeatedAppHeader_IsRemoved_AndThePublishPasses()
     {
         await using var relay = await TestRelay.StartAsync();

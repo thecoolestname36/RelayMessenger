@@ -14,6 +14,12 @@ public interface IApprovals
     Task<bool> IsApprovedAsync(string what, KeyedConversationId conversation, CancellationToken ct = default);
 
     /// <summary>
+    /// The sides of the conversation that has this id, as <paramref name="what"/> is approved for it: a channel's Direct side, then its
+    /// Broadcast side when Access knows it. Empty when it is not approved.
+    /// </summary>
+    Task<IReadOnlyList<KeyedConversationId>> GetSidesAsync(string what, KeyedConversationId conversation, CancellationToken ct = default);
+
+    /// <summary>
     /// Every id <paramref name="what"/> is approved for, each side of a channel by itself. The same list instance until something
     /// changes, so a caller may keep an index made from it.
     /// </summary>

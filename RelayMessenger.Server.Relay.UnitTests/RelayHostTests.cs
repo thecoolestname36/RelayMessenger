@@ -6,7 +6,9 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using MQTTnet;
+using MQTTnet.AspNetCore;
 using MQTTnet.Formatter;
 using MQTTnet.Packets;
 using MQTTnet.Protocol;
@@ -62,6 +64,15 @@ public sealed class RelayHostTests : IDisposable
         }
     }
 
+    /// <summary>Starts the relay and waits for MQTTnet, which takes connections a moment after Kestrel does: one in between is closed.</summary>
+    private static async Task StartAsync(WebApplicationFactory<Program> factory)
+    {
+        factory.StartServer();
+        var mqtt = factory.Services.GetRequiredService<MqttConnectionHandler>();
+        for (var i = 0; i < 500 && mqtt.ClientHandler is null; i++) await Task.Delay(10);
+        Assert.NotNull(mqtt.ClientHandler);
+    }
+
     /// <param name="services">The port of the endpoint for Relay Services, or none.</param>
     private WebApplicationFactory<Program> Host(Dictionary<string, string?> settings, int? services = null)
     {
@@ -89,7 +100,7 @@ public sealed class RelayHostTests : IDisposable
             ["Kestrel:Endpoints:Web:Certificate:Path"] = cert,
             ["Kestrel:Endpoints:Web:Certificate:KeyPath"] = key,
         });
-        factory.StartServer(); // real Kestrel listening on the configured endpoints
+        await StartAsync(factory); // real Kestrel listening on the configured endpoints
 
         var identity = TestIdentity.Create();
         var builder = new MqttClientOptionsBuilder()
@@ -116,7 +127,7 @@ public sealed class RelayHostTests : IDisposable
             ["Kestrel:Endpoints:Radio:Certificate:Path"] = cert,
             ["Kestrel:Endpoints:Radio:Certificate:KeyPath"] = key,
         });
-        factory.StartServer(); // real Kestrel listening on the configured endpoints
+        await StartAsync(factory); // real Kestrel listening on the configured endpoints
 
         var options = new MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", port).WithProtocolVersion(MqttProtocolVersion.V311)
             .WithCredentials("relay", "messenger").WithTlsOptions(o => o.WithCertificateValidationHandler(_ => true)).Build();
@@ -144,7 +155,7 @@ public sealed class RelayHostTests : IDisposable
             ["Kestrel:Endpoints:Radio:Url"] = $"http://127.0.0.1:{radioPort}",
             ["Kestrel:Endpoints:Services:Url"] = $"http://127.0.0.1:{servicesPort}", ["RelayServices:PublicKey"] = TestRelay.Services.PublicKeyBase64,
         });
-        factory.StartServer();
+        await StartAsync(factory);
 
         var received = new List<(string Topic, string? Source)>();
         using var watcher = new MqttClientFactory().CreateMqttClient();
@@ -214,16 +225,21 @@ public sealed class RelayHostTests : IDisposable
             ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}", ["Kestrel:Endpoints:Radio:Url"] = $"http://127.0.0.1:{radio}",
             ["RelayServices:PublicKey"] = key ? TestRelay.Services.PublicKeyBase64 : "",
         }, endpoint ? services : null);
-        factory.StartServer();
+        await StartAsync(factory);
         var me = TestIdentity.Create();
         var (app, ack) = await WebAppAsync(web, me);
         using var leaves = app;
         var (socket, questions) = connected ? await AnsweringAsync(services) : (null, []);
         using var ends = socket;
         Assert.Equal("1", TestRelay.Property(ack, RelayProtocol.BroadcastApprovalProperty));
-        if (connected) await Task.Delay(200); // the relay takes the connection for its questions a moment after the login
 
         var sent = await app.PublishBinaryAsync(TestRelay.TopicOf(), TestEnvelope.Build(me.Node, 1), MqttQualityOfServiceLevel.AtLeastOnce);
+        // The relay takes the connection for its questions a moment after the login; until then it asks nobody and refuses.
+        for (uint id = 2; connected && !sent.IsSuccess && id < 100; id++)
+        {
+            await Task.Delay(50);
+            sent = await app.PublishBinaryAsync(TestRelay.TopicOf(), TestEnvelope.Build(me.Node, id), MqttQualityOfServiceLevel.AtLeastOnce);
+        }
         Assert.Equal(refusal is null, sent.IsSuccess);
         Assert.Equal(refusal, sent.UserProperties?.SingleOrDefault(p => p.Name == RelayProtocol.BroadcastRefusalProperty)?.ReadValueAsString());
         using var node = new MqttClientFactory().CreateMqttClient(); // a radio's always passes
@@ -242,7 +258,7 @@ public sealed class RelayHostTests : IDisposable
             ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}", ["Kestrel:Endpoints:Radio:Url"] = $"http://127.0.0.1:{radio}",
             ["RelayServices:PublicKey"] = TestRelay.Services.PublicKeyBase64,
         }, services);
-        factory.StartServer();
+        await StartAsync(factory);
         async Task<bool> WorksAsync(Func<MqttClientOptionsBuilder, MqttClientOptions> login, MqttClientOptionsBuilder way)
         {
             using var client = new MqttClientFactory().CreateMqttClient();
@@ -287,7 +303,7 @@ public sealed class RelayHostTests : IDisposable
             ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}", ["RelayServices:PublicKey"] = hasServices ? TestRelay.Services.PublicKeyBase64 : null,
             ["RelayServices:AsksForApproval"] = hasServices ? "false" : "true",
         }, hasServices ? services : null);
-        factory.StartServer();
+        await StartAsync(factory);
         var me = TestIdentity.Create();
         var (app, ack) = await WebAppAsync(web, me);
         using var leaves = app;
@@ -304,7 +320,7 @@ public sealed class RelayHostTests : IDisposable
     {
         var web = FreePort();
         await using var factory = Host(new() { ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}" });
-        factory.StartServer();
+        await StartAsync(factory);
         var me = TestIdentity.Create();
         var (app, _) = await WebAppAsync(web, me);
         using var leaves = app;
@@ -322,7 +338,7 @@ public sealed class RelayHostTests : IDisposable
     {
         var (web, radio) = (FreePort(), FreePort());
         await using var factory = Host(new() { ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}", ["Kestrel:Endpoints:Radio:Url"] = $"http://127.0.0.1:{radio}" });
-        factory.StartServer();
+        await StartAsync(factory);
         // The start of a 200 MB PUBLISH, before any login, then as much of it as the relay takes.
         byte[] start = [0x30, .. RawMqttClient.VarInt(200_000_000)];
         var sent = 0L;
@@ -350,7 +366,7 @@ public sealed class RelayHostTests : IDisposable
     {
         var web = FreePort();
         await using var factory = Host(new() { ["Kestrel:Endpoints:Web:Url"] = $"http://127.0.0.1:{web}" });
-        factory.StartServer();
+        await StartAsync(factory);
         using var http = new HttpClient();
         Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync($"http://127.0.0.1:{web}/msh")).StatusCode);
     }
@@ -380,7 +396,7 @@ public sealed class RelayHostTests : IDisposable
             [$"Kestrel:Endpoints:{endpoint}:Certificate:Path"] = cert,
             [$"Kestrel:Endpoints:{endpoint}:Certificate:KeyPath"] = key,
         });
-        factory.StartServer(); // real Kestrel listening on the configured endpoints
+        await StartAsync(factory); // real Kestrel listening on the configured endpoints
 
         Assert.Equal(first.Thumbprint, (await ServedCertificateAsync(port)).Thumbprint);
 

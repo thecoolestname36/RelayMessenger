@@ -1,15 +1,16 @@
 @* An invite link's channels (Services/ChannelInvites). Joining asks nothing (docs/conversation-modes-plan.md §4.2): what is new is added and
    its thread opens, and what is here already, by name and key, just opens. Only a name that is here with another key asks first, because
    names are unique on a device: Replace removes that channel with its messages here, Cancel changes nothing.
-   What a link may only propose is said or asked once the channel is there: that it asks for a position (which stays off until the user turns
-   it on), and notifications (notify=1, the NotificationAsk popup). *@
+   What a link may only propose, sharing a position and notifications (notify=1), has a switch each once the channel is there, off until the
+   user turns it on, in one popup, which also asks a user without a name of their own for one (ChannelJoinOptions). *@
 @implements IDisposable
 @inject ChannelInvites Invites
 @inject ChannelService Channels
 @inject AppNavigationState Nav
 @inject IRelayServicesClient Services
-@inject INotificationAskService NotificationAsk
+@inject IChatNotifications Notifications
 @inject ConversationIds Ids
+@inject MeshIdentityService Identity
 
 @if ((Invites.Error ?? (Asked is null ? _error : null)) is { } error)
 {
@@ -52,25 +53,16 @@ else if (Asked is { } offered)
         </div>
     </Modal>
 }
-else if (_wantPosition is [var first, ..] wanting)
+else if (_joined.Count > 0)
 {
-    <Modal LabelledBy="invite-title" TestId="invite-position" Alert OnClose="ClosePosition">
-        <h3 id="invite-title">Your position</h3>
-        @foreach (var c in wanting)
-        {
-            <p data-testid="invite-position-text">@ChannelInviteText.AsksForPosition(c)</p>
-        }
-        <div class="app-modal-actions">
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="invite-position-close" @onclick="ClosePosition">Close</button>
-            <button type="button" class="btn btn-sm btn-success" data-testid="invite-position-settings" @onclick="() => OpenPosition(first)">Position settings</button>
-        </div>
-    </Modal>
+    <ChannelJoinOptions Joined="_joined" Offers="_offers" OnClose="() => _joined = []" />
 }
 
 @code {
     private bool _busy;
     private string? _error;
-    private IReadOnlyList<ChannelConfig> _wantPosition = []; // joined just now, by a link that asks for our position
+    private IReadOnlyList<string> _joined = [];                   // the channels joined just now, while the popup about them is open
+    private IReadOnlyList<ChannelJoinOptions.Offer> _offers = []; // what the link proposed for them
 
     protected override void OnInitialized()
     {
@@ -94,14 +86,13 @@ else if (_wantPosition is [var first, ..] wanting)
     {
         _busy = true;
         _error = null;
+        List<ChannelConfig> added = [];
         try
         {
-            var added = offered.Where(c => Channels.Match(c) != ChannelMatch.Joined).ToList();
+            added = offered.Where(c => Channels.Match(c) != ChannelMatch.Joined).ToList();
             await Channels.JoinAsync(offered, replace);
             Invites.Dismiss();
             Nav.OpenAddedChannel(ConversationKey.ForChannel((added.FirstOrDefault() ?? offered[0]).Name.Trim()), share: false);
-            _wantPosition = added.Where(c => ChannelInviteText.AsksForPosition(c) is not null).ToList();
-            foreach (var c in added.Where(c => c.Notify)) AskAboutNotifications(c.Name.Trim());
         }
         catch (ArgumentException ex)
         {
@@ -109,26 +100,37 @@ else if (_wantPosition is [var first, ..] wanting)
             _error = ErrorText.Of(ex);
         }
         finally { _busy = false; }
+        if (_error is null) await ProposeAsync(added);
     }
 
-    // The link proposes them (notify=1); the popup asks, once per chat.
-    private void AskAboutNotifications(string name)
+    private async Task ProposeAsync(IReadOnlyList<ChannelConfig> joined)
     {
-        if (Services.IsAvailable && Channels.Find(name) is { } joined && Ids.DirectSide(joined) is { } id) NotificationAsk.AskAfterJoin(id.ToString(), name);
+        var offers = new List<ChannelJoinOptions.Offer>();
+        foreach (var c in joined)
+        {
+            var offer = new ChannelJoinOptions.Offer(c.Name.Trim(), ChannelInviteText.AsksForPosition(c), c.Notify ? await NotifyIdAsync(c.Name.Trim()) : null);
+            if (offer.Position || offer.Conversation is not null) offers.Add(offer);
+        }
+        // Who has no name of their own yet is asked for one, whatever the link proposes (user, 2026-12-24).
+        if (joined.Count == 0 || offers.Count == 0 && !MeshIdentityService.HasDefaultName(await Identity.GetAsync())) return;
+        (_joined, _offers) = (joined.Select(c => c.Name.Trim()).ToList(), offers);
+    }
+
+    // Slow Relay Services must not keep the location's switch away.
+    private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(5);
+
+    // The chat's id when this device can have notifications for it; its approval is not in the last statuses yet, so it is asked for.
+    private async Task<string?> NotifyIdAsync(string name)
+    {
+        if (!Services.IsAvailable || !Notifications.IsAvailable || Channels.Find(name) is not { } joined || Ids.DirectSide(joined)?.ToString() is not { } id) return null;
+        try { return await Notifications.UpdateStateAsync(id).WaitAsync(LongestWait) && Notifications.GetState(id).Availability != ChatNotificationAvailability.Hidden ? id : null; }
+        catch (TimeoutException) { return null; }
     }
 
     private void CloseError()
     {
         _error = null;
         Invites.Dismiss();
-    }
-
-    private void ClosePosition() => _wantPosition = [];
-
-    private void OpenPosition(ChannelConfig channel)
-    {
-        ClosePosition();
-        Nav.OpenChannelEditor(channel.Name.Trim(), focusPosition: true);
     }
 
     public void Dispose() => Invites.OnChanged -= OnInvite;

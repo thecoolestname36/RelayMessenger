@@ -95,6 +95,14 @@ public static class ServicesRoutes
     public const string HistoryStatus = Base + "/history/status";
 
     /// <summary>
+    /// POST <see cref="HistoryLinkRequest"/> (<c>Proven</c>, a member of the channel) → 204, no body: the caller is served the channel's history
+    /// from when the link was made, if that is earlier than when they joined. Whoever made the link asks it too, to learn that the link
+    /// works. 400 <see cref="ServicesErrors.BadRequest"/>, 403 <see cref="ServicesErrors.Forbidden"/> for a non-member or a signature that
+    /// does not verify, 404 <see cref="ServicesErrors.UnknownLink"/>, 503 as <see cref="HistorySync"/>.
+    /// </summary>
+    public const string HistoryLinks = Base + "/history/links";
+
+    /// <summary>
     /// POST <see cref="HistoryCursorsRequest"/> (<c>Proven</c>, one of the two keys of every DM) → 204, no body: the caller has these
     /// DMs up to these relay times, and what every reader has is deleted (docs/dm-history-cursors-plan.md). 400
     /// <see cref="ServicesErrors.BadRequest"/> for an entry that does not parse or is not a DM, 403 <see cref="ServicesErrors.Forbidden"/>

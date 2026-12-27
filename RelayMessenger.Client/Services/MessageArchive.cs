@@ -17,12 +17,12 @@ public sealed record MessageKey(uint From, uint Id);
 /// <paramref name="RelayMs"/>: the relay time it arrived with (ours: the relay-clock stamp it was sent with), the lower
 /// bound for streaming older history after a reload (docs/history-sync-plan.md §6); null when unknown.
 /// <paramref name="Mode"/>: how it travelled. <paramref name="Receipt"/>: what the other person's device said about our DM; without it
-/// nothing was heard. <paramref name="ReplyId"/>, <paramref name="Reaction"/>, <paramref name="Refused"/> and <paramref name="OnWeb"/>: see
+/// nothing was heard. <paramref name="ReplyId"/>, <paramref name="Reaction"/>, <paramref name="Refused"/>, <paramref name="OnWeb"/> and <paramref name="LinkNote"/>: see
 /// <see cref="ChatMessage"/>.
 /// </summary>
 public sealed record StoredMessage(uint From, uint Id, uint To, string FromName, string Text, string? Channel, bool IsMessage, bool Out, long Ts, bool Pending,
     long? RelayMs = null, string? Sealed = null, DeliveryMode Mode = DeliveryMode.Broadcast, Receipt Receipt = Receipt.None, uint ReplyId = 0, bool Reaction = false,
-    BroadcastRefusal Refused = BroadcastRefusal.None, bool OnWeb = false)
+    BroadcastRefusal Refused = BroadcastRefusal.None, bool OnWeb = false, bool LinkNote = false)
 {
     public MessageKey Key => new(From, Id);
 
@@ -34,9 +34,9 @@ public sealed record StoredMessage(uint From, uint Id, uint To, string FromName,
 
     public static StoredMessage Of(ChatMessage m, bool pending, long? relayMs = null, byte[]? sealedPacket = null) => new(m.From, m.PacketId, m.To, m.FromName, m.Text, m.Channel, m.IsMessage, m.IsOutgoing,
         new DateTimeOffset(DateTime.SpecifyKind(m.TimestampUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds(), pending, relayMs ?? m.RelayMs,
-        sealedPacket is null ? null : Convert.ToBase64String(sealedPacket), m.Mode, m.Receipt, m.ReplyId, m.IsReaction, m.Refused, m.OnWeb);
+        sealedPacket is null ? null : Convert.ToBase64String(sealedPacket), m.Mode, m.Receipt, m.ReplyId, m.IsReaction, m.Refused, m.OnWeb, m.IsLinkNote);
 
-    public ChatMessage ToChat() => new(Id, From, To, FromName, Text, Channel, IsMessage, Out, DateTimeOffset.FromUnixTimeMilliseconds(Ts).UtcDateTime, RelayMs, Mode, Receipt, ReplyId, Reaction, Refused, OnWeb);
+    public ChatMessage ToChat() => new(Id, From, To, FromName, Text, Channel, IsMessage, Out, DateTimeOffset.FromUnixTimeMilliseconds(Ts).UtcDateTime, RelayMs, Mode, Receipt, ReplyId, Reaction, Refused, OnWeb, LinkNote);
 }
 
 /// <summary>The saved messages (IndexedDB). Calls are few and small; nothing here is called per packet.</summary>

@@ -55,7 +55,7 @@ internal sealed class HistoryFixture : IDisposable
     /// <summary>The relay's time at the first CONNACK: zero, so the tests' small packet times come after it, as a packet's time always does.</summary>
     public const long Epoch = 0;
 
-    private readonly bool _ownsStore;
+    private readonly bool _ownsStore, _ownsState;
 
     public ManualTime Time { get; } = new(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero));
     public Mock<IHubNotifier> Hub { get; } = new();
@@ -70,6 +70,10 @@ internal sealed class HistoryFixture : IDisposable
     /// <summary>A look into the store of the test's own, also while <see cref="Link"/> is down.</summary>
     public IHistoryRepository Repository { get; }
     public HistoryRelayState Relay { get; }
+
+    /// <summary>The folder of Relay Services' state files.</summary>
+    public string State { get; }
+    public ChannelMembers Members { get; }
     public IMembership Membership { get; } = new ServiceCollection().AddMembership().BuildServiceProvider().GetRequiredService<IMembership>();
     public HistoryApprovalRule Rule { get; }
     public HistoryService Service { get; }
@@ -77,8 +81,12 @@ internal sealed class HistoryFixture : IDisposable
     public List<KeyedConversationId> Nudges { get; } = [];
 
     /// <param name="store">The store of an earlier fixture, which is then its own to dispose: Relay Services restarted.</param>
-    public HistoryFixture(int maxPackets = 50_000, bool connected = true, TestStore? store = null)
+    /// <param name="state">The state folder of an earlier fixture, which is then its own to delete.</param>
+    public HistoryFixture(int maxPackets = 50_000, bool connected = true, TestStore? store = null, string? state = null)
     {
+        _ownsState = state is null;
+        State = state ?? Directory.CreateTempSubdirectory("history-").FullName;
+        Members = new ChannelMembers(Path.Combine(State, ChannelMembers.FileName), NullLogger<ChannelMembers>.Instance);
         _ownsStore = store is null;
         Store = store ?? TestStore.Start(maxPackets: maxPackets);
         Repository = Store.Repository(null);
@@ -89,10 +97,10 @@ internal sealed class HistoryFixture : IDisposable
             .Returns(Task.CompletedTask);
         Relay = new HistoryRelayState(Time);
         var approved = new ApprovedHistory(Approvals);
-        var cleanup = new HistoryCleanup(repository, NullLogger<HistoryCleanup>.Instance);
-        Rule = new HistoryApprovalRule(isOn: true, cleanup, Hub.Object, NullLogger<HistoryApprovalRule>.Instance);
-        Service = new HistoryService(approved, repository, cleanup, Relay, Membership, Hub.Object, NullLogger<HistoryService>.Instance);
-        Ingest = new HistoryIngest(approved, repository, cleanup, Relay, NullLogger<HistoryIngest>.Instance);
+        var cleanup = new HistoryCleanup(repository, Members, NullLogger<HistoryCleanup>.Instance);
+        Rule = new HistoryApprovalRule(isOn: true, cleanup, Members, Hub.Object, NullLogger<HistoryApprovalRule>.Instance);
+        Service = new HistoryService(approved, repository, cleanup, Members, Relay, Membership, Hub.Object, NullLogger<HistoryService>.Instance);
+        Ingest = new HistoryIngest(approved, repository, cleanup, Members, Relay, NullLogger<HistoryIngest>.Instance);
         if (connected) Connect();
     }
 
@@ -174,6 +182,14 @@ internal sealed class HistoryFixture : IDisposable
     public Task FeedDirectChannelAsync(KeyedConversationId directSide, Person from, uint id, long at)
         => FeedWebAsync(WebTopic.ForChannel(WebTopic.Text, directSide.ChannelId!, from.PublicKey), id, at);
 
+    /// <summary>A member says in the channel that they made this link; <paramref name="link"/> is what the header says, null for no header.</summary>
+    public Task FeedShareAsync(KeyedConversationId directSide, Person from, uint id, long at, string? link)
+    {
+        var props = Props(RelayProperties.SourceWebProven, at, from.Key);
+        if (link is not null) props[AppHeaders.Link] = link;
+        return FeedAsync(WebTopic.ForChannel(WebTopic.Share, directSide.ChannelId!, from.PublicKey).Topic, WebPayload(id), props);
+    }
+
     // ---- What a person's app asks ----
 
     /// <summary>The person's app syncs with these conversations: where it joins the channels among them that are approved.</summary>
@@ -200,5 +216,6 @@ internal sealed class HistoryFixture : IDisposable
     {
         Link.Dispose();
         if (_ownsStore) Store.Dispose();
+        if (_ownsState) Directory.Delete(State, recursive: true);
     }
 }

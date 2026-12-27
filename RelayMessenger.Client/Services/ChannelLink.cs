@@ -1,5 +1,6 @@
 using Google.Protobuf;
 using Meshtastic.Protobufs;
+using RelayMessenger.Client.Services.Mesh;
 
 namespace RelayMessenger.Client.Services;
 
@@ -11,7 +12,8 @@ namespace RelayMessenger.Client.Services;
 /// position precision (<c>module_settings.position_precision</c>, 0 = no position sharing), as the Meshtastic apps do.
 /// A <c>ChannelSettings</c> has no field for what a single-channel link of ours says beside it: the channel's number
 /// (<c>&amp;number=1</c>, 0 to 7, left out when it has none), and that the sharer has notifications on (<c>&amp;notify=1</c>), which
-/// only has the app ask after joining, and grants nothing. How the sharer sends is not in it: everyone starts on Direct.
+/// only has the app ask after joining, and grants nothing. A link that gives history from when it was made on also has the private half of
+/// its own key pair (<c>&amp;history=</c>, <see cref="HistoryLinkKey"/>). How the sharer sends is not in it: everyone starts on Direct.
 /// A radio gets a link of its own (<see cref="RadioUrl"/>): Meshtastic's apps do not open ours.
 /// </summary>
 public static class ChannelLink
@@ -25,10 +27,13 @@ public static class ChannelLink
     /// <summary>A parameter of a single-channel link: <c>number=1</c>, the channel's number (docs/conversation-modes-plan.md §4.2).</summary>
     public const string NumberParam = "number";
 
+    /// <summary>A parameter of a single-channel link: the private half of its key pair, for a link that gives history (<see cref="HistoryLinkKey"/>).</summary>
+    public const string HistoryParam = "history";
+
     /// <summary>What a link says beside its channels: the first value of each parameter, maybe empty; null when it is not there.</summary>
-    private readonly record struct Extras(string? Notify, string? Number)
+    private readonly record struct Extras(string? Notify, string? Number, string? History)
     {
-        public bool Any => Notify is not null || Number is not null;
+        public bool Any => Notify is not null || Number is not null || History is not null;
     }
 
     /// <summary>Longer input is refused unread: a real link is well under 200 characters.</summary>
@@ -38,16 +43,18 @@ public static class ChannelLink
     public const int MaxChannels = 8;
 
     /// <summary>
-    /// The share link for <paramref name="channel"/>: <c>{baseUri}#channel={payload}</c>, with <c>&amp;number=</c> when it has one and
-    /// <c>&amp;notify=1</c> when its notifications switch is on.
+    /// The share link for <paramref name="channel"/>: <c>{baseUri}#channel={payload}</c>, with <c>&amp;number=</c> when it has one,
+    /// <c>&amp;notify=1</c> when its notifications switch is on and <c>&amp;history=</c> with <paramref name="history"/>, a key made for this
+    /// link. The one we joined with ourselves (<see cref="ChannelConfig.LinkKey"/>) is never handed on.
     /// </summary>
-    public static string ShareUrl(string baseUri, ChannelConfig channel)
+    public static string ShareUrl(string baseUri, ChannelConfig channel, HistoryLinkKey? history = null)
     {
         ArgumentNullException.ThrowIfNull(baseUri);
         var root = baseUri.Split('#', 2)[0].Split('?', 2)[0];
         var link = $"{root}#{Param}={Encode(channel)}";
         if (channel.Number is { } number) link += $"&{NumberParam}={number}";
-        return channel.Notify ? $"{link}&{NotifyParam}=1" : link;
+        if (channel.Notify) link += $"&{NotifyParam}=1";
+        return history is null ? link : $"{link}&{HistoryParam}={history.Text}";
     }
 
     /// <summary>The base64url <c>ChannelSet</c> holding just <paramref name="channel"/>.</summary>
@@ -82,7 +89,7 @@ public static class ChannelLink
 
     /// <summary>
     /// Takes an invite out of the address the app was opened with: the <c>channel</c> parameter in the fragment or the
-    /// query, and every <c>notify</c> and <c>number</c> parameter (so a reload does not offer it again). <paramref name="clean"/> is
+    /// query, and every <c>notify</c>, <c>number</c> and <c>history</c> parameter (so a reload does not offer it again). <paramref name="clean"/> is
     /// the same address without them. <paramref name="link"/> is what <see cref="TryParse"/> reads: the bare payload, or
     /// <c>channel=...&amp;number=1&amp;notify=1</c> with those there were. One of them without a channel is taken too and does not parse.
     /// </summary>
@@ -101,7 +108,7 @@ public static class ChannelLink
 
         var inFragment = TakeExtras(fragment, out var keptFragment);
         var inQuery = TakeExtras(query, out var keptQuery);
-        var extras = new Extras(inFragment.Notify ?? inQuery.Notify, inFragment.Number ?? inQuery.Number);
+        var extras = new Extras(inFragment.Notify ?? inQuery.Notify, inFragment.Number ?? inQuery.Number, inFragment.History ?? inQuery.History);
 
         string? payload = null;
         if (TakeParam(keptFragment, out var fromFragment, out var restFragment))
@@ -110,7 +117,7 @@ public static class ChannelLink
             (payload, keptQuery) = (fromQuery, restQuery);
         if (payload is null && !extras.Any) return false;
 
-        link = !extras.Any ? payload! : string.Join('&', new[] { (Param, payload), (NumberParam, extras.Number), (NotifyParam, extras.Notify) }
+        link = !extras.Any ? payload! : string.Join('&', new[] { (Param, payload), (NumberParam, extras.Number), (NotifyParam, extras.Notify), (HistoryParam, extras.History) }
             .Where(p => p.Item2 is not null).Select(p => $"{p.Item1}={Uri.EscapeDataString(p.Item2!)}"));
         clean = path + (keptQuery.Length > 0 ? "?" + keptQuery : string.Empty) + (keptFragment.Length > 0 ? "#" + keptFragment : string.Empty);
         return true;
@@ -119,8 +126,8 @@ public static class ChannelLink
     /// <summary>
     /// Reads the channels from an invite: one of our links, a Meshtastic channel link (<c>meshtastic.org/e/#...</c>)
     /// or the bare payload. Unnamed channels get their preset's name, as on a radio ("LongFast"). A link of ours with one channel gives
-    /// it the link's <c>number</c>, and <c>Notify</c> on when it says <c>notify=1</c> (anything else is ignored; so is that on a
-    /// channel with no encryption); with several it ignores both. A Meshtastic link is a radio's whole set of channels, which
+    /// it the link's <c>number</c>, <c>Notify</c> on when it says <c>notify=1</c> and its <c>history</c> key (anything else is ignored); with
+    /// several it ignores them all. A Meshtastic link is a radio's whole set of channels, which
     /// have the numbers of its order, from 0; one that says <c>add=true</c> gives none.
     /// </summary>
     public static bool TryParse(string? input, out IReadOnlyList<ChannelConfig> channels, out string? error)
@@ -175,6 +182,7 @@ public static class ChannelLink
         {
             if (extras.Number is [>= '0' and <= '9' and var digit] && digit - '0' <= ChannelService.MaxNumber) one = one with { Number = digit - '0' };
             if (extras.Notify == "1") one = one with { Notify = true };
+            if (HistoryLinkKey.TryParse(extras.History, out _)) one = one with { LinkKey = extras.History };
             list[0] = one;
         }
         channels = list;
@@ -225,12 +233,13 @@ public static class ChannelLink
         static bool SaysAdd(string[] parts) => parts is [_, var query] && query.Split('&').Contains($"{AddParam}=true", StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>Takes every <c>notify</c> and <c>number</c> out of the parameters.</summary>
+    /// <summary>Takes every <c>notify</c>, <c>number</c> and <c>history</c> out of the parameters.</summary>
     private static Extras TakeExtras(string parameters, out string rest)
     {
         var notify = TakeAll(parameters, NotifyParam, out rest);
         var number = TakeAll(rest, NumberParam, out rest);
-        return new Extras(notify, number);
+        var history = TakeAll(rest, HistoryParam, out rest);
+        return new Extras(notify, number, history);
     }
 
     /// <summary>Takes every <c>{name}=value</c> out of the parameters and returns the first value (maybe empty), or null when there is none.</summary>

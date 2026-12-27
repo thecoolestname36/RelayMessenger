@@ -320,7 +320,7 @@ channel, what web apps broadcast is refused (the plan, section 13).
   does not alert again; nothing in Push refers to History.
 - **History:** a conversation approved for history is stored, and one that is not is not; a channel approved by its Direct side alone is stored
   whole once a member names the other one, without a second answer; taken back, what was stored of both sides is deleted
-  at once; a new member gets nothing from before they joined, and a returning one everything since they were there; either person
+  at once; a new member gets what is sent from when they joined, or from when the link they came with was made, and a returning one everything since they were there; either person
   of a message conversation ends its history, and nobody but the admin a channel's; no approval is given without a store, or for a
   second key on one channel bucket; an unencrypted channel's packets are stored in the form radios send them, an open (`decoded`)
   upload never, and any proven key that names the channel loads them.

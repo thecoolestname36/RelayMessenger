@@ -241,7 +241,7 @@ public class HistoryUiTests
         Assert.StartsWith("The server holds a message only until", HistoryNotice.StoreWarning(false, direct: true));
         Assert.Contains("public default key", HistoryNotice.StoreWarning(true));
         Assert.Contains("knows the name", HistoryNotice.StoreWarning(false, keyless: true));
-        Assert.Contains("from when they joined", HistoryNotice.WhoCanReadSummary);
+        Assert.Contains("each from when they joined, or from when the link they came with was made", HistoryNotice.WhoCanReadSummary);
     }
 
     [Fact]

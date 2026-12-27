@@ -237,9 +237,12 @@ public static class MeshPacketCodec
             return new DecodedMeshPacket(envelope, packet, null, PkiChannelId, true);
         }
 
-        foreach (var channel in channels)
+        // The hash is one byte, so two channels may have the same, and with one key (the public default) both read the packet. The one that the
+        // envelope names goes first; a radio, which hears no name, takes the first it has.
+        var candidates = channels.Where(c => c.Hash == packet.Channel).OrderByDescending(c => c.Name == envelope.ChannelId).ToArray();
+        foreach (var channel in candidates)
         {
-            if (channel.Key.Length == 0 || channel.Hash != packet.Channel) continue;
+            if (channel.Key.Length == 0) continue;
             var plain = MeshCrypto.TransformChannel(cipher, channel.Key, packet.From, packet.Id);
             if (!TryParseData(plain, out var data) || data.Portnum == PortNum.UnknownApp) continue;
             // AES-CTR has no check of its own: with another group's key (the same channel name and hash) two bytes can parse
@@ -250,9 +253,9 @@ public static class MeshPacketCodec
 
         // A channel held without a key: a radio sends the Data bytes as they are in the encrypted field, with the hash xor(name).
         // Tried after the keyed channels, so a keyed channel with the same hash wins; the bytes must parse as a Data with a port.
-        foreach (var channel in channels)
+        foreach (var channel in candidates)
         {
-            if (channel.Key.Length != 0 || channel.Hash != packet.Channel) continue;
+            if (channel.Key.Length != 0) continue;
             if (!TryParseData(cipher, out var data) || data.Portnum == PortNum.UnknownApp) continue;
             // Anyone can write these bytes: never as a direct message text, as with the decoded form.
             if (data.Portnum == PortNum.TextMessageApp && packet.To != BroadcastAddress) continue;

@@ -48,11 +48,12 @@ internal sealed class ViewHost
         if (Services.IsAvailable) await approvals.RefreshAsync();
         await approvals.IdleAsync();
         var sync = new HistorySync(a.Mqtt.Object, Services, (_, _, _, _) => Task.CompletedTask, a.Channels, a.Conversations, a.Identity, ids, storage, approvals);
+        var location = new LocationSharingService(new GeolocationInterop(js), a.Router, storage, NullLogger<LocationSharingService>.Instance);
         await using var provider = new ServiceCollection().AddSingleton(Nav).AddSingleton(a.Conversations).AddSingleton(a.Router).AddSingleton(a.Channels).AddSingleton(a.Nodes).AddSingleton(a.Delivery)
             .AddSingleton(a.Identity).AddSingleton(a.Archive).AddSingleton(a.Mqtt.Object).AddSingleton(keyring).AddSingleton(ids).AddSingleton(js)
             .AddSingleton<IRelayServicesClient>(Services).AddSingleton(Notes.Object).AddSingleton(Ask.Object).AddSingleton<IHeldDirects>(a.Router)
             .AddSingleton(Invites).AddSingleton(new ContactInvites(a.Router, a.Conversations, Nav, a.Nodes))
-            .AddSingleton(new LocationSharingService(new GeolocationInterop(js), a.Router, storage, NullLogger<LocationSharingService>.Instance))
+            .AddSingleton(location).AddSingleton(new HistoryLinks(Services, a.Router, sync, location, NullLogger<HistoryLinks>.Instance))
             .AddSingleton(sync).AddSingleton(approvals).AddSingleton<NavigationManager>(new FixedAddress())
             .AddSingleton(new OwnLocation()).AddSingleton<Microsoft.Extensions.Logging.ILogger<Views.NodesView>>(NullLogger<Views.NodesView>.Instance)
             .BuildServiceProvider();

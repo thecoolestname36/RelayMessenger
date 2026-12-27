@@ -30,7 +30,7 @@
         @Actions
         <span class="share-actions-end">
             <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnClose">Close</button>
-            @if (_canShare)
+            @if (_canShare && Url is not null)
             {
                 <button type="button" class="btn btn-sm btn-success" @onclick="ShareAsync"><i class="bi bi-share"></i> Share…</button>
             }
@@ -41,7 +41,7 @@
 @code {
     [Parameter, EditorRequired] public string Title { get; set; } = "";
 
-    /// <summary>The link; null while it is being made.</summary>
+    /// <summary>The link; null while there is none.</summary>
     [Parameter, EditorRequired] public string? Url { get; set; }
 
     [Parameter, EditorRequired] public string QrLabel { get; set; } = "";

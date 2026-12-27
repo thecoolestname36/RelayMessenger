@@ -125,6 +125,11 @@ public sealed partial class MessageRouterService
             case WebTopic.Pin when WebMessage.ReadPin(content) is { } pin:
                 if (await TakesFromMemberAsync(me, t, id, pin.Name, pin.ShortName, relayTimeUtc).ConfigureAwait(false)) TakeChannelPin(t.FromNode, id, pin, channel, relayTimeUtc);
                 break;
+            case WebTopic.Share when WebMessage.ReadShare(content) is { } share:
+                if (!await TakesFromMemberAsync(me, t, id, share.Name, share.ShortName, relayTimeUtc).ConfigureAwait(false)) break;
+                var own = t.FromNode == me.NodeNum;
+                AddMessage(LinkNote(id, t.FromNode, own ? me.LongName : _nodes.DisplayName(t.FromNode), channel.Name, own, NotLaterThanNow(relayTimeUtc), RelayMsOf(relayTimeUtc) ?? RelayNowMs), replayed);
+                break;
         }
 
         void Show(string text, uint replyId, bool isReaction)

@@ -533,6 +533,31 @@ public class LocationSharingServiceTests
         VerifyPublished(1);
     }
 
+    [Fact]
+    public async Task SendLatest_SendsTheKnownLocationNow_ButOnlyToTheChannelThatSharesIt()
+    {
+        int Sent() => _mqtt.Invocations.ToArray().Count(i => i.Method.Name == nameof(IMqttService.PublishWebAsync) && ((string)i.Arguments[0]).StartsWith("web/1/ch/pos/"));
+        _js.Permission = "granted";
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
+        await _router.Channels.SaveAsync([new ChannelConfig("LongFast", "AQ==", 13, BroadcastPosition: true), new ChannelConfig("Quiet", "AQ==")]);
+        await _service.SendLatestAsync("LongFast"); // location is off
+        await _service.StartSharingAsync();
+        try
+        {
+            await _service.SendLatestAsync("LongFast"); // no location yet
+            Assert.Equal(0, Sent());
+            await _service.OnFixAsync(Home);
+            for (var i = 0; i < 200 && Sent() < 1; i++) await Task.Delay(10); // the first one goes out by itself
+            await _service.SendLatestAsync("Quiet");
+            Assert.Equal(1, Sent());
+            await _service.SendLatestAsync("LongFast");
+            for (var i = 0; i < 200 && Sent() < 2; i++) await Task.Delay(10);
+            Assert.Equal(2, Sent());
+            Assert.Null(_service.LastError);
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
     // --- OwnLocation: our own fix for the router and the map ---
 
     [Fact]

@@ -4,7 +4,7 @@ namespace RelayMessenger.Server.Services.History.Storage;
 
 /// <summary>
 /// What one bucket uses: packets, of which <paramref name="Unproven"/> (<see cref="StoredPacket.Proven"/>), and the stored range (relay
-/// time). No packets, and no range, for a bucket that holds only cursors or joined times.
+/// time). No packets, and no range, for a bucket that holds only cursors.
 /// </summary>
 public sealed record BucketUsage(ConversationId Bucket, int Packets, int Unproven, long? OldestMs, long? NewestMs);
 

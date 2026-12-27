@@ -1,0 +1,12 @@
+@* "Brad shared a link" as a line across a channel's thread, where the history of that link begins (docs/history-link-plan.md). No message:
+   it is not selected, answered or counted. *@
+<div class="link-note" data-testid="conv-link-note">
+    <span class="link-note-words"><i class="bi bi-link-45deg" aria-hidden="true"></i> @ThreadText.LinkShared(Name) · @Time<br><small>@ThreadText.LinkHistory</small></span>
+</div>
+
+@code {
+    /// <summary>Who shared it, null for us.</summary>
+    [Parameter, EditorRequired] public string? Name { get; set; }
+
+    [Parameter, EditorRequired] public string Time { get; set; } = "";
+}

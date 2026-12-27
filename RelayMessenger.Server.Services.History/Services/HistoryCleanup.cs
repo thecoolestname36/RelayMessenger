@@ -5,11 +5,11 @@ using RelayMessenger.Shared;
 namespace RelayMessenger.Server.Services.History.Services;
 
 /// <summary>
-/// Deletes what is stored of conversations that are approved no longer, and knows when something may be left: from before this process
+/// Deletes what is kept of conversations that are approved no longer, and knows when something may be left: from before this process
 /// started, or because the store did not answer. It does not ask what is approved, because Access, which knows, asks the rule that uses
 /// this (<see cref="HistoryApprovalRule"/>).
 /// </summary>
-public sealed class HistoryCleanup(IHistoryRepository repository, ILogger<HistoryCleanup> logger)
+public sealed class HistoryCleanup(IHistoryRepository repository, ChannelMembers members, ILogger<HistoryCleanup> logger)
 {
     private long _noted = 1; // how often something may have been left; a start counts
     private long _done;      // ... of which a pass has taken care
@@ -24,7 +24,7 @@ public sealed class HistoryCleanup(IHistoryRepository repository, ILogger<Histor
     {
         try
         {
-            foreach (var bucket in buckets) await repository.ForgetAsync(bucket, CancellationToken.None).ConfigureAwait(false);
+            foreach (var bucket in buckets) await repository.PurgeAsync(bucket, CancellationToken.None).ConfigureAwait(false);
         }
         catch (StoreUnavailableException ex)
         {
@@ -53,9 +53,10 @@ public sealed class HistoryCleanup(IHistoryRepository repository, ILogger<Histor
             // First what is there, then what is approved: a conversation approved in between is then never taken for a leftover.
             var usage = await repository.GetUsageAsync(ct).ConfigureAwait(false);
             var index = await approved.GetAsync(ct).ConfigureAwait(false);
+            members.Keep(index);
             foreach (var bucket in usage.Buckets.Select(b => b.Bucket).Where(b => !index.Owns(b)))
             {
-                var removed = await repository.ForgetAsync(bucket, ct).ConfigureAwait(false);
+                var removed = await repository.PurgeAsync(bucket, ct).ConfigureAwait(false);
                 logger.LogInformation("Deleted {Count} packets of {Bucket}, which is not approved for history.", removed, bucket);
             }
             Interlocked.Exchange(ref _done, noted);

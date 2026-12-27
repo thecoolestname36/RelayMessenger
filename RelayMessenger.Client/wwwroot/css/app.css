@@ -137,12 +137,29 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .invite-warn { color: #e6a23c; }
 .invite-warn-icon { color: #e6a23c; }
 .app-modal .invite-gone { color: #ff8f8f; }
+/* What a link proposes after joining (Shared/ChannelJoinOptions): one row with a switch each. */
+.join-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.join-row + .app-modal-actions { padding-top: 14px; border-top: 1px solid var(--line); }
+.join-row .pref-text { flex: 1 1 auto; min-width: 0; }
+.join-row .pref-text > span { display: block; }
+.join-name { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line); }
+.join-icon { flex: 0 0 auto; font-size: 1.25rem; color: var(--accent); }
+.app-modal .pref-summary.join-on { color: var(--accent); }
+.app-modal .pref-summary.join-waits { color: #e6a23c; }
+.app-modal .pref-summary.join-failed { color: #ff8f8f; }
 .share-radio { margin-top: 14px; }
 .app-modal .share-position { font-size: .9rem; color: var(--text-2); }
 /* Sharing a channel with its own key: the danger look (red bar on the left, dark red ground, #ff6b6b as in prefs.css). */
 .share-danger { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 14px; padding: 10px 12px; border-left: 4px solid #ff6b6b; border-radius: 0 6px 6px 0; background: #3d1a1a; color: var(--text); font-size: .88rem; line-height: 1.4; }
 .share-danger > i { color: #ff6b6b; font-size: 1.1rem; line-height: 1.25; }
 .share-danger strong { color: #ff6b6b; }
+/* What a link that gives history does, and whether it is made. */
+.share-note { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 14px; color: var(--text-2); font-size: .9rem; line-height: 1.4; }
+.share-note > i { color: var(--accent); font-size: 1.1rem; line-height: 1.25; }
+.share-note strong { color: var(--text); }
+.share-note.failed, .share-note.failed > i { color: #e6a23c; }
+.share-create { width: 100%; margin-bottom: 14px; }
+.share-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .share-qr { width: 216px; max-width: 100%; margin: 0 auto 14px; border-radius: 8px; overflow: hidden; }
 .share-qr svg { display: block; width: 100%; height: auto; }
 /* The share link: read-only text with a Copy chip, the whole box one button. */

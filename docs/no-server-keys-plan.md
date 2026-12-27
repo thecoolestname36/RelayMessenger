@@ -91,9 +91,10 @@ service accounts only (2.6). A radio speaks MQTT 3.1.1 and can neither send nor 
 | `app-chan` | channel texts only | the channel's key id (64 hex) | 64 |
 | `app-sig` | channel texts only | the text signature, standard base64 | 88 |
 | `app-to` | **every** PKI packet a web app sends: text, reply, reaction, acknowledgment, a shared position | the recipient's identity **public** key (64 hex) | 64 |
+| `app-link` | a channel's `share` on `web/` (since 2026-12-25, [history-link-plan.md](history-link-plan.md)) | the link's **public** key (64 hex) | 64 |
 
 - No header on a channel's reaction, position, NodeInfo, waypoint or acknowledgment, on anything of a keyless channel, or
-  on anything on `web/` (its topic already names both public keys and the kind).
+  on anything else on `web/` (its topic already names both public keys and the kind).
 - A resend carries the same headers: the packet id, the sender and the recipient do not change.
 
 ### 2.5 Code contract (made in Phase 0, then frozen)

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services.Approvals;
+using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Client.Services.RelayServices;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
@@ -477,6 +478,8 @@ public sealed class HistorySync : IDisposable
             await PrepareAsync(ct).ConfigureAwait(false);
             if (gen != _gen) return;
 
+            var begun = await UseLinksAsync(ct).ConfigureAwait(false); // first: what it is served then goes back to when the link was made
+            if (gen != _gen) return;
             var entries = BuildSet();
             var answer = await SyncAsync(entries, ct).ConfigureAwait(false);
             if (gen != _gen) return;
@@ -506,6 +509,7 @@ public sealed class HistorySync : IDisposable
                 _set = entries.ToDictionary(e => e.Id, StringComparer.Ordinal);
                 _added.Clear();
                 foreach (var a in added) _added.Add(a);
+                foreach (var id in begun.Intersect(loaded).Except(result.Joined)) JoinAnewLocked(id, now);
                 _ready = true;
                 AfterBookChangeLocked();
             }
@@ -652,9 +656,11 @@ public sealed class HistorySync : IDisposable
             var me = _identity.Current;
             if (me is null || _book is null || _book.Node != me.UserId) return; // a new identity: the reconnect starts afresh
 
+            var begun = await UseLinksAsync(ct).ConfigureAwait(false);
+            if (gen != _gen) return;
             var entries = BuildSet();
             var next = entries.ToDictionary(e => e.Id, StringComparer.Ordinal);
-            if (SameSet(old, next)) return;
+            if (begun.Count == 0 && SameSet(old, next)) return;
 
             var answer = await SyncAsync(entries, ct).ConfigureAwait(false);
             if (gen != _gen) return;
@@ -678,6 +684,11 @@ public sealed class HistorySync : IDisposable
                 {
                     if (!next.ContainsKey(id) && book.Leave(id)) holesChanged = true;
                 }
+                foreach (var id in begun.Where(id => old.ContainsKey(id) && next.ContainsKey(id)))
+                {
+                    JoinAnewLocked(id, now);
+                    holesChanged = true;
+                }
                 foreach (var (id, n) in next)
                 {
                     if (old.ContainsKey(id)) continue;
@@ -698,6 +709,43 @@ public sealed class HistorySync : IDisposable
             if (holesChanged) StartStream(ct);
         }
         finally { _gate.Release(); }
+    }
+
+    // A channel this device follows already, whose history now begins earlier: all of it is asked for again, and what is here is dropped as a repeat.
+    private void JoinAnewLocked(string id, long now)
+    {
+        _book!.Leave(id);
+        _book.Join(id, now);
+    }
+
+    // ---- A link that gives history (docs/history-link-plan.md) ----
+
+    /// <summary>
+    /// Shows the server the links this device joined with, and returns every side of the channels whose history begins earlier for it. A key
+    /// the server took, or refused for good, is dropped; while the server cannot be asked it stays for the next time.
+    /// </summary>
+    private async Task<IReadOnlyCollection<string>> UseLinksAsync(CancellationToken ct)
+    {
+        var begun = new List<string>();
+        foreach (var channel in _channels.Configs.Where(c => c.LinkKey is not null).ToArray())
+        {
+            var answer = HistoryLinkKey.TryParse(channel.LinkKey, out var key) ? await UseLinkAsync(channel, key, ct).ConfigureAwait(false) : null;
+            if (answer is { Ok: false } no && no.Status is not (400 or 403 or 404)) continue;
+            if (answer is { Ok: true }) begun.AddRange(_ids.SidesOf(ConversationKey.ForChannel(channel.Name)).Select(id => id.ToString()));
+            else _logger.LogInformation("The server does not take the link this channel was joined with; it is served from now on");
+            await _channels.DropLinkKeyAsync(channel.Name, channel.LinkKey!, ct).ConfigureAwait(false);
+        }
+        return begun;
+    }
+
+    /// <summary>Asks the server to serve us this channel from when the link with <paramref name="key"/> was made. Sends a signature, never the key.</summary>
+    internal async Task<ServicesResult> UseLinkAsync(ChannelConfig channel, HistoryLinkKey key, CancellationToken ct = default)
+    {
+        var me = await _identity.GetAsync(ct).ConfigureAwait(false);
+        if (_ids.DirectSide(channel) is not { ChannelId: { } channelId } side || _ids.ProofFor(channel, side) is not { } proof)
+            return new ServicesResult(0);
+        return await _services.SendAsync(HttpMethod.Post, ServicesRoutes.HistoryLinks,
+            new HistoryLinkRequest(proof, key.Id, Convert.ToBase64String(key.Sign(channelId, me.PublicKey))), ct).ConfigureAwait(false);
     }
 
     private static bool SameSet(Dictionary<string, SetEntry> a, Dictionary<string, SetEntry> b)

@@ -273,6 +273,24 @@ public sealed class MeshIdentityService
         return identity;
     }
 
+    private const string DefaultLongName = "Relay ";
+
+    /// <summary>The names are still the ones the app made up ("Relay 63da"): the user has not said who they are.</summary>
+    public static bool HasDefaultName(MeshIdentity id)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        return id.ShortName is { Length: 4 } hex && hex.All(char.IsAsciiHexDigitLower) && id.LongName == DefaultLongName + hex;
+    }
+
+    /// <summary>A short name for a long one: its first letters, or the first of each word; null when none fits.</summary>
+    public static string? ShortNameFor(string longName)
+    {
+        ArgumentNullException.ThrowIfNull(longName);
+        var words = longName.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var from = words.Length < 2 ? longName : string.Concat(words.Select(w => System.Globalization.StringInfo.GetNextTextElement(w)));
+        return Utf8Text.Cut(from, MaxShortNameBytes) is { Length: > 0 } name ? name : null;
+    }
+
     private static MeshIdentity Generate()
     {
         MeshIdentity id;
@@ -280,7 +298,7 @@ public sealed class MeshIdentityService
         while (!MeshNodeNumber.IsUsable(id.NodeNum)); // a reserved number (about 1 in a billion): another key
 
         var hex = $"{id.NodeNum:x8}"[^4..];
-        return id with { LongName = "Relay " + hex, ShortName = hex };
+        return id with { LongName = DefaultLongName + hex, ShortName = hex };
     }
 
     private async Task PersistAsync(MeshIdentity id)

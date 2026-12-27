@@ -262,6 +262,10 @@ public static class ThreadText
     /// <summary>The label of a DM's settings pill: the mode first, then what <paramref name="more"/> says (history, notifications; empty or starting with " · ").</summary>
     public static string DirectPillLabel(DeliveryMode mode, string more) => $"Message settings · {mode}{more}";
 
+    /// <summary>The line where the history of a channel link begins; <paramref name="name"/>: who shared it, null for us.</summary>
+    public static string LinkShared(string? name) => $"{name ?? "You"} shared a link";
+    public const string LinkHistory = "Its history starts here";
+
     public const string JoinTitle = "Join a channel or add a contact from a link";
     public const string JoinPrompt = "Paste a channel or contact link from RelayMessenger, or a channel link from a Meshtastic app (meshtastic.org/e/#…).";
     public const string JoinLabel = "Link";

@@ -17,6 +17,15 @@ internal sealed class FakeApprovals : IApprovals
 
     public Task<bool> IsApprovedAsync(string what, KeyedConversationId conversation, CancellationToken ct = default) => Task.FromResult(Of(what).Contains(conversation));
 
+    /// <summary>A channel's Direct side is in every approval of Access, so it is named also when a test approved the other side alone.</summary>
+    public Task<IReadOnlyList<KeyedConversationId>> GetSidesAsync(string what, KeyedConversationId conversation, CancellationToken ct = default)
+    {
+        if (!Of(what).Contains(conversation)) return Task.FromResult<IReadOnlyList<KeyedConversationId>>([]);
+        if (conversation.IsMessage) return Task.FromResult<IReadOnlyList<KeyedConversationId>>([conversation]);
+        var direct = Chans.DirectSide(conversation);
+        return Task.FromResult<IReadOnlyList<KeyedConversationId>>([direct, .. Of(what).Where(id => id is { IsMessage: false, ChannelId: null } && Chans.DirectSide(id) == direct)]);
+    }
+
     public Task<IReadOnlyList<KeyedConversationId>> GetApprovedAsync(string what, CancellationToken ct = default) => Task.FromResult(Of(what));
 
     public Task<IReadOnlyList<KeyedConversationId>> GetApprovedMessagesAsync(string what, byte[] key, CancellationToken ct = default)
