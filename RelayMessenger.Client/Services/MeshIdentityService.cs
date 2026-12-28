@@ -86,7 +86,7 @@ public sealed class MeshIdentityService
         try
         {
             if (await _storage.GetItemAsync(ChannelNamesKey).ConfigureAwait(false) is { Length: > 0 } json
-                && JsonSerializer.Deserialize<Dictionary<string, string>>(json) is { } saved) return saved;
+                && JsonSerializer.Deserialize<Dictionary<string, string>>(json, AppJson.Plain) is { } saved) return saved;
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Reading the names announced per channel failed"); }
         return [];
@@ -95,7 +95,7 @@ public sealed class MeshIdentityService
     /// <summary>Saves what <see cref="GetChannelNamesAsync"/> reads. Never throws.</summary>
     public async Task SetChannelNamesAsync(IReadOnlyDictionary<string, string> names)
     {
-        try { await _storage.SetItemAsync(ChannelNamesKey, JsonSerializer.Serialize(names)).ConfigureAwait(false); }
+        try { await _storage.SetItemAsync(ChannelNamesKey, JsonSerializer.Serialize(names, AppJson.Plain)).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the names announced per channel failed"); }
     }
 
@@ -171,7 +171,7 @@ public sealed class MeshIdentityService
     }
 
     /// <summary>The saved form: the private key and the names. The public key and the node number follow from the private key.</summary>
-    private sealed record StoredIdentity(string LongName, string ShortName, string PrivateKey);
+    internal sealed record StoredIdentity(string LongName, string ShortName, string PrivateKey);
 
     public Task<MeshIdentity> GetAsync(CancellationToken ct = default)
     {
@@ -248,7 +248,7 @@ public sealed class MeshIdentityService
             var json = await _storage.GetItemAsync(StorageKey).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(json))
             {
-                var s = JsonSerializer.Deserialize<StoredIdentity>(json);
+                var s = JsonSerializer.Deserialize<StoredIdentity>(json, AppJson.Plain);
                 if (s is not null)
                 {
                     var loaded = MeshIdentity.FromPrivateKey(ParsePrivateKey(s.PrivateKey),
@@ -303,7 +303,7 @@ public sealed class MeshIdentityService
 
     private async Task PersistAsync(MeshIdentity id)
     {
-        var json = JsonSerializer.Serialize(new StoredIdentity(id.LongName, id.ShortName, Convert.ToBase64String(id.PrivateKey)));
+        var json = JsonSerializer.Serialize(new StoredIdentity(id.LongName, id.ShortName, Convert.ToBase64String(id.PrivateKey)), AppJson.Plain);
         await _storage.SetItemAsync(StorageKey, json).ConfigureAwait(false);
     }
 

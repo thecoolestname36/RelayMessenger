@@ -1,4 +1,3 @@
-@page "/"
 @implements IDisposable
 @inject AppNavigationState Nav
 @inject IMqttService Mqtt
@@ -8,6 +7,8 @@
 @inject NavigationManager NavManager
 @inject ConversationService Conversations
 @inject MessageRouterService Router
+@inject SavedList Saved
+@inject RelayMessenger.Client.Interops.IScreen Screen
 @* Created here so it exists from the start and sees every connect (history sync, docs/history-sync-plan.md). *@
 @inject RelayMessenger.Client.Services.History.HistorySync HistorySync
 @inject IStorageInterop Storage
@@ -109,7 +110,8 @@
         {
         @* .app-page keeps pages a readable width on wide screens. *@
         <div class="app-page @(Nav.CurrentView is AppView.Conversations or AppView.Nodes ? "app-page-wide" : "")">
-        @switch (Nav.CurrentView)
+        @if (IsNew(Nav.CurrentView)) { <PageSkeleton View="Nav.CurrentView" /> }
+        else switch (Nav.CurrentView)
         {
             case AppView.Conversations:
                 <ConversationsView />
@@ -126,7 +128,7 @@
         }
         </div>
         }
-        @* The map stays mounted so the map keeps its state; it is only hidden. With the chat docked (the map's Chat
+        @* Once opened, the map stays mounted so the map keeps its state; it is only hidden. With the chat docked (the map's Chat
            button) the conversations sit above the map on phones and left of it on wide screens; they are mounted only
            while the Map tab shows, so a thread is open in one place at a time. *@
         <div class="app-map-host @(Nav.CurrentView == AppView.Map ? "" : "app-hidden")">
@@ -136,7 +138,8 @@
                     <section class="map-chat" aria-label="Conversations"><ConversationsView Docked="true" /></section>
                 }
                 <div class="map-pane">
-                    <MapView IsActive="@(Nav.CurrentView == AppView.Map)" />
+                    @if (!IsNew(AppView.Map)) { <MapView IsActive="@(Nav.CurrentView == AppView.Map)" /> }
+                    else if (Nav.CurrentView == AppView.Map) { <PageSkeleton View="AppView.Map" /> }
                 </div>
             </div>
         </div>
@@ -169,10 +172,13 @@
 </div>
 
 @* Asks before joining the channels of an invite link (opened with #channel=..., or pasted in Conversations). *@
-<ChannelJoinDialog />
-<ContactLinkDialog />
-<LocationAsk />
-<NotificationAsk />
+@if (_popups)
+{
+    <ChannelJoinDialog />
+    <ContactLinkDialog />
+    <LocationAsk />
+    <NotificationAsk />
+}
 <ConnLightDefs />
 
 @code {
@@ -219,6 +225,7 @@
     private const string SidebarKey = "nav_sidebar";
     private string? _sidebar; // "expanded", "collapsed" or null (by screen width)
     private int _unread;
+    private bool _popups; // made after the first screen
 
     private string SidebarClass => _sidebar switch
     {
@@ -348,7 +355,7 @@
         Updates.OnChanged += Refresh;
         Location.OnChanged += Refresh;
         // Unread counts change per packet while history loads: refresh a few times a second at most.
-        _throttle = new RefreshThrottle(() => InvokeAsync(() => { _unread = Conversations.TotalUnread; UpdateSyncSince(); StateHasChanged(); }), TimeSpan.FromMilliseconds(250));
+        _throttle = new RefreshThrottle(() => InvokeAsync(() => { _unread = Conversations.TotalUnread; UpdateSyncSince(); StateHasChanged(); }), () => TimeSpan.FromMilliseconds(HistorySync.IsStreaming ? 750 : 250));
         Conversations.OnChanged += _throttle.Request;
         HistorySync.OnChanged += _throttle.Request;
         UpdateSyncSince();
@@ -367,9 +374,35 @@
         await Updates.StartAsync(served);
     }
 
+    // ---- A page's first opening ----
+
+    // Building a page for the first time takes .NET a few tenths of a second on a phone, so the tap shows its outline (Shared/PageSkeleton) at once. Later
+    // openings are quick, and an outline would only flicker. Nodes and messages are waited for, too: a tap right after the start can be before them.
+    private readonly HashSet<AppView> _opened = [AppView.Conversations];
+    private bool _opening;
+
+    private bool IsNew(AppView view) => !_opened.Contains(view);
+
+    private async Task OpenNewAsync()
+    {
+        if (_opening) return;
+        _opening = true;
+        try
+        {
+            while (IsNew(Nav.CurrentView))
+            {
+                await Screen.PaintedAsync();
+                await Router.WhenRestoredAsync();
+                _opened.Add(Nav.CurrentView);
+                StateHasChanged();
+            }
+        }
+        finally { _opening = false; }
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
+        if (!firstRender) { await OpenNewAsync(); return; }
         var links = TakeLinks(); // cleans the address first: Back's first entry must not hold a link
         var open = TakeOpen();
         // The phone's Back button steps back through tabs, threads and screens instead of leaving the app. Started before the
@@ -377,15 +410,20 @@
         Back.LinkArrived += OnLinkArrived;
         Back.ThreadExists = ThreadExists;
         await Back.StartAsync();
+        // The page was loaded again in this tab (a phone dropped it in the background, a reload, an update): back to the view
+        // the user left. A link or a tapped notification says where to go instead.
+        var asked = links.Any || open is not null;
+        if (!asked) Back.RestoreView();
+        _popups = true;
+        StateHasChanged();
+        // Nothing waits for the rest: the conversations are read and drawn first.
+        if (!asked) { await Router.WhenRestoredAsync(); await Screen.PaintedAsync(); }
         // Push notifications (does nothing in a build without a push service): first, because joining with a link may ask
         // about them, and that needs the browser's permission as it is.
         await Notifications.StartAsync();
         if (links.Channel is not null) await OfferInviteAsync(links.Channel);
         if (links.Contact is not null) await OpenContactAsync(links.Contact);
         if (open is not null) await Notifications.OpenAsync(open);
-        // The page was loaded again in this tab (a phone dropped it in the background, a reload, an update): back to the view
-        // the user left, once the threads kept on this device are known. A link or a tapped notification says where to go instead.
-        if (!links.Any && open is null) await RestoreViewAsync();
         // Back in the foreground (an installed app resumed, a tab switched back to) or back online: check the relay
         // connection and look for a new release.
         _self = DotNetObjectReference.Create(this);
@@ -395,15 +433,9 @@
 
     private DotNetObjectReference<Index>? _self;
 
-    private async Task RestoreViewAsync()
-    {
-        await Router.WhenRestoredAsync(); // never fails: it also completes when loading did
-        Back.RestoreView();
-    }
-
-    // Until the threads kept on this device are back, nothing counts as gone.
+    // Until the threads kept on this device are back the saved list says which there are; without one nothing counts as gone.
     private bool ThreadExists(ConversationKey key)
-        => !Router.WhenRestoredAsync().IsCompleted
+        => !Router.IsRestored && Saved.Cards is null
            || (key.Channel is { } name ? Channels.Find(name) is not null : Conversations.GetConversations().Any(c => c.Key == key));
 
     [JSInvokable]

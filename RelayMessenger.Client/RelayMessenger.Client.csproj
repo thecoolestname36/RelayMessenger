@@ -8,6 +8,8 @@
     <StaticWebAssetProjectMode>Default</StaticWebAssetProjectMode>
     <RootNamespace>RelayMessenger.Client</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- The settings are bound by code made at build time, not by reflection: faster at every start. -->
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
     <!-- Resolves the #[.{fingerprint}] placeholder on Blazor's own script and fills the import map in index.html.
          Our own css/js get ?v=<release version> after publish (build/CacheBusting.targets). -->
     <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
@@ -50,6 +52,25 @@
     <TrimmableAssembly Include="LibUsbDotNet.LibUsbDotNet" />
     <TrimmableAssembly Include="Linux.Bluetooth" />
     <TrimmableAssembly Include="Tmds.DBus" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Not needed for the first screen: Interops/LaterLibraries fetches them once it shows (the same names there). Only what is large, and only
+         where the code that uses it waits for them first. -->
+    <BlazorWebAssemblyLazyLoad Include="Microsoft.AspNetCore.Connections.Abstractions.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="Microsoft.AspNetCore.Http.Connections.Client.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="Microsoft.AspNetCore.Http.Connections.Common.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="Microsoft.AspNetCore.SignalR.Client.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="Microsoft.AspNetCore.SignalR.Client.Core.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="Microsoft.AspNetCore.SignalR.Common.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="Microsoft.AspNetCore.SignalR.Protocols.Json.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="Microsoft.Extensions.Features.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="System.Net.ServerSentEvents.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="System.Private.Xml.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="System.Private.Xml.Linq.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="System.Xml.Linq.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="System.Xml.ReaderWriter.wasm" />
+    <BlazorWebAssemblyLazyLoad Include="System.Xml.XDocument.wasm" />
   </ItemGroup>
 
   <Import Project="build/CacheBusting.targets" />

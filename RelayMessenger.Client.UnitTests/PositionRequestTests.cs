@@ -783,14 +783,14 @@ public class PositionRequestTests
     public async Task TheRecordedChannels_SurviveAReload()
     {
         var storage = new MemoryStorage();
-        var a = new NodeService(NullLogger<NodeService>.Instance, storage);
+        var a = new NodeService(NullLogger<NodeService>.Instance, storage, new JsonRows(storage));
         var t = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
         a.UpdateUser(new MeshUser(5, "Five", "F", null, "", t), t, "Private"); // named: a saved record
         a.NoteHeardOn(6, "LongFast", t);
         a.UpdateUser(new MeshUser(6, "Six", "S", null, "", t.AddMinutes(-1)), t, null); // no NODEINFO channel: only heard-on
         await a.SaveNowAsync();
 
-        var b = new NodeService(NullLogger<NodeService>.Instance, storage);
+        var b = new NodeService(NullLogger<NodeService>.Instance, storage, new JsonRows(storage));
         await b.LoadAsync();
 
         Assert.Equal("Private", b.GetRecordedChannel(5));

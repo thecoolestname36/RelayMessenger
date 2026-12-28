@@ -10,7 +10,7 @@ export function watch(marker, ref) {
     if (!marker) return;
     observer = new IntersectionObserver(entries => {
         if (entries[entries.length - 1].isIntersecting) ref.invokeMethodAsync('OnListEnd').catch(() => { });
-    });
+    }, { rootMargin: '0px 0px 600px 0px' });
     observer.observe(marker);
 }
 

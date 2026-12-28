@@ -84,12 +84,13 @@
                             <span class="conv-preview">@c.Subtitle</span>
                             @* Only what is on is marked: no mark means off. *@
                             @* The same icons as in the thread's settings pill, so that they mean the same. *@
-                            @if (HistoryStored(c.Key))
+                            @* They need the conversation's id, a channel's keys: not worked out before the first screen. *@
+                            @if (Router.IsRestored && HistoryStored(c.Key))
                             {
                                 var stored = new ConversationStatus(string.Empty, true);
                                 <i class="bi @HistoryNotice.CloudIcon(stored) conv-mark" role="img" aria-label="@HistoryNotice.CloudLabel(stored)" title="@HistoryNotice.CloudLabel(stored)" data-testid="conv-mark-history"></i>
                             }
-                            @if (NotificationsOn(c.Key)) { <i class="bi bi-bell-fill conv-mark" role="img" aria-label="Notifications are on" title="Notifications are on" data-testid="conv-mark-bell"></i> }
+                            @if (Router.IsRestored && NotificationsOn(c.Key)) { <i class="bi bi-bell-fill conv-mark" role="img" aria-label="Notifications are on" title="Notifications are on" data-testid="conv-mark-bell"></i> }
                             @if (c.UnreadCount > 0) { <span class="conv-badge" aria-label="@c.UnreadCount unread">@c.UnreadCount</span> }
                         </div>
                     </div>
@@ -195,6 +196,9 @@
 
         @* A tap on empty space in the thread ends a selection of messages (and its quick row and emoji slot); taps on a message,
            its chips, its quick row or its sender line stop here and keep their own meaning. *@
+        @if (!Router.IsRestored) { <ThreadSkeleton /> }
+        else
+        {
         <div class="conv-messages" @ref="_messages" @onclick="ClearMessageSelection">
             @* column-reverse keeps the newest message in view without JS. It also anchors the reading position: the scroll
                offset is measured from the bottom, so messages added above (older ones, from a history stream) leave what
@@ -335,6 +339,7 @@
             @* Scrolling it into view (threadTop.js) shows more of what is in memory, then asks for what lies below it. *@
             <div class="conv-top" aria-hidden="true"></div>
         </div>
+        }
 
         @if (key.DirectNode is { } requestPeer && Conversations.IsRequest(requestPeer))
         {
@@ -353,7 +358,7 @@
         var shareOffered = ShareComposer.Offered(key.IsMessage, false, canSend);
         var shareOpen = shareOffered && _share.IsOpen;
         <div class="conv-composer" @onfocusin="ComposerFocusIn" @onfocusout="() => _focusInComposer = false" @onkeydown="OnComposerKey">
-            @if (Router.BlockOf(key) is var block and not SendBlock.None)
+            @if (Router.IsRestored && Router.BlockOf(key) is var block and not SendBlock.None)
             {
                 var peerNode = key.DirectNode!.Value;
                 var approval = block == SendBlock.NotApproved && !Router.CannotAskForBroadcast ? Router.BroadcastApproval(key) : null;
@@ -439,7 +444,7 @@
                             data-testid="@(shareOpen ? "conv-share-send" : null)" aria-label="@(shareOpen ? _share.SendLabel : "Send")" aria-busy="@(shareOpen ? (_share.IsGetting ? "true" : "false") : null)"
                             data-g="@(shareOffered && !shareOpen ? "send" : null)" @onmousedown:preventDefault @onclick="SendButtonClickAsync"
                             @oncontextmenu="OpenShareMode" @oncontextmenu:preventDefault="@shareOffered"
-                            disabled="@(shareOpen ? _share.IsGetting : !ShareComposer.SendEnabled(canSend, shareOffered, sending, string.IsNullOrWhiteSpace(text), ByteCount > MaxBytes))">
+                            disabled="@(shareOpen ? _share.IsGetting : !ShareComposer.SendEnabled(canSend && Router.IsRestored, shareOffered && Router.IsRestored, sending, string.IsNullOrWhiteSpace(text), ByteCount > MaxBytes))">
                         @if (shareOffered)
                         {
                             <span class="conv-send-label" aria-hidden="true">@_share.SendLabel</span>
@@ -589,6 +594,7 @@
 
     private void SelectConversation(ConversationKey key)
     {
+        if (!Router.IsRestored) return; // what would be deleted is still being read
         _selMsgs.Clear();
         _selConvs.Add(key); // adds only: a long press that also raises a context menu must not undo itself
     }
@@ -656,7 +662,7 @@
     [JSInvokable]
     public Task OnSwipe(string id) => InvokeAsync(() =>
     {
-        if (MessageTombstones.KeyOf(id) is { } key && !SelectingConversations)
+        if (MessageTombstones.KeyOf(id) is { } key && !SelectingConversations && Router.IsRestored)
         {
             _selConvs.Clear();
             _selConvs.Add(key);
@@ -761,7 +767,7 @@
     private async Task WatchThreadTopAsync()
     {
         var key = Nav.OpenThread;
-        if (Equals(key, _watchedKey) || _disposed) return;
+        if (Equals(key, _watchedKey) || _disposed || !Router.IsRestored) return; // no messages to watch the top of yet
         _watchedKey = key;
         if (key is null || _self is null) return; // the thread's element is gone; its observer goes with it
         try
@@ -787,6 +793,7 @@
         if (_visible.Count <= _shown) return false;
         _shown += HistoryNotice.ThreadPage;
         _topVisible = false;
+        _watchedKey = null; // watched anew after this render: it says at once when the top is still near
         return true;
     }
 
@@ -882,11 +889,11 @@
         return local.Date == DateTime.Now.Date ? local.ToString("t") : local.ToString("MMM d");
     }
 
-    private bool HasShortName(uint node) => !string.IsNullOrWhiteSpace(Nodes.GetUser(node)?.ShortName);
+    private bool HasShortName(uint node) => !string.IsNullOrWhiteSpace(Conversations.ShortNameOf(node));
 
     private string ShortName(uint node)
     {
-        var s = Nodes.GetUser(node)?.ShortName;
+        var s = Conversations.ShortNameOf(node);
         return string.IsNullOrWhiteSpace(s) ? MeshPacketCodec.FormatNodeId(node)[^4..] : s;
     }
 
@@ -907,12 +914,13 @@
     /// <summary>The conversation id Relay Services know (channel: name, hash and signing key; DM: the two public keys); null for a DM whose other key is not known.</summary>
     private string? ServicesId(ConversationKey key) => Ids.For(key)?.ToString();
 
-    private bool CanSend(ConversationKey key) => Router.BlockOf(key) == SendBlock.None;
+    // Right after the start, while the nodes are still being read, nothing is known to be in the way: the field takes text, and Send waits (IsRestored).
+    private bool CanSend(ConversationKey key) => !Router.IsRestored || Router.BlockOf(key) == SendBlock.None;
 
     protected override void OnInitialized()
     {
         // Chat and node changes come in bursts during a catch-up: re-render a few times a second, not per packet.
-        _throttle = new RefreshThrottle(() => InvokeAsync(() => { SyncThread(); GrowAtTop(); StateHasChanged(); }));
+        _throttle = new RefreshThrottle(() => InvokeAsync(() => { SyncThread(); GrowAtTop(); StateHasChanged(); }), () => TimeSpan.FromMilliseconds(Sync.IsStreaming ? 750 : 150));
         Conversations.OnChanged += _throttle.Request;
         Sync.OnChanged += _throttle.Request;        // a hole opened or closed ("Loading earlier messages…")
         Sync.StatusesChanged += _throttle.Request;  // the header's history cloud
@@ -928,6 +936,20 @@
         Approvals.Changed += _throttle.Request;        // the cards' history mark
         Router.OnBroadcastChanged += _throttle.Request; // an approval: what can be written, and how it goes
         _ = Router.StartAsync();
+        if (!Router.IsRestored) _ = DrawRestoredAsync();
+    }
+
+    // The list was drawn as it was saved; now the nodes and messages are there.
+    private async Task DrawRestoredAsync()
+    {
+        await Router.WhenRestoredAsync();
+        await InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            SyncThread();
+            if (lastOpen is { } open) Opened(open);
+            StateHasChanged();
+        });
     }
 
     private void OnConnection(bool _) => _throttle?.Request();
@@ -949,17 +971,23 @@
             _selMsgs.Clear();
             text = Nav.TakeUnsentText(lastOpen);
             sendError = null;
-            // A request waits for the user's answer: nothing asks until it is approved.
-            if (lastOpen is { DirectNode: { } from } opened && !Conversations.IsRequest(from)) AskToNotify(opened);
             if (lastOpen is { Channel: { } added } made && Nav.TakeShare(made)) _sharing = Channels.Find(added);
-            // What the phone still shows for this thread was just read here (the app's return to the front does the same).
-            if (lastOpen is { } shown) _ = ChatNotes.CloseShownAsync(shown);
+            if (lastOpen is { } opened && Router.IsRestored) Opened(opened);
         }
         if (lastOpen is { } k)
         {
             Conversations.EnsureThread(k);
             Conversations.MarkRead(k);
         }
+    }
+
+    // A thread was opened and its messages are there.
+    private void Opened(ConversationKey key)
+    {
+        // A request waits for the user's answer: nothing asks until it is approved.
+        if (key.DirectNode is { } from && !Conversations.IsRequest(from)) AskToNotify(key);
+        // What the phone still shows for this thread was just read here (the app's return to the front does the same).
+        _ = ChatNotes.CloseShownAsync(key);
     }
 
     /// <summary>A push-enabled DM opened while the browser has not been asked yet: the popup (the service decides whether it shows).</summary>
@@ -1027,7 +1055,7 @@
 
     private void OpenShareMode()
     {
-        if (!ShareOffered || sending) return;
+        if (!ShareOffered || sending || !Router.IsRestored) return;
         sendError = null;
         _share = _share.OpenShare(DateTime.UtcNow);
     }
@@ -1100,7 +1128,7 @@
 
     private async Task SendAsync()
     {
-        if (Nav.OpenThread is not { } key || sending || string.IsNullOrWhiteSpace(text) || ByteCount > MaxBytes || !CanSend(key)) return;
+        if (Nav.OpenThread is not { } key || sending || !Router.IsRestored || string.IsNullOrWhiteSpace(text) || ByteCount > MaxBytes || !CanSend(key)) return;
         sending = true;
         sendError = null;
         try

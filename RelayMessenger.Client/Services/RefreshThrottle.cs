@@ -8,16 +8,18 @@ namespace RelayMessenger.Client.Services;
 public sealed class RefreshThrottle : IDisposable
 {
     private readonly Func<Task> _refresh;
-    private readonly TimeSpan _interval;
+    private readonly Func<TimeSpan> _interval;
     private readonly object _gate = new();
     private bool _scheduled;
     private bool _disposed;
     private long? _lastRunTicks;
 
-    public RefreshThrottle(Func<Task> refresh, TimeSpan? interval = null)
+    public RefreshThrottle(Func<Task> refresh, TimeSpan? interval = null) : this(refresh, () => interval ?? TimeSpan.FromMilliseconds(150)) { }
+
+    public RefreshThrottle(Func<Task> refresh, Func<TimeSpan> interval)
     {
         _refresh = refresh ?? throw new ArgumentNullException(nameof(refresh));
-        _interval = interval ?? TimeSpan.FromMilliseconds(150);
+        _interval = interval;
     }
 
     /// <summary>Asks for a refresh; cheap to call for every change.</summary>
@@ -35,7 +37,7 @@ public sealed class RefreshThrottle : IDisposable
     {
         try
         {
-            var waitMs = _lastRunTicks is { } last ? last + (long)_interval.TotalMilliseconds - Environment.TickCount64 : 0;
+            var waitMs = _lastRunTicks is { } last ? last + (long)_interval().TotalMilliseconds - Environment.TickCount64 : 0;
             if (waitMs > 0) await Task.Delay(TimeSpan.FromMilliseconds(waitMs)).ConfigureAwait(false);
             else await Task.Yield();
         }

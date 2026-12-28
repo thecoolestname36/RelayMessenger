@@ -11,7 +11,7 @@ export function watch(box, ref) {
     if (!top) return;
     const observer = new IntersectionObserver(entries => {
         ref.invokeMethodAsync('OnThreadTop', entries[entries.length - 1].isIntersecting).catch(() => { });
-    }, { root: box });
+    }, { root: box, rootMargin: '600px 0px 0px 0px' });
     observer.observe(top);
     watches.set(box, observer);
 }

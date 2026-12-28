@@ -44,7 +44,7 @@ public static class HistoryNotice
     /// Messages a thread draws at first, and how many more each time its top is reached. Memory may hold far more, and
     /// drawing thousands of bubbles on every refresh would lock the page.
     /// </summary>
-    public const int ThreadPage = 500;
+    public const int ThreadPage = 40;
 
     /// <summary>The newest <paramref name="count"/> messages, newest first (the order the column-reverse list wants).</summary>
     public static IEnumerable<ChatMessage> NewestFirst(IReadOnlyList<ChatMessage> messagesOldestFirst, int count)

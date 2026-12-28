@@ -266,7 +266,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
             .Concat(_approvals.StoredMessages().Select(k => new ChatEntry($"dm:{k.DirectNode}", null, true)))
             .OrderBy(c => c.Key, StringComparer.Ordinal)
             .ToArray();
-        var listed = JsonSerializer.Serialize(chats);
+        var listed = JsonSerializer.Serialize(chats, AppJson.Plain);
         lock (_gate)
         {
             if (listed == _listed) return;
@@ -407,7 +407,7 @@ public sealed class NotificationService : IChatNotifications, IDisposable
 
     private static T? TryRead<T>(string json) where T : class
     {
-        try { return JsonSerializer.Deserialize<T>(json); }
+        try { return JsonSerializer.Deserialize<T>(json, AppJson.Plain); }
         catch (JsonException) { return null; }
     }
 

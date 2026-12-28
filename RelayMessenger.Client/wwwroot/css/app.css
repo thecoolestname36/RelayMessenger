@@ -270,6 +270,31 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; ba
 .boot-name { width: 38%; height: 14px; }
 .boot-preview { width: 72%; height: 12px; }
 @media (min-width: 1024px) { .boot-list { width: 340px; height: 100%; border-right: 1px solid var(--line); } }
+/* A page on its first opening (Shared/PageSkeleton) and a conversation whose messages are still being read (Shared/ThreadSkeleton): the
+   outline has the places and sizes of what comes, so nothing jumps. */
+.page-skel { height: 100%; overflow: hidden; }
+.skel-name { width: 38%; height: 13px; }
+.skel-note { width: 66%; height: 11px; }
+.skel-nodes { padding: 0 12px; }
+.skel-stats { display: flex; align-items: center; gap: 14px; height: 40px; padding: 8px 8px 0; }
+.skel-stats .boot-block { width: 62px; height: 12px; }
+.skel-filter { height: 48px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 24px; background: var(--surface); }
+.skel-node { display: flex; flex-direction: column; justify-content: space-between; height: 112px; margin-bottom: 10px; padding: 14px 15px; border: 1px solid #4a4a4a; border-radius: 14px; background: var(--surface); }
+.skel-node > div { display: flex; align-items: center; gap: 14px; }
+.skel-chip { width: 60px; height: 32px; }
+@media (min-width: 1024px) { .skel-nodes { width: 380px; } }
+.skel-map { display: flex; align-items: center; gap: 8px; height: 53px; padding: 0 12px; background: var(--surface); }
+.skel-map .boot-block { width: 110px; height: 12px; margin-right: auto; }
+.skel-map i { width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 50%; }
+.skel-title { padding: 20px 20px 9px; }
+.skel-title:first-child { padding-top: 34px; }
+.skel-title .boot-block { width: 72px; height: 14px; }
+.skel-pref { display: flex; align-items: center; gap: 14px; height: 75px; margin: 0 16px 6px; padding: 0 17px; border-radius: 6px; background: var(--surface); }
+.skel-pref > .boot-block { flex: 0 0 32px; height: 32px; border-radius: 50%; }
+.skel-pref > div { flex: 1 1 auto; display: flex; flex-direction: column; gap: 12px; }
+.conv-skel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 14px; padding: 12px; }
+.conv-skel .boot-block { height: 58px; border-radius: 14px; background: var(--surface); }
+.conv-skel .out { align-self: flex-end; }
 .boot.failed .app-shell, .boot.failed .boot-progress { visibility: hidden; }
 .boot-failed { position: absolute; inset: 0; z-index: 11; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
 .boot-failed[hidden] { display: none; }

@@ -20,9 +20,11 @@ public sealed class ConversationService : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<ConversationKey, DateTime> _readMarkers = new();
     private readonly MessageArchive? _archive;
+    private readonly SavedList? _list;
 
-    public ConversationService(MessageRouterService router, ChannelService channels, NodeService nodes, MessageArchive? archive = null)
+    public ConversationService(MessageRouterService router, ChannelService channels, NodeService nodes, MessageArchive? archive = null, SavedList? list = null)
     {
+        _list = list;
         _archive = archive;
         _router = router;
         _channels = channels;
@@ -39,6 +41,7 @@ public sealed class ConversationService : IDisposable
             // The saved read markers: what was read stays read after a reload.
             if (_archive.IsLoaded) ApplyReadMarkers(); else _archive.Loaded += OnArchiveLoaded;
         }
+        if (_list is not null) _ = KeepListAsync();
     }
 
     private void OnArchiveLoaded()
@@ -104,7 +107,7 @@ public sealed class ConversationService : IDisposable
             changed = latest > current;
             if (changed) _readMarkers[key] = latest;
         }
-        if (changed) { SaveReadMarkers(); OnChanged?.Invoke(); }
+        if (changed) { SaveReadMarkers(); HandleChanged(); }
     }
 
     /// <summary>
@@ -123,7 +126,7 @@ public sealed class ConversationService : IDisposable
             changed = time > current;
             if (changed) _readMarkers[key] = time;
         }
-        if (changed) { SaveReadMarkers(); OnChanged?.Invoke(); }
+        if (changed) { SaveReadMarkers(); HandleChanged(); }
     }
 
     /// <summary>Tests: the conversation's read marker, null for none.</summary>
@@ -135,6 +138,7 @@ public sealed class ConversationService : IDisposable
     /// </summary>
     public IReadOnlyList<ConversationSummary> GetConversations()
     {
+        if (SavedCards is { } saved) return FromSaved(saved);
         var channels = _channels.Configs.Select(c =>
         {
             var key = ConversationKey.ForChannel(c.Name);
@@ -149,11 +153,50 @@ public sealed class ConversationService : IDisposable
             return Summarize(key, TitleFor(n), _router.MessagesIn(key));
         });
 
-        return channels.Concat(messages)
-            .OrderByDescending(s => s.LastMessageUtc ?? DateTime.MinValue)
-            .ThenBy(s => s.Title, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        return InOrder(channels.Concat(messages));
     }
+
+    // ---- The saved list: what a start shows until the nodes and the messages are read ----
+
+    private static readonly TimeSpan SaveAfter = TimeSpan.FromSeconds(2);
+    private bool _saveDue;
+
+    // What was saved, while it stands for what is still being read.
+    private IReadOnlyDictionary<ConversationKey, SavedCard>? SavedCards => _router.IsRestored ? null : _list?.Cards;
+
+    private List<ConversationSummary> FromSaved(IReadOnlyDictionary<ConversationKey, SavedCard> saved)
+        // The channels are read already, and they say which there are.
+        => InOrder(_channels.Configs.Select(c => ConversationKey.ForChannel(c.Name)).Concat(saved.Keys.Where(k => k.IsMessage)).Distinct()
+            .Select(k => saved.GetValueOrDefault(k) is { } c
+                ? new ConversationSummary(k, c.Title, c.Subtitle, c.LastMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : null, c.Unread)
+                : new ConversationSummary(k, k.Channel ?? "", null, null, 0)));
+
+    private static List<ConversationSummary> InOrder(IEnumerable<ConversationSummary> list)
+        => list.OrderByDescending(s => s.LastMessageUtc ?? DateTime.MinValue).ThenBy(s => s.Title, StringComparer.OrdinalIgnoreCase).ToList();
+
+    private async Task KeepListAsync()
+    {
+        await _router.WhenRestoredAsync().ConfigureAwait(false);
+        await SaveListSoonAsync().ConfigureAwait(false);
+    }
+
+    private async Task SaveListSoonAsync()
+    {
+        if (_list is null || _saveDue || !_router.IsRestored) return;
+        _saveDue = true;
+        await Task.Delay(SaveAfter).ConfigureAwait(false);
+        _saveDue = false;
+        await SaveListAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Saves the list as it is now (<see cref="SavedList"/>); also when the page is hidden.</summary>
+    public Task SaveListAsync()
+        => _list is null || !_router.IsRestored ? Task.CompletedTask : _list.SaveAsync(GetConversations().Select(c => new SavedCard(MessageTombstones.ConversationId(c.Key), c.Title, c.Subtitle,
+            c.LastMessageUtc is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : null, c.UnreadCount,
+            c.Key.DirectNode is { } n ? ShortNameOf(n) : null)).ToArray());
+
+    /// <summary>A person's short name, also while the nodes are still being read. Null when unknown.</summary>
+    public string? ShortNameOf(uint node) => _nodes.GetUser(node)?.ShortName ?? SavedCards?.GetValueOrDefault(ConversationKey.ForDirect(node))?.ShortName;
 
     /// <summary>
     /// Deletes a removed channel's messages and read marker. Does nothing while another configured channel still
@@ -165,7 +208,7 @@ public sealed class ConversationService : IDisposable
         if (_channels.Configs.Any(c => c.Name == name)) return 0;
         var removed = _router.RemoveChannelMessages(name);
         ForgetReadMarker(name);
-        OnChanged?.Invoke();
+        HandleDeleted();
         return removed;
     }
 
@@ -207,7 +250,7 @@ public sealed class ConversationService : IDisposable
             if (remember) foreach (var k in set) _archive.Tombstones.DeleteConversation(k, upTo);
             SaveReadMarkers();
         }
-        OnChanged?.Invoke();
+        HandleDeleted();
         return removed.Count;
     }
 
@@ -219,7 +262,7 @@ public sealed class ConversationService : IDisposable
         if (keys.Count == 0) return 0;
         var removed = _router.RemoveMessages(m => keys.Contains((m.From, m.PacketId)));
         _archive?.Tombstones.AddMessages(keys);
-        OnChanged?.Invoke();
+        HandleDeleted();
         return removed.Count;
     }
 
@@ -236,7 +279,7 @@ public sealed class ConversationService : IDisposable
             _archive.Tombstones.DeleteAll(upTo);
             await _archive.ClearAsync().ConfigureAwait(false);
         }
-        OnChanged?.Invoke();
+        HandleDeleted();
         return removed.Count;
     }
 
@@ -273,7 +316,7 @@ public sealed class ConversationService : IDisposable
     // Too many requests wait: the oldest gives way. Not remembered, or a flood of them would push out what the user deleted.
     private void DropRequest(uint peer) => RemoveConversations([ConversationKey.ForDirect(peer)], remember: false);
 
-    public string TitleFor(ConversationKey key) => key.DirectNode is { } n ? TitleFor(n) : key.Channel ?? "";
+    public string TitleFor(ConversationKey key) => SavedCards?.GetValueOrDefault(key) is { } card ? card.Title : key.DirectNode is { } n ? TitleFor(n) : key.Channel ?? "";
 
     /// <summary>Whether a message is a location share: a DM text that is exactly the share text of its own sender.</summary>
     public static bool IsShare(ChatMessage m) => m.IsMessage && !m.IsReaction && LocationShare.IsShareBy(m.Text, m.From);
@@ -340,9 +383,20 @@ public sealed class ConversationService : IDisposable
         return (last, unread);
     }
 
-    private void HandleChat(ChatMessage _) => OnChanged?.Invoke();
+    private void HandleChat(ChatMessage _) => HandleChanged();
 
-    private void HandleChanged() => OnChanged?.Invoke();
+    private void HandleChanged()
+    {
+        OnChanged?.Invoke();
+        _ = SaveListSoonAsync();
+    }
+
+    // What was deleted must not stand in the saved list any longer, whatever happens to the page next.
+    private void HandleDeleted()
+    {
+        OnChanged?.Invoke();
+        _ = SaveListAsync();
+    }
 
     public void Dispose()
     {

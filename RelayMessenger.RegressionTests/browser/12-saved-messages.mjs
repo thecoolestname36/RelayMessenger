@@ -7,7 +7,7 @@
 // moment it saw the member in the approved channel, so A shows up there before the radios talk. Both channels are on Broadcast.
 // Needs a running stack whose A is the admin (01-03 first); it ends by reinstalling A.
 import crypto from 'node:crypto';
-import { open, ok, done, closeAll, sleep, identity, access, radio, openConversation, askApproval, channelSpec, broadcastChannel, LONGFAST, waitSynced, radios, A_URL, B_URL } from './lib.mjs';
+import { open, ok, done, closeAll, sleep, identity, access, radio, openConversation, askApproval, channelSpec, broadcastChannel, LONGFAST, waitSynced, radios, A_URL, B_URL, drawAllMessages } from './lib.mjs';
 
 const NAME = 'Saved12';
 const KEY = crypto.randomBytes(16).toString('base64');
@@ -136,7 +136,7 @@ await B.ev(`relayMessenger.messageStore.write(Array.from({ length: 5020 }, (_, i
 B = await reload(B, B_URL);
 await openConversation(B, NAME);
 b = await bubbles(B);
-ok('SM.22 a thread of thousands opens with its newest 500 drawn', b.length === 500 && b.includes('cap 5019') && b.includes('cap 4520') && !b.includes('cap 4519'), `${b.length}`);
+ok('SM.22 a thread of thousands opens with its newest 40 drawn', b.length === 40 && b.includes('cap 5019') && b.includes('cap 4980') && !b.includes('cap 4979'), `${b.length}`);
 await sleep(1500);
 const stored = await idb(B, `(r => [r.length, Math.min(...r)])(rows.filter(r => r.channel === ${JSON.stringify(NAME)}).map(r => r.id - 100))`);
 ok('SM.23 5,020 saved messages of one conversation are cut to the newest 5,000', stored[0] === 5000 && stored[1] === 20, stored.join(', from cap '));
@@ -189,7 +189,7 @@ const bflags = ['--channel', `${BUSY}:${BKEY}`];
 const bulk = texts => radios(texts.map(t => ['text', 'canon', 'R1', t, ...bflags]));
 const series = (word, n) => Array.from({ length: n }, (_, i) => `${word} ${String(i + 1).padStart(3, '0')}`);
 const index = t => Number(t.split(' ')[1]);
-// The tab for this section: a timeline recorder, and (while localStorage hold12 is "1") a page that starts hidden, as a phone
+// The tab for this section: a recorder of the pages of history it asks for, and (while localStorage hold12 is "1") a page that starts hidden, as a phone
 // in the background is, until the script says otherwise (window.__vis), so a stream does not start by itself.
 const INIT12 = `try {
   if (localStorage.getItem('hold12') === '1') {
@@ -197,17 +197,15 @@ const INIT12 = `try {
     Object.defineProperty(document, 'visibilityState', { get: () => window.__vis, configurable: true });
     Object.defineProperty(document, 'hidden', { get: () => window.__vis === 'hidden', configurable: true });
   }
-  window.__tl = { nb: 0, nl: 0, t: {}, lateAtOld: null, log: [] };
-  setInterval(() => {
-    const box = document.querySelector('.conv-messages'); if (!box) return;
-    let nb = 0, nl = 0;
-    for (const e of box.querySelectorAll('.conv-text')) { const s = e.textContent; if (s.startsWith('busy ')) nb++; else if (s.startsWith('late ')) nl++; }
-    const T = window.__tl, now = performance.now();
-    if ((nb !== T.nb || nl !== T.nl) && T.log.length < 600) T.log.push([Math.round(now), nb, nl]);
-    T.nb = nb; T.nl = nl;
-    if (nb >= 600 && !T.t.old) { T.t.old = now; T.lateAtOld = nl; }
-    if (nl >= 300 && !T.t.late) T.t.late = now;
-  }, 20);
+  window.__pages = [];
+  const fetch0 = window.fetch;
+  window.fetch = async function (u, o) {
+    const answer = fetch0.apply(this, arguments);
+    if (!String(u?.url ?? u).endsWith('/history/page')) return answer;
+    const page = { before: JSON.parse(typeof o.body === 'string' ? o.body : new TextDecoder().decode(o.body)).before ?? null, from: performance.now() };
+    window.__pages.push(page);
+    try { const r = await answer; page.packets = (await r.clone().json()).packets.length; return r; } catch (e) { page.packets = 0; throw e; } finally { page.to = performance.now(); }
+  };
 } catch {}`;
 const openA = () => open(A_URL, { init: INIT12 });
 const reopenA = async p => { await sleep(1500); await p.close(); return openA(); };
@@ -267,29 +265,29 @@ await listTab(A2);
 let line = await card(A2, BUSY);
 ok('SM.30 back after 600 texts: the channel card shows the newest and its unread count includes all 600', syncedBusy && /^\S+ \| [^|]*busy \d{3} \| badge:600$/.test(line), `${line} (sent in ${sendSeconds} s)`);
 await openConversation(A2, BUSY);
-const drawn = (await bubbles(A2)).length; // a page of 500; reaching the top draws the rest, which is already in memory
-await A2.ev(`(() => { const b = document.querySelector('.conv-messages'); b.scrollTop = -b.scrollHeight; })()`);
-await A2.waitFor(`document.querySelectorAll('.conv-messages .conv-bubble').length >= 600`, 15000);
+const drawn = (await bubbles(A2)).length; // reaching the top draws more of the rest, which is already in memory
+await drawAllMessages(A2, 600);
 b = await bubbles(A2);
-ok('SM.31 the thread opens with its newest 500 drawn and, scrolled to the top, holds all 600, each once', drawn === 500 && b.length === 600 && new Set(b).size === 600, `${b.length}, ${new Set(b).size} distinct`);
+ok('SM.31 the thread opens with its newest 40 drawn and, scrolled to the top again and again, holds all 600, each once', drawn === 40 && b.length === 600 && new Set(b).size === 600, `${b.length}, ${new Set(b).size} distinct`);
 await sleep(2500);
 const storedBusy = await storedCount(A2, BUSY);
 ok('SM.32 the device saves all 600 (far below its limit)', storedBusy === 600, String(storedBusy));
 
 await sleep(1500); await A2.close();
 await trimBusy(500);
-const reacted = await addReactions(40); // 540 held, 500 drawn: the top of the thread must still ask for what lies below (SM.34)
+const reacted = await addReactions(40); // 540 held, 500 bubbles: the top of the thread must still ask for what lies below (SM.34)
 A2 = await openA();
 await waitSynced(A2, 120000);
 await listTab(A2);
 line = await card(A2, BUSY);
 await openConversation(A2, BUSY);
+await drawAllMessages(A2, 500);
 b = await bubbles(A2);
 const keptIdx = b.map(index), oldestKept = Math.min(...keptIdx);
 ok('SM.33 with the oldest trimmed, a reload holds 500: the newest, none of the first 60, and nothing streams the rest back by itself',
   b.length === 500 && Math.max(...keptIdx) >= 575 && oldestKept >= 60 && oldestKept <= 140 && / \| badge:$/.test(line), `${b.length} texts, oldest busy ${oldestKept}; ${line}`);
 const chips = await A2.ev(`document.querySelectorAll('.conv-messages [data-testid=conv-chip]').length`);
-ok('SM.33b setup: the thread also holds 40 reactions, drawn as chips under the newest texts, so it holds more than the 500 it draws', reacted === 40 && chips === 40, `${reacted} saved, ${chips} chips`);
+ok('SM.33b setup: the thread also holds 40 reactions, drawn as chips under the newest texts, so it holds more than its 500 bubbles', reacted === 40 && chips === 40, `${reacted} saved, ${chips} chips`);
 
 // Scrolling to the top of the thread asks for what lies below the oldest kept text; the older ones appear above, and what is read stays put.
 const probe = await A2.ev(`(() => {
@@ -297,16 +295,17 @@ const probe = await A2.ev(`(() => {
   const all = [...box.querySelectorAll('.conv-bubble')], first = all[all.length - 12]; // a few below the very top: a streamed-back text sharing the second of the oldest kept one may sort just under it
   return { text: first.querySelector('.conv-text').textContent, top: first.getBoundingClientRect().top - box.getBoundingClientRect().top };
 })()`);
-const filled = await A2.waitFor(`document.querySelectorAll('.conv-messages .conv-bubble').length >= 600`, 60000);
+const came = await A2.waitFor(`document.querySelectorAll('.conv-messages .conv-bubble').length > 500`, 60000);
 await sleep(1000);
-const after = await bubbles(A2);
 const shift = await A2.ev(`(() => {
   const box = document.querySelector('.conv-messages');
   const el = [...box.querySelectorAll('.conv-bubble')].find(x => x.querySelector('.conv-text').textContent === ${JSON.stringify(probe.text)});
   return el ? el.getBoundingClientRect().top - box.getBoundingClientRect().top - ${probe.top} : null;
 })()`);
+await drawAllMessages(A2, 600);
+const after = await bubbles(A2);
 const keptSet = new Set(b), olderPart = after.filter(t => !keptSet.has(t));
-ok('SM.34 at the top of the thread the older texts stream back from the relay (all 600), above the 500 from before, which stay', filled && after.length === 600 && new Set(after).size === after.length
+ok('SM.34 at the top of the thread the older texts stream back from the relay (all 600), above the 500 from before, which stay', came && after.length === 600 && new Set(after).size === after.length
   && b.every(t => after.includes(t)) && olderPart.length >= 90 && olderPart.every(t => index(t) <= 140) && olderPart.filter(t => after.indexOf(t) < 130).length >= olderPart.length - 5, `${after.length} texts; first ${after[0]}, last ${after.at(-1)}`);
 ok('SM.35 they appear above: what is on the screen at the top of the thread stays where it was (no jump)', shift !== null && Math.abs(shift) <= 2, `${probe.text} moved by ${shift} px; ${olderPart.filter(t => after.indexOf(t) > after.indexOf(probe.text)).length} older texts below it`);
 
@@ -321,14 +320,18 @@ await A3.tab('Conversations');
 await A3.ev(`[...document.querySelectorAll('.conv-card')].find(c => c.innerText.includes(${JSON.stringify(BUSY)}))?.click()`);
 await A3.waitFor(`!!document.querySelector('.conv-thread .conv-composer')`, 10000);
 await sleep(1500);
-const held = await A3.ev(`({ vis: document.visibilityState, busy: window.__tl.nb, late: window.__tl.nl })`);
+await drawAllMessages(A3, 500);
+const oldestAt = await idb(A3, `Math.min(...rows.filter(r => r.channel === ${JSON.stringify(BUSY)} && !r.reaction).map(r => r.relayMs))`); // the older texts are asked for from here down
+const shown = await bubbles(A3), held = { vis: await A3.ev(`document.visibilityState`), busy: shown.filter(t => t.startsWith('busy ')).length, late: shown.filter(t => t.startsWith('late ')).length, asked: await A3.ev(`window.__pages.length`) };
 await A3.ev(`(() => { window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange')); const box = document.querySelector('.conv-messages'); box.scrollTop = -box.scrollHeight; return true; })()`);
-const both = await A3.waitFor(`!!window.__tl.t.old && !!window.__tl.t.late`, 90000);
-const tl = await A3.ev(`window.__tl`);
-ok('SM.36 setup: the page starts hidden with the 500 kept texts and none of the late ones', held.vis === 'hidden' && held.busy === 500 && held.late === 0, JSON.stringify(held));
+await A3.waitFor(`window.__pages.some(p => p.before !== null && p.before <= ${oldestAt})`, 15000); // the scroll was noticed
+await waitSynced(A3, 90000);
+const pages = (await A3.ev(`window.__pages`)).filter(p => p.packets > 0), older = pages.filter(p => p.before !== null && p.before <= oldestAt), newer = pages.filter(p => !older.includes(p)), end = list => Math.max(...list.map(p => p.to));
+ok('SM.36 setup: the page starts hidden with the 500 kept texts and none of the late ones', held.vis === 'hidden' && held.busy === 500 && held.late === 0 && held.asked === 0, JSON.stringify(held));
 ok('SM.37 after a hidden stretch, scrolling to the top streams the older texts before the newer connect hole finishes',
-  both && tl.t.old <= tl.t.late && tl.lateAtOld < 300, `older complete at ${Math.round(tl.t.old ?? -1)} ms with ${tl.lateAtOld} of 300 late texts in; late complete at ${Math.round(tl.t.late ?? -1)} ms`);
+  older.length > 0 && newer.length > 0 && end(older) <= end(newer), pages.map(p => `${older.includes(p) ? 'older' : 'newer'} ${p.packets} at ${Math.round(p.from)}-${Math.round(p.to)}`).join(', '));
 await sleep(1000);
+await drawAllMessages(A3, 900);
 b = await bubbles(A3);
 ok('SM.38 in the end the thread has all 300 late and all 600 earlier texts, each once', b.length === 900 && new Set(b).size === b.length && b.filter(t => t.startsWith('late ')).length === 300, `${b.length}, ${new Set(b).size} distinct`);
 await A3.ev(`localStorage.removeItem('hold12'); true`);

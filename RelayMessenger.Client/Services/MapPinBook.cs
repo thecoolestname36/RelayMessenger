@@ -200,7 +200,7 @@ public sealed class MapPinBook
         try
         {
             if (await _storage.GetItemAsync(StorageKey).ConfigureAwait(false) is not { Length: > 0 } json
-                || JsonSerializer.Deserialize<List<PinEntry>>(json) is not { } saved) return;
+                || JsonSerializer.Deserialize<List<PinEntry>>(json, AppJson.Plain) is not { } saved) return;
             lock (_gate)
             {
                 foreach (var pin in saved.Where(p => p is { Id: not 0, Places.Count: > 0 }))

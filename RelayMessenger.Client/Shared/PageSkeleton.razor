@@ -1,0 +1,36 @@
+@* What a page shows on its first opening, until .NET has built it: its own outline, in the places and sizes of what comes (css/app.css, .skel-*). *@
+<div class="page-skel" role="status" data-testid="page-skeleton" data-view="@View">
+    <span class="visually-hidden">Loading…</span>
+    <div aria-hidden="true">
+        @switch (View)
+        {
+            case AppView.Nodes:
+                <div class="skel-nodes">
+                    <div class="skel-stats"><b class="boot-block"></b><b class="boot-block"></b><b class="boot-block"></b></div>
+                    <div class="skel-filter"></div>
+                    @for (var i = 0; i < 6; i++)
+                    {
+                        <div class="skel-node"><div><b class="boot-block skel-chip"></b><b class="boot-block skel-name"></b></div><b class="boot-block skel-note"></b></div>
+                    }
+                </div>
+                break;
+            case AppView.Map:
+                <div class="skel-map"><b class="boot-block"></b><i></i><i></i><i></i><i></i></div>
+                break;
+            default:
+                @for (var section = 0; section < 2; section++)
+                {
+                    <div class="skel-title"><b class="boot-block"></b></div>
+                    @for (var i = 0; i < 3; i++)
+                    {
+                        <div class="skel-pref"><b class="boot-block"></b><div><b class="boot-block skel-name"></b><b class="boot-block skel-note"></b></div></div>
+                    }
+                }
+                break;
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public AppView View { get; set; }
+}

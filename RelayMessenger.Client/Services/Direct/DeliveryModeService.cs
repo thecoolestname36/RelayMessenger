@@ -17,7 +17,7 @@ public sealed class DeliveryModeService
 {
     public const string StorageKey = "delivery_mode";
 
-    private sealed record Entry
+    internal sealed record Entry
     {
         public DeliveryMode? Mode { get; init; }
         public bool KnowsUs { get; init; }
@@ -33,6 +33,7 @@ public sealed class DeliveryModeService
 
     private static readonly JsonSerializerOptions Json = new()
     {
+        TypeInfoResolver = AppJson.Resolver,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault,
     };

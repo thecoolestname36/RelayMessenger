@@ -127,7 +127,7 @@ public sealed class LocationSharingService : IAsyncDisposable
 
     // Stored in localStorage (browser preference, not mesh data). Until one is saved, the configured defaults apply
     // (appsettings "LocationSharing").
-    private sealed record StoredPreference(
+    internal sealed record StoredPreference(
         bool Enabled,
         bool EverEnabled,
         int IntervalMinutes,
@@ -174,7 +174,7 @@ public sealed class LocationSharingService : IAsyncDisposable
         try
         {
             if (await _storage.GetItemAsync(SentKey).ConfigureAwait(false) is not { Length: > 0 } json
-                || JsonSerializer.Deserialize<List<SentPosition>>(json) is not { } saved) return;
+                || JsonSerializer.Deserialize<List<SentPosition>>(json, AppJson.Plain) is not { } saved) return;
             lock (_gate)
             {
                 foreach (var s in saved.Where(s => s is { Key: not null } && s.At <= _time.GetUtcNow()))
@@ -608,7 +608,7 @@ public sealed class LocationSharingService : IAsyncDisposable
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "Saving the dismissed bar failed"); }
     }
 
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions JsonOptions = new() { TypeInfoResolver = AppJson.Resolver, PropertyNameCaseInsensitive = true };
 
     /// <summary>A new browser fix: remember it and let the loop decide whether to broadcast.</summary>
     internal async Task OnFixAsync(GeoPosition fix)

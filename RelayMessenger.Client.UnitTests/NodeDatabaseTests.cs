@@ -27,7 +27,7 @@ public class NodeDatabaseTests
 
     private static NodeService New(MemoryStorage? storage = null, DateTime? now = null)
     {
-        var s = new NodeService(NullLogger<NodeService>.Instance, storage);
+        var s = new NodeService(NullLogger<NodeService>.Instance, storage, storage is null ? null : new JsonRows(storage));
         if (now is { } n) s.RelayNow = () => n;
         return s;
     }
@@ -117,7 +117,7 @@ public class NodeDatabaseTests
             saved++;
             return Task.CompletedTask;
         });
-        var svc = new NodeService(NullLogger<NodeService>.Instance, storage.Object) { SaveDelay = TimeSpan.FromMinutes(5) };
+        var svc = new NodeService(NullLogger<NodeService>.Instance, storage.Object, new JsonRows(storage.Object)) { SaveDelay = TimeSpan.FromMinutes(5) };
         svc.UpdateUser(User(10, Key(1), At(5), "Alice"), At(5));
         await svc.FlushAsync();
         Assert.Equal(0, saved);
@@ -192,7 +192,7 @@ public class NodeDatabaseTests
         var writes = 0;
         storage.Setup(s => s.GetItemAsync(It.IsAny<string>())).ReturnsAsync((string?)null);
         storage.Setup(s => s.SetItemAsync("node_db", It.Is<string>(j => j.Contains("\"version\":1")))).Returns(() => { writes++; return Task.CompletedTask; });
-        var svc = new NodeService(NullLogger<NodeService>.Instance, storage.Object) { SaveDelay = TimeSpan.FromMilliseconds(50) };
+        var svc = new NodeService(NullLogger<NodeService>.Instance, storage.Object, new JsonRows(storage.Object)) { SaveDelay = TimeSpan.FromMilliseconds(50) };
         for (uint i = 1; i <= 20; i++) svc.UpdateUser(User(i, null, At((int)i), "N" + i), At((int)i));
         await Task.Delay(400);
         Assert.Equal(1, writes);

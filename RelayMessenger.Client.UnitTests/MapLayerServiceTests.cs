@@ -17,7 +17,7 @@ public class MapLayerServiceTests
     private readonly Dictionary<string, (string ContentType, string Body)> _files = new();
 
     private MapLayerService Create(params string[] defaultLayers)
-        => new(new HttpClient(new FakeHandler(_files)) { BaseAddress = new Uri("http://localhost/") }, _store, _storage.Object, Microsoft.Extensions.Options.Options.Create(new MapOptions { DefaultLayers = defaultLayers }), NullLogger<MapLayerService>.Instance);
+        => new(new HttpClient(new FakeHandler(_files)) { BaseAddress = new Uri("http://localhost/") }, _store, _storage.Object, Microsoft.Extensions.Options.Options.Create(new MapOptions { DefaultLayers = defaultLayers }), NullLogger<MapLayerService>.Instance, Mock.Of<ILaterLibraries>());
 
     private static MemoryStream Bytes(string s) => new(Encoding.UTF8.GetBytes(s));
 

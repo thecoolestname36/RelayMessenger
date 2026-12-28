@@ -20,7 +20,7 @@ public class NodeServiceWebSinceTests
     private static readonly DateTime T0 = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
     private static byte[] NewKey() => MeshCrypto.GenerateKeyPair().PublicKey;
     private static uint NodeOf(byte[] key) => MeshNodeNumber.FromPublicKey(key);
-    private static NodeService New(MemoryStorage? storage = null) => new(NullLogger<NodeService>.Instance, storage);
+    private static NodeService New(MemoryStorage? storage = null) => new(NullLogger<NodeService>.Instance, storage, storage is null ? null : new JsonRows(storage));
     private static MeshUser User(uint n, byte[]? key, string name = "") => new(n, name, name.Length > 0 ? name[..Math.Min(4, name.Length)] : "", key, "", T0, "");
 
     private static (NodeService Nodes, uint Node, byte[] Key) WithKey(MemoryStorage? storage = null, long keyAtMs = 1000)

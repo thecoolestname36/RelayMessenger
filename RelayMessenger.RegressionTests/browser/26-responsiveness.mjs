@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { approveRequest, open, sleep, ok, done, closeAll, identity, radioKey, openConversation, askHistory, broadcastChannel, pillCloud, syncState, waitSynced, throttleCpu, longTasks, drawAllNodes, LONGTASK_INIT, nodeOfKey, crc32, A_URL, RUN, PROJECT } from './lib.mjs';
+import { approveRequest, open, sleep, ok, done, closeAll, identity, radioKey, openConversation, askHistory, broadcastChannel, pillCloud, syncState, waitSynced, throttleCpu, longTasks, drawAllNodes, LONGTASK_INIT, nodeOfKey, crc32, A_URL, RUN, PROJECT, drawAllMessages } from './lib.mjs';
 
 const TAG = crypto.randomBytes(4).toString('hex');
 const TOTAL = Number(process.env.UR_PACKETS ?? 5000);
@@ -259,7 +259,9 @@ await drawAllNodes(A);
 const drawnAll = await A.ev(`document.querySelectorAll('.node-card').length`);
 ok('UR.11 the list draws its first cards only, and all of them once scrolled to the end', drawn < nodes && drawnAll === nodes, `${drawn}, then ${drawnAll} of ${nodes}`);
 await openConversation(A, CHANNELS[0].name);
-const bubbles = await A.ev(`document.querySelectorAll('.conv-bubble').length`), text = await A.text();
+const text = await A.text(); // the newest: drawing older ones pushes nothing out
+await drawAllMessages(A, 100);
+const bubbles = await A.ev(`document.querySelectorAll('.conv-bubble').length`);
 ok('UR.12 the first channel\'s thread holds the streamed texts, the newest included', bubbles >= 100 && text.includes(`last ${TAG}`), `${bubbles} messages`);
 await A.close();
 done();

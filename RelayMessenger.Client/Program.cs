@@ -15,6 +15,9 @@ builder.RootComponents.Add<HeadOutlet>("head::after");
 // Add services to the container.
 
 builder.Services.AddScoped<IStorageInterop, StorageInterop>();
+builder.Services.AddScoped<ISavedRows, SavedRowsInterop>();
+builder.Services.AddScoped<IScreen, ScreenInterop>();
+builder.Services.AddScoped<ILaterLibraries, LaterLibraries>();
 // Optional, git-ignored overrides on a development machine (wwwroot/appsettings.Local.json), e.g. a custom map style URL. Missing is fine.
 // A deployment has appsettings.Production.json, so there nobody waits for a file that is not there.
 if (!builder.HostEnvironment.IsProduction()) await LoadOptionalLocalSettingsAsync(builder);
@@ -96,7 +99,13 @@ builder.Services.AddScoped<MessageArchive>(sp =>
 });
 builder.Services.AddScoped<OwnLocation>();
 builder.Services.AddScoped<MessageRouterService>();
-builder.Services.AddScoped<ConversationService>();
+builder.Services.AddScoped<SavedList>();
+builder.Services.AddScoped<ConversationService>(sp =>
+{
+    var conversations = ActivatorUtilities.CreateInstance<ConversationService>(sp);
+    sp.GetRequiredService<MessageArchive>().AddPageHideFlush(conversations.SaveListAsync);
+    return conversations;
+});
 // Messages to a person: how the user sends in each, the requests that wait, and contact links.
 builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.DeliveryModeService>();
 builder.Services.AddScoped<RelayMessenger.Client.Services.Direct.ContactLinks>();

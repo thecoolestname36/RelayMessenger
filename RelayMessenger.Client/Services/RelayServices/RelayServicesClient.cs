@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
+using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Options;
 using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
@@ -57,17 +58,19 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
     private bool _wasUnreachable;
     private string _access = ServicesAccess.Anonymous;
     private bool _disposed;
+    private readonly ILaterLibraries? _libraries;
 
     /// <summary>The wait before the n-th retry while Services is unreachable, or while every hub closes at once. Tests shorten it.</summary>
     internal Func<int, TimeSpan> RetryDelay { get; set; } = n => Backoff.Spread(TimeSpan.FromSeconds(Math.Min(60, 3 * n * n)));
 
     public RelayServicesClient(HttpClient http, IOptions<RelayServicesOptions> options, MeshIdentityService identity,
-        ILogger<RelayServicesClient>? logger = null)
-        : this(http, options.Value.Url, identity, logger, null, null) { }
+        ILaterLibraries libraries, ILogger<RelayServicesClient>? logger = null)
+        : this(http, options.Value.Url, identity, logger, null, null, libraries) { }
 
     internal RelayServicesClient(HttpClient http, string url, MeshIdentityService identity, ILogger? logger,
-        Func<Func<Task<string?>>, IServicesHubLink>? hubFactory, Func<DateTime>? clock)
+        Func<Func<Task<string?>>, IServicesHubLink>? hubFactory, Func<DateTime>? clock, ILaterLibraries? libraries = null)
     {
+        _libraries = libraries;
         _http = http;
         _url = (url ?? "").Trim().TrimEnd('/');
         _identity = identity;
@@ -187,6 +190,7 @@ public sealed class RelayServicesClient : IRelayServicesClient, IDisposable
 
     private async Task<bool> StartHubAsync()
     {
+        if (_libraries is not null) await _libraries.LoadAsync().ConfigureAwait(false); // SignalR
         IServicesHubLink hub;
         lock (_lock)
         {

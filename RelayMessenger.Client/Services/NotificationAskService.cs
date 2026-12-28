@@ -112,7 +112,7 @@ public sealed class NotificationAskService : INotificationAskService
         try
         {
             if (await _storage.GetItemAsync(AskedKey).ConfigureAwait(false) is { Length: > 0 } json)
-                set = new HashSet<string>(JsonSerializer.Deserialize<string[]>(json) ?? []);
+                set = new HashSet<string>(JsonSerializer.Deserialize<string[]>(json, AppJson.Plain) ?? []);
         }
         catch (Exception ex) when (ex is JsonException or Microsoft.JSInterop.JSException) { _ = ex; }
         lock (_gate) { _asked ??= set; }

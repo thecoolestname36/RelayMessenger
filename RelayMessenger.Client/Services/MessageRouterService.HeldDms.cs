@@ -22,7 +22,7 @@ public sealed partial class MessageRouterService
     internal const string HeldKey = "mesh_held_dms";
 
     /// <summary>A held DM as saved: its topic, the raw envelope, its relay time, when its sender's node info was asked for (Unix ms) and the key the relay proved.</summary>
-    private sealed record SavedHeld(string Topic, byte[] Payload, long? RelayMs, long? AskedMs = null, byte[]? WebKey = null);
+    internal sealed record SavedHeld(string Topic, byte[] Payload, long? RelayMs, long? AskedMs = null, byte[]? WebKey = null);
 
     /// <summary>
     /// Saves the held DMs when they changed. <c>HistorySync</c> calls it before each save of its holes: those have moved past
@@ -39,7 +39,7 @@ public sealed partial class MessageRouterService
             held = _heldForKey.SelectMany(e => e.Value.Select(h => (e.Key, Held: h))).OrderBy(h => h.Held.Seq)
                 .Select(h => new SavedHeld(h.Held.Topic, h.Held.Payload, RelayMsOf(h.Held.RelayTime), _askedNodeInfo.TryGetValue(h.Key, out var asked) ? RelayMsOf(asked) : null, h.Held.WebKey)).ToArray();
         }
-        try { await _storage.SetItemAsync(HeldKey, JsonSerializer.Serialize(held)).ConfigureAwait(false); }
+        try { await _storage.SetItemAsync(HeldKey, JsonSerializer.Serialize(held, AppJson.Plain)).ConfigureAwait(false); }
         catch { lock (_gate) { _heldDirty = true; } throw; }
     }
 
@@ -51,7 +51,7 @@ public sealed partial class MessageRouterService
     {
         if (_storage is null) return;
         SavedHeld[]? saved = null;
-        try { if (await _storage.GetItemAsync(HeldKey).ConfigureAwait(false) is { Length: > 0 } json) saved = JsonSerializer.Deserialize<SavedHeld[]>(json); }
+        try { if (await _storage.GetItemAsync(HeldKey).ConfigureAwait(false) is { Length: > 0 } json) saved = JsonSerializer.Deserialize<SavedHeld[]>(json, AppJson.Plain); }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogWarning(ex, "The saved held messages could not be read"); }
         if (saved is not { Length: > 0 }) return;
         lock (_gate) { _streaming = true; } // no cap until the history sync says whether more is to come

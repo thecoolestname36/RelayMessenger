@@ -284,10 +284,23 @@ export async function access(p) {
   const t = await p.ev(`document.querySelector('[data-testid=approvals]')?.textContent ?? ''`);
   return /You are an admin/.test(t) ? 'Admin' : /What needs approval/.test(t) ? 'Anonymous' : undefined;
 }
-/** Draws the whole Nodes list (the open tab shows 50 cards at first, more as its end comes into view). */
+/** Draws the whole Nodes list (the open tab shows 12 cards at first, more as its end comes into view). */
 export async function drawAllNodes(p) {
   for (let i = 0; i < 60 && await p.ev(`(()=>{const m=document.querySelector('[data-testid=nodes-more]'); m?.scrollIntoView({ block: 'end' }); return !!m})()`); i++) await sleep(150);
   await p.ev(`(document.querySelector('.node-card')?.scrollIntoView({ block: 'center' }), true)`);
+}
+/**
+ * Scrolls the open thread to its top until this many messages are drawn. It draws 40 at first (HistoryNotice.ThreadPage), and as many more of what is in
+ * memory each time its top is reached.
+ */
+export async function drawAllMessages(p, want) {
+  const count = `document.querySelectorAll('.conv-messages .conv-bubble').length`;
+  for (let had = -1, now = await p.ev(count); now < want && now !== had;) {
+    had = now;
+    await p.ev(`(() => { const b = document.querySelector('.conv-messages'); b.scrollTop = -b.scrollHeight; return true; })()`);
+    await p.waitFor(`${count} > ${had}`, 4000);
+    now = await p.ev(count);
+  }
 }
 /** The Nodes list, one line per card. */
 export async function nodeCards(p) {

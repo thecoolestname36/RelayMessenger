@@ -84,8 +84,8 @@ public class RelayServicesClientTests
         _now = _t0;
     }
 
-    private RelayServicesClient Client(string url = Url)
-        => new(new HttpClient(_server), url, _identity, null, _ => { var hub = new FakeHub(); _hubs.Add(hub); return hub; }, () => _now) { RetryDelay = _ => TimeSpan.FromMilliseconds(20) };
+    private RelayServicesClient Client(string url = Url, ILaterLibraries? libraries = null)
+        => new(new HttpClient(_server), url, _identity, null, _ => { var hub = new FakeHub(); _hubs.Add(hub); return hub; }, () => _now, libraries) { RetryDelay = _ => TimeSpan.FromMilliseconds(20) };
 
     private static async Task Until(Func<bool> condition)
     {
@@ -101,6 +101,24 @@ public class RelayServicesClientTests
         var r = await client.SendAsync<AccessMeResponse>(HttpMethod.Get, ServicesRoutes.AccessMe);
         Assert.True(r.Unreachable);
         Assert.Empty(_server.Requests);
+    }
+
+    /// <summary>SignalR is fetched after the first screen: a hub made before it is there fails, and nothing would ever be told live.</summary>
+    [Fact]
+    public async Task TheHub_WaitsForItsLibrary()
+    {
+        var fetched = new TaskCompletionSource();
+        var libraries = new Mock<ILaterLibraries>();
+        libraries.Setup(l => l.LoadAsync()).Returns(fetched.Task);
+        var client = Client(libraries: libraries.Object);
+        var start = client.StartAsync();
+        await Until(() => _server.Count(ServicesRoutes.AccessMe) == 1);
+        await Task.Delay(50);
+        Assert.Empty(_hubs);
+
+        fetched.SetResult();
+        await start;
+        Assert.Single(_hubs);
     }
 
     [Fact]

@@ -27,6 +27,19 @@ public class RefreshThrottleTests
     }
 
     [Fact]
+    public async Task TheInterval_IsAskedForEachTime_SoItCanChangeWhileHistoryStreams()
+    {
+        var runs = 0;
+        var interval = TimeSpan.FromMinutes(5);
+        using var throttle = new RefreshThrottle(() => { Interlocked.Increment(ref runs); return Task.CompletedTask; }, () => interval);
+        throttle.Request();
+        await Until(() => runs == 1);
+        interval = TimeSpan.Zero;
+        throttle.Request();
+        await Until(() => runs == 2);
+    }
+
+    [Fact]
     public async Task AFailingRefresh_DoesNotStopLaterOnes()
     {
         var runs = 0;

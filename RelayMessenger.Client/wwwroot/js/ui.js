@@ -25,6 +25,15 @@ window.relayMessenger.ui = {
     // The served release index.html's start-up check learned (window.relayMessengerServed), or null when it did not ask or got
     // no answer. Pages/Index.razor hands it to UpdateCheckService so the start-up check does not ask again.
     servedAtStart: function () { return window.relayMessengerServed || null; },
+    // Settles once what is drawn shows (Interops/ScreenInterop). A frame's callback runs before its painting, hence the task after it. A page in
+    // the background gets no frames.
+    painted: function () {
+        return new Promise(function (done) {
+            if (document.hidden) { done(); return; }
+            requestAnimationFrame(function () { setTimeout(done); });
+            setTimeout(done, 150);
+        });
+    },
     // Any emoji as a reaction (ConversationsView): an input no one sees takes what the phone's keyboard types. Each input is
     // handed to .NET (OnEmojiTyped), which sends the first emoji and ignores the rest, and the input is emptied at once, so no
     // text ever builds up. While a keyboard composes (letters on Android) it is emptied when the composition ends, not during it.

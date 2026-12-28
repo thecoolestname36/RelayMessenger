@@ -96,6 +96,11 @@ internal sealed class DirectPeer
     public DeliveryModeService Delivery { get; private set; } = null!;
     public MessageRouterService Router { get; private set; } = null!;
     public ConversationService Conversations { get; private set; } = null!;
+    /// <summary>The conversation list as saved for the next start.</summary>
+    public SavedList List { get; private set; } = null!;
+    /// <summary>The libraries the connection needs, fetched after the first screen.</summary>
+    public readonly Mock<ILaterLibraries> Libraries = new();
+    public IReadOnlyDictionary<string, string> Storage => _storage;
     public OutboundQueue Queue { get; private set; } = null!;
     public ChannelService Channels { get; private set; } = null!;
     /// <summary>The browser's fix, for what the app answers from it; none until a test sets one.</summary>
@@ -164,7 +169,7 @@ internal sealed class DirectPeer
         Mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
             .Returns((string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken _) => PublishMesh(topic, payload, headers));
 
-        Nodes = new NodeService(NullLogger<NodeService>.Instance, storage.Object);
+        Nodes = new NodeService(NullLogger<NodeService>.Instance, storage.Object, new JsonRows(storage.Object));
         var channels = Channels = TestChannels.WithLongFast(storage.Object);
         if (!_storage.ContainsKey("mesh_channels")) channels.OnBroadcast(); // the first page load; later ones read what was saved
         Archive = new MessageArchive(Store, storage.Object) { WriteDelay = TimeSpan.FromMilliseconds(1) };
@@ -172,9 +177,9 @@ internal sealed class DirectPeer
         Queue = new OutboundQueue(Mqtt.Object, interval: _interval);
         _gate = new MeshGate(Identity, channels, new BroadcastRule(channels, Delivery, () => Approvals));
         Router = new MessageRouterService(Mqtt.Object, Nodes, Identity, channels, NullLogger<MessageRouterService>.Instance, Queue, Archive,
-            Location = new OwnLocation(), storage.Object, new FakeRelayServices { IsAvailable = NeedsApproval }, Delivery, approvals: Approvals)
+            Location = new OwnLocation(), storage.Object, new FakeRelayServices { IsAvailable = NeedsApproval }, Delivery, approvals: Approvals, list: List = new SavedList(storage.Object, new JsonRows(storage.Object)), libraries: Libraries.Object)
             { InboundSlice = TimeSpan.MaxValue, AskRadioDelay = () => TimeSpan.Zero };
-        Conversations = new ConversationService(Router, channels, Nodes, Archive);
+        Conversations = new ConversationService(Router, channels, Nodes, Archive, List);
         if (start) await Router.StartAsync();
     }
 

@@ -72,14 +72,16 @@ public sealed class MapLayerService
     private readonly HttpClient _http;
     private readonly ILayerStore _store;
     private readonly IStorageInterop _storage;
+    private readonly ILaterLibraries _libraries;
     private readonly ILogger<MapLayerService> _logger;
     private readonly List<MapLayer> _layers = new();
     private readonly Dictionary<string, bool> _visibility = new(StringComparer.Ordinal); // saved choices
     private readonly HashSet<string> _defaultOn; // packaged layer ids on until the user chooses (Map:DefaultLayers)
     private Task? _loadTask;
 
-    public MapLayerService(HttpClient http, ILayerStore store, IStorageInterop storage, IOptions<MapOptions> options, ILogger<MapLayerService> logger)
+    public MapLayerService(HttpClient http, ILayerStore store, IStorageInterop storage, IOptions<MapOptions> options, ILogger<MapLayerService> logger, ILaterLibraries libraries)
     {
+        _libraries = libraries;
         _http = http;
         _store = store;
         _storage = storage;
@@ -192,6 +194,7 @@ public sealed class MapLayerService
                 // The version goes with the request: the service worker keeps files too, and must not answer with an older one
                 // that would then be stored here as this version.
                 await using var stream = await _http.GetStreamAsync(version is null ? url : $"{url}?v={Uri.EscapeDataString(version)}").ConfigureAwait(false);
+                await _libraries.LoadAsync().ConfigureAwait(false); // the XML reader
                 var doc = KmlParser.ParseFile(layer.File, await CopyAsync(stream).ConfigureAwait(false));
                 loaded = layer with { GeoJson = doc.GeoJson, FeatureCount = doc.FeatureCount, Overlays = doc.Overlays, IsLoaded = true };
                 try { await _store.PutCachedAsync(new CachedMapLayer(id, version ?? AppVersion.Current, new StoredMapLayer(id, layer.Name, doc.GeoJson, doc.FeatureCount, doc.Overlays))).ConfigureAwait(false); }
@@ -243,6 +246,7 @@ public sealed class MapLayerService
         {
             if (_layers.Count(l => !l.Packaged) >= MaxImportedLayers)
                 throw new InvalidOperationException($"At most {MaxImportedLayers} imported layers; remove one first.");
+            await _libraries.LoadAsync().ConfigureAwait(false); // the XML reader
             var doc = KmlParser.ParseFile(fileName, await CopyAsync(content).ConfigureAwait(false));
             if (doc.FeatureCount == 0) throw new FormatException("No points, lines or polygons found in the file.");
 

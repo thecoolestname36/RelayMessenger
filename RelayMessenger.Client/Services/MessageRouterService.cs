@@ -97,8 +97,14 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         IRelayServicesClient? services = null,
         DeliveryModeService? delivery = null,
         ChannelKeyring? keyring = null,
-        IApprovalStates? approvals = null)
+        IApprovalStates? approvals = null,
+        SavedList? list = null,
+        IScreen? screen = null,
+        ILaterLibraries? libraries = null)
     {
+        _list = list;
+        _screen = screen;
+        _libraries = libraries;
         _keyring = keyring ?? new ChannelKeyring();
         _services = services;
         _delivery = delivery ?? new DeliveryModeService(nodes, storage ?? new MemoryStorage(), identity);
@@ -216,6 +222,27 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     /// </summary>
     public Task WhenRestoredAsync() => _restored.Task;
 
+    /// <summary>Whether <see cref="WhenRestoredAsync"/> has completed. Until then a thread's messages and what is known about a person are still to come.</summary>
+    public bool IsRestored => _restored.Task.IsCompleted;
+
+    private readonly TaskCompletionSource _listReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly SavedList? _list;
+    private readonly IScreen? _screen;
+    private readonly ILaterLibraries? _libraries;
+
+    /// <summary>
+    /// Completes when the first screen can be drawn: with the saved conversation list, before nodes and messages are read; without one (a first visit)
+    /// together with <see cref="WhenRestoredAsync"/>.
+    /// </summary>
+    public Task WhenListReadyAsync() => _listReady.Task;
+
+    // Whoever waited has drawn (a turn of its own), and the browser shows it.
+    private async Task ShownAsync()
+    {
+        await YieldToBrowser().ConfigureAwait(false);
+        if (_screen is not null) await _screen.PaintedAsync().ConfigureAwait(false);
+    }
+
     private async Task StartCoreAsync(CancellationToken ct)
     {
         try
@@ -223,14 +250,26 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             await _identity.GetAsync(ct).ConfigureAwait(false);
             await NamesReadAsync().ConfigureAwait(false);
             await _channels.EnsureLoadedAsync().ConfigureAwait(false);
+            await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
+            if (_list is not null && await _list.ReadAsync().ConfigureAwait(false))
+            {
+                _listReady.TrySetResult();
+                await ShownAsync().ConfigureAwait(false);
+                _ = _libraries?.LoadAsync(); // fetched while the rest is read; whoever needs them waits for them
+            }
             // The saved node database first: keys and removal times must be known before any packet is handled.
             await _nodes.LoadAsync().ConfigureAwait(false);
-            await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
             // The messages kept on this device, before anything is handled: threads, previews and unread counts are back at once.
             await RestoreMessagesAsync().ConfigureAwait(false);
             await RestoreHeldAsync().ConfigureAwait(false);
         }
-        finally { _restored.TrySetResult(); }
+        finally
+        {
+            _restored.TrySetResult();
+            _listReady.TrySetResult();
+        }
+        await ShownAsync().ConfigureAwait(false);
+        _ = _libraries?.LoadAsync(); // a first visit
 
         // Subscribe first: the subscription is kept and applied by the connect before it reports "connected", so nothing
         // can fall between the history sync's connect hole and the live subscription (docs/history-sync-plan.md §4).

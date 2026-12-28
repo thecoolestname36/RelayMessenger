@@ -266,7 +266,7 @@ public sealed class ChannelService
             var json = await _storage.GetItemAsync(StorageKey).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(json))
             {
-                var list = JsonSerializer.Deserialize<List<ChannelConfig>>(json)?.ToList();
+                var list = JsonSerializer.Deserialize<List<ChannelConfig>>(json, AppJson.Plain)?.ToList();
                 if (list is { Count: > 0 } && ProblemOf(list) is null)
                 {
                     Apply(Normalize(list), raise: false);

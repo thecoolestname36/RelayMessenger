@@ -1,14 +1,29 @@
 @inherits LayoutComponentBase
 @inject MessageRouterService Router
 @inject LocationSharingService LocationSharing
+@* Made before the router starts, so it sees every connect. *@
+@inject RelayMessenger.Client.Services.History.HistorySync Sync
 @inject ILogger<MainLayout> Logger
 
-@Body
+@* Drawn once the conversation list is there: the loading screen (index.html) stands until then, instead of an app without conversations. *@
+@if (_ready) { @Body }
 
 @code {
+    // Reading what is saved can take long on a first start after an update, when there is no saved list yet: the app then comes without its conversations.
+    private static readonly TimeSpan LongestWait = TimeSpan.FromSeconds(4);
+    private bool _ready, _started;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _ = Router.StartAsync();
+        await Task.WhenAny(Router.WhenListReadyAsync(), Task.Delay(LongestWait));
+        _ready = true;
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender) return;
+        if (!_ready || _started) return;
+        _started = true;
         try
         {
             // Connects, subscribes msh/{region}/2/e/# and announces NODEINFO; idempotent.

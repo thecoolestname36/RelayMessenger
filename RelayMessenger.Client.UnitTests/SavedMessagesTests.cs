@@ -15,8 +15,14 @@ internal sealed class FakeMessageStore : IMessageStore
     public int Writes;
     public bool FailWrites;
     public Func<Task>? Hidden;
+    /// <summary>Reading waits for this one, when set: the app is still starting.</summary>
+    public TaskCompletionSource? Reading;
 
-    public Task<IReadOnlyList<StoredMessage>> GetAllAsync() => Task.FromResult<IReadOnlyList<StoredMessage>>(Rows.Values.ToList());
+    public async Task<IReadOnlyList<StoredMessage>> GetAllAsync()
+    {
+        if (Reading is { } reading) await reading.Task;
+        return Rows.Values.ToList();
+    }
 
     public Task WriteAsync(IReadOnlyList<StoredMessage> put, IReadOnlyList<MessageKey> remove)
     {

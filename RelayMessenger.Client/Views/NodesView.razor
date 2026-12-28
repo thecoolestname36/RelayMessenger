@@ -2,6 +2,7 @@
    node, Back to the list); from 1024 px they sit side by side (NodesView.razor.css). The selection lives in
    AppNavigationState.SelectedNode so it survives tab switches. *@
 @implements IAsyncDisposable
+@inject RelayMessenger.Client.Services.History.HistorySync Sync
 @inject NodeService Nodes
 @inject MeshIdentityService Identity
 @inject MessageRouterService Router
@@ -308,7 +309,7 @@
 
     // Cards drawn at first and added each time the end of the list comes into view: drawing every node (up to 2,000) at
     // once, several times a second while packets stream in, froze the page (regression 26).
-    private const int Page = 50;
+    private const int Page = 12;
     private int _drawn = Page;
     private ElementReference _end;
     private string? _watchedEnd;
@@ -469,14 +470,16 @@
     protected override async Task OnInitializedAsync()
     {
         // The saved node database loads before the first list is built (the router also loads it at start-up).
-        await Nodes.LoadAsync();
+        var load = Nodes.LoadAsync();
+        if (load.IsCompleted) return; // OnInitialized built the list from it
+        await load;
         Rebuild();
     }
 
     protected override void OnInitialized()
     {
         // Node updates come in bursts during a catch-up: rebuild a few times a second, not per packet.
-        _throttle = new RefreshThrottle(() => InvokeAsync(() => { Rebuild(); StateHasChanged(); }), TimeSpan.FromMilliseconds(400));
+        _throttle = new RefreshThrottle(() => InvokeAsync(() => { Rebuild(); StateHasChanged(); }), () => TimeSpan.FromMilliseconds(Sync.IsStreaming ? 1200 : 400));
         Nodes.OnNodesUpdated += _throttle.Request;
         Router.OnPositionRequestChanged += OnRequestChanged;
         Identity.OnIdentityChanged += OnChanged;

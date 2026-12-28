@@ -63,11 +63,20 @@ public sealed class MessageStoreInterop(IJSRuntime js) : IMessageStore
         while (true)
         {
             var last = all.Count > 0 ? all[^1].Key : null;
-            var page = await js.InvokeAsync<StoredMessage[]>("relayMessenger.messageStore.getPage", last, PageSize) ?? [];
+            var page = Read(await SavedRowsInterop.ReadMessagesAsync(last, PageSize, Fields));
             all.AddRange(page);
-            if (page.Length < PageSize) return all;
+            if (page.Count < PageSize) return all;
         }
     }
+
+    // A StoredMessage as js/messageStore.js keeps it, and how its row is read: the same fields in the same order (SavedRows).
+    internal const string Fields = """
+        [["a","page",[["n","from"],["n","id"],["n","to"],["t","fromName"],["t","text"],["t","channel"],["f","isMessage"],["f","out"],["n","ts"],["f","pending"],["n","relayMs"],
+          ["t","sealed"],["n","mode"],["n","receipt"],["n","replyId"],["f","reaction"],["n","refused"],["f","onWeb"],["f","linkNote"]]]]
+        """;
+
+    internal static List<StoredMessage> Read(SavedRows page) => page.Rows(static r => new StoredMessage(r.U32(), r.U32(), r.U32(), r.Text() ?? "", r.Text() ?? "", r.Text(), r.Flag(), r.Flag(),
+        r.I64(), r.Flag(), r.I64OrNull(), r.Text(), (DeliveryMode)r.I32(), (Receipt)r.I32(), r.U32(), r.Flag(), (BroadcastRefusal)r.I32(), r.Flag(), r.Flag())) ?? [];
 
     public async Task WriteAsync(IReadOnlyList<StoredMessage> put, IReadOnlyList<MessageKey> remove)
         => await js.InvokeVoidAsync("relayMessenger.messageStore.write", put, remove);
@@ -218,7 +227,7 @@ public sealed class MessageArchive
         if (string.IsNullOrEmpty(json)) return;
         try
         {
-            var meta = JsonSerializer.Deserialize<Meta>(json);
+            var meta = JsonSerializer.Deserialize<Meta>(json, AppJson.Plain);
             if (meta is null) return;
             Tombstones.Load(meta.Tombstones);
             lock (_gate) { foreach (var (id, ms) in meta.Read ?? new()) _read[id] = ms; _trimmed.UnionWith(meta.Trimmed ?? []); }
@@ -473,11 +482,11 @@ public sealed class MessageArchive
             _metaDirty = false;
             meta = new Meta { Tombstones = Tombstones.ToDto(), Read = new Dictionary<string, long>(_read), Trimmed = _trimmed.Count > 0 ? [.. _trimmed] : null };
         }
-        try { await _storage.SetItemAsync(MetaKey, JsonSerializer.Serialize(meta)).ConfigureAwait(false); }
+        try { await _storage.SetItemAsync(MetaKey, JsonSerializer.Serialize(meta, AppJson.Plain)).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogWarning(ex, "Message state could not be saved"); }
     }
 
-    private sealed class Meta
+    internal sealed class Meta
     {
         public MessageTombstones.Dto? Tombstones { get; set; }
         public Dictionary<string, long>? Read { get; set; }

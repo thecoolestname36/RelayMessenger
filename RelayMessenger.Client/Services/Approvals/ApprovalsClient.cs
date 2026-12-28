@@ -55,7 +55,7 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
     internal sealed record Entry(string? State, int? Number = null, bool ByMe = false, string? PeerNode = null, bool Holds = false,
         long? AskedAtMs = null, int? AskedNumber = null);
 
-    private sealed record Saved(string Address, string Key, Dictionary<string, Entry> Entries);
+    internal sealed record Saved(string Address, string Key, Dictionary<string, Entry> Entries);
 
     public ApprovalsClient(IRelayServicesClient services, MeshIdentityService identity, ChannelService channels, ConversationIds ids,
         IStorageInterop storage, ILogger<ApprovalsClient>? logger = null)
@@ -462,7 +462,7 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
             var me = await _identity.GetAsync().ConfigureAwait(false);
             await _channels.EnsureLoadedAsync().ConfigureAwait(false);
             var json = await _storage.GetItemAsync(StorageKey).ConfigureAwait(false);
-            var saved = string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<Saved>(json);
+            var saved = string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<Saved>(json, AppJson.Plain);
             lock (_gate)
             {
                 _key = me.PublicKey;
@@ -486,7 +486,7 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
         lock (_gate)
         {
             if (_key is null) return;
-            json = JsonSerializer.Serialize(new Saved(_services.Address, Convert.ToBase64String(_key), _entries));
+            json = JsonSerializer.Serialize(new Saved(_services.Address, Convert.ToBase64String(_key), _entries), AppJson.Plain);
         }
         await _storage.SetItemAsync(StorageKey, json).ConfigureAwait(false);
     }

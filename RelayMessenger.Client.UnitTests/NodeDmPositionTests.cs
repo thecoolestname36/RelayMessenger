@@ -20,7 +20,7 @@ public class NodeDmPositionTests
     private static DateTime At(int s) => T0.AddSeconds(s);
     private static NodeService New(MemoryStorage? storage = null)
     {
-        var s = new NodeService(NullLogger<NodeService>.Instance, storage);
+        var s = new NodeService(NullLogger<NodeService>.Instance, storage, storage is null ? null : new JsonRows(storage));
         s.RelayNow = () => At(1000);
         return s;
     }

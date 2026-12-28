@@ -70,12 +70,14 @@ public sealed class NodeService
 
     private static readonly JsonSerializerOptions Json = new()
     {
+        TypeInfoResolver = AppJson.Resolver,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
     private readonly ILogger<NodeService> _logger;
     private readonly IStorageInterop? _storage;
+    private readonly ISavedRows? _rows;
     private readonly ConcurrentDictionary<uint, NodeStateModel> _nodes = new();
     private readonly ConcurrentDictionary<uint, MeshUser> _users = new();
     private readonly ConcurrentDictionary<uint, NodeLink[]> _links = new();
@@ -128,10 +130,11 @@ public sealed class NodeService
     private int _saveRun; // the newest save: an older one still working in slices gives up
     private readonly Dictionary<uint, (DbNode Node, string Json)> _savedNodes = new(); // each record as last written as JSON; under _db
 
-    public NodeService(ILogger<NodeService> logger, IStorageInterop? storage = null)
+    public NodeService(ILogger<NodeService> logger, IStorageInterop? storage = null, ISavedRows? rows = null)
     {
         _logger = logger;
         _storage = storage;
+        _rows = rows;
     }
 
     public event Action? OnNodesUpdated;
@@ -996,7 +999,7 @@ public sealed class NodeService
 
     // ---- Saved database ----
 
-    private sealed class DbFile
+    internal sealed class DbFile
     {
         public int Version { get; set; }
         public List<DbNode> Nodes { get; set; } = new();
@@ -1004,7 +1007,7 @@ public sealed class NodeService
     }
 
     // Records: a save compares them to see which nodes changed (SameNode).
-    private sealed record DbNode
+    internal sealed record DbNode
     {
         public uint Num { get; set; }
         public string? LongName { get; set; }
@@ -1030,7 +1033,7 @@ public sealed class NodeService
     }
 
     /// <summary><c>Channel</c> null = the node's newest position from any source.</summary>
-    private sealed record DbPosition
+    internal sealed record DbPosition
     {
         public string? Channel { get; set; }
         public bool Dm { get; set; }   // came in a DM (Channel is null too); absent in a database saved before positions shared in DMs
@@ -1047,7 +1050,7 @@ public sealed class NodeService
         public string? Gateway { get; set; }
     }
 
-    private sealed class DbWaypoint
+    internal sealed class DbWaypoint
     {
         public uint Id { get; set; }
         public uint From { get; set; }
@@ -1070,26 +1073,21 @@ public sealed class NodeService
 
     private async Task LoadCoreAsync()
     {
-        if (_storage is null) return;
-        string? json;
-        try { json = await _storage.GetItemAsync(StorageKey).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        if (_rows is null) return;
+        DbFile file;
+        try
         {
-            _logger.LogWarning(ex, "Could not read the saved node database");
-            return;
+            if (await _rows.ReadAsync(StorageKey, DbFields).ConfigureAwait(false) is not { } rows) return;
+            file = ReadDb(rows);
         }
-        if (string.IsNullOrEmpty(json)) return;
-
-        DbFile? file;
-        try { file = JsonSerializer.Deserialize<DbFile>(json, Json); }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "The saved node database was unreadable; starting empty");
             return;
         }
-        if (file is null || file.Version != DbVersion)
+        if (file.Version != DbVersion)
         {
-            _logger.LogWarning("The saved node database has version {Version} (expected {Expected}); starting empty", file?.Version, DbVersion);
+            _logger.LogWarning("The saved node database has version {Version} (expected {Expected}); starting empty", file.Version, DbVersion);
             return;
         }
 
@@ -1108,6 +1106,37 @@ public sealed class NodeService
         }
         OnNodesUpdated?.Invoke();
     }
+
+    // The saved form (DbFile as JSON) as rows, and below how they are read: the same fields in the same order (SavedRows).
+    private const string DbFields = """
+        [["n","version"],
+         ["a","nodes",[["n","num"],["t","longName"],["t","shortName"],["t","hwModel"],["t","role"],["n","userAtMs"],["n","sealedNamesAtMs"],["n","heardMs"],["t","key"],["n","keyAtMs"],
+           ["t","offeredKey"],["n","offeredAtMs"],["n","removedAtMs"],["n","webSinceMs"],["t","retiredKey"],["t","infoChannel"],["n","infoChannelAtMs"],["t","heardChannel"],["n","heardChannelAtMs"],["s","heardOn"],
+           ["a","positions",[["t","channel"],["f","dm"],["t","name"],["n","lat"],["n","lon"],["n","alt"],["n","precisionBits"],["n","snr"],["n","rssi"],["n","seenMs"],["n","timeMs"],["t","region"],["t","gateway"]]]]],
+         ["a","waypoints",[["n","id"],["n","from"],["n","lat"],["n","lon"],["t","name"],["t","description"],["n","icon"],["n","expiresMs"],["n","receivedMs"],["n","lockedTo"],["t","channel"]]]]
+        """;
+
+    // An object initializer runs in the order it is written in, which is the order of the fields.
+    private static DbFile ReadDb(SavedRows rows) => new()
+    {
+        Version = rows.I32(),
+        Nodes = rows.Rows(static r => new DbNode
+        {
+            Num = r.U32(), LongName = r.Text(), ShortName = r.Text(), HwModel = r.Text(), Role = r.Text(), UserAtMs = r.I64OrNull(), SealedNamesAtMs = r.I64OrNull(), HeardMs = r.I64OrNull(),
+            Key = r.Bytes(), KeyAtMs = r.I64OrNull(), OfferedKey = r.Bytes(), OfferedAtMs = r.I64OrNull(), RemovedAtMs = r.I64OrNull(), WebSinceMs = r.I64OrNull(), RetiredKey = r.Bytes(),
+            InfoChannel = r.Text(), InfoChannelAtMs = r.I64OrNull(), HeardChannel = r.Text(), HeardChannelAtMs = r.I64OrNull(), HeardOn = r.Texts(),
+            Positions = r.Rows(static p => new DbPosition
+            {
+                Channel = p.Text(), Dm = p.Flag(), Name = p.Text(), Lat = p.Number(), Lon = p.Number(), Alt = p.Number(), PrecisionBits = p.I32(),
+                Snr = p.I32(), Rssi = p.I32(), SeenMs = p.I64(), TimeMs = p.I64(), Region = p.Text(), Gateway = p.Text(),
+            }),
+        }) ?? [],
+        Waypoints = rows.Rows(static w => new DbWaypoint
+        {
+            Id = w.U32(), From = w.U32(), Lat = w.Number(), Lon = w.Number(), Name = w.Text(), Description = w.Text(), Icon = w.I32(),
+            ExpiresMs = w.I64OrNull(), ReceivedMs = w.I64(), LockedTo = w.U32(), Channel = w.Text(),
+        }) ?? [],
+    };
 
     /// <summary>Merges one saved record under what has arrived since start-up (live data is newer: it wins on equal footing). Call under <c>_db</c>.</summary>
     private void ApplySaved(DbNode n)
