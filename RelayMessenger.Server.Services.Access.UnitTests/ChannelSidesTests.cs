@@ -6,7 +6,7 @@ namespace RelayMessenger.Server.Services.Access.UnitTests;
 
 /// <summary>
 /// A channel has two ids, one for each side (docs/conversation-modes-plan.md §6), and one answer for each service, which holds for both. The
-/// server learns that they are one channel when an approved request names both, or a member names both for a service the channel has.
+/// server learns that they are one channel when an approved request names both, or a member names the one of the approval's thumbprint.
 /// </summary>
 public class ChannelSidesTests
 {
@@ -197,6 +197,115 @@ public class ChannelSidesTests
         // And one answer brings both back.
         await boss.ApproveAsync(History, _hikers.Direct);
         Assert.True(await IsApproved(host, History, _hikers.Direct) && await IsApproved(host, History, _hikers.Broadcast));
+    }
+
+    /// <summary>
+    /// Finding of 2026-12-28. Eve is in Hikers, whose approvals say its Direct side alone, and names a side she made up, or Ridge's, which she is in too.
+    /// Both her certificates are good. The server believed her, and the channel's own side was then the one it refused.
+    /// </summary>
+    [Fact]
+    public async Task AMembersWordAboutAnotherSide_IsRefused_AndTheChannelsOwnIsCoveredAfterwards()
+    {
+        await using var host = await TestHost.StartAsync([Admin]);
+        var (ann, eve, boss) = (await host.AsAsync(), await host.AsAsync(), await host.AsAsync(Admin));
+        foreach (var what in new[] { History, Notifications })
+        {
+            await ann.AskAsync(what, [_hikers.DirectProof(ann.Identity)]);
+            await boss.ApproveAsync(what, _hikers.Direct);
+        }
+        var before = (await boss.OverviewAsync()).Decisions;
+        foreach (var other in new[] { new TestChannel("Hikers"), _ridge })
+        {
+            ConversationProof[] wrong = [_hikers.DirectProof(eve.Identity), other.BroadcastProof(eve.Identity)];
+            foreach (var what in new[] { History, Notifications }) Assert.Equal((409, ServicesErrors.SideTaken, null), await TestHost.RefusalOf(await eve.TryNameSidesAsync(what, wrong)));
+            Assert.Equal((409, ServicesErrors.SideTaken, null), await TestHost.RefusalOf(await eve.TryAskAsync(History, wrong)));       // nor by asking for what is there
+            Assert.Equal((409, ServicesErrors.SideTaken, null), await TestHost.RefusalOf(await eve.TryAskAsync(Broadcast, wrong, 1))); // or for something else
+            Assert.False(await IsApproved(host, History, other.Broadcast));
+        }
+        var now = await boss.OverviewAsync();
+        Assert.Empty(now.Requests);
+        Assert.Equal(before.Select(d => (d.What, d.AtMs, d.Thumbprint, string.Join(' ', d.Conversations))), now.Decisions.Select(d => (d.What, d.AtMs, d.Thumbprint, string.Join(' ', d.Conversations))));
+
+        Assert.Equal(ApprovalStates.Approved, (await ann.NameSidesAsync(History, _hikers)).State);
+        Assert.True(await IsApproved(host, Notifications, _hikers.Broadcast)); // the channel is one for every service
+        Assert.All((await boss.OverviewAsync()).Decisions, d => Assert.Null(d.Thumbprint)); // it has the side itself now
+    }
+
+    [Fact]
+    public async Task ADirectSideAlone_ComesWithTheThumbprintOfTheOther_AndNothingElseDoes()
+    {
+        await using var host = await TestHost.StartAsync([Admin]);
+        var (ann, boss) = (await host.AsAsync(), await host.AsAsync(Admin));
+        var me = ann.Identity;
+        var bad = (400, ServicesErrors.BadRequest);
+        Task<HttpResponseMessage> PostAsync(ConversationProof[] sides, string? thumbprint, Who? who = null) => (who ?? ann).PostAsync(ServicesRoutes.ApprovalRequests, new ApprovalRequestBody(History, sides, Thumbprint: thumbprint));
+        foreach (var none in new[] { null, "", "hikers", _hikers.Thumbprint.ToUpperInvariant() })
+        {
+            Assert.Equal(400, (int)(await PostAsync([_hikers.DirectProof(me)], none)).StatusCode);
+            Assert.Equal(400, (int)(await PostAsync([_hikers.DirectProof(Admin)], none, boss)).StatusCode);
+        }
+        Assert.Equal(bad, await TestHost.ErrorOf(await PostAsync(_hikers.BothSides(me), _hikers.Thumbprint)));
+        Assert.Equal(bad, await TestHost.ErrorOf(await PostAsync([ann.With(boss.Identity)], _hikers.Thumbprint)));
+
+        await ann.AskAsync(History, [_hikers.DirectProof(me)]);
+        Assert.Equal(_hikers.Thumbprint, Assert.Single((await boss.OverviewAsync()).Requests).Thumbprint); // for an admin's app that has the channel
+        Assert.Equal(_hikers.Thumbprint, Assert.Single((await boss.ApproveAsync(History, _hikers.Direct)).Decisions).Thumbprint);
+        Assert.Equal(_hikers.Thumbprint, Assert.Single((await boss.TakeBackAsync(History, _hikers.Direct)).Decisions).Thumbprint);
+        Assert.Equal(_hikers.Thumbprint, Assert.Single((await boss.ApproveAsync(History, _hikers.Direct)).Decisions).Thumbprint); // an earlier no, changed
+    }
+
+    [Fact]
+    public async Task ARequestThatWaits_WithAnotherThumbprint_IsNotApprovedOnceTheChannelIsKnown()
+    {
+        await using var host = await TestHost.StartAsync([Admin]);
+        var (ann, eve, boss) = (await host.AsAsync(), await host.AsAsync(), await host.AsAsync(Admin));
+        await eve.AskAsync(Notifications, [_hikers.DirectProof(eve.Identity)], thumbprint: _ridge.Thumbprint); // nothing says otherwise yet
+        await ann.AskAsync(History, [_hikers.DirectProof(ann.Identity)]);
+        await boss.ApproveAsync(History, _hikers.Direct);
+        Assert.Equal((409, ServicesErrors.SideTaken), await TestHost.ErrorOf(await boss.TryApproveAsync(Notifications, _hikers.Direct)));
+        Assert.False(await IsApproved(host, Notifications, _hikers.Direct));
+        await boss.DenyAsync(Notifications, _hikers.Direct); // which is how the admin is rid of it
+        Assert.True(await IsApproved(host, History, _hikers.Direct));
+    }
+
+    /// <summary>What is left: whoever asks first can send a wrong thumbprint, and an admin who is not in the channel cannot know. One who is puts it right.</summary>
+    [Fact]
+    public async Task AWrongThumbprintThatWasApproved_IsPutRightByAnAdminInTheChannel_OrByTakingEverythingBack()
+    {
+        await using var host = await TestHost.StartAsync([Admin]);
+        var (ann, eve, boss) = (await host.AsAsync(), await host.AsAsync(), await host.AsAsync(Admin));
+        await eve.AskAsync(History, [_hikers.DirectProof(eve.Identity)], thumbprint: _ridge.Thumbprint);
+        await boss.ApproveAsync(History, _hikers.Direct);
+        Assert.Equal((409, ServicesErrors.SideTaken), await TestHost.ErrorOf(await ann.TryNameSidesAsync(History, _hikers.BothSides(ann.Identity))));
+
+        await boss.AskAsync(History, [_hikers.DirectProof(Admin)]); // the admin's app has the channel
+        Assert.Equal(ApprovalStates.Approved, (await ann.NameSidesAsync(History, _hikers)).State);
+
+        await boss.TakeBackAsync(History, _hikers.Direct);
+        await boss.ForgetAsync(History, _hikers.Direct);
+        await eve.AskAsync(History, [_hikers.DirectProof(eve.Identity)], thumbprint: _ridge.Thumbprint);
+        await boss.ApproveAsync(History, _hikers.Direct);
+        await boss.TakeBackAsync(History, _hikers.Direct);
+        await ann.AskAsync(History, [_hikers.DirectProof(ann.Identity)]);
+        await boss.ApproveAsync(History, _hikers.Direct);
+        Assert.Equal(ApprovalStates.Approved, (await ann.NameSidesAsync(History, _hikers)).State);
+    }
+
+    /// <summary>An answer from before 2026-12-28 has no thumbprint: a member's word is not enough then, an admin's is.</summary>
+    [Fact]
+    public async Task AnAnswerWithoutAThumbprint_TakesASideFromAnAdminOnly()
+    {
+        var dir = Directory.CreateTempSubdirectory("access-old-").FullName;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(dir, "approvals.json"), $$"""{ "decisions": [ { "what": "history", "conversations": ["{{_hikers.Direct}}"], "approved": true, "by": "!0a0b0c0d", "at": 5 } ] }""");
+            await using var host = await TestHost.StartAsync([Admin], dir: dir);
+            var (ann, boss) = (await host.AsAsync(), await host.AsAsync(Admin));
+            Assert.Equal((409, ServicesErrors.SideTaken), await TestHost.ErrorOf(await ann.TryNameSidesAsync(History, _hikers.BothSides(ann.Identity))));
+            Assert.Equal(ApprovalStates.Approved, (await boss.NameSidesAsync(History, _hikers)).State);
+            Assert.True(await IsApproved(host, History, _hikers.Broadcast));
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     [Fact]

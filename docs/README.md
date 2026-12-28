@@ -4,7 +4,7 @@ The [main README](../README.MD) says what RelayMessenger is, how to run it and h
 
 **How it works**
 - [architecture.md](architecture.md): the parts and what each one does.
-- [history-link-plan.md](history-link-plan.md): a channel link that gives history from when it was made, and how the server knows it. Built 2026-12-25.
+- [history-link-plan.md](history-link-plan.md): from when a member is served a channel, by a time the server signed and the app keeps, and the channel links that give history. Built 2026-12-25, with the signed times since 2026-12-28.
 - [login-flow.md](login-flow.md): how the web app, radios and the servers sign in, and who may do what.
 - [conversation-modes-plan.md](conversation-modes-plan.md): nothing is broadcast unless the user asks. Unicast and multicast on `web/`, broadcast on `msh/`; in a channel each member chooses how they send; approvals per channel or message conversation; history in the store only. Built 2026-12-23.
   [approvals-contract.md](approvals-contract.md) holds the calls for it: the question the relay asks Relay Services, and how people ask an admin for Broadcast, notifications and history.

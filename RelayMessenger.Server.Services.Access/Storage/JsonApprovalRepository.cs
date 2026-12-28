@@ -8,7 +8,7 @@ using RelayMessenger.Server.Services.Access.Services;
 namespace RelayMessenger.Server.Services.Access.Storage;
 
 /// <summary>
-/// The answers in <c>approvals.json</c> (<c>{"decisions":[{what,conversations,approved,by,at,number,peerNodes}]}</c>, no secrets). Loaded once at
+/// The answers in <c>approvals.json</c> (<c>{"decisions":[{what,conversations,approved,by,at,number,peerNodes,thumbprint}]}</c>, no secrets). Loaded once at
 /// start-up, rewritten whole on every change (<see cref="AtomicFile"/>), so a crash never leaves half a file. A corrupt file is moved to
 /// <c>approvals.json.bad</c> and the repository starts empty, which approves nothing; one bad entry is skipped. A file that is there and
 /// cannot be read just now throws: taken for an empty one, it would make History delete all it has.
@@ -62,7 +62,9 @@ internal sealed class JsonApprovalRepository(string path, ILogger log) : MemoryA
             var number = o["number"]?.GetValue<int>();
             if (approved && !Sides.CanApprove(what, sides, number)) return false;
             if (!TryReadPeerNodes(o["peerNodes"], what, sides[0], out var peerNodes)) return false;
-            decision = new Decision(what, sides, approved, o["by"]?.GetValue<string>() ?? "", at, number, peerNodes);
+            var thumbprint = o["thumbprint"]?.GetValue<string>();
+            if (thumbprint is not null && !Sides.IsThumbprintFor(sides, thumbprint)) return false;
+            decision = new Decision(what, sides, approved, o["by"]?.GetValue<string>() ?? "", at, number, peerNodes, thumbprint);
             return true;
         }
         catch (Exception ex) when (ex is InvalidOperationException or FormatException) { return false; }
@@ -100,6 +102,7 @@ internal sealed class JsonApprovalRepository(string path, ILogger log) : MemoryA
             };
             if (d.Number is { } number) entry["number"] = number;
             if (d.PeerNodes is { } peers) entry["peerNodes"] = new JsonArray([.. peers.Select(p => new JsonObject { ["key"] = p.Key, ["node"] = p.ToString() })]);
+            if (d.Thumbprint is { } thumbprint) entry["thumbprint"] = thumbprint;
             array.Add(entry);
         }
         AtomicFile.Write(path, new JsonObject { ["decisions"] = array }.ToJsonString(Indented));

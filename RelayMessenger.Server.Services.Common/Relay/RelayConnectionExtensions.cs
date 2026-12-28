@@ -65,5 +65,6 @@ public static class RelayConnectionExtensions
         services.TryAddSingleton<RelayConnectionRegistry>();
         services.TryAddSingleton(sp => RelayKey.Load(sp.GetRequiredService<IOptions<ServicesOptions>>().Value.PrivateKey, StateFiles.PathOf(sp, RelayKey.FileName),
             sp.GetRequiredService<ILoggerFactory>().CreateLogger("RelayMessenger.Server.Services.Relay")));
+        services.TryAddSingleton<IServerSecrets, ServerSecrets>();
     }
 }

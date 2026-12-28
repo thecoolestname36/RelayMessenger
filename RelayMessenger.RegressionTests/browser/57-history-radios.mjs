@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sleep, ok, done, closeAll, radio, say, openCard, openHistory, closeHistory, answerAsAdmin, radioTry, pendingRequests, openAdmin, directConversation, channelConversation, channelSpec, A_URL, B_URL, RUN } from './lib.mjs';
+import { sleep, ok, done, closeAll, radio, say, openCard, openHistory, closeHistory, answerAsAdmin, radioTry, pendingRequests, openAdmin, directConversation, channelConversation, channelSpec, ownStamp, A_URL, B_URL, RUN } from './lib.mjs';
 import { person, goOffline, goOnline, TAG } from './direct.mjs';
 
 const J = JSON.stringify;
@@ -21,8 +21,8 @@ const join = async (p, list = [open, own]) => {
 /** The saved answers about the channel's history, each with the sides it holds for ("direct", "air"). */
 const answers = c => JSON.parse(fs.readFileSync(path.join(RUN, 'state', 'approvals.json'), 'utf8')).decisions.filter(d => d.what === 'history')
   .map(d => ({ approved: d.approved, sides: d.conversations.map(id => id === directConversation(c.Name, c.Psk) ? 'direct' : id === channelConversation(c.Name, c.Psk) ? 'air' : '?').join('+') })).filter(d => /direct|air/.test(d.sides));
-/** How many stored packets the server hands a member of one side. */
-const paged = (c, side, keyfile = path.join(RUN, 'admin.key')) => Number(/(\d+) packets per start/.exec(radioTry('webstream', '--channel', `${c.Name}:${c.Psk}`, '--side', side, '--keyfile', keyfile).out)?.[1] ?? -1);
+/** How many stored packets of one side the server hands the admin on another device, the tool, which keeps its stamp; or, with a `stamp`, whoever has that key and it. */
+const paged = (c, side, keyfile = path.join(RUN, 'admin.key'), stamp = null) => Number(/(\d+) packets per start/.exec(radioTry('webstream', '--channel', `${c.Name}:${c.Psk}`, '--side', side, '--keyfile', keyfile, ...(stamp ? ['--stamp', stamp] : [])).out)?.[1] ?? -1);
 const click = (p, id) => p.ev(`(() => { const b = document.querySelector('[data-testid=${id}]'); b?.click(); return !!b; })()`);
 const line = p => p.ev(`document.querySelector('[data-testid=history-radios]')?.innerText.replace(/\\s+/g, ' ').trim() ?? null`);
 /** The admin approves the channel's history on its settings page; what the page says of radios then. */
@@ -42,8 +42,8 @@ const missed = async (c, text) => {
   await goOnline(B);
   const got = await has(B, text);
   if (got) return { none, got };
-  const key = path.join(RUN, 'hr-away.key'); fs.writeFileSync(key, B.who.key); // what the server has for B: nothing means that B joined too late, else B's app missed it
-  return { none, got, server: [paged(c, 'direct', key), paged(c, 'broadcast', key)] };
+  const key = path.join(RUN, 'hr-away.key'), stamp = await ownStamp(B, c.Name, c.Psk); fs.writeFileSync(key, B.who.key); // what the server has for B: nothing means that B joined too late, else B's app missed it
+  return { none, got, stamp, server: [paged(c, 'direct', key, stamp), paged(c, 'broadcast', key, stamp)] };
 };
 
 await closeAll();
@@ -76,8 +76,8 @@ A = await person(A_URL, 'Hr Admin', 'HRA', { admin: true }); // a browser that h
 await join(A, [own]);
 await openAdmin(A);
 const nobodyAsked = (await pendingRequests(A)).filter(r => r.text.includes(own.Name)).length === 0;
-// The tool pages as the admin, who gets what is written from when they joined each side, which their app and this do now.
-const joined = [paged(own, 'direct'), paged(own, 'broadcast')]; // -1: the tool got no answer, so it has not joined
+// The tool pages as the admin, on a device of its own: from this first call on it gets what is written.
+const joined = [paged(own, 'direct'), paged(own, 'broadcast')]; // -1: the tool got no answer
 says(own, `hr2 four ${TAG}`); await openCard(B, own.Name); await say(B, `hr2 direct ${TAG}`); await sleep(1500);
 const live = await has(B, `hr2 four ${TAG}`, 3000), on = [paged(own, 'direct'), paged(own, 'broadcast')]; // live but not stored: the history lost it, not the radio
 await openCard(A, own.Name); await openHistory(A);

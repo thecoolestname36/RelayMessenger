@@ -122,13 +122,13 @@ public class MessageRouterMeshReceiptTests
             .Returns<string, byte[], IReadOnlyDictionary<string, string>, CancellationToken>((_, payload, _, _) =>
             {
                 lock (tries) tries.Add(payload);
-                return tries.Count > OutboundQueue.MaxTries ? Task.CompletedTask : Task.FromException(new PublishUnconfirmedException("silence"));
+                return tries.Count > 1 ? Task.CompletedTask : Task.FromException(new PublishUnconfirmedException("silence"));
             });
         var failed = await SendAsync(a, radio);
         await DirectPeer.UntilAsync(() => a.Router.IsFailed(failed));
 
         Assert.True(await a.Router.ResendAsync(failed)); // the same packet again
-        await DirectPeer.UntilAsync(() => tries.Count > OutboundQueue.MaxTries);
+        await DirectPeer.UntilAsync(() => tries.Count == 2);
         var again = PacketOf(tries[^1]);
         Assert.Equal(failed.PacketId, again.Id);
         Assert.True(again.WantAck);

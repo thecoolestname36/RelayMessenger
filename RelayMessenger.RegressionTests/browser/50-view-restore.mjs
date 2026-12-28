@@ -3,7 +3,7 @@
 // screen. The view is kept in the tab's session storage: a thread of the conversation list, a node, a message's settings page. A channel's
 // page holds a draft (position and map wait for Save) and is not kept, neither a saved channel's nor the new one: the view it was opened
 // from comes back. A new tab starts on the first screen.
-import { open, sleep, ok, done, closeAll, radio, radioKey, identity, openConversation, approveRequest, nodeCards, A_URL } from './lib.mjs';
+import { open, sleep, ok, done, closeAll, radio, radioKey, identity, openConversation, openCard, approveRequest, nodeCards, A_URL } from './lib.mjs';
 
 await closeAll();
 const A = await open(A_URL);
@@ -76,6 +76,19 @@ const afterDraft = await view();
 const editorBack = await A.ev(`!!document.querySelector('[data-testid=channel-name]')`);
 ok('VR.4 the new channel page is open (a draft), the page is loaded again: the conversation list it was opened from is back, without the page',
   editorOpen && !editorBack && afterDraft.thread === null && afterDraft.cards > 0, J([editorOpen, editorBack, afterDraft]));
+
+// A link starts the app in this tab, where it had kept a view: the link says where to go, and from then on views are kept again.
+await openConversation(A, 'LongFast');
+const link = Buffer.concat([Buffer.from([0x0a, 13, 0x12, 1, 1, 0x1a, 8]), Buffer.from('LongFast')]).toString('base64url'); // a ChannelSet: psk (the default key), name
+await A.send('Page.navigate', { url: 'about:blank' });
+await A.send('Page.navigate', { url: `${A_URL}#channel=${link}` });
+const byLink = await A.waitFor(`!!document.querySelector('.conv-thread .conv-composer')`, 60000);
+await sleep(3000);
+await openCard(A, name); await sleep(500);
+const moved = await view();
+await reload();
+const movedBack = await A.waitFor(`document.querySelector('.conv-thread .conv-title')?.textContent.trim() === ${J(name)}`, 20000);
+ok('VR.8 a link started the app and the user went on to another conversation, the page is loaded again: that conversation is open', byLink && !!moved.thread?.startsWith(name) && movedBack, J([byLink, moved, await view()]));
 
 // A new tab of the same site has kept nothing: it starts on the first screen.
 const B = await open(A_URL);

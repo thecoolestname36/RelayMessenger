@@ -8,13 +8,15 @@ public enum SendStatus
 {
     /// <summary>The other person's device said that it has the message. Beats every other status: it has it, whatever the relay said.</summary>
     Confirmed,
-    /// <summary>Waiting in the outbound queue, or sent and not confirmed yet.</summary>
+    /// <summary>Waiting in the outbound queue, or just sent.</summary>
     Sending,
     /// <summary>The relay confirmed it. The relay is to us what the mesh is to a radio: its confirmation is our acknowledgment.</summary>
     Delivered,
     /// <summary>It was meant for Broadcast, which was refused, and went Direct: the web apps have it, radios do not. A partial success, neither green nor red.</summary>
     FellBack,
-    /// <summary>Given up: the relay refused it or never confirmed it. Can be resent.</summary>
+    /// <summary>It went out, once, and the relay did not answer: it may have it or not. The user can send it again; the app does not (user, 2026-12-28).</summary>
+    Unconfirmed,
+    /// <summary>Given up: the relay refused it. Can be resent.</summary>
     Failed,
     /// <summary>Broadcast was refused, and there is no web app it could go to instead: nobody has it.</summary>
     NotSent,
@@ -38,7 +40,7 @@ public enum SendOffer
 public sealed record SendDetail(string Label, string Value, bool? Good = null);
 
 /// <summary>
-/// The status line under your own message and the dialog it opens: what happened to the message, with Close, and Resend when it failed. The
+/// The status line under your own message and the dialog it opens: what happened to the message, with Close, and Resend when it is not sure to have arrived. The
 /// words are close to the Meshtastic Android app's, which says "to mesh": all we know is that the relay has it, so ours say "to relay".
 /// The line does not say how a DM went; the dialog does (docs/dm-confirmation-plan.md).
 /// For a refused Broadcast (docs/conversation-modes-plan.md §4.5) the dialog says what was intended (<see cref="Details"/>), what happened on
@@ -46,10 +48,12 @@ public sealed record SendDetail(string Label, string Value, bool? Good = null);
 /// </summary>
 public static class SendStatusText
 {
-    public static SendStatus Of(ChatMessage message, bool queued, bool failed)
+    /// <param name="failed">Given up, for whatever reason (<see cref="MessageRouterService.IsFailed"/>).</param>
+    /// <param name="unconfirmed">... because the relay did not answer (<see cref="MessageRouterService.IsUnconfirmed"/>).</param>
+    public static SendStatus Of(ChatMessage message, bool queued, bool failed, bool unconfirmed)
         => message.Receipt == Receipt.Delivered ? SendStatus.Confirmed
             : queued ? SendStatus.Sending
-            : failed ? (message.Refused != BroadcastRefusal.None && !message.FellBack ? SendStatus.NotSent : SendStatus.Failed)
+            : failed ? (message.Refused != BroadcastRefusal.None && !message.FellBack ? SendStatus.NotSent : unconfirmed ? SendStatus.Unconfirmed : SendStatus.Failed)
             : message.NotReceived ? SendStatus.NotReceived
             : message.FellBack ? SendStatus.FellBack
             : SendStatus.Delivered;
@@ -60,6 +64,7 @@ public static class SendStatusText
         SendStatus.Confirmed => "Delivered to recipient",
         SendStatus.Sending => "Sending...",
         SendStatus.FellBack => "Broadcast failed, sent Direct",
+        SendStatus.Unconfirmed => "Unconfirmed",
         SendStatus.Failed => message.Mode == DeliveryMode.Direct ? "Failed to deliver" : "Failed to deliver to relay",
         SendStatus.NotSent => "Not sent",
         SendStatus.NotReceived => "Not received",
@@ -79,10 +84,13 @@ public static class SendStatusText
                 if (message.Refused == BroadcastRefusal.None) lines.Add(SentName(message.Mode));
                 break;
             case SendStatus.Sending:
-                lines.Add("Not confirmed by the relay yet. Without a connection it waits for one; once it went out, it is given up after about 30 seconds and you can send it again.");
+                lines.Add("Without a connection it waits for one. It goes out once: when the relay does not answer, the message says so and you can send it again.");
+                break;
+            case SendStatus.Unconfirmed:
+                lines.Add("The relay did not answer, so it may have this message or not. Resend sends it once more, whether it arrived or not.");
                 break;
             case SendStatus.Failed:
-                lines.Add("The relay did not confirm this message. You can send it again.");
+                lines.Add("The relay did not take this message. You can send it again.");
                 break;
             case SendStatus.NotReceived:
                 lines.Add(NotReceivedReason(message.Receipt, peerName));
@@ -126,7 +134,7 @@ public static class SendStatusText
         var asks = approval is not (null or ApprovalState.Approved);
         return status switch
         {
-            SendStatus.Failed or SendStatus.NotReceived => SendOffer.Resend,
+            SendStatus.Unconfirmed or SendStatus.Failed or SendStatus.NotReceived => SendOffer.Resend,
             SendStatus.FellBack => onBroadcast ? SendOffer.Resend : asks ? SendOffer.AskAdmin : SendOffer.None, // approved, but the user sends Direct now: it went that way
             SendStatus.NotSent => onBroadcast || !asks ? SendOffer.TryAgain : SendOffer.AskAdmin,
             _ => SendOffer.None,
@@ -153,6 +161,7 @@ public static class SendStatusText
         SendStatus.Confirmed => "bi-person-check-fill",
         SendStatus.Sending => "bi-cloud-arrow-up conv-status-queued",
         SendStatus.FellBack => "bi-exclamation-triangle",
+        SendStatus.Unconfirmed => "bi-question-circle-fill",
         SendStatus.Failed or SendStatus.NotSent or SendStatus.NotReceived => "bi-exclamation-circle-fill conv-status-failed",
         _ => "bi-cloud-check-fill",
     };
@@ -241,7 +250,7 @@ public static class AnnounceText
         var said = line.State switch
         {
             AnnounceState.Waiting => "sending...",
-            AnnounceState.Failed => "not sent",
+            AnnounceState.Failed => "not confirmed",
             _ => how,
         };
         return $"{line.Channel}: {said}{(line.Refused != BroadcastRefusal.None ? $". {SendStatusText.Reason(line.Refused, false)}" : "")}";

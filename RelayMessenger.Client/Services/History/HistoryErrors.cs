@@ -14,9 +14,9 @@ internal static class HistoryErrors
     public static string Of(int status, string? code) => code ?? (status == 0 ? Unreachable : $"http-{status}");
 
     /// <summary>
-    /// A failure that may clear by itself (a lost or late answer, a busy or starting server): worth trying again.
+    /// A failure that may clear by itself (a lost or late answer, a busy or starting server, a stamp the next sync gives): worth trying again.
     /// Anything else (a refused request, a bug) would only fail the same way again.
     /// </summary>
     public static bool IsTransient(string error)
-        => error is Unreachable or ServicesErrors.Busy or ServicesErrors.NotReady || error.StartsWith("http-5", StringComparison.Ordinal);
+        => error is Unreachable or ServicesErrors.Busy or ServicesErrors.NotReady or ServicesErrors.StampNeeded || error.StartsWith("http-5", StringComparison.Ordinal);
 }

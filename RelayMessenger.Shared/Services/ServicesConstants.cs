@@ -61,13 +61,19 @@ public static class ServicesErrors
     /// <summary>403 at token issue: the key's node belongs to an admin's key.</summary>
     public const string NodeBound = "node-bound";
 
-    /// <summary>404: no such link was made in this channel while its history was stored, or it is forgotten.</summary>
+    /// <summary>404: the caller has not said in this channel that they made such a link, as far as its stored history goes (yet).</summary>
     public const string UnknownLink = "unknown-link";
+
+    /// <summary>409: a page names a channel without a stamp this server signed for the caller (<see cref="HistoryStamp"/>); sync gives one.</summary>
+    public const string StampNeeded = "stamp-needed";
 
     /// <summary>409: history is approved for a channel with another key and the same <c>(name, hash)</c>, and the two could not be told apart.</summary>
     public const string NameTaken = "name-taken";
 
-    /// <summary>409: this Direct side has another Broadcast side already; <see cref="SideExtension"/> names it.</summary>
+    /// <summary>
+    /// 409: the channel exists here with another Broadcast side: it has one already (<see cref="SideExtension"/> names it), or its thumbprint is another
+    /// (<see cref="ChannelThumbprint"/>).
+    /// </summary>
     public const string SideTaken = "side-taken";
 
     /// <summary>409: the open request, or the earlier no, is not the one the admin was shown; load the list again.</summary>
@@ -100,6 +106,9 @@ public static class ServicesLimits
 
     /// <summary>Most conversations in one sync, page, status, watch or push registration.</summary>
     public const int MaxConversations = 200;
+
+    /// <summary>Most stamps in one sync or page: a few for each channel an app follows (<see cref="RelayProtocol.MaxWebChannels"/>).</summary>
+    public const int MaxStamps = 400;
 
     /// <summary>Most packets in one history page.</summary>
     public const int MaxPageLimit = 500;

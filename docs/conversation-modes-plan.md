@@ -291,7 +291,8 @@ answer, or in the moment after an approval was taken back. For a text in a chann
 - **A message to a person** falls back to unicast when that person was also seen on the web app, and its status line says
   "Broadcast failed, sent Direct" too, with the same details and Resend (user, 2026-12-23). Otherwise there is no `web/` side, and
   it is "Not sent", with the reason and "Try again" or "Ask the admin". For channels and people alike, only a refusal the relay
-  states falls back. A packet the relay never confirmed is tried again as today, or the message would arrive twice.
+  states falls back. A packet the relay never confirmed does not, or the message would arrive twice. It is not sent again by itself
+  either (user, 2026-12-28): the message says "Unconfirmed", and the user can send it again.
 - **On a relay alone** nothing is refused.
 
 ### 4.6 Radios on the relay
@@ -467,8 +468,8 @@ asking, so a copied one is worth nothing.
 - A subscription that is refused closes the connection, as today. So the CONNACK says `web-channels`, how many channels a session may
   hold (50), and the app never asks for one more. The limit of 16 filters for a session becomes 64.
 - At most 256 certificate checks per connection, then it is closed.
-- Stamps, the `web/` budget (one a second, burst 3), QoS, "never retained", the repeat check and the hidden "no matching
-  subscribers" apply as they are.
+- Stamps, the `web/` budget (one a second, burst 3), QoS, "never retained" and the hidden "no matching subscribers" apply as they
+  are. (So did a check for repeated packets, until 2026-12-28.)
 - What a web session may publish on `msh/` does not change here: section 4.4.
 
 ### 5.5 Relay Services and the store
@@ -571,6 +572,10 @@ was approved for it in advance. Only a channel can be approved in advance.
   nobody approved still has none, and where it was approved before, that approval holds for what goes on the air, too, because it
   is the channel's. A Direct side has one Broadcast side: a request that pairs it with a second one is refused (`side-taken`). A
   channel that is only used Direct has one side, and the server does not learn its name.
+- **A request with the Direct side alone says which the other one is, as a hash** (user, 2026-12-28; `ChannelThumbprint`). The hash tells
+  the server nothing of the name, because the side's id holds a public key that nobody can guess without the channel's key. A side that a member
+  names later has to fit it. Another one is refused: "This channel already exists on the server". Before, a member could tie a side they
+  made up, or another channel's, to an approved channel, and its approval then covered that one too.
 
 **Today** (read in code) approval is per *person*. An admin approves a user once, and that user may then keep any of their
 conversations by a lease (`LeasesController`, the one route that asks for an approved user). An admin can also keep a channel. A
@@ -610,10 +615,10 @@ share (`History.Storage`).
 - **History has no file left.** Which conversations are stored is the approvals of section 6.
 - **A store that does not answer** is handled as today: 503 `not-ready`, and a packet that arrives meanwhile is not stored.
 - **A new member of a channel is served what is sent from when they joined on, or from when the link they came with was made**
-  (user, 2026-12-25; [history-link-plan.md](history-link-plan.md)). For the server they have joined when History first sees their member
-  certificate for a side of the channel while its history is approved, for both sides at once. Relay Services keeps that time for each
-  member (`history-members.json`). An app shows its certificate as soon as it learns that history is approved, so only a member whose app
-  was off at that moment loses something, once. A member who was away gets everything since they were last there, as far as the server has it.
+  (user, 2026-12-25; [history-link-plan.md](history-link-plan.md)). The time is in a stamp that the server signed and the app keeps and
+  shows (user, 2026-12-28). Relay Services keeps nothing about a channel's members. The app gets its stamp when it is first in the
+  channel, also where nothing is stored yet, so whoever was there when an admin approved the history has all of it, whether their app was
+  on or not. A member who was away gets everything since they were last there, as far as the server has it.
 - **An unencrypted channel's history is stored as any channel's** (user, 2026-12-23). What web members write is sealed. What goes
   on the air there is not encrypted, so the store holds it as readable text, and any signed-in web user who names the channel can
   load it: it is public, on the air and here. An open (`decoded`) upload is still never stored, because nothing tells which
@@ -940,6 +945,17 @@ threads are on its second page.
 - Web users can write to radios on firmware before 2.8 and on 2.8 alike: "we must support both" (Q62, asked during the build. First: only
   to 2.8 or later. Replaced the same day, because 2.8 came out on 2026-08-30 and is still alpha; the newest stable firmware is 2.7.26).
 
+**After the review of v0.4.4 to v0.4.7, 2026-12-28**
+
+- The server does not remember who is in a channel or how far they have read it. The app keeps its cursor and shows a stamp that the
+  server signed ([history-link-plan.md](history-link-plan.md)).
+- A name on the server is taken by the channel that has it: a request that ties another channel to an approved one is denied, with
+  "channel already exists". A thumbprint may be used for that.
+- A message the relay did not confirm is "Unconfirmed" in the app, and the user can send it again with a long press. The app never
+  sends it a second time by itself.
+- The relay keeps no memory of packets for this. A message that had arrived and is sent again by the user may go on the air twice,
+  because the user asked for it.
+
 ### 11.2 Questions that are answered
 
 "Follows" marks an answer the user did not give in words: it follows from another decision.
@@ -1038,10 +1054,15 @@ None. Numbers stay: a new question gets 63.
 - **"Pre-approve a channel"** on the admin's page, beside the buttons in the channel's own settings (section 9).
 - **A history approval grows with its channel** (section 6): given while the channel was only used Direct, it also holds for what
   radios write once Broadcast is approved. Nobody is asked again.
-- **History by channel** (section 7): a member joins a channel with both its sides, at their first contact while history is approved (until 2026-12-25 each side for itself).
-- **A member's word pairs the two sides of a channel that has its approval** (2026-12-24, sections 6 and 7): the certificates prove that they
-  are in both, not that the two are one. So not for a side on a public key or none, or anybody in one approved channel could have all of LongFast
-  stored. What is left: a member of two private channels can join them wrongly, which an admin undoes by turning the history off and on.
+- **History by channel** (section 7): a member joins a channel with both its sides at once (until 2026-12-25 each side for itself).
+- **A member's word pairs the two sides of a channel that has its approval** (2026-12-24, sections 6 and 7), when the side fits the
+  approval's thumbprint (2026-12-28). Never for a side on a public key or none, or anybody in one approved channel could have all of LongFast
+  stored. An admin's own word needs no thumbprint, because they are in the channel, and can correct one while the other side is not
+  known. An approval from before the thumbprints has none, so only an admin's app adds its side.
+- **The stamp** (section 7): its form, the signature (HMAC with a key made from the key pair of Relay Services), and that it is also given
+  for a channel that is not stored.
+- **When a connection is checked before a send** (section 4.5): after 30 s without a sign of the relay the app asks it first, so that a
+  message is not lost in a connection that ended unnoticed.
 - **"Turn off"** is what an admin's "Take back" is called for history.
 - **When a request names both sides** (section 6): once anything of the channel was on `msh/`, because the server has then seen
   its name.

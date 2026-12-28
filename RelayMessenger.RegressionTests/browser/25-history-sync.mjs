@@ -50,7 +50,9 @@ const me = await identity(A);
 await A.tab('Conversations');
 const small0 = await approve(A, NAME), big0 = await approve(A, BIG);
 const cloud = await pillCloud(A); // the large channel's thread is open
-ok('HS.S0 setup: A is Admin and has the history of both channels approved (the small one for NodeInfos, the large one for texts)', (await access(A)) === 'Admin' && small0 && big0 && cloud?.stored === true, `${me.node} cloud ${JSON.stringify(cloud)}`);
+// The tool pages both as the admin later (HS.S6, HS.S7): a device of its own, served from its first call on.
+const tool = [[KEY, NAME], [BKEY, BIG]].map(([key, name]) => radioTry('webstream', ...on(key, name), '--side', 'broadcast', '--keyfile', KEYFILE, '--starts', '1'));
+ok('HS.S0 setup: A is Admin and has the history of both channels approved (the small one for NodeInfos, the large one for texts)', (await access(A)) === 'Admin' && small0 && big0 && cloud?.stored === true && tool.every(t => t.code === 0), `${me.node} cloud ${JSON.stringify(cloud)} ${JSON.stringify(tool)}`);
 
 // ---- HS.S1: a NodeInfo sent while the tab was closed reaches the Nodes tab, with no thread or map opened ----
 let r = await whileAway(() => radio('nodeinfo', 'canon', 'hs25away', 'Away One', '--short', 'AWY1', ...on(KEY, NAME)));
@@ -128,8 +130,8 @@ ok(`HS.S5 ${JOINS} joins (each a new sync set) and thread opens keep the app con
   backUp && savedChans === 3 + JOINS && (await access(A)) === 'Admin' && (await syncState(A)).state === 'uptodate', `channels ${savedChans}, ${JSON.stringify(await syncState(A))}`);
 
 // ---- HS.S6 / HS.S7: raw REST paging (the tool's webstream: POST /history/page, newest first, in pages) ----
-// Paging is repeatable and complete however often it is asked. The radios' texts are on a channel's Broadcast side; the admin's
-// key pages them, a member since the app showed its certificate after the approval.
+// Paging is repeatable and complete however often it is asked. The radios' texts are on a channel's Broadcast side; the tool
+// pages them with the admin's key and the stamp it got at the setup.
 const side = ['--side', 'broadcast'];
 const small = radioTry('webstream', ...on(KEY, NAME), ...side, '--keyfile', KEYFILE, '--starts', '14');
 ok('HS.S6 a member paging a small channel 14 times is never refused, and every pass returns the same packets', small.code === 0 && /^paged: 14 starts, [1-9]\d* packets per start$/.test(small.out), small.out);
@@ -139,7 +141,7 @@ ok('HS.S7 a client that pages the whole large set 10 times over is never cut off
 ok('HS.S7b the app itself was not cut off by the other session', (await access(A)) === 'Admin');
 
 // ---- HS.S8 to HS.S10: who may page what (members only; the server holds no key and checks a certificate or a key in the id) ----
-// An identity that knows the channel's key is a member (the tool derives its certificate from the PSK, as the app does), from now on.
+// An identity that knows the channel's key is a member (the tool derives its certificate from the PSK, as the app does), and has no stamp yet: from now on.
 const newcomer = radioTry('webstream', ...on(KEY, NAME), ...side, '--starts', '1');
 ok('HS.S8a an identity that knows the channel\'s key shows its member certificate and is let in, and gets nothing from before it joined', newcomer.code === 0 && /^paged: 1 starts, 0 packets per start$/.test(newcomer.out), newcomer.out);
 // Someone who only knows the channel's id (name, hash and public key: all of them are public) has no certificate.

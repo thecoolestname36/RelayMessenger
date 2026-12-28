@@ -418,13 +418,17 @@ public sealed class LocationSharingService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Sends the location we have to <paramref name="channel"/> now, where it is the one that shares it. Asks the browser nothing, and does
-    /// nothing while sharing is off or has no location yet.
+    /// Sends where we are to <paramref name="channel"/> now, where it is the one that shares it. Does nothing while sharing is off or has no location
+    /// yet, or the browser does not allow it any more. A place that is over a minute old (<see cref="MaxFixAge"/>) is not where we are: the browser
+    /// is asked for a new one, and without one nothing goes out.
     /// </summary>
     public async Task SendLatestAsync(string channel, CancellationToken ct = default)
     {
-        if (!IsSharing || LatestFix is not { } fix || BroadcastChannel?.Name != channel) return;
-        try { await SendAsync(fix, PositionSendReason.None, ct).ConfigureAwait(false); }
+        if (!IsSharing || LatestFix is null || BroadcastChannel?.Name != channel) return;
+        try
+        {
+            if (await FreshFixAsync(ct).ConfigureAwait(false) is { } fix) await SendAsync(fix, PositionSendReason.None, ct).ConfigureAwait(false);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogDebug(ex, "The location was not sent"); } // the loop sends it when it is due
     }
 
@@ -672,6 +676,7 @@ public sealed class LocationSharingService : IAsyncDisposable
     {
         var now = _time.GetUtcNow();
         if (_lastFailureAt is { } failed && now - failed < RetryDelay) return PositionSendReason.None;
+        if (IsBlocked) return PositionSendReason.None; // the browser allows no location any more: the last place is not told as where we are now
         if (BroadcastChannel is null) return PositionSendReason.None; // nothing to broadcast; the router answers requests from OwnLocation
 
         await EnsureSentReadAsync().ConfigureAwait(false);
@@ -681,7 +686,11 @@ public sealed class LocationSharingService : IAsyncDisposable
         try
         {
             // Interval/initial sends without a watch fix yet (e.g. sensors idle) ask for one.
-            var fix = await FreshFixAsync(ct).ConfigureAwait(false);
+            if (await FreshFixAsync(ct).ConfigureAwait(false) is not { } fix)
+            {
+                _lastFailureAt = _time.GetUtcNow(); // asked again in a moment
+                return PositionSendReason.None;
+            }
             await SendAsync(fix, reason, ct).ConfigureAwait(false);
             return reason;
         }
@@ -712,9 +721,13 @@ public sealed class LocationSharingService : IAsyncDisposable
         lock (_gate) { return PositionBroadcastPolicy.NextCheck(LatestFix, key, PositionPrecision.WireBits(c), _sent.Values, now, Settings); }
     }
 
-    /// <summary>Our fix, or a new one when it is old; the old one when none can be had.</summary>
-    private async Task<GeoPosition> FreshFixAsync(CancellationToken ct)
+    /// <summary>
+    /// Our fix, or a new one when it is old. Null when the browser does not allow one any more or has none now, though it had one before: what is sent is
+    /// stamped with the time now, so an old place would say that we are there. The first fix ever that fails throws, which the user is told.
+    /// </summary>
+    private async Task<GeoPosition?> FreshFixAsync(CancellationToken ct)
     {
+        if (IsBlocked) return null;
         if (LatestFix is { } known && _time.GetUtcNow() - _fixAt <= MaxFixAge) return known;
         try
         {
@@ -726,8 +739,9 @@ public sealed class LocationSharingService : IAsyncDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException && LatestFix is not null)
         {
-            _logger.LogDebug(ex, "No new fix; sending the last one");
-            return LatestFix;
+            _logger.LogDebug(ex, "No new fix, and the last one is too old to send");
+            if (ErrorText.Of(ex).Contains("denied", StringComparison.OrdinalIgnoreCase)) SetError(ex);
+            return null;
         }
     }
 

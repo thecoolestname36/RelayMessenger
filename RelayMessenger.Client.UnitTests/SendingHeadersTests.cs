@@ -145,7 +145,7 @@ public class SendingHeadersTests
 
     // ---- Sent again ----
 
-    /// <summary>A text the relay never confirmed, three times over, then the relay answers again.</summary>
+    /// <summary>A text the relay did not confirm; then the relay answers again.</summary>
     private static async Task<(ChatMessage Failed, DirectPeer A)> UnconfirmedAsync(DirectPeer a, MeshIdentity radio, bool direct, string? channel = null)
     {
         var tries = 0;
@@ -155,7 +155,7 @@ public class SendingHeadersTests
                 lock (a.MeshSent) a.MeshSent.Add((topic, payload, headers));
                 // Only the text is left unconfirmed (our names may go ahead of it on a channel).
                 var text = IsText(MeshPacketCodec.TryDecode(payload, [DefaultChannel, PrivateChannel], a.Me, _ => radio.PublicKey)!);
-                return !text || Interlocked.Increment(ref tries) > OutboundQueue.MaxTries ? Task.CompletedTask : Task.FromException(new PublishUnconfirmedException("silence"));
+                return !text || Interlocked.Increment(ref tries) > 1 ? Task.CompletedTask : Task.FromException(new PublishUnconfirmedException("silence"));
             });
         if (direct) await a.Router.SendDirectTextAsync(radio.NodeNum, "hello"); else await a.Router.SendTextAsync("hello", channel);
         var failed = a.Router.Messages.Single(m => m.IsOutgoing && m.Text == "hello");
@@ -174,8 +174,8 @@ public class SendingHeadersTests
         await DirectPeer.UntilAsync(() => !a.Router.IsQueued(failed));
 
         var texts = Sent(a, radio).Where(p => IsText(p.Packet)).ToArray();
-        Assert.Equal(OutboundQueue.MaxTries + 1, texts.Length);
-        Assert.All(texts, t => Assert.Equal(texts[0].Packet.Packet.Id, t.Packet.Packet.Id)); // the same packet: the relay drops a repeat
+        Assert.Equal(2, texts.Length); // the app's send and the user's
+        Assert.All(texts, t => Assert.Equal(texts[0].Packet.Packet.Id, t.Packet.Packet.Id)); // the same packet: an app or a radio that has it drops it
         Assert.All(texts, t => Assert.Equal(texts[0].Headers.OrderBy(h => h.Key), t.Headers.OrderBy(h => h.Key)));
         Assert.NotEmpty(texts[^1].Headers);
         if (direct) Assert.Equal(Hex(radio.PublicKey), texts[^1].Headers[AppHeaders.To]);
@@ -237,17 +237,15 @@ public class SendingHeadersTests
             await a.Router.SendTextAsync("quietly in " + name, name);
             await a.Router.SendReactionAsync(a.Router.Messages.Single(m => m.Text == "quietly in " + name), "👍");
         }
-        // A link that gives history: its key is in the link, the channel and the servers get the public half and a signature.
-        var link = HistoryLinkKey.New();
-        Assert.True(HistoryLinkKey.TryParse(link.Text, out _));
-        secrets.Add(Convert.FromBase64String(link.Text.Replace('-', '+').Replace('_', '/') + "="));
-        await a.Router.TellOfLinkAsync("Private", link.Id);
+        // A link that gives history: the channel hears that there is one, and nothing of what makes it good.
+        await a.Router.TellOfLinkAsync("Private", 4711);
+        var stamp = HistoryStamp.Of(true, 5_000, Enumerable.Repeat((byte)0xC7, HistoryStamp.MacLength).ToArray());
+        await a.Channels.JoinAsync([a.Channels.Find("Private")! with { LinkStamps = stamp.Text }]);
+        byte[][] onTheWire = [.. secrets, stamp.Mac()];
         await DirectPeer.UntilAsync(() => a.WebPublished.Count == 7);
 
         var captured = new List<(string What, byte[] Bytes)>();
         foreach (var (topic, payload) in a.WebPublished) captured.AddRange([(topic, System.Text.Encoding.UTF8.GetBytes(topic)), ("payload of " + topic, payload)]);
-        foreach (var header in a.WebHeaders.SelectMany(h => h)) captured.Add(($"header {header.Key}", System.Text.Encoding.UTF8.GetBytes(header.Key + "\n" + header.Value)));
-        Assert.Contains(captured, c => c.What == "header " + AppHeaders.Link);
         // What a SUBSCRIBE shows for each channel.
         var ring = new ChannelKeyring();
         captured.AddRange(a.Channels.Channels.Select(c => ("proof of " + c.Name, System.Text.Encoding.UTF8.GetBytes(ring.DirectProofOf(c.Name, c.Key, a.Me.PublicKey)))));
@@ -259,6 +257,7 @@ public class SendingHeadersTests
                 foreach (var (name, value) in headers) captured.Add(($"header {name}", System.Text.Encoding.UTF8.GetBytes(name + "\n" + value)));
             }
         Assert.True(captured.Count > 8);
+        SecretsNotIn(onTheWire, captured); // the stamp of the link we joined with is shown to Relay Services, and to nobody on the relay
 
         // What goes to Relay Services: the registration, requests of every kind, an admin's pre-approval, the statuses, a cursor
         // and the hub's watch.
@@ -282,8 +281,11 @@ public class SendingHeadersTests
         await approvals.RefreshAsync();
         await approvals.IdleAsync();
         using (var sync = new HistorySync(a.Mqtt.Object, services, (_, _, _, _) => Task.CompletedTask, a.Channels, a.Conversations, a.Identity, ids, new Mock<IStorageInterop>().Object, approvals))
-            Assert.True((await sync.UseLinkAsync(a.Channels.Find("Private")!, link)).Ok);
-        Assert.Contains(services.Calls, c => c.Route == ServicesRoutes.HistoryLinks);
+        {
+            a.Mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
+            await DirectPeer.UntilAsync(() => services.To(ServicesRoutes.HistorySync).Count > 0);
+        }
+        Assert.Contains(services.To(ServicesRoutes.HistorySync), c => ((HistorySyncRequest)c.Body!).Stamps!.Any(shown => shown.Stamp == stamp.Text));
         await services.SendAsync(HttpMethod.Post, ServicesRoutes.HistoryCursors, new HistoryCursorsRequest([new HistoryCursor(TestIds.Dm(1, 2), 1_000)]));
         lock (services.Calls)
             foreach (var (method, route, body) in services.Calls)

@@ -413,7 +413,7 @@
         // The page was loaded again in this tab (a phone dropped it in the background, a reload, an update): back to the view
         // the user left. A link or a tapped notification says where to go instead.
         var asked = links.Any || open is not null;
-        if (!asked) Back.RestoreView();
+        if (asked) Back.GiveUpKeptView(); else Back.RestoreView();
         _popups = true;
         StateHasChanged();
         // Nothing waits for the rest: the conversations are read and drawn first.

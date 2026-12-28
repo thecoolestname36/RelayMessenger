@@ -52,6 +52,9 @@ internal static class Chans
         return id;
     }
 
+    /// <summary>Whether a test made this channel.</summary>
+    public static bool IsMade(KeyedConversationId side) => Made.ContainsKey(side);
+
     /// <summary>The Direct side of the channel with this side.</summary>
     public static KeyedConversationId DirectSide(KeyedConversationId side) => KeyedConversationId.DirectChannel(Made[side].Direct.ChannelId);
 

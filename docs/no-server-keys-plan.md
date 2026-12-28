@@ -91,7 +91,6 @@ service accounts only (2.6). A radio speaks MQTT 3.1.1 and can neither send nor 
 | `app-chan` | channel texts only | the channel's key id (64 hex) | 64 |
 | `app-sig` | channel texts only | the text signature, standard base64 | 88 |
 | `app-to` | **every** PKI packet a web app sends: text, reply, reaction, acknowledgment, a shared position | the recipient's identity **public** key (64 hex) | 64 |
-| `app-link` | a channel's `share` on `web/` (since 2026-12-25, [history-link-plan.md](history-link-plan.md)) | the link's **public** key (64 hex) | 64 |
 
 - No header on a channel's reaction, position, NodeInfo, waypoint or acknowledgment, on anything of a keyless channel, or
   on anything else on `web/` (its topic already names both public keys and the kind).
@@ -788,7 +787,7 @@ is), headless Chromium on the development machine, three runs. A phone will be s
 | Anyone notifies a public channel | approved senders only |
 | A member notifies without a real text | nothing; it costs a publish, as a one-letter text does. The relay's publish budget paces it, the key is in the log, and a member can mute the node |
 | A header copied to another packet or sender | the signature names the sender's key and the packet id; the relay stamps who sent it |
-| The same packet again | the repeat check |
+| The same packet again | Push alerts once for one message. (The relay's repeat check is gone since 2026-12-28.) |
 | Another web app reads the headers | the relay strips them |
 | A radio login sends headers, or forges a DM's `from` | a radio's packet never alerts (today a forged DM can) |
 | Someone who learned a channel's id downloads or keeps it | they have no certificate |

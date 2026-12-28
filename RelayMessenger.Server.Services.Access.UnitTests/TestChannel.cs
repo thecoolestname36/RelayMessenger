@@ -19,7 +19,16 @@ internal sealed class TestChannel
         _direct = DirectChannelKeys.Derive(name, psk);
         Broadcast = ChannelSigner.ConversationId(name, psk).ToString();
         Direct = KeyedConversationId.DirectChannel(_direct.ChannelId).ToString();
+        Made[Direct] = Thumbprint;
     }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> Made = new();
+
+    /// <summary>What an app says of the other side of a channel it names by its Direct side alone; null for anything else.</summary>
+    public static string? ThumbprintFor(ConversationProof[] sides) => sides is [{ } only] ? Made.GetValueOrDefault(only.Id) : null;
+
+    /// <summary>The thumbprint of its Broadcast side.</summary>
+    public string Thumbprint => KeyedConversationId.TryParse(Broadcast, out var id) ? ChannelThumbprint.Of(id) : throw new InvalidOperationException();
 
     public string Name { get; }
 

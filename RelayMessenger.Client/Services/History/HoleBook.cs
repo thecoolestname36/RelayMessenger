@@ -14,9 +14,11 @@ public sealed record HoleState(string Id, long FromMs, long? ToMs, string[] Conv
 
 /// <summary>
 /// The saved form of a <see cref="HoleBook"/> (localStorage <c>history_sync</c>). <see cref="Joined"/>: the conversations whose
-/// older history was asked for already (it arrived, or a hole covers it).
+/// older history was asked for already (it arrived, or a hole covers it). <see cref="Stamps"/>: by a channel's Direct side, our own stamp for it
+/// (<see cref="HistoryStamp"/>), from which on its holes were read. The two are saved in one piece, so they never say different things.
 /// </summary>
-public sealed record HoleBookSnapshot(string Relay, string Node, long? EpochMs, long? LastHeardMs, long NextHoleId, HoleState[] Holes, string[]? Joined = null);
+public sealed record HoleBookSnapshot(string Relay, string Node, long? EpochMs, long? LastHeardMs, long NextHoleId, HoleState[] Holes, string[]? Joined = null,
+    Dictionary<string, string>? Stamps = null);
 
 /// <summary>
 /// What <see cref="HoleBook.Connect"/> did. <see cref="ConnectHoleId"/> is null when nothing is loaded.
@@ -75,6 +77,7 @@ public sealed class HoleBook
     private readonly HashSet<string> _streamHoles = new(StringComparer.Ordinal);
     private string? _connectHole;
     private readonly HashSet<string> _joined = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HistoryStamp> _stamps = new(StringComparer.Ordinal);
 
     public HoleBook(string relay, string node)
     {
@@ -272,6 +275,22 @@ public sealed class HoleBook
         return changed;
     }
 
+    // ---- from when we are served a channel ----
+
+    /// <summary>Our own stamp for this channel (its Direct side), as the server gave it last; null while it gave none.</summary>
+    public HistoryStamp? StampOf(string channel) => _stamps.GetValueOrDefault(channel);
+
+    /// <summary>
+    /// The server gave us this stamp. True when it begins before the one we had: there is older history than what was read, so the channel's sides
+    /// have to be joined anew. A channel that leaves keeps its stamp, for when it comes back.
+    /// </summary>
+    public bool SetStamp(string channel, HistoryStamp stamp)
+    {
+        var earlier = _stamps.TryGetValue(channel, out var had) && stamp.AfterMs < had.AfterMs;
+        _stamps[channel] = stamp;
+        return earlier;
+    }
+
     // ---- streams ----
 
     /// <summary>
@@ -361,7 +380,9 @@ public sealed class HoleBook
     // ---- persistence ----
 
     public HoleBookSnapshot Snapshot() => new(Relay, Node, EpochMs, LastHeardMs, _nextHole,
-        _holes.Select(h => h with { Conversations = (string[])h.Conversations.Clone() }).ToArray(), _joined.ToArray());
+        _holes.Select(h => h with { Conversations = (string[])h.Conversations.Clone() }).ToArray(), _joined.ToArray(), SavedStamps());
+
+    private Dictionary<string, string> SavedStamps() => _stamps.ToDictionary(s => s.Key, s => s.Value.Text, StringComparer.Ordinal);
 
     /// <summary>
     /// As <see cref="Snapshot"/>, but with everything up to <see cref="LastHeardMs"/> missing again: for when the saved
@@ -371,7 +392,7 @@ public sealed class HoleBook
     {
         var floor = EpochMs is { } e ? Floor(e) : 0;
         var all = LastHeardMs is { } lh && lh > floor ? _joined.Chunk(MaxConversations).Select((part, i) => new HoleState("h" + (_nextHole + i), floor, lh, part)).ToArray() : [];
-        return new(Relay, Node, EpochMs, LastHeardMs, _nextHole + all.Length, all, _joined.ToArray());
+        return new(Relay, Node, EpochMs, LastHeardMs, _nextHole + all.Length, all, _joined.ToArray(), SavedStamps());
     }
 
     /// <summary>
@@ -386,6 +407,8 @@ public sealed class HoleBook
         book.LastHeardMs = snapshot.LastHeardMs;
         book._nextHole = Math.Max(1, snapshot.NextHoleId);
         book._joined.UnionWith(snapshot.Joined ?? []);
+        foreach (var (channel, text) in snapshot.Stamps ?? [])
+            if (HistoryStamp.TryParse(text, out var stamp)) book._stamps[channel] = stamp;
         foreach (var h in snapshot.Holes)
         {
             book._holes.Add(h with { Conversations = (string[])h.Conversations.Clone() });

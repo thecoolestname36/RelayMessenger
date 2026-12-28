@@ -322,66 +322,75 @@ public class OutboundQueueTests
         return new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero) { ConnectedRetryDelay = TimeSpan.FromMilliseconds(1), Clock = clock ?? (() => DateTime.UtcNow) };
     }
 
+    /// <summary>User, 2026-12-28: the app sends nothing again by itself. The relay may have the packet, and it would go on the air twice.</summary>
     [Fact]
-    public async Task AnUnconfirmedPacket_GoesAgainWithTheSameBytes_AndStaysQueuedMeanwhile()
+    public async Task ATextTheRelayDoesNotConfirm_WentOutOnce_AndIsKeptForTheUserToSendAgain()
     {
         _mqtt.SetupGet(m => m.IsConnected).Returns(true);
         var tries = new List<byte[]>();
-        var kept = true;
-        OutboundQueue queue = null!;
-        var msg = Text("spotty");
-        queue = Unconfirmed(tries, n => { if (queue is not null) kept &= queue.IsQueued(msg.Packet.Id); return n == OutboundQueue.MaxTries; });
-
-        queue.Enqueue(msg, OutboundKind.Text);
-        await Until(() => queue.Count == 0);
-
-        Assert.True(kept);
-        Assert.False(queue.IsFailed(msg.Packet.Id));
-        Assert.Equal(OutboundQueue.MaxTries, tries.Count);
-        Assert.All(tries, t => Assert.Equal(msg.Payload, t));
-    }
-
-    [Fact]
-    public async Task AfterThreeUnconfirmedTries_ATextIsFailedAndKeptForResend_APositionGoesSilently_AndTheNextIsTried()
-    {
-        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
-        var tries = new List<byte[]>();
-        using var queue = Unconfirmed(tries, n => n > 2 * OutboundQueue.MaxTries);
-        var text = Text("lost"); var pos = Pos(40.1); var next = Text("next");
+        using var queue = Unconfirmed(tries, n => n > 1);
+        var givenUp = new List<GivenUp>();
+        queue.OnGivenUp += givenUp.Add;
+        var text = Text("spotty"); var next = Text("next");
 
         queue.Enqueue(text, OutboundKind.Text);
-        queue.Enqueue(pos, OutboundKind.Position);
         queue.Enqueue(next, OutboundKind.Text);
         await Until(() => queue.Count == 0);
 
-        Assert.Equal(2 * OutboundQueue.MaxTries + 1, tries.Count);
+        Assert.Equal([text.Payload, next.Payload], tries);
         Assert.True(queue.IsFailed(text.Packet.Id));
         Assert.Same(text, queue.Unconfirmed(text.Packet.Id));
-        Assert.False(queue.IsFailed(pos.Packet.Id));
+        Assert.Equal([new GivenUp(OutboundKind.Text, text.Packet.Id, BroadcastRefusal.None, Unconfirmed: true)], givenUp);
         Assert.False(queue.IsFailed(next.Packet.Id));
         Assert.True(queue.ForgetFailed(text.Packet.Id));
         Assert.False(queue.IsFailed(text.Packet.Id));
     }
 
     [Theory]
+    [InlineData(OutboundKind.Position)]
     [InlineData(OutboundKind.NodeInfo)]
+    [InlineData(OutboundKind.NodeInfoReply)]
+    [InlineData(OutboundKind.PositionReply)]
     [InlineData(OutboundKind.Waypoint)]
-    public async Task OurStateIsNeverGivenUp_ItLetsTheOthersGoFirst_AndOutlastsALongOutage(OutboundKind kind)
+    [InlineData(OutboundKind.Ack)]
+    public async Task WhateverElseTheRelayDoesNotConfirm_WentOutOnceToo_AndGoesWithoutAWord(OutboundKind kind)
     {
-        var now = DateTime.UtcNow;
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
+        var tries = new List<byte[]>();
+        using var queue = Unconfirmed(tries, _ => false);
+        var givenUp = new List<GivenUp>();
+        queue.OnGivenUp += givenUp.Add;
+        var packet = Pos(1);
+        queue.Enqueue(packet, kind, 7);
+        await Until(() => queue.Count == 0);
+        Assert.Single(tries);
+        Assert.False(queue.IsFailed(packet.Packet.Id));
+        Assert.Equal([new GivenUp(kind, packet.Packet.Id, BroadcastRefusal.None, Unconfirmed: true)], givenUp); // a pin says so on the map; a name goes along with the next send
+    }
+
+    /// <summary>What was written behind it has never left the app: it waits for a link that works, and goes out for the first time.</summary>
+    [Fact]
+    public async Task WhatWaitsBehindIt_DoesNotFollowItIntoADeadLink_AndGoesOutOnceConnected()
+    {
         var connected = true;
         _mqtt.SetupGet(m => m.IsConnected).Returns(() => connected);
         var tries = new List<byte[]>();
-        using var queue = Unconfirmed(tries, n => { if (n == 1) { connected = false; now += TimeSpan.FromHours(1); } return n > OutboundQueue.MaxTries; }, () => now);
-        var state = Text("state"); var text = Text("text");
-        queue.Enqueue(state, kind, 7);
-        queue.Enqueue(text, OutboundKind.Text);
+        using var queue = Unconfirmed(tries, n => { if (n == 1) connected = false; return n > 1; });
+        var first = Text("went into a dead link"); var second = Text("written after it");
+
+        queue.Enqueue(first, OutboundKind.Text);
+        queue.Enqueue(second, OutboundKind.Text);
+        await Until(() => queue.IsFailed(first.Packet.Id));
+        await Task.Delay(50);
+        Assert.Single(tries);
+        Assert.True(queue.IsQueued(second.Packet.Id));
+
         connected = true;
         _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
         await Until(() => queue.Count == 0);
-
-        // Still first after the outage; after three tries the text goes ahead, then the state.
-        Assert.Equal([state.Payload, state.Payload, state.Payload, text.Payload, state.Payload], tries);
+        Assert.Equal([first.Payload, second.Payload], tries);
+        Assert.False(queue.IsFailed(second.Packet.Id));
+        Assert.True(queue.IsFailed(first.Packet.Id)); // the connection being back sends nothing again
     }
 
     [Fact]
@@ -407,7 +416,7 @@ public class OutboundQueueTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task APacketTheRelayShowsItHas_IsDone_WhetherInFlightOrWaiting(bool whileInFlight)
+    public async Task APacketTheRelayShowsItHas_IsDone_WhetherInFlightOrUnconfirmed(bool whileInFlight)
     {
         var connected = true;
         _mqtt.SetupGet(m => m.IsConnected).Returns(() => connected);
@@ -422,7 +431,7 @@ public class OutboundQueueTests
         if (whileInFlight) Assert.True(queue.MarkArrived(msg.Packet.Id));
         connected = false;
         inFlight.SetException(new PublishUnconfirmedException("silence"));
-        if (!whileInFlight) { await Until(() => queue.IsQueued(msg.Packet.Id)); Assert.True(queue.MarkArrived(msg.Packet.Id)); }
+        if (!whileInFlight) { await Until(() => queue.IsFailed(msg.Packet.Id)); Assert.True(queue.MarkArrived(msg.Packet.Id)); }
 
         Assert.False(queue.IsQueued(msg.Packet.Id));
         Assert.False(queue.MarkArrived(msg.Packet.Id));
@@ -431,45 +440,6 @@ public class OutboundQueueTests
         await Until(() => queue.Count == 0);
         Assert.Equal(1, calls);
         Assert.False(queue.IsFailed(msg.Packet.Id));
-    }
-
-    [Fact]
-    public async Task APacketTriedOnce_IsGivenUpAfterThirtySeconds_WithoutAConnection_OneNeverTriedWaits()
-    {
-        var now = DateTime.UtcNow;
-        var connected = true;
-        _mqtt.SetupGet(m => m.IsConnected).Returns(() => connected);
-        var tries = new List<byte[]>();
-        using var queue = Unconfirmed(tries, n => { if (n == 1) connected = false; return n > 1; }, () => now);
-        var tried = Text("went into a dead link"); var waiting = Text("written while offline");
-
-        queue.Enqueue(tried, OutboundKind.Text);
-        queue.Enqueue(waiting, OutboundKind.Text);
-        Assert.True(queue.IsQueued(tried.Packet.Id));
-        now += TimeSpan.FromMinutes(40); // the phone slept
-        connected = true;
-        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
-        await Until(() => queue.Count == 0);
-
-        Assert.True(queue.IsFailed(tried.Packet.Id)); // never sent late by surprise
-        Assert.False(queue.IsFailed(waiting.Packet.Id));
-        Assert.Equal(waiting.Payload, tries[^1]);
-        Assert.Equal(2, tries.Count);
-    }
-
-    [Fact]
-    public async Task TheGiveUpTimeRuns_EvenWhileNothingReconnects()
-    {
-        var connected = true;
-        _mqtt.SetupGet(m => m.IsConnected).Returns(() => connected);
-        var tries = new List<byte[]>();
-        using var queue = Unconfirmed(tries, _ => { connected = false; return false; });
-        queue.GiveUpAfter = TimeSpan.FromMilliseconds(200);
-        var msg = Text("gone");
-        queue.Enqueue(msg, OutboundKind.Text);
-        // Given up about 0.2 s in; the bound only needs to stay under the 5 s reconnect poll, which would also end it.
-        await Until(() => queue.IsFailed(msg.Packet.Id), 4500);
-        Assert.Single(tries);
     }
 
     [Fact]
@@ -528,37 +498,31 @@ public class OutboundQueueTests
 
     // ---- A refused Broadcast ----
 
-    /// <summary>
-    /// Given up at once, whatever kind it is, with the reason. The relay's no means that nobody has it, however often it was tried before; our
-    /// own gate's no, after a try that was never confirmed, does not: then it counts as unconfirmed, and nothing may go in its place.
-    /// </summary>
+    /// <summary>Given up at once, whatever kind it is, with the reason: nobody has it, whether the relay said no or our own gate.</summary>
     [Theory]
-    [InlineData(true, 0, BroadcastRefusal.Unchecked, false)]
-    [InlineData(true, 2, BroadcastRefusal.Unchecked, false)]
-    [InlineData(false, 0, BroadcastRefusal.NotApproved, false)]
-    [InlineData(false, 2, BroadcastRefusal.None, true)]
-    public async Task ARefusedBroadcast_IsGivenUpAtOnce_WithItsReason(bool byRelay, int unconfirmedBefore, BroadcastRefusal told, bool mayHaveIt)
+    [InlineData(true, BroadcastRefusal.Unchecked)]
+    [InlineData(false, BroadcastRefusal.NotApproved)]
+    public async Task ARefusedBroadcast_IsGivenUpAtOnce_WithItsReason(bool byRelay, BroadcastRefusal reason)
     {
         _mqtt.SetupGet(m => m.IsConnected).Returns(true);
         var tries = 0;
         _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
-            .Returns(() => Task.FromException(Interlocked.Increment(ref tries) <= unconfirmedBefore ? new PublishUnconfirmedException("silence")
-                : new BroadcastRefusedException(byRelay ? BroadcastRefusal.Unchecked : BroadcastRefusal.NotApproved, byRelay)));
-        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero) { ConnectedRetryDelay = TimeSpan.FromMilliseconds(1) };
-        var givenUp = new List<(OutboundKind, uint, BroadcastRefusal, bool)>();
-        queue.OnGivenUp += (kind, id, refusal) => givenUp.Add((kind, id, refusal, queue.IsFailed(id)));
+            .Returns(() => { Interlocked.Increment(ref tries); return Task.FromException(new BroadcastRefusedException(reason, byRelay)); });
+        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero);
+        var givenUp = new List<(GivenUp, bool)>();
+        queue.OnGivenUp += given => givenUp.Add((given, queue.IsFailed(given.Id)));
         var text = Text("hello");
 
         queue.Enqueue(text, OutboundKind.Text);
         await Until(() => queue.Count == 0);
 
-        Assert.Equal(unconfirmedBefore + 1, tries);
-        Assert.Equal([(OutboundKind.Text, text.Packet.Id, told, true)], givenUp); // failed already when it is told, so it never looks sent
-        Assert.Equal(mayHaveIt, queue.Unconfirmed(text.Packet.Id) is not null);
+        Assert.Equal(1, tries);
+        Assert.Equal([(new GivenUp(OutboundKind.Text, text.Packet.Id, reason, Unconfirmed: false), true)], givenUp); // failed already when it is told, so it never looks sent
+        Assert.Null(queue.Unconfirmed(text.Packet.Id));
     }
 
     [Theory]
-    [InlineData(OutboundKind.NodeInfo)] // never given up for silence, but for a no
+    [InlineData(OutboundKind.NodeInfo)]
     [InlineData(OutboundKind.Waypoint)]
     [InlineData(OutboundKind.Position)]
     [InlineData(OutboundKind.Ack)]
@@ -568,12 +532,12 @@ public class OutboundQueueTests
         _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
             .Returns(() => Task.FromException(new BroadcastRefusedException(BroadcastRefusal.NotApproved, byRelay: true)));
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero);
-        var givenUp = new List<(OutboundKind, uint, BroadcastRefusal)>();
-        queue.OnGivenUp += (k, id, refusal) => givenUp.Add((k, id, refusal));
+        var givenUp = new List<GivenUp>();
+        queue.OnGivenUp += givenUp.Add;
         var packet = Pos(1);
         queue.Enqueue(packet, kind);
         await Until(() => queue.Count == 0);
-        Assert.Equal([(kind, packet.Packet.Id, BroadcastRefusal.NotApproved)], givenUp);
+        Assert.Equal([new GivenUp(kind, packet.Packet.Id, BroadcastRefusal.NotApproved, Unconfirmed: false)], givenUp);
         Assert.False(queue.IsFailed(packet.Packet.Id));
     }
 }

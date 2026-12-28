@@ -69,16 +69,19 @@ await openDm(A, B);
 await say(A, held);
 const A2 = await person(A_URL, 'Bob', 'BOB', { admin: true, context: true });
 await waitSynced(A2, 60000);
-const titled = await A2.ev(`[...document.querySelectorAll('.conv-card')].some(c => c.querySelector('.conv-title')?.textContent.trim() === ${JSON.stringify(b.long)})`);
+const titles = await dmTitles(A2);
 await openDm(A2, B);
 await A2.waitFor(`document.body.innerText.includes(${JSON.stringify(held)})`, 20000);
 const t2 = await thread(A2);
 ok('DD.7 a fresh device with Bob\'s key syncs the text Alice has not saved yet (held for her), and his own message there is a Direct one', stored === 'approved' && t2.texts.some(x => x.includes(held)) && t2.status.length >= 1 && t2.status.every(s => s.mode === 'direct'), JSON.stringify([stored, t2]));
-ok('DD.7b and the conversation is titled with the other person\'s name, not Bob\'s own', titled);
-await A2.close();
+ok('DD.7b the conversation has Alice\'s node as its title there, not Bob\'s own name: a new device has nothing of the channels from before, so it has not heard of her yet', titles.includes(b.node) && !titles.includes(a.long), JSON.stringify(titles));
 await goOnline(B);
 await openDm(B, A);
 ok('DD.7c Alice comes back online and gets the text from History', await B.waitFor(`document.body.innerText.includes(${JSON.stringify(held)})`, 60000));
+await say(B, `dd back ${TAG}`); await sleep(2500);
+const later = await dmTitles(A2);
+ok('DD.7d she writes: the fresh device has her name', later.includes(b.long) && !later.includes(b.node), JSON.stringify(later));
+await A2.close();
 
 // ---- Alice's key on a radio ----
 await openDm(A, B);

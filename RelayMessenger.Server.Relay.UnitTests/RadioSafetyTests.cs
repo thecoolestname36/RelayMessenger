@@ -10,8 +10,7 @@ namespace RelayMessenger.Server.Relay.UnitTests;
 
 /// <summary>
 /// The <c>RadioSafety_*</c> tests guard the fundamental rule: old packets must never reach a radio. In the relay that means
-/// no retained messages, no repeat of a packet a web client sent again, nothing on connect, QoS 0 toward radios and a
-/// login that cannot be turned into something else. (Stored history is not the relay's: it leaves only as an HTTPS response.)
+/// no retained messages, nothing on connect, QoS 0 toward radios and a login that cannot be turned into something else. (Stored history is not the relay's: it leaves only as an HTTPS response.)
 /// </summary>
 public class RadioSafetyTests
 {
@@ -40,29 +39,6 @@ public class RadioSafetyTests
         await sub.WaitForMeshAsync(10);
         Assert.All(sub.Mesh(), m => { Assert.Equal(RelayProperties.SourceRadio, m.Source); Assert.Null(m.Key); }); // never web-proven
         Assert.True(client.IsConnected);
-    }
-
-    [Fact]
-    public async Task RadioSafety_APacketSentAgainAfterALostAcknowledgment_IsAcknowledgedButNotPassedOnAgain()
-    {
-        // The web client confirms nothing it did not hear: when our acknowledgment is lost with the link, it sends the same
-        // packet again on its next connection, however late. A radio must not get that second, old copy.
-        await using var relay = await TestRelay.StartAsync();
-        var radio = await relay.RadioAsync();
-        await radio.SubscribeAsync("msh/#", MqttQualityOfServiceLevel.AtLeastOnce); // as the firmware does
-        var me = TestIdentity.Create();
-        var packet = TestEnvelope.Build(7, 1, "LongFast", 8);
-        var first = await relay.WebAsync(me);
-        await first.Client.PublishBinaryAsync(TestRelay.TopicOf(), packet, MqttQualityOfServiceLevel.AtLeastOnce);
-        await first.Client.DisconnectAsync();
-        relay.Time.Advance(TimeSpan.FromHours(2));
-
-        var again = await relay.WebAsync(me);
-        var ack = await again.Client.PublishBinaryAsync(TestRelay.TopicOf(), packet, MqttQualityOfServiceLevel.AtLeastOnce);
-        await relay.SentinelAsync(again, radio);
-
-        Assert.True(ack.IsSuccess); // so the client stops sending it
-        Assert.Single(radio.Mesh(), m => m.Topic == TestRelay.TopicOf());
     }
 
     [Fact]
@@ -297,7 +273,7 @@ public class RadioSafetyTests
     {
         // Direct messages live on web/, which only proven web sessions and service accounts may use. A radio subscribed to
         // everything it may have gets none of them; its own web/ subscription is refused and closes the connection, and so is
-        // its publish. The web client's repeat check and QoS rule apply there too.
+        // its publish. The web client's QoS rule applies there too.
         await using var relay = await TestRelay.StartAsync();
         var (alice, bob) = (TestIdentity.Create(), TestIdentity.Create());
         var radio = await relay.RadioAsync(version: MqttProtocolVersion.V500);

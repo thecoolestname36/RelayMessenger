@@ -1,3 +1,4 @@
+using RelayMessenger.Shared.Services;
 using Xunit;
 using RelayMessenger.Client.Services.History;
 
@@ -909,5 +910,26 @@ public class HoleBookTests
         b.Heard(505_000);
         Assert.Equal(505_000, b.HaveUpTo(A));
         Assert.Equal(505_000, b.HaveUpTo("dm:unknown"));
+    }
+
+    // ---- From when we are served a channel ----
+
+    [Fact]
+    public void AStamp_IsKeptWithTheHoles_AndOneThatBeginsEarlier_SaysThatThereIsMoreToRead()
+    {
+        static HistoryStamp Stamp(long after) => HistoryStamp.Of(false, after, new byte[HistoryStamp.MacLength]);
+        var b = new HoleBook("wss://r/", "!1");
+        b.Connect(1_000, ["dc:x"], 50_000);
+        Assert.Null(b.StampOf("dc:x"));
+        Assert.False(b.SetStamp("dc:x", Stamp(40_000))); // the first one: the holes are open for all there is
+        Assert.False(b.SetStamp("dc:x", Stamp(45_000))); // the server starts over: nothing earlier
+        Assert.True(b.SetStamp("dc:x", Stamp(20_000)));  // a link
+        Assert.False(b.SetStamp("dc:x", Stamp(20_000)));
+
+        b.Leave("dc:x");
+        foreach (var json in new[] { b.ToJson(), b.ToJson(allMissing: true) })
+            Assert.Equal(Stamp(20_000), HoleBook.RestoreJson(json, "wss://r/", "!1").StampOf("dc:x")); // also for a channel that left, and with the messages lost
+        Assert.Null(HoleBook.RestoreJson(b.ToJson(), "wss://r/", "!2").StampOf("dc:x"));               // it is good for one identity
+        Assert.Null(HoleBook.RestoreJson(b.ToJson().Replace(Stamp(20_000).Text, "junk"), "wss://r/", "!1").StampOf("dc:x"));
     }
 }

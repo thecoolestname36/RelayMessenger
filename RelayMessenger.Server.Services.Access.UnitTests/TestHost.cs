@@ -240,11 +240,12 @@ internal sealed class Who(TestHost host, TestIdentity identity, string token)
     /// <summary>The message conversation with somebody.</summary>
     public ConversationProof With(TestIdentity peer) => new(KeyedConversationId.Direct(Identity.PublicKey, peer.PublicKey).ToString());
 
-    public Task<HttpResponseMessage> TryAskAsync(string what, ConversationProof[] sides, int? number = null, string? label = null, string? peerNode = null)
-        => PostAsync(ServicesRoutes.ApprovalRequests, new ApprovalRequestBody(what, sides, label, number, peerNode));
+    /// <summary>Asks as an app does: a channel that is named by its Direct side alone comes with its thumbprint, or with the one that is given.</summary>
+    public Task<HttpResponseMessage> TryAskAsync(string what, ConversationProof[] sides, int? number = null, string? label = null, string? peerNode = null, string? thumbprint = null)
+        => PostAsync(ServicesRoutes.ApprovalRequests, new ApprovalRequestBody(what, sides, label, number, peerNode, thumbprint ?? TestChannel.ThumbprintFor(sides)));
 
-    public Task<ApprovalStatus> AskAsync(string what, ConversationProof[] sides, int? number = null, string? label = null, string? peerNode = null)
-        => ReadAsync<ApprovalStatus>(TryAskAsync(what, sides, number, label, peerNode));
+    public Task<ApprovalStatus> AskAsync(string what, ConversationProof[] sides, int? number = null, string? label = null, string? peerNode = null, string? thumbprint = null)
+        => ReadAsync<ApprovalStatus>(TryAskAsync(what, sides, number, label, peerNode, thumbprint));
 
     /// <summary>Asks for the channel's Broadcast, as an app does: with both its sides and a number.</summary>
     public Task<ApprovalStatus> AskBroadcastAsync(TestChannel channel, int number = 1) => AskAsync(ApprovalKinds.Broadcast, channel.BothSides(Identity), number);

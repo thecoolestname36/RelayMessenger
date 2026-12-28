@@ -1,14 +1,14 @@
 using System.Net;
-using Microsoft.Extensions.Logging.Abstractions;
-using RelayMessenger.Client.Services.Mesh;
+using System.Net.Http.Json;
+using Microsoft.Extensions.DependencyInjection;
 using RelayMessenger.Server.Services.History.Services;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.History.UnitTests;
 
 /// <summary>
-/// A channel link gives history from the moment it was made (docs/history-link-plan.md): the member's word in the channel is the stamp, and
-/// whoever has the link signs their own key with it.
+/// A channel link gives history from the moment it was made (docs/history-link-plan.md): the member's word in the channel is that moment, the server
+/// signs it for the member who said it, and whoever has the link shows it.
 /// </summary>
 public sealed class HistoryLinkTests
 {
@@ -19,24 +19,21 @@ public sealed class HistoryLinkTests
     private static readonly Person Bob = Person.New();
     private static readonly Person Carol = Person.New();
 
-    private static HistoryLinkRequest Request(Person who, HistoryLinkKey link, KeyedConversationId channel, Person? signedFor = null, KeyedConversationId? signedIn = null)
-        => new(Chans.Entry(who, channel), link.Id, Convert.ToBase64String(link.Sign((signedIn ?? channel).ChannelId!, (signedFor ?? who).PublicKey)));
-
-    private static async Task<int> UseAsync(HistoryFixture f, Person who, HistoryLinkRequest request)
-        => (await f.Service.UseLinkAsync(who.Caller, request)) is { IsOk: false } no ? no.Failure!.Status : 204;
+    private static Task<HistoryResult<HistoryLinkResponse>> AskAsync(HistoryFixture f, Person who, uint share, KeyedConversationId? channel = null)
+        => f.Service.LinkAsync(who.Caller, new HistoryLinkRequest(Chans.Entry(who, channel ?? FastDirect), share));
 
     private static async Task<IEnumerable<long>> TimesAsync(HistoryFixture f, Person who, params KeyedConversationId[] sides)
         => (await f.AllAsync(who, sides)).Select(p => p.RelayTimeMs);
 
     /// <summary>History is approved, Alice wrote at 100, made a link at 200, wrote again at 300 and closed the app.</summary>
-    private static async Task<(HistoryFixture, HistoryLinkKey)> SharedAsync()
+    private static async Task<(HistoryFixture, string Link)> SharedAsync()
     {
         var f = new HistoryFixture();
         await f.ApproveAsync(Fast, FastDirect);
         await f.SyncAsync(Alice, FastDirect);
         await f.FeedDirectChannelAsync(FastDirect, Alice, 1, at: 100);
-        var link = HistoryLinkKey.New();
-        await f.FeedShareAsync(FastDirect, Alice, 2, at: 200, link.Id);
+        await f.FeedShareAsync(FastDirect, Alice, 2, at: 200);
+        var link = (await AskAsync(f, Alice, 2)).Value!.Stamp;
         await f.FeedDirectChannelAsync(FastDirect, Alice, 3, at: 300);
         await f.FeedChannelAsync(Fast, 1, 4, at: 310); // a radio
         return (f, link);
@@ -45,13 +42,14 @@ public sealed class HistoryLinkTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task WhoJoinsWithTheLink_GetsEverythingSinceItWasMade_AlsoWhatRadiosWrote_AndNothingOlder(bool seenBefore)
+    public async Task WhoOpensTheLink_GetsEverythingSinceItWasMade_AlsoWhatRadiosWrote_AndNothingOlder(bool seenBefore)
     {
         var (f, link) = await SharedAsync();
         using var _ = f;
         if (seenBefore) Assert.Empty(await TimesAsync(f, Carol, Fast, FastDirect)); // she was in the channel already, from now on
-        Assert.Equal(204, await UseAsync(f, Carol, Request(Carol, link, FastDirect)));
+        await f.OpenAsync(Carol, FastDirect, link);
         Assert.Equal([310L, 300L, 200L], await TimesAsync(f, Carol, Fast, FastDirect)); // from the line that says so
+        Assert.NotEqual(link, f.Apps[(Carol.Key, FastDirect)]); // a stamp of her own from then on
     }
 
     [Fact]
@@ -63,12 +61,40 @@ public sealed class HistoryLinkTests
     }
 
     [Fact]
-    public async Task WhoMadeTheLink_LearnsThatItWorks_AndLosesNothing()
+    public async Task ALink_IsGoodForAnyNumberOfPeople_AndTakesNothingFromWhoHasMore()
     {
         var (f, link) = await SharedAsync();
         using var _ = f;
-        Assert.Equal(204, await UseAsync(f, Alice, Request(Alice, link, FastDirect)));
+        foreach (var who in new[] { Bob, Carol })
+        {
+            await f.OpenAsync(who, FastDirect, link);
+            Assert.Equal([310L, 300L, 200L], await TimesAsync(f, who, Fast, FastDirect));
+        }
+        await f.OpenAsync(Alice, FastDirect, link);
         Assert.Equal([310L, 300L, 200L, 100L], await TimesAsync(f, Alice, Fast, FastDirect));
+    }
+
+    [Fact]
+    public async Task OfSeveralLinks_TheEarliestThatIsGoodCounts_WhateverElseIsAmongThem()
+    {
+        var (f, first) = await SharedAsync();
+        using var _ = f;
+        await f.FeedShareAsync(FastDirect, Bob, 5, at: 400);
+        var second = (await AskAsync(f, Bob, 5)).Value!.Stamp;
+        await f.OpenAsync(Carol, FastDirect, "damaged", second, HistoryStamp.Of(true, 0, new byte[HistoryStamp.MacLength]).Text, first);
+        Assert.Equal([400L, 310L, 300L, 200L], await TimesAsync(f, Carol, Fast, FastDirect));
+    }
+
+    [Fact]
+    public async Task AReinstalledApp_HasTheHistoryBackWithTheLink_AndNotWithTheKeyAlone()
+    {
+        var (f, link) = await SharedAsync();
+        using var _ = f;
+        await f.OpenAsync(Carol, FastDirect, link);
+        f.Apps.Remove((Carol.Key, FastDirect)); // her private key is all she kept
+        Assert.Empty(await TimesAsync(f, Carol, Fast, FastDirect));
+        await f.OpenAsync(Carol, FastDirect, link);
+        Assert.Equal([310L, 300L, 200L], await TimesAsync(f, Carol, Fast, FastDirect));
     }
 
     [Fact]
@@ -77,68 +103,56 @@ public sealed class HistoryLinkTests
         // Carol has the channel's key from a link without history. She is a member, so she can make a link, and it begins now.
         var (f, _) = await SharedAsync();
         using var __ = f;
-        var own = HistoryLinkKey.New();
-        await f.FeedShareAsync(FastDirect, Carol, 5, at: 400, own.Id);
-        Assert.Equal(204, await UseAsync(f, Carol, Request(Carol, own, FastDirect)));
+        await f.FeedShareAsync(FastDirect, Carol, 5, at: 400);
+        await f.OpenAsync(Carol, FastDirect, (await AskAsync(f, Carol, 5)).Value!.Stamp);
         Assert.Equal([400L], await TimesAsync(f, Carol, Fast, FastDirect));
     }
 
     [Fact]
-    public async Task ALinkIsNotMoved_ByNamingItAgain()
+    public async Task OnlyWhoSaidIt_GetsTheStamp_AndOnlyForALinkSaidInThisChannel()
     {
-        var (f, link) = await SharedAsync();
-        using var _ = f;
-        await f.FeedShareAsync(FastDirect, Bob, 6, at: 500, link.Id);
-        Assert.Equal(204, await UseAsync(f, Carol, Request(Carol, link, FastDirect)));
-        Assert.Equal([500L, 310L, 300L, 200L], await TimesAsync(f, Carol, Fast, FastDirect));
+        var (f, _) = await SharedAsync();
+        using var __ = f;
+        await f.ApproveAsync(HikingDirect);
+        async Task<(int, string)> Refused(Person who, uint share, KeyedConversationId? channel = null)
+            => (await AskAsync(f, who, share, channel)).Failure is { } no ? (no.Status, no.Code) : (200, "");
+        var unknown = (404, ServicesErrors.UnknownLink);
+        Assert.Equal(unknown, await Refused(Alice, 99));                    // nothing was said
+        Assert.Equal(unknown, await Refused(Alice, 3));                     // a text of hers
+        Assert.Equal(unknown, await Refused(Bob, 2));                       // Alice's word, which every member sees in the thread
+        Assert.Equal(unknown, await Refused(Alice, 2, HikingDirect));       // in another channel
+        Assert.Equal((400, ServicesErrors.BadRequest), await Refused(Alice, 0));
+        Assert.Equal((400, ServicesErrors.BadRequest), await Refused(Alice, 2, Fast)); // a channel is named by its Direct side
+        var stolen = await f.Service.LinkAsync(Carol.Caller, new HistoryLinkRequest(new ConversationProof(FastDirect.ToString(), Chans.Proof(Alice, FastDirect)), 2));
+        Assert.Equal(403, stolen.Failure!.Status);                          // no member
+        Assert.Equal((200, ""), await Refused(Alice, 2));                   // asked again: the same
     }
 
     [Fact]
-    public async Task WhatIsNotTheLinks_IsRefused()
+    public async Task ALink_IsGoodInItsOwnChannelOnly()
     {
         var (f, link) = await SharedAsync();
         using var _ = f;
         await f.ApproveAsync(HikingDirect);
-        Assert.Equal(404, await UseAsync(f, Carol, Request(Carol, HistoryLinkKey.New(), FastDirect)));                    // nobody made it
-        Assert.Equal(404, await UseAsync(f, Carol, Request(Carol, link, HikingDirect)));                                  // another channel's
-        Assert.Equal(403, await UseAsync(f, Carol, Request(Carol, link, FastDirect, signedFor: Bob)));                    // Bob's signature, copied
-        Assert.Equal(403, await UseAsync(f, Carol, Request(Carol, link, FastDirect, signedIn: HikingDirect)));            // for another channel
-        Assert.Equal(403, await UseAsync(f, Carol, Request(Carol, HistoryLinkKey.New(), FastDirect) with { Link = link.Id })); // seen in the channel, without the link
-        Assert.Equal(403, await UseAsync(f, Carol, Request(Carol, link, FastDirect) with { Channel = new(FastDirect.ToString(), Chans.Proof(Bob, FastDirect)) })); // no member
-        Assert.Equal(400, await UseAsync(f, Carol, Request(Carol, link, FastDirect) with { Channel = Chans.Entry(Carol, Fast) })); // a channel is named by its Direct side
-        Assert.Equal(400, await UseAsync(f, Carol, Request(Carol, link, FastDirect) with { Signature = "x" }));
-        Assert.Empty(await TimesAsync(f, Carol, Fast, FastDirect));
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("0000000000000000000000000000000000000000000000000000000000000000")]
-    [InlineData("nonsense")]
-    public async Task AWordWithoutAKey_IsALineInTheThread_AndNoLink(string? header)
-    {
-        using var f = new HistoryFixture();
-        await f.ApproveAsync(FastDirect);
-        await f.SyncAsync(Alice, FastDirect);
-        await f.FeedShareAsync(FastDirect, Alice, 1, at: 100, header);
-        Assert.Equal([100L], await TimesAsync(f, Alice, FastDirect));
-        Assert.Null(f.Members.LinkTimeOf(FastDirect, header ?? ""));
+        await f.FeedDirectChannelAsync(HikingDirect, Bob, 7, at: 500);
+        await f.OpenAsync(Carol, HikingDirect, link);
+        Assert.Empty(await TimesAsync(f, Carol, HikingDirect));
     }
 
     [Fact]
-    public async Task WhileNothingIsStored_NoLinkIsKept_AndTurningHistoryOffForgetsThemAll()
+    public async Task WhereNothingIsStored_ThereIsNoLink_AndTurnedOffAndOnAgain_AnOldOneGivesWhatIsStoredSince()
     {
         using var f = new HistoryFixture();
-        var link = HistoryLinkKey.New();
-        await f.FeedShareAsync(FastDirect, Alice, 1, at: 100, link.Id);
+        await f.FeedShareAsync(FastDirect, Alice, 1, at: 100);
+        Assert.Equal(404, (await AskAsync(f, Alice, 1)).Failure!.Status);
         await f.ApproveAsync(FastDirect);
-        Assert.Equal(404, await UseAsync(f, Carol, Request(Carol, link, FastDirect)));
-
-        await f.FeedShareAsync(FastDirect, Alice, 2, at: 200, link.Id);
-        Assert.Equal(204, await UseAsync(f, Carol, Request(Carol, link, FastDirect)));
+        await f.FeedShareAsync(FastDirect, Alice, 2, at: 200);
+        var link = (await AskAsync(f, Alice, 2)).Value!.Stamp;
         await f.TakeBackAsync(FastDirect);
-        Assert.DoesNotContain(FastDirect.ToString(), await File.ReadAllTextAsync(Path.Combine(f.State, ChannelMembers.FileName)));
         await f.ApproveAsync(FastDirect);
-        Assert.Equal(404, await UseAsync(f, Carol, Request(Carol, link, FastDirect)));
+        await f.FeedDirectChannelAsync(FastDirect, Alice, 3, at: 300);
+        await f.OpenAsync(Carol, FastDirect, link);
+        Assert.Equal([300L], await TimesAsync(f, Carol, FastDirect));
     }
 
     [Fact]
@@ -146,55 +160,40 @@ public sealed class HistoryLinkTests
     {
         var (f, link) = await SharedAsync();
         using var _ = f;
-        using var after = new HistoryFixture(connected: false, state: f.State);
+        using var after = new HistoryFixture(connected: false, before: f);
         after.Approvals.Add(ApprovalKinds.History, Fast, FastDirect);
-        Assert.Equal(503, await UseAsync(after, Carol, Request(Carol, link, FastDirect))); // the relay's time is not known yet
         after.Connect(1_000);
         await after.FeedDirectChannelAsync(FastDirect, Alice, 9, at: 2_000);
-        Assert.Equal(204, await UseAsync(after, Carol, Request(Carol, link, FastDirect)));
+        await after.OpenAsync(Carol, FastDirect, link);
         Assert.Equal([2_000L], await TimesAsync(after, Carol, FastDirect));
     }
 
     [Fact]
-    public async Task OverHttp_ALinkIsTakenWith204_AndAnUnknownOneNamedAsSuch()
+    public async Task WhileTheStoreDoesNotAnswer_ALinkCannotBeMade_AndSaysThatItMayBeLater()
+    {
+        var (f, _) = await SharedAsync();
+        using var __ = f;
+        f.Link.Down = true;
+        Assert.Equal((503, ServicesErrors.NotReady), ((await AskAsync(f, Alice, 2)).Failure!.Status, (await AskAsync(f, Alice, 2)).Failure!.Code));
+        f.StoreIsBack();
+        Assert.True((await AskAsync(f, Alice, 2)).IsOk);
+    }
+
+    [Fact]
+    public async Task OverHttp_AMemberGetsTheStampOfTheirLink_AndAnUnknownOneIsNamedAsSuch()
     {
         await using var host = await TestHost.StartAsync();
         host.Approvals.Add(ApprovalKinds.History, FastDirect);
-        var no = await host.Client.SendAsync(host.Request(HttpMethod.Post, ServicesRoutes.HistoryLinks, Carol, body: Request(Carol, HistoryLinkKey.New(), FastDirect)));
+        Task<HttpResponseMessage> AskAsync(Person? who) => host.Client.SendAsync(host.Request(HttpMethod.Post, ServicesRoutes.HistoryLinks, who, body: new HistoryLinkRequest(Chans.Entry(Carol, FastDirect), 5)));
+        var no = await AskAsync(Carol);
         Assert.Equal(HttpStatusCode.NotFound, no.StatusCode);
         Assert.Contains(ServicesErrors.UnknownLink, await no.Content.ReadAsStringAsync());
-        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.SendAsync(host.Request(HttpMethod.Post, ServicesRoutes.HistoryLinks, null, body: Request(Carol, HistoryLinkKey.New(), FastDirect)))).StatusCode);
-    }
+        Assert.Equal(HttpStatusCode.Unauthorized, (await AskAsync(null)).StatusCode);
 
-    // ---- The file ----
-
-    [Fact]
-    public void PastTheMostMembers_ANewOneJoinsAnewEveryTime_AndTheOldestLinkGivesWay()
-    {
-        using var f = new HistoryFixture();
-        var path = Path.Combine(f.State, "full.json");
-        var members = string.Join(",", Enumerable.Range(0, ChannelMembers.MaxMembers).Select(i => $"\"m{i}\":100"));
-        var links = string.Join(",", Enumerable.Range(0, ChannelMembers.MaxLinks).Select(i => $"\"l{i}\":{100 + i}"));
-        File.WriteAllText(path, $"{{\"channels\":{{\"{FastDirect}\":{{\"members\":{{{members}}},\"links\":{{{links}}}}}}}}}");
-        var book = new ChannelMembers(path, NullLogger<ChannelMembers>.Instance);
-        Assert.Equal((200L, 300L, 100L), (book.Join(FastDirect, "late", 200), book.Join(FastDirect, "late", 300), book.Join(FastDirect, "m0", 300)));
-        book.LinkMade(FastDirect, "new", 900);
-        Assert.Equal((null, 101L, 900L), (book.LinkTimeOf(FastDirect, "l0"), book.LinkTimeOf(FastDirect, "l1"), book.LinkTimeOf(FastDirect, "new")));
-    }
-
-    [Theory]
-    [InlineData("{")]
-    [InlineData("null")]
-    [InlineData("{}")]
-    public void ACorruptFile_IsMovedAside_AndServesNobodyMore(string text)
-    {
-        using var f = new HistoryFixture();
-        var path = Path.Combine(f.State, "bad.json");
-        File.WriteAllText(path, text);
-        var book = new ChannelMembers(path, NullLogger<ChannelMembers>.Instance);
-        Assert.Null(book.AfterOf(FastDirect, Alice.Key));
-        Assert.True(File.Exists(path + ".bad"));
-        Assert.Equal(500, book.Join(FastDirect, Alice.Key, 500));
-        Assert.Equal(500, new ChannelMembers(path, NullLogger<ChannelMembers>.Instance).AfterOf(FastDirect, Alice.Key));
+        await host.Services.GetRequiredService<Hosted.HistoryIngest>().OnPacketAsync(new Common.Relay.RelayPacket(
+            WebTopic.ForChannel(WebTopic.Share, FastDirect.ChannelId!, Carol.PublicKey).Topic, HistoryFixture.WebPayload(5), HistoryFixture.Props(RelayProperties.SourceWebProven, 100, Carol.Key)), CancellationToken.None);
+        var yes = await (await AskAsync(Carol)).Content.ReadFromJsonAsync<HistoryLinkResponse>(ServicesJson.Options);
+        Assert.True(HistoryStamp.TryParse(yes!.Stamp, out var stamp));
+        Assert.Equal((true, 99L), (stamp.ForAnyone, stamp.AfterMs)); // with the line in the thread
     }
 }

@@ -214,7 +214,19 @@ ok('IN.12d allowed at the next try: on, and the channel shares the position', gi
 await shot(B, 'join-on');
 await press(B, 'join-location');
 ok('IN.12e off again: nothing is shared, and the location is off as before', await switchOn('join-location') === false && (await find(B, POS)).BroadcastPosition === false && !(await B.ev(`document.querySelector('.app-bar .app-loc').classList.contains('ok')`)));
-await press(B, 'join-done');
+const tap = async id => {
+  const [x, y] = await B.ev(`(() => { const e = document.querySelector('[data-testid=${id}]'); e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) await B.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+  await sleep(800);
+};
+/** Types a name as a person does, and taps Done straight away: leaving the field is what saves it. */
+const nameAndDone = async name => { await tap('join-name'); await B.ev(`document.querySelector('[data-testid=join-name]').select(); true`); await B.send('Input.insertText', { text: name }); await tap('join-done'); };
+await nameAndDone('Александр Константинович'); // 24 letters, and 47 bytes on the mesh
+const tooLong = { popup: !!(await text(B, 'join-options')), note: await text(B, 'join-name-note'), name: await B.ev(`JSON.parse(localStorage.getItem('mesh_identity')).LongName`) };
+await shot(B, 'join-name-too-long');
+await nameAndDone('Ryan H');
+const shorter = { popup: !!(await text(B, 'join-options')), name: await B.ev(`JSON.parse(localStorage.getItem('mesh_identity')).LongName`) };
+ok('IN.12g a name that is too long for the mesh: Done leaves the popup open with the reason, and the name is as it was; with a shorter one Done saves it and closes', tooLong.popup && /39/.test(tooLong.note) && tooLong.name === 'Ryan Hill' && !shorter.popup && shorter.name === 'Ryan H', JSON.stringify([tooLong, shorter]));
 await B.send('Browser.resetPermissions');
 await B.ev(`localStorage.setItem('mesh_identity', ${JSON.stringify(was)}); ['location_sharing', 'location_skipped'].forEach(k => localStorage.removeItem(k)); true`);
 await B.send('Page.reload'); await B.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(3000);

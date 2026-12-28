@@ -122,7 +122,7 @@ public class WebDirectTests
     // ---- A repeat, an offline recipient ----
 
     [Fact]
-    public async Task APublishSentAgain_IsAcknowledged_ButNotPassedOnAgain()
+    public async Task APublishSentAgain_IsPassedOnAgain()
     {
         await using var relay = await TestRelay.StartAsync();
         var (alice, bob) = (TestIdentity.Create(), TestIdentity.Create());
@@ -131,9 +131,7 @@ public class WebDirectTests
         var topic = WebDirect.Topic(WebTopic.Text, bob, alice);
         var payload = WebDirect.Payload();
 
-        Assert.Equal(MqttClientPublishReasonCode.Success, (await sender.SendAsync(topic, payload)).ReasonCode);
-        Assert.Equal(MqttClientPublishReasonCode.Success, (await sender.SendAsync(topic, payload)).ReasonCode);
-        Assert.Equal(MqttClientPublishReasonCode.Success, (await sender.SendAsync(topic, WebDirect.Payload())).ReasonCode); // new bytes: passed on
+        for (var i = 0; i < 2; i++) Assert.Equal(MqttClientPublishReasonCode.Success, (await sender.SendAsync(topic, payload)).ReasonCode);
 
         await recipient.WaitForWebAsync(2);
         await relay.SentinelAsync(sender, recipient);

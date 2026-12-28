@@ -33,8 +33,8 @@ public enum ChannelMatch
 /// <paramref name="Notify"/> is this device's notifications switch (default off; a link's <c>notify=1</c> only has the app ask).
 /// It is not part of <see cref="ChannelMatch"/> or of the conversation id.
 /// <paramref name="RadiosNoteHidden"/>: the user dismissed the line that radios do not get what they write here. A local choice as well.
-/// <paramref name="LinkKey"/>: the private half of the link this device joined with, for a link that gives history
-/// (<see cref="HistoryLinkKey"/>). <see cref="History.HistorySync"/> shows the server that we have it and then drops it; it is never sent or handed on.
+/// <paramref name="LinkStamps"/>: from the links this device opened to the channel, from when each gives its history
+/// (<see cref="History.LinkStamps"/>). <see cref="History.HistorySync"/> shows them to the server; they are never handed on.
 /// <para>
 /// <paramref name="Number"/> is the channel's number, 0 to 7, Meshtastic's eight places, or null (docs/conversation-modes-plan.md
 /// §4.2). It is the channel's, not this device's, and two channels may have the same one: it is in no packet. Only a channel with a
@@ -45,7 +45,7 @@ public enum ChannelMatch
 public sealed record ChannelConfig(string Name, string Psk, int PositionPrecision = Services.PositionPrecision.DefaultBits,
     bool BroadcastPosition = false, bool PositionRequests = false, bool ShowOnMap = true, bool Notify = false,
     int? Number = null, [property: JsonRequired] DeliveryMode Mode = DeliveryMode.Direct, bool RadiosNoteHidden = false,
-    string? LinkKey = null)
+    string? LinkStamps = null)
 {
     /// <summary>Position requests are answered here: switched on, and the member sends on Broadcast. In a Direct channel nobody asks.</summary>
     [JsonIgnore]
@@ -209,9 +209,9 @@ public sealed class ChannelService
     /// <summary>Saves a channel's notifications switch at once (it never reaches the mesh). An unknown name or no change does nothing.</summary>
     public Task SetNotifyAsync(string name, bool notify, CancellationToken ct = default) => ChangeAsync(name, c => c with { Notify = notify }, ct);
 
-    /// <summary>The server has taken the link this device joined with, or never will: its key is not needed any more.</summary>
-    public Task DropLinkKeyAsync(string name, string linkKey, CancellationToken ct = default)
-        => ChangeAsync(name, c => c.LinkKey == linkKey ? c with { LinkKey = null } : c, ct);
+    /// <summary>The server gave us our own stamp for a channel: what is left of the links it was opened with (<see cref="History.LinkStamps.After"/>).</summary>
+    public Task SettleLinksAsync(string name, HistoryStamp own, CancellationToken ct = default)
+        => ChangeAsync(name, c => c with { LinkStamps = History.LinkStamps.After(c.LinkStamps, own) }, ct);
 
     /// <summary>
     /// What the editor's Save writes: the channel as it is saved now, with the draft's position controls and map flag. Everything
@@ -345,7 +345,7 @@ public sealed class ChannelService
     /// </summary>
     internal static ChannelConfig ApplyOffer(ChannelConfig offered)
     {
-        var made = new ChannelConfig(offered.Name.Trim(), offered.Psk?.Trim() ?? string.Empty, Number: offered.Number, LinkKey: offered.LinkKey);
+        var made = new ChannelConfig(offered.Name.Trim(), offered.Psk?.Trim() ?? string.Empty, Number: offered.Number, LinkStamps: offered.LinkStamps);
         return offered.BroadcastPosition || offered.PositionRequests ? made with { PositionPrecision = offered.PositionPrecision } : made;
     }
 
@@ -365,10 +365,10 @@ public sealed class ChannelService
         foreach (var offered in channels.Select(Trimmed))
         {
             var match = Match(list, offered);
-            if (match == ChannelMatch.Joined && offered.LinkKey is not null)
+            if (match == ChannelMatch.Joined && offered.LinkStamps is not null)
             {
                 var here = list.FindIndex(c => c.Name == offered.Name);
-                list[here] = list[here] with { LinkKey = offered.LinkKey };
+                list[here] = list[here] with { LinkStamps = History.LinkStamps.With(list[here].LinkStamps, offered.LinkStamps) }; // beside one that still waits
                 added++;
             }
             if (match == ChannelMatch.Joined || (match == ChannelMatch.KeyDiffers && !replace)) continue;

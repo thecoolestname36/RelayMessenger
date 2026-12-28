@@ -58,7 +58,7 @@ public class RelayServicesClientTests
             }
             if (path == ServicesRoutes.AuthToken) return Json(new TokenResponse("tok" + Interlocked.Increment(ref Token), 0, "!00000001"));
             if (path == ServicesRoutes.AccessMe) return Json(new AccessMeResponse(Access));
-            if (path == ServicesRoutes.HistorySync) return Json(new HistorySyncResponse([], 12345));
+            if (path == ServicesRoutes.HistorySync) return Json(new HistorySyncResponse([], 12345, []));
             return new HttpResponseMessage(HttpStatusCode.NoContent);
         }
 

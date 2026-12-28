@@ -7,6 +7,7 @@ public static class MapPinText
     {
         PinSend.Sending => SendStatus.Sending,
         PinSend.FellBack => SendStatus.FellBack,
+        PinSend.Unconfirmed => SendStatus.Unconfirmed,
         PinSend.Failed => SendStatus.Failed,
         PinSend.NotSent => SendStatus.NotSent,
         _ => place.NotReceived ? SendStatus.NotReceived : SendStatus.Delivered,
@@ -25,6 +26,7 @@ public static class MapPinText
         var why = place.Refused == BroadcastRefusal.None ? "" : " " + SendStatusText.Reason(place.Refused, place.Peer is not null);
         return place.State == PinSend.FellBack
             ? $"\"{pin}\" did not reach the radios in {where}, the web apps have it.{why}"
+            : place.State == PinSend.Unconfirmed ? $"The relay did not confirm \"{pin}\" to {where}: it may have arrived or not."
             : $"\"{pin}\" was not sent to {where}.{why}";
     }
 }

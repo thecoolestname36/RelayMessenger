@@ -24,8 +24,8 @@ public static class ApprovalText
     public static string Refusal(ServicesResult result, string? otherSide = null) => result.Unreachable ? NotificationText.Offline : result.Code switch
     {
         ServicesErrors.SideTaken => otherSide is null
-            ? "This channel is already paired with another channel on the air."
-            : $"This channel is already paired with the channel {otherSide} on the air.",
+            ? "This channel already exists on the server, with another name or key on the air. An admin can take back what is approved for it, to start over."
+            : $"This channel already exists on the server: on the air it is {otherSide}.",
         ServicesErrors.NameTaken => "A channel with this name and another key already has history on this server. For history here, make a new channel with another name and share its link.",
         ServicesErrors.NotReady => "The server cannot do that now. Try again in a moment.",
         ServicesErrors.Busy => "Too many requests are waiting. Try again later.",

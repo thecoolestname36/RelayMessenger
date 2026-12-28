@@ -4,6 +4,7 @@
 @using RelayMessenger.Client.Services.History
 @inject NavigationManager NavManager
 @inject HistoryLinks Links
+@inject RelayMessenger.Client.Services.RelayServices.IRelayServicesClient Services
 @implements IDisposable
 
 <ShareDialog Title="@($"Share \"{Channel.Name}\"")" Url="@_url" QrLabel="@($"QR code to join {Channel.Name}")"
@@ -40,9 +41,17 @@
             {
                 <div class="share-note failed" data-testid="share-history-failed"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> <span>@ChannelInviteText.LinkFailed</span></div>
             }
+            else if (_asking)
+            {
+                <div class="share-note" data-testid="share-history-asking"><i class="bi bi-hourglass-split" aria-hidden="true"></i> <span>@ChannelInviteText.Asking</span></div>
+            }
             else if (_url is null)
             {
                 <div class="share-note" data-testid="share-history"><i class="bi bi-clock-history" aria-hidden="true"></i> <span><strong>@ChannelInviteText.FromNowOn</strong> @ChannelInviteText.FromNowOnMore</span></div>
+            }
+            else if (_none is { } none)
+            {
+                <div class="share-note" data-testid="share-no-history"><i class="bi bi-clock-history" aria-hidden="true"></i> <span>@none</span></div>
             }
         </div>
         @if (_url is null && _failed)
@@ -52,7 +61,7 @@
                 <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="share-without-history" disabled="@_busy" @onclick="WithoutHistory">Share without history</button>
             </div>
         }
-        else if (_url is null)
+        else if (_url is null && !_asking)
         {
             <button type="button" class="btn btn-success share-create" data-testid="share-create" disabled="@_busy" @onclick="CreateAsync"><i class="bi bi-link-45deg" aria-hidden="true"></i> @(_busy ? ChannelInviteText.Creating : "Create link")</button>
         }
@@ -75,11 +84,24 @@
     private string? _url;            // null until a link that gives history is made
     private MadeHistoryLink? _made;
     private bool _busy, _failed;
+    private bool _asking;            // the server has not said yet whether it stores this channel
+    private string? _none;           // why the link on the screen gives no history
 
-    // Once, when the dialog opens: what is on the screen, and perhaps scanned already, does not change under the user.
-    protected override void OnInitialized()
+    // Once, when the dialog opens: what is on the screen, and perhaps scanned already, does not change under the user. So no link is shown before it
+    // is known which one it is.
+    protected override async Task OnInitializedAsync()
     {
-        if (!Links.IsFor(Channel)) WithoutHistory();
+        var stored = Links.IsFor(Channel);
+        if (stored is null)
+        {
+            _asking = true;
+            try { stored = await Links.IsForAsync(Channel, _closed.Token); }
+            catch (OperationCanceledException) { return; }
+            _asking = false;
+        }
+        if (stored == true) return;
+        WithoutHistory();
+        if (Services.IsAvailable) _none = stored is null ? ChannelInviteText.HistoryNotKnown : ChannelInviteText.NoHistory;
     }
 
     private void WithoutHistory()
@@ -95,7 +117,7 @@
         {
             _made = await Links.MakeAsync(Channel, _closed.Token);
             _failed = _made is null;
-            if (_made is { } made) _url = ChannelLink.ShareUrl(NavManager.BaseUri, Channel, made.Key);
+            if (_made is { } made) _url = ChannelLink.ShareUrl(NavManager.BaseUri, Channel, made.Stamp);
         }
         catch (OperationCanceledException) { } // closed meanwhile
         finally { _busy = false; }

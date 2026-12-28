@@ -47,6 +47,7 @@ public static class HistorySyncText
         ServicesErrors.NotReady => "The server is starting. It is tried again.",
         ServicesErrors.Forbidden => "Not allowed.",
         ServicesErrors.Busy => "The server is busy.",
+        ServicesErrors.StampNeeded => "The server starts over. It is tried again.",
         ServicesErrors.BadRequest => "The server refused the request.",
         null or "" => "Unknown error.",
         _ => $"Error: {error}.",

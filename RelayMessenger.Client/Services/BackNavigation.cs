@@ -80,6 +80,12 @@ public sealed class BackNavigation : IAsyncDisposable
         return _steps.Count > 1;
     }
 
+    /// <summary>
+    /// A link or a tapped notification says where to go: the view this tab showed before is given up, so that the ones the user goes to from here
+    /// on are kept in its place.
+    /// </summary>
+    public void GiveUpKeptView() => _saved = null;
+
     // Every change of view is kept, also one that Back made. Not while the kept view still waits to be restored: a page
     // loaded twice in a row must not lose it to the first screen.
     private void KeepView()

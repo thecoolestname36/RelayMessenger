@@ -9,16 +9,16 @@ namespace RelayMessenger.Client.Services;
 public sealed partial class MessageRouterService
 {
     /// <summary>
-    /// Tells the channel that we made a link to it, and returns when. <paramref name="linkId"/>, the link's public key, goes in a header that
-    /// only the servers are handed. Sent at once and not queued: a link is no good before the relay has it. Throws what
-    /// <see cref="IMqttService.PublishWebAsync(string, byte[], IReadOnlyDictionary{string, string}, CancellationToken)"/> throws when it did not go out.
+    /// Tells the channel that we made a link to it, and returns when. The message has the id <paramref name="id"/>, by which the server knows which
+    /// word of ours it signs for. Sent at once and not queued: a link is no good before the relay has it. Throws what
+    /// <see cref="IMqttService.PublishWebAsync(string, byte[], CancellationToken)"/> throws when it did not go out.
     /// </summary>
-    public async Task<DateTime> TellOfLinkAsync(string channelName, string linkId, CancellationToken ct = default)
+    public async Task<DateTime> TellOfLinkAsync(string channelName, uint id, CancellationToken ct = default)
     {
         var me = await _identity.GetAsync(ct).ConfigureAwait(false);
         var channel = ResolveChannel(channelName);
-        var share = SealFor(me, channel, WebTopic.Share, MeshCrypto.NewPacketId(), ServicesJson.Serialize(new WebShare(RelayNowMs, me.LongName, me.ShortName)));
-        await _mqtt.PublishWebAsync(share.Topic, share.Payload, new Dictionary<string, string> { [AppHeaders.Link] = linkId }, ct).ConfigureAwait(false);
+        var share = SealFor(me, channel, WebTopic.Share, id, ServicesJson.Serialize(new WebShare(RelayNowMs, me.LongName, me.ShortName)));
+        await _mqtt.PublishWebAsync(share.Topic, share.Payload, ct).ConfigureAwait(false);
         var at = RelayNowUtc;
         AddMessage(LinkNote(share.Id, me.NodeNum, me.LongName, channel.Name, ours: true, at, RelayMsOf(at)));
         return at;

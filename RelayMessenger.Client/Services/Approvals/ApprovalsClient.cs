@@ -170,7 +170,8 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
         await _identity.GetAsync(ct).ConfigureAwait(false);
         await _channels.EnsureLoadedAsync().ConfigureAwait(false);
         // A channel's Broadcast is asked for with both sides: that is how the server learns that they are one channel.
-        var sides = what == ApprovalKinds.Broadcast && conversation.Channel is { } name && _channels.Find(name) is { } channel
+        var channel = _channels.Find(conversation.Channel);
+        var sides = what == ApprovalKinds.Broadcast && channel is not null
             ? new[] { _ids.DirectSide(channel), _ids.Channel(channel) }.OfType<KeyedConversationId>().ToArray()
             : _ids.SidesOf(conversation).ToArray();
         var proofs = sides.Select(_ids.ProofOf).OfType<ConversationProof>().ToArray();
@@ -178,7 +179,7 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
             throw new InvalidOperationException(conversation.IsMessage ? NotificationText.WaitingForPublicKey : ApprovalText.NotSaved);
         string? peerNode = null;
         if (what == ApprovalKinds.Broadcast && conversation.DirectNode is { } peer && !Covers(sides[0], null, peer)) peerNode = NodeText(peer);
-        var status = await PostRequestAsync(what, proofs, conversation.IsMessage ? null : number, peerNode, ct).ConfigureAwait(false);
+        var status = await PostRequestAsync(what, proofs, conversation.IsMessage ? null : number, peerNode, channel, ct).ConfigureAwait(false);
 
         var first = sides[0].ToString();
         var asked = status.State == ApprovalStates.Approved ? (long?)null : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -202,15 +203,17 @@ public sealed class ApprovalsClient : IApprovalStates, IDisposable
             var broadcast = what == ApprovalKinds.Broadcast;
             var sides = new[] { _ids.DirectSide(offered), broadcast || both ? _ids.Channel(offered) : null };
             var proofs = sides.OfType<KeyedConversationId>().Select(s => _ids.ProofFor(offered, s)).OfType<ConversationProof>().ToArray();
-            await PostRequestAsync(what, proofs, broadcast ? number : null, null, ct).ConfigureAwait(false);
+            await PostRequestAsync(what, proofs, broadcast ? number : null, null, offered, ct).ConfigureAwait(false);
         }
         await RefreshAsync().ConfigureAwait(false);
     }
 
-    private async Task<ApprovalStatus> PostRequestAsync(string what, ConversationProof[] proofs, int? number, string? peerNode, CancellationToken ct)
+    // Of a channel that is named by its Direct side alone the server is told which other side it has, by its thumbprint: so nobody ties another one to it.
+    private async Task<ApprovalStatus> PostRequestAsync(string what, ConversationProof[] proofs, int? number, string? peerNode, ChannelConfig? channel, CancellationToken ct)
     {
+        var thumbprint = channel is not null && proofs.Length == 1 ? _ids.ThumbprintOf(channel) : null;
         var label = _identity.Current?.LongName;
-        var body = new ApprovalRequestBody(what, proofs, string.IsNullOrWhiteSpace(label) ? null : Utf8Text.Cut(label, ServicesLimits.MaxLabelLength), number, peerNode);
+        var body = new ApprovalRequestBody(what, proofs, string.IsNullOrWhiteSpace(label) ? null : Utf8Text.Cut(label, ServicesLimits.MaxLabelLength), number, peerNode, thumbprint);
         var r = await _services.SendAsync<ApprovalStatus>(HttpMethod.Post, ServicesRoutes.ApprovalRequests, body, ct).ConfigureAwait(false);
         return r.Value ?? throw Refused(r.Status, r.Code, r.Side);
     }

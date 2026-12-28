@@ -23,7 +23,7 @@ public sealed class ApprovedHistory(IApprovals approvals)
         return index;
     }
 
-    /// <summary>The channel this side is one of, by its Direct side, which names it (<see cref="ChannelMembers"/>); null once its history is not approved.</summary>
+    /// <summary>The channel this side is one of, by its Direct side, which names it (<see cref="HistoryStamps"/>); null once its history is not approved.</summary>
     public async Task<KeyedConversationId?> ChannelOfAsync(KeyedConversationId side, CancellationToken ct = default)
         => (await approvals.GetSidesAsync(ApprovalKinds.History, side, ct).ConfigureAwait(false)).FirstOrDefault(s => s.ChannelId is not null);
 }

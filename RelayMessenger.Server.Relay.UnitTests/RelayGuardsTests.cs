@@ -163,22 +163,6 @@ public class RelayGuardsEndToEndTests
     }
 
     [Fact]
-    public void ForwardedWebPackets_KnowsExactRepeats_AndForgetsTheOldestFirst()
-    {
-        static UInt128 P(string topic, params byte[] b) => ForwardedWebPackets.Fingerprint(topic, new(b));
-        var known = new ForwardedWebPackets(capacity: 2);
-        Assert.False(known.Contains(P("msh/a", 1)));
-        Assert.True(known.TryAdd(P("msh/a", 1))); // looking it up did not remember it
-        Assert.True(known.Contains(P("msh/a", 1)));
-        Assert.False(known.TryAdd(P("msh/a", 1)));
-        Assert.True(known.TryAdd(P("msh/b", 1)));  // another topic
-        Assert.False(known.TryAdd(P("msh/b", 1)));
-        Assert.True(known.TryAdd(P("msh/a", 2)));  // other bytes; the first packet is forgotten
-        Assert.False(known.Contains(P("msh/a", 1)));
-        Assert.True(known.TryAdd(P("msh/a", 1)));
-    }
-
-    [Fact]
     public async Task Device_SendingTwoHundredQuickly_IsNotLimitedOrDisconnected()
     {
         await using var relay = await TestRelay.StartAsync(asDevicePort: true, limits: new RateLimitOptions());

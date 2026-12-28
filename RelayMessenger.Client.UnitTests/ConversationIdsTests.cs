@@ -53,6 +53,12 @@ public class ConversationIdsTests
 
         Assert.Equal(ChannelSides.Same, _ids.Compare([Direct("Hikers", own), OnAir("Hikers", own)]));
         Assert.Equal(ChannelSides.Same, _ids.Compare([Direct("Elsewhere", other)])); // one side: nothing to compare
+        // One side with what the asker says of the other: checked where this device has the channel, and by nobody else.
+        var hikers = _ids.ThumbprintOf(new ChannelConfig("Hikers", own))!;
+        Assert.Equal(ChannelThumbprint.Of(OnAir("Hikers", own)), hikers);
+        Assert.Equal(ChannelSides.Same, _ids.Compare([Direct("Hikers", own)], hikers));
+        Assert.Equal(ChannelSides.Different, _ids.Compare([Direct("Hikers", own)], _ids.ThumbprintOf(new ChannelConfig("Hikers", other))));
+        Assert.Equal(ChannelSides.Same, _ids.Compare([Direct("Elsewhere", other)], hikers));
         // Somebody's own channel, put together with one this device has, or that everybody can make.
         Assert.Equal(ChannelSides.Different, _ids.Compare([Direct("Mallory", other), OnAir("Hikers", own)]));
         Assert.Equal(ChannelSides.Different, _ids.Compare([Direct("Hikers", own), OnAir("Mallory", other)]));

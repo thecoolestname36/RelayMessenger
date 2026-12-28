@@ -181,8 +181,9 @@ public sealed partial class MessageRouterService
 
     // ---- A refused Broadcast ----
 
-    private void OnOutboundGivenUp(OutboundKind kind, uint id, BroadcastRefusal refusal)
+    private void OnOutboundGivenUp(GivenUp given)
     {
+        var (kind, id, refusal, unconfirmed) = given;
         switch (kind)
         {
             case OutboundKind.NodeInfo:
@@ -198,7 +199,7 @@ public sealed partial class MessageRouterService
                 PositionGivenUp(id, refusal);
                 break;
             case OutboundKind.Waypoint:
-                PinGivenUp(id, refusal);
+                PinGivenUp(id, refusal, unconfirmed);
                 break;
         }
     }

@@ -219,9 +219,9 @@ public sealed partial class MessageRouterService
     /// device could not take (<see cref="ChatMessage.NotReceived"/>), or that went Direct because Broadcast was refused
     /// (<see cref="ChatMessage.FellBack"/>): this last one only once it can go on Broadcast, since the web apps have it.
     /// <para>
-    /// While it goes the same way as before and the relay may have it all the same (it was not confirmed, or the page closed first) it is
-    /// the same bytes again, so the relay can drop a repeat. Whichever way it goes it keeps its id, by which every app and radio that has it
-    /// drops it, so nobody sees it twice. Only one that the relay refused for good, or that a radio could not take, is a new message
+    /// The relay passes it on whether it had it before or not: the user asked for it, so it may go on the air twice (user, 2026-12-28). Whichever way
+    /// it goes it keeps its id, by which an app or a radio that has it drops it. While it goes the same way as before it is the same packet
+    /// (<see cref="Again"/>). Only one that the relay refused for good, or that a radio could not take, is a new message
     /// under a new id; in a DM the old id is tombstoned, so history cannot bring that copy back. A location share that goes Direct
     /// carries its position again (<see cref="SharedPositionOf"/>); as Broadcast it is the text alone.
     /// </para>
@@ -279,9 +279,9 @@ public sealed partial class MessageRouterService
     }
 
     /// <summary>
-    /// Queues the same packet again. A channel's Broadcast packet is built anew, byte for byte the same. Sealing is random, so what was
-    /// sealed (a direct message, or anything on <c>web/</c>) goes as the bytes it was, unless they are gone or the recipient has a new
-    /// key and could not read them.
+    /// Queues the same packet again. A channel's Broadcast packet is built anew, byte for byte the same. What was sealed (a direct message, or
+    /// anything on <c>web/</c>) goes as the bytes it was: after a reload only they still have the position of a location share. Unless they are gone,
+    /// or the recipient has a new key and could not read them.
     /// </summary>
     private bool Again(ChatMessage message, MeshIdentity me)
     {

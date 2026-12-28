@@ -609,13 +609,23 @@ export async function skipNotifyAsk(p) {
 /** The open channel's link for a web app, as its share dialog gives it: with history where the server stores it, which tells the channel (58). Closes the dialog. */
 export async function channelLink(p) {
   await p.ev(`document.querySelector('.conv-thread .conv-share').click(); true`);
-  await p.waitFor(`!!document.querySelector('[data-testid=share-dialog]')`, 5000);
+  await p.waitFor(`!!document.querySelector('[data-testid=share-create], [data-testid=share-link] .share-link-url')`, 10000); // it may ask the server first
   await p.ev(`document.querySelector('[data-testid=share-create]')?.click(); true`);
   await p.waitFor(`!!document.querySelector('[data-testid=share-link] .share-link-url')`, 15000);
   const link = await p.ev(`document.querySelector('[data-testid=share-link] .share-link-url')?.textContent.trim() ?? ''`);
   await p.clickExact('[data-testid=share-dialog] button', 'Close'); await sleep(500);
   return link;
 }
+
+/** This device's own stamp for a channel, as the server gave it last (docs/history-link-plan.md): from when it is served the channel's history. Null without one. */
+export const ownStamp = (p, name, pskBase64) => p.ev(`JSON.parse(localStorage.getItem('history_sync') || 'null')?.Stamps?.[${JSON.stringify(directConversation(name, pskBase64))}] ?? null`);
+/** What a stamp says: whether it is a link's, and the time after which it gives everything. */
+export function readStamp(text) { const b = Buffer.from(text, 'base64url'); return { link: b[0] === 2, after: Number(b.readBigUInt64BE(0) & 0xffffffffffffffn) }; }
+/** The same stamp with an earlier time in it, as somebody would write who wants more than they were given: the server's signature no longer fits. */
+export function movedStamp(text, after = 1) { const b = Buffer.from(text, 'base64url'), kind = b[0]; b.writeBigUInt64BE(BigInt(after), 0); b[0] = kind; return b.toString('base64url'); }
+/** Makes a device forget which history it has loaded, so that the next start loads all it may read. Its stamps stay: they say from when that is. */
+export const forgetLoaded = p => p.ev(`(() => { const s = JSON.parse(localStorage.getItem('history_sync') || 'null'); if (!s) return false;
+  localStorage.setItem('history_sync', JSON.stringify({ ...s, EpochMs: null, LastHeardMs: null, Holes: [], Joined: [] })); return true; })()`);
 
 /** The lines "... shared a link" in the open thread, oldest first. */
 export const linkNotes = p => p.ev(`[...document.querySelectorAll('[data-testid=conv-link-note]')].reverse().map(e => e.innerText.trim())`);

@@ -41,13 +41,18 @@ using RelayMessenger.Shared.Services;
 //   fill <from> <seed> <count> <text>                   <count> channel texts "<text> N" from one radio, on one connection (a large store)
 //   convid <name>:<pskBase64>                           prints the channel's two conversation ids, "dc:{channel id} ch:{hash}:{publicSigningKey}:{name}" (a
 //                                                       channel with no key has 64 zeros as its Broadcast side's signing key)
-//   webstream --channel <name>:<pskBase64> --side <direct|broadcast> [--starts N] [--keyfile <file>] [--noproof]
+//   webstream --channel <name>:<pskBase64> --side <direct|broadcast> [--starts N] [--keyfile <file>] [--stamp <text>] [--noproof]
 //   webstream --dm <peerPublicKeyBase64> [--starts N] [--keyfile <file>]
 //   webstream --conv <conversationId> [--starts N] [--keyfile <file>]     (any id as written, no certificate)
 //                                                       pages one side of the channel's (with the identity's member certificate; --noproof sends none) or the DM's
 //                                                       whole stored history from Relay Services (POST /history/page,
 //                                                       SERVICES_URL or SERVICES_PORT, default http://127.0.0.1:5100) N times over as the
-//                                                       identity of the key file; prints "paged: N starts, P packets per start" (exit 4 on a refusal)
+//                                                       identity of the key file; prints "paged: N starts, P packets per start" (exit 4 on a refusal).
+//                                                       For a channel it syncs first and pages with the stamp the server gives: from now on, or from the
+//                                                       stamp it shows. An identity with a key file keeps its stamps beside it (<file>.stamps), so what
+//                                                       comes after its first call is served to the later ones. --stamp: shows this one instead
+//   weblink <name>:<pskBase64> [--keyfile <file>]       makes a history link as a member's app does: says so in the Direct channel and gets the stamp from
+//                                                       Relay Services; prints "stamp <text>", which goes behind "&history=" in the channel's link (exit 3: refused)
 //   webask <what> <conversation> --keyfile <file> [--number N]
 //                                                       asks for one service (<what>: broadcast, notifications or history) for one conversation as the identity
 //                                                       in the key file; an admin's own request (run/admin.key) is approved at once, which is how a channel is
@@ -71,7 +76,7 @@ using RelayMessenger.Shared.Services;
 //   websay <name>:<pskBase64> <text> [--keyfile <file>]  a web session that holds the Direct channel and publishes a sealed text on web/1/ch/text/...:
 //                                                       "sent id N" (exit 3: refused)
 //
-// --keyfile <file> is the base64 private key of an identity (default for webstream, weblisten and websay: a fresh, anonymous one). On nodeinfo / text /
+// --keyfile <file> is the base64 private key of an identity (default for webstream, weblink, weblisten and websay: a fresh, anonymous one). On nodeinfo / text /
 // dm / position / posreq / inforeq it makes the radio hold that key instead of the seed's (a person with one key on a radio and in the web app).
 //
 // Options (anywhere after the command): --precision <bits> sets the position's precision bits (the map's privacy
@@ -97,7 +102,7 @@ var options = new Dictionary<string, string>();
         else if (args[i] == "--emoji") options["emoji"] = "1";
         else if (args[i] == "--noproof") options["noproof"] = "1";
         else if (args[i] == "--position" && i + 2 < args.Length) { options["position"] = args[++i]; options["positionLon"] = args[++i]; }
-        else if (args[i] is "--reply" or "--to" or "--side" or "--number" or "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" or "--buckets" or "--dm" or "--conv" or "--muted" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
+        else if (args[i] is "--reply" or "--to" or "--side" or "--number" or "--channel" or "--short" or "--precision" or "--await" or "--starts" or "--keyfile" or "--endpoint" or "--out" or "--topic" or "--path" or "--seconds" or "--buckets" or "--dm" or "--conv" or "--muted" or "--stamp" && i + 1 < args.Length) options[args[i][2..]] = args[++i];
         else rest.Add(args[i]);
     }
     args = rest.ToArray();
@@ -119,12 +124,16 @@ try
         case "webstream":
             {
                 var identity = WebKey(options, fresh: true);
-                var (conversation, proof) = options.TryGetValue("conv", out var raw) ? (raw, null)
-                    : options.TryGetValue("dm", out var peer)
-                    ? (KeyedConversationId.Direct(PKIEncryption.GetPublicKeyFromPrivateKey(identity), Convert.FromBase64String(peer)).ToString(), null)
-                    : ChannelSide(options, PKIEncryption.GetPublicKeyFromPrivateKey(identity));
-                return await WebCommands.PageAllAsync(conversation, proof, identity, int.Parse(options.GetValueOrDefault("starts", "12"), System.Globalization.CultureInfo.InvariantCulture));
+                var me = PKIEncryption.GetPublicKeyFromPrivateKey(identity);
+                var starts = int.Parse(options.GetValueOrDefault("starts", "12"), System.Globalization.CultureInfo.InvariantCulture);
+                if (options.TryGetValue("conv", out var raw)) return await WebCommands.PageAllAsync(identity, new ConversationProof(raw), null, starts, null, null);
+                if (options.TryGetValue("dm", out var peer))
+                    return await WebCommands.PageAllAsync(identity, new ConversationProof(KeyedConversationId.Direct(me, Convert.FromBase64String(peer)).ToString()), null, starts, null, null);
+                var direct = WebCommands.DirectSide(WebChannel(options), me, !options.ContainsKey("noproof"));
+                return await WebCommands.PageAllAsync(identity, ChannelSide(options, me), direct, starts,
+                    options.TryGetValue("keyfile", out var ownKey) ? new StampFile(ownKey) : null, options.GetValueOrDefault("stamp"));
             }
+        case "weblink": return await WebCommands.LinkAsync(WebKey(options, fresh: true), WebCommands.ParseChannel(Arg(args, 1), allowKeyless: true));
         case "convid": return WebCommands.PrintConversationId(Arg(args, 1));
         case "webask":
             return await WebCommands.AskAsync(WebKey(options, fresh: false), Arg(args, 1), Arg(args, 2),
@@ -150,7 +159,7 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Invalid
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> [--reply <id> [--emoji]] | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> [--reply <id> [--emoji]] [--position <lat> <lon> [--precision <bits>]] | dmwait <from> <seed> <peerPubKeyBase64> <ack|nokey|silent>[,...] --await <seconds> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> --side <direct|broadcast> [--starts N] [--keyfile <file>] [--noproof] | webstream --dm <peerPubKeyBase64> [--keyfile <file>] | webstream --conv <conversationId> [--keyfile <file>] | webask <what> <conversation> --keyfile <file> [--number <0-7>] | webanswer <approve|deny|withdraw> <what> <conversation> --keyfile <adminFile> | webstatus <what> <conversation> --keyfile <file> | webusage --keyfile <adminFile> <keyABase64> <keyBBase64> [--seconds <s> [--buckets <1|2>]] | convid <name>:<pskBase64> | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--muted <peerPubKeyHex>] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--channel <name>:<pskBase64>] [--keyfile <file>] [--seconds N] | websay <name>:<pskBase64> <text> [--keyfile <file>]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
+    Console.Error.WriteLine("usage: keygen <dir> | key <seed> | nodeinfo <from> <seed> <name> | text <from> <seed> <text> [--reply <id> [--emoji]] | dm <from> <seed> <toHex> <toPublicKeyBase64> <text> [--reply <id> [--emoji]] [--position <lat> <lon> [--precision <bits>]] | dmwait <from> <seed> <peerPubKeyBase64> <ack|nokey|silent>[,...] --await <seconds> | position <from> <seed> <lat> <lon> | neighbors <from> <seed> <nodeHex:snr>... | posreq <from> <seed> <toHex> | inforeq <from> <seed> <toHex> <name> | crowd nodeinfo|dm <prefix> <count> [<toHex> <toPublicKeyBase64>] | fill <from> <seed> <count> <text> | webstream --channel <name>:<pskBase64> --side <direct|broadcast> [--starts N] [--keyfile <file>] [--stamp <text>] [--noproof] | webstream --dm <peerPubKeyBase64> [--keyfile <file>] | webstream --conv <conversationId> [--keyfile <file>] | weblink <name>:<pskBase64> [--keyfile <file>] | webask <what> <conversation> --keyfile <file> [--number <0-7>] | webanswer <approve|deny|withdraw> <what> <conversation> --keyfile <adminFile> | webstatus <what> <conversation> --keyfile <file> | webusage --keyfile <adminFile> <keyABase64> <keyBBase64> [--seconds <s> [--buckets <1|2>]] | convid <name>:<pskBase64> | pushsub --keyfile <file> [--endpoint <name>] [--directs] [--muted <peerPubKeyHex>] [--channel <name>:<pskBase64>] | fakepush [--out <file>] | pushlog [--out <file>] [--topic <t>] [--path <p>] | weblisten [--channel <name>:<pskBase64>] [--keyfile <file>] [--seconds N] | websay <name>:<pskBase64> <text> [--keyfile <file>]  [--precision <bits>] [--channel <name>:<pskBase64>] [--short <name>] [--await <seconds>]");
     return 2;
 }
 
@@ -596,16 +605,15 @@ static (string Name, byte[] Key) WebChannel(Dictionary<string, string> options)
     => WebCommands.ParseChannel(options.TryGetValue("channel", out var c) ? c : throw new ArgumentException("--channel <name>:<pskBase64> is needed."), allowKeyless: true);
 
 // The side of a channel that webstream pages: each side is stored on its own.
-static (string Id, string? Proof) ChannelSide(Dictionary<string, string> options, byte[] memberKey)
+static ConversationProof ChannelSide(Dictionary<string, string> options, byte[] memberKey)
 {
     var withProof = !options.ContainsKey("noproof");
-    var side = options.GetValueOrDefault("side") switch
+    return options.GetValueOrDefault("side") switch
     {
         "direct" => WebCommands.DirectSide(WebChannel(options), memberKey, withProof),
         "broadcast" => WebCommands.BroadcastSide(WebChannel(options), memberKey, withProof),
         _ => throw new ArgumentException("--side direct|broadcast is needed."),
     };
-    return (side.Id, side.Proof);
 }
 
 // The channel to send on (--channel <name>:<pskBase64>, default LongFast "AQ=="), with its PSK expanded as Meshtastic

@@ -514,4 +514,20 @@ public class BackNavigationTests
         var editing = new NavStep(AppView.Settings, ConversationKey.ForChannel("LongFast"), null, SettingsPage.Channel, "LongFast", AppView.Conversations, null);
         Assert.Equal(new NavStep(AppView.Conversations, ConversationKey.ForChannel("LongFast"), null, SettingsPage.Root, null, null, null), SavedView.Kept(editing));
     }
+
+    /// <summary>Finding of 2026-12-28: a link started the app in a tab that had shown another view, and from then on no view was kept any more.</summary>
+    [Fact]
+    public async Task ALinkThatStartsTheApp_GivesUpTheViewKeptBefore_AndTheNextOnesAreKept()
+    {
+        _nav.OpenConversation(ConversationKey.ForChannel("One"));
+        _history.Kept = SavedView.Write(_nav.Snapshot());
+        _nav.CloseConversation();
+        await _back.StartAsync();
+        _back.GiveUpKeptView();
+        _nav.OpenConversation(ConversationKey.ForChannel("Joined")); // the link's channel
+        _nav.OpenConversation(ConversationKey.ForChannel("Two"));    // where the user goes from there
+
+        Assert.True(SavedView.TryRead(_history.Kept, out var kept));
+        Assert.Equal(ConversationKey.ForChannel("Two"), kept!.Thread);
+    }
 }

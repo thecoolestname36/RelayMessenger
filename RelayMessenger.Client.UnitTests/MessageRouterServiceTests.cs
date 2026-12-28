@@ -1011,7 +1011,7 @@ public class MessageRouterServiceTests
         Assert.False(await _router.ResendAsync(failed)); // the old id is gone
     }
 
-    /// <summary>A text (channel or direct) that the relay never confirmed, three times over; then the relay answers again.</summary>
+    /// <summary>A text (channel or direct) that the relay did not confirm; then the relay answers again.</summary>
     private async Task<(ChatMessage Failed, List<(string Topic, byte[] Payload)> Tries)> UnconfirmedAsync(bool direct, MeshIdentity peer)
     {
         await StartAsync();
@@ -1022,7 +1022,7 @@ public class MessageRouterServiceTests
             .Returns<string, byte[], IReadOnlyDictionary<string, string>, CancellationToken>((topic, payload, _, _) =>
             {
                 lock (tries) tries.Add((topic, payload));
-                return tries.Count > OutboundQueue.MaxTries ? Task.CompletedTask : Task.FromException(new PublishUnconfirmedException("silence"));
+                return tries.Count > 1 ? Task.CompletedTask : Task.FromException(new PublishUnconfirmedException("silence"));
             });
         if (direct) await _router.SendDirectTextAsync(peer.NodeNum, "hello"); else await _router.SendTextAsync("hello");
         var failed = _router.Messages.Single(m => m.IsOutgoing);
@@ -1034,14 +1034,14 @@ public class MessageRouterServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Resend_AnUnconfirmedText_SendsTheVerySamePacket_SoTheRelayCanDropIt(bool direct)
+    public async Task Resend_AnUnconfirmedText_SendsTheVerySamePacket_OnceMore(bool direct)
     {
         var (failed, tries) = await UnconfirmedAsync(direct, Other());
 
         Assert.True(await _router.ResendAsync(failed));
         for (var i = 0; i < 200 && _router.IsQueued(failed); i++) await Task.Delay(10);
 
-        Assert.Equal(OutboundQueue.MaxTries + 1, tries.Count);
+        Assert.Equal(2, tries.Count);
         Assert.All(tries, t => { Assert.Equal(tries[0].Topic, t.Topic); Assert.Equal(tries[0].Payload, t.Payload); });
         Assert.False(_router.IsFailed(failed));
         Assert.Equal(failed.PacketId, Assert.Single(_router.Messages, m => m.IsOutgoing).PacketId);
@@ -1066,30 +1066,24 @@ public class MessageRouterServiceTests
     }
 
     [Fact]
-    public async Task ATextStillWaitingForItsConfirmation_IsDeliveredOnceItsCopyComesBack_AndNotSentAgain()
+    public async Task ATextStillWaitingForItsConfirmation_IsDeliveredOnceItsCopyComesBack()
     {
         await StartAsync();
-        var connected = true;
         var tries = new List<(string Topic, byte[] Payload)>();
-        _mqtt.SetupGet(m => m.IsConnected).Returns(() => connected);
+        var answer = new TaskCompletionSource();
+        _mqtt.SetupGet(m => m.IsConnected).Returns(true);
         _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
-            .Returns<string, byte[], IReadOnlyDictionary<string, string>, CancellationToken>((topic, payload, _, _) =>
-            {
-                if (!connected) throw new InvalidOperationException("MQTT client is not connected.");
-                tries.Add((topic, payload));
-                connected = false; // the relay has it, its confirmation is lost with the link
-                return Task.FromException(new PublishUnconfirmedException("silence"));
-            });
+            .Returns<string, byte[], IReadOnlyDictionary<string, string>, CancellationToken>((topic, payload, _, _) => { tries.Add((topic, payload)); return answer.Task; });
         await _router.SendTextAsync("hello");
         var msg = _router.Messages.Single(m => m.IsOutgoing);
         Assert.True(_router.IsQueued(msg));
 
         _mqtt.Raise(m => m.RawMessageReceived += null, new MeshDelivery(tries[0].Topic, tries[0].Payload, DateTime.UtcNow, true, _router.Me!.PublicKey));
         Assert.False(_router.IsQueued(msg));
-        Assert.False(_router.IsFailed(msg));
-        connected = true;
-        _mqtt.Raise(m => m.OnConnectionStatusChanged += null, true);
+        answer.SetException(new PublishUnconfirmedException("silence")); // the relay had it; its answer is lost with the link
         await Task.Delay(100);
+        Assert.False(_router.IsFailed(msg));
+        Assert.False(_router.IsUnconfirmed(msg));
         Assert.Single(tries);
     }
 

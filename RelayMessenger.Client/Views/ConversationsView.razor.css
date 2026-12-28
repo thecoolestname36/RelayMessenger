@@ -66,6 +66,9 @@
 .conv-request-note, ::deep .conv-request-note { margin-bottom: 10px; color: var(--text-2); font-size: .9rem; text-align: center; }
 .conv-request-actions, ::deep .conv-request-actions { display: flex; gap: 10px; max-width: 420px; margin: 0 auto; }
 .conv-request-actions .pref-page-btn, ::deep .conv-request-actions .pref-page-btn { flex: 1 1 0; justify-content: center; min-height: 44px; }
+/* Its outline while the messages are still being read: the line and the two buttons where they will be, without words. */
+.conv-request-note .boot-block, ::deep .conv-request-note .boot-block { display: inline-block; width: 62%; height: 12px; vertical-align: middle; }
+.conv-request-actions .boot-block, ::deep .conv-request-actions .boot-block { flex: 1 1 0; height: 44px; border-radius: 17px; background: var(--surface); }
 .conv-error, ::deep .conv-error { font-size: .8rem; color: #ff6b6b; padding: 0 10px 4px; }
 .conv-bubble.out, ::deep .conv-bubble.out { align-self: flex-end; background: var(--mesh-green); border-color: var(--mesh-green); color: #000; }
 /* Queued (not yet handed to the relay): a dark clock and a faded bubble until it goes out. */

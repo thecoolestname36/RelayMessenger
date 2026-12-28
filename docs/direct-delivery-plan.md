@@ -83,7 +83,7 @@ node numbers: a node number is a CRC-32 of the key, and a second key with the sa
   budget can change later without the other (groups). Over it:
   as today (dropped, `QuotaExceeded`, disconnected). The CONNACK names it
   (`web-rate-interval-ms`, `web-rate-burst`). `appsettings.schema.json` changes with the option.
-- The QoS rule, "never retained" and the repeat check apply unchanged.
+- The QoS rule, "never retained" and the repeat check apply unchanged. (The repeat check is gone since 2026-12-28.)
 - **A web session is never told "no matching subscribers".** MQTT answers a publish that nobody received with that reason,
   which would tell any sender whether the recipient's app is online. The relay changes it to plain success in the PUBACK
   (`InterceptingOutboundPacketAsync`). The app treats both as "sent" already.
@@ -236,7 +236,8 @@ instead.
 A DM that becomes Direct by itself sends nothing for it, with one exception: when a direct text from the other person on
 `msh/` is what showed them on the web app, an empty `mode` goes out, so their next text is already Direct.
 
-**Sending** a Direct text goes through the outbound queue as today: the same bytes on a retry, "sent" on the PUBACK. `web/`
+**Sending** a Direct text goes through the outbound queue as today: the same bytes on a retry (only the user sends it again since
+2026-12-28), "sent" on the PUBACK. `web/`
 publishes have their own lane there, paced by the `web/` budget, so they do not wait behind `msh/` packets. In that lane
 a text goes before a `mode`: the app's own answers never hold up what the user wrote. It sends no
 NodeInfo first, because nothing reaches the mesh. It fails, with a readable status and no fallback, without `web-dm` = `1` or

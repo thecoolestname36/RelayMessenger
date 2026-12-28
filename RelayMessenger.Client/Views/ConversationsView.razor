@@ -124,6 +124,10 @@
                 {
                     <button type="button" class="conv-icon-btn" aria-label="Reply" title="Reply" data-testid="msg-reply" disabled="@(_selMsgs.Count != 1)" @onclick="() => ReplyToSelected(key)"><i class="bi bi-reply"></i></button>
                 }
+                @if (ToResend(key) is { } again)
+                {
+                    <button type="button" class="conv-icon-btn" aria-label="Resend" title="Resend" data-testid="msg-resend" disabled="@_resending" @onclick="() => ResendSelectedAsync(again)"><i class="bi bi-arrow-clockwise"></i></button>
+                }
                 <CopyButton Text="@SelectedText(key)" Label="Copy text" Disabled="@(_selMsgs.Count != 1)" />
                 <button type="button" class="conv-icon-btn conv-selbar-delete" aria-label="Delete" title="Delete" data-testid="msg-delete" @onclick="AskDeleteMessages"><i class="bi bi-trash3"></i></button>
             </div>
@@ -269,8 +273,8 @@
                     }
                     else
                     {
-                        @* As in the Meshtastic Android app: tapping the status opens the status dialog, with Resend when it failed. *@
-                        var sendStatus = SendStatusText.Of(m, Router.IsQueued(m), Router.IsFailed(m));
+                        @* As in the Meshtastic Android app: tapping the status opens the status dialog, with Resend when it may not have arrived. A long press on the message has it too. *@
+                        var sendStatus = StatusOf(m);
                         <button type="button" class="conv-status-btn @(SendStatusText.IsFailure(sendStatus) ? "failed" : "")" title="Show message status" data-testid="conv-status" data-mode="@SendStatusText.DataMode(m.Mode)" data-status="@sendStatus" @onclick="() => OpenStatus(m)" @onclick:stopPropagation>
                             <i class="bi @(sendStatus == SendStatus.Delivered && m.Mode == DeliveryMode.Broadcast ? "bi-broadcast" : SendStatusText.Icon(sendStatus)) conv-status" aria-hidden="true"></i>
                             <span>@SendStatusText.Title(sendStatus, m)</span>
@@ -343,7 +347,17 @@
 
         @if (key.DirectNode is { } requestPeer && Conversations.IsRequest(requestPeer))
         {
-            @* The answer to a request stands where the text field will be. Both act at once; Deny closes the thread, which is gone with it. *@
+            @* The answer to a request stands where the text field will be. Both act at once; Deny closes the thread, which is gone with it. While the
+               messages are still being read there is nothing to answer yet, and the bar is an outline as the thread is. *@
+            if (!Router.IsRestored)
+            {
+                <div class="conv-composer conv-request" data-testid="request-skeleton" aria-hidden="true">
+                    <div class="conv-request-note"><b class="boot-block"></b></div>
+                    <div class="conv-request-actions"><b class="boot-block"></b><b class="boot-block"></b></div>
+                </div>
+            }
+            else
+            {
             <div class="conv-composer conv-request">
                 <div class="conv-request-note" role="status" data-testid="request-note">@ThreadText.RequestNote(Conversations.TitleFor(key))</div>
                 <div class="conv-request-actions">
@@ -351,6 +365,7 @@
                     <button type="button" class="pref-page-btn pref-page-btn-save" data-testid="request-approve" @onclick="() => ApproveAsync(key, requestPeer)">Approve</button>
                 </div>
             </div>
+            }
         }
         else
         {
@@ -480,7 +495,7 @@
 @if (_statusMessage is { } shown)
 {
     var current = Router.Messages.FirstOrDefault(x => x.From == shown.From && x.PacketId == shown.PacketId) ?? shown;
-    var status = SendStatusText.Of(current, Router.IsQueued(current), Router.IsFailed(current));
+    var status = StatusOf(current);
     var details = SendStatusText.Details(status, current);
     var sentIn = current.IsMessage ? ConversationKey.ForDirect(current.To) : ConversationKey.ForChannel(current.Channel ?? "");
     var offer = SendStatusText.Offer(status, Router.SendsOnBroadcast(sentIn), Router.BroadcastApproval(sentIn));
@@ -852,6 +867,21 @@
         catch (InvalidOperationException ex) { sendError = ErrorText.Of(ex); }
     }
 
+    private SendStatus StatusOf(ChatMessage m) => SendStatusText.Of(m, Router.IsQueued(m), Router.IsFailed(m), Router.IsUnconfirmed(m));
+
+    /// <summary>The one message that is selected, when it is ours and can be sent again: the long press offers what the status dialog does.</summary>
+    private ChatMessage? ToResend(ConversationKey key)
+        => _selMsgs.Count == 1 && Conversations.GetMessages(key).FirstOrDefault(m => _selMsgs.Contains((m.From, m.PacketId))) is { IsOutgoing: true } m
+           && SendStatusText.Offer(StatusOf(m), Router.SendsOnBroadcast(key), Router.BroadcastApproval(key)) is SendOffer.Resend or SendOffer.TryAgain ? m : null;
+
+    /// <summary>Sends the selected message again. When it cannot go, the status dialog opens and says why.</summary>
+    private async Task ResendSelectedAsync(ChatMessage message)
+    {
+        ClearMessageSelection();
+        await ResendAsync(message);
+        if (_resendError is not null) _statusMessage = message;
+    }
+
     private async Task ResendAsync(ChatMessage message)
     {
         _resending = true; _resendError = null;
@@ -870,7 +900,7 @@
 
     // The card's marks: what is stored and what notifies, nothing for what is off.
     private bool HistoryStored(ConversationKey key)
-        => RelayServices.IsAvailable && (Sync.GetStatus(key) is { } status ? HistoryNotice.IsStored(status) : Approvals.Get(RelayMessenger.Shared.Services.ApprovalKinds.History, key) == ApprovalState.Approved);
+        => Sync.IsStored(key) == true;
 
     private bool NotificationsOn(ConversationKey key)
         => RelayServices.IsAvailable && ServicesId(key) is { } id
@@ -1208,7 +1238,7 @@
     }
 
     private string ChipLabel(ReactionChip c)
-        => $"{c.Emoji} {c.Count}{(c.Mine ? ", yours" : "")}{(ChipState(c) == "failed" ? ", not sent: tap to send again" : "")}: {string.Join(", ", c.From.Select(n => n == Identity.Current?.NodeNum ? "You" : Nodes.DisplayName(n)))}";
+        => $"{c.Emoji} {c.Count}{(c.Mine ? ", yours" : "")}{(ChipState(c) == "failed" ? ", not confirmed: tap to send again" : "")}: {string.Join(", ", c.From.Select(n => n == Identity.Current?.NodeNum ? "You" : Nodes.DisplayName(n)))}";
 
     /// <summary>Our own reaction in the chip, as a bubble shows a text: "queued" while it waits, "failed" when it was given up.</summary>
     private string ChipState(ReactionChip c)

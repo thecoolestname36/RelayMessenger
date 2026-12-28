@@ -10,8 +10,8 @@ namespace RelayMessenger.Server.Services.History.Services;
 /// <summary>
 /// History's rules (docs/conversation-modes-plan.md §6, §7, docs/no-server-keys-plan.md §2.7), transport-free. What is stored is what an
 /// admin approved (<see cref="ApprovedHistory"/>), and every packet of it is in the store: nothing stays here. Who may read is
-/// <see cref="IMembership"/>'s answer, served only while the exact id that was named is approved, and of a channel from
-/// when the member joined it, or from when the link they came with was made (<see cref="ChannelMembers"/>).
+/// <see cref="IMembership"/>'s answer, served only while the exact id that was named is approved, and of a channel from the time in the
+/// stamp the caller shows, which this server signed (<see cref="HistoryStamps"/>). Nothing about who reads what is kept here.
 /// <para>
 /// RADIO SAFETY (fundamental): stored packets leave only in <see cref="PageAsync"/>'s answer, which becomes an HTTPS
 /// response. Nothing here can publish to MQTT, and nothing hands a packet to the broker.
@@ -21,19 +21,22 @@ public sealed class HistoryService(
     ApprovedHistory approved,
     IHistoryRepository repository,
     HistoryCleanup cleanup,
-    ChannelMembers members,
+    HistoryStamps stamps,
     HistoryRelayState relay,
     IMembership membership,
     IHubNotifier hub,
     ILogger<HistoryService> logger) : IHistoryService
 {
+    /// <summary>How many of a channel's newest packets are looked through for a member's word that they made a link: it came a moment ago.</summary>
+    private const int ShareWithin = 200;
+
     // ---- Sync, status, links, page ----
 
     public async Task<HistoryResult<HistorySyncResponse>> SyncAsync(HistoryCaller caller, HistorySyncRequest request, CancellationToken ct = default)
     {
         if (relay.NowMs is not { } relayNow) return HistoryResult<HistorySyncResponse>.Fail(HistoryFailures.NotReady);
-        if (request.Conversations is null || request.Conversations.Length > ServicesLimits.MaxConversations)
-            return HistoryResult<HistorySyncResponse>.Fail(HistoryFailures.BadRequest("Too many conversations."));
+        if (request.Conversations is null || request.Conversations.Length > ServicesLimits.MaxConversations || request.Stamps?.Length > ServicesLimits.MaxStamps)
+            return HistoryResult<HistorySyncResponse>.Fail(HistoryFailures.BadRequest("Too many conversations or stamps."));
 
         var index = await approved.GetAsync(ct).ConfigureAwait(false);
         var asked = MembersOf(caller, request.Conversations);
@@ -46,8 +49,7 @@ public sealed class HistoryService(
             var epoch = await repository.GetOrSetEpochAsync(relayNow, ct).ConfigureAwait(false);
             // A reader before it can ask for a page: nothing of these conversations goes until its own cursor passes it.
             await MoveCursorsAsync(caller, index, messages.Select(id => (id, 0L)), ct).ConfigureAwait(false);
-            await JoinAsync(caller, index, asked, ct).ConfigureAwait(false);
-            return HistoryResult<HistorySyncResponse>.Ok(new HistorySyncResponse(StatusesOf(index, asked), epoch));
+            return HistoryResult<HistorySyncResponse>.Ok(new HistorySyncResponse(StatusesOf(index, asked), epoch, await StampsForAsync(caller, asked, request.Stamps, ct).ConfigureAwait(false)));
         }
         catch (StoreUnavailableException) { return HistoryResult<HistorySyncResponse>.Fail(HistoryFailures.NotReady); }
     }
@@ -57,34 +59,32 @@ public sealed class HistoryService(
         if (request.Conversations is null || request.Conversations.Length > ServicesLimits.MaxConversations)
             return HistoryResult<HistoryStatusResponse>.Fail(HistoryFailures.BadRequest("Too many conversations."));
         var index = await approved.GetAsync(ct).ConfigureAwait(false);
-        var asked = MembersOf(caller, request.Conversations);
-        // "Stored" tells a member of a channel that its history is theirs from now on, so it is not said before they have joined.
-        if (relay.NowMs is null && asked.Any(id => Joins(index, id))) return HistoryResult<HistoryStatusResponse>.Fail(HistoryFailures.NotReady);
-        try { await JoinAsync(caller, index, asked, ct).ConfigureAwait(false); }
-        catch (StoreUnavailableException) { return HistoryResult<HistoryStatusResponse>.Fail(HistoryFailures.NotReady); }
-        return HistoryResult<HistoryStatusResponse>.Ok(new HistoryStatusResponse(StatusesOf(index, asked)));
+        return HistoryResult<HistoryStatusResponse>.Ok(new HistoryStatusResponse(StatusesOf(index, MembersOf(caller, request.Conversations))));
     }
 
-    public async Task<HistoryResult<bool>> UseLinkAsync(HistoryCaller caller, HistoryLinkRequest request, CancellationToken ct = default)
+    public async Task<HistoryResult<HistoryLinkResponse>> LinkAsync(HistoryCaller caller, HistoryLinkRequest request, CancellationToken ct = default)
     {
-        if (relay.NowMs is null) return HistoryResult<bool>.Fail(HistoryFailures.NotReady);
-        if (request.Channel is null || !KeyedConversationId.TryParse(request.Channel.Id, out var id) || id.ChannelId is null
-            || !ChannelSignature.TryDecode(request.Signature, out var signature))
-            return HistoryResult<bool>.Fail(HistoryFailures.BadRequest("A link needs its channel's Direct side and a signature."));
-        if (!membership.IsMember(caller.KeyBytes, id, request.Channel.Proof) || !HistoryLink.Verify(request.Link, id.ChannelId, caller.KeyBytes, signature))
-            return HistoryResult<bool>.Fail(HistoryFailures.Forbidden);
+        if (request.Channel is null || !KeyedConversationId.TryParse(request.Channel.Id, out var id) || id.ChannelId is null || request.Share == 0)
+            return HistoryResult<HistoryLinkResponse>.Fail(HistoryFailures.BadRequest("A link needs its channel's Direct side and the message that says so."));
+        if (!membership.IsMember(caller.KeyBytes, id, request.Channel.Proof)) return HistoryResult<HistoryLinkResponse>.Fail(HistoryFailures.Forbidden);
 
         var index = await approved.GetAsync(ct).ConfigureAwait(false);
-        if (!index.Contains(id) || members.LinkTimeOf(id, request.Link) is not { } made) return HistoryResult<bool>.Fail(HistoryFailures.UnknownLink);
-        members.Join(id, caller.Key, made - 1); // so with the line in the thread that says so
-        return HistoryResult<bool>.Ok(true);
+        if (!index.Contains(id)) return HistoryResult<HistoryLinkResponse>.Fail(HistoryFailures.UnknownLink);
+        PageResult newest;
+        try { newest = await repository.GetPageAsync([new PageSource(id.Bucket, 0)], null, ShareWithin, ct).ConfigureAwait(false); }
+        catch (StoreUnavailableException) { return HistoryResult<HistoryLinkResponse>.Fail(HistoryFailures.NotReady); }
+        // The relay has proven who said it. Its time is the link's, and it is served with the rest: the line in the thread that says where the history starts.
+        var share = newest.Packets.FirstOrDefault(p => p.Id == request.Share && p.SenderKey == caller.Key && WebTopic.TryParse(p.Topic, out var topic) && topic.Kind == WebTopic.Share);
+        return share is null
+            ? HistoryResult<HistoryLinkResponse>.Fail(HistoryFailures.UnknownLink)
+            : HistoryResult<HistoryLinkResponse>.Ok(new HistoryLinkResponse(stamps.ForLink(id, share.RelayTimeMs - 1).Text));
     }
 
     public async Task<HistoryResult<HistoryPageResponse>> PageAsync(HistoryCaller caller, HistoryPageRequest request, CancellationToken ct = default)
     {
         if (relay.NowMs is null) return HistoryResult<HistoryPageResponse>.Fail(HistoryFailures.NotReady);
         if (request.Conversations is null || request.Conversations.Length > ServicesLimits.MaxConversations
-            || request.Limit is < 1 or > ServicesLimits.MaxPageLimit || request.After < 0 || request.Before < request.After)
+            || request.Limit is < 1 or > ServicesLimits.MaxPageLimit || request.After < 0 || request.Before < request.After || request.Stamps?.Length > ServicesLimits.MaxStamps)
             return HistoryResult<HistoryPageResponse>.Fail(HistoryFailures.BadRequest("Malformed page request."));
 
         // The page is stateless, so every conversation is checked here: the caller must be a member of each (a request with one
@@ -105,15 +105,16 @@ public sealed class HistoryService(
         PageResult page;
         try
         {
-            var joined = await JoinAsync(caller, index, served, ct).ConfigureAwait(false);
             var sources = new Dictionary<ConversationId, PageSource>();
             foreach (var id in served)
             {
-                // A message conversation is its two people's from the start, in both of its buckets.
+                // A message conversation is its two people's from the start, in both of its buckets. What the app says it has already is its own
+                // business; what it may have of a channel begins at its stamp.
                 var after = request.After;
                 if (!id.IsMessage)
                 {
-                    if (!joined.TryGetValue(id, out var start)) continue; // its approval went meanwhile
+                    if (await approved.ChannelOfAsync(id, ct).ConfigureAwait(false) is not { } channel) continue; // its approval went meanwhile
+                    if (StartOf(caller, channel, request.Stamps) is not { } start) return HistoryResult<HistoryPageResponse>.Fail(HistoryFailures.StampNeeded);
                     after = Math.Max(after, start);
                 }
                 foreach (var bucket in HistoryIndex.BucketsOf(id)) sources.TryAdd(bucket, new PageSource(bucket, after));
@@ -179,27 +180,32 @@ public sealed class HistoryService(
         return asked;
     }
 
-    /// <summary>A channel is joined, while its history is approved. A message conversation is its two people's own.</summary>
-    private static bool Joins(HistoryIndex index, KeyedConversationId id) => !id.IsMessage && index.Contains(id);
+    /// <summary>After what time the caller is served this channel: the earliest of the stamps they show for it that this server signed. Null without one.</summary>
+    private long? StartOf(HistoryCaller caller, KeyedConversationId channel, ShownStamp[]? shown)
+    {
+        var name = channel.ToString();
+        return (shown ?? []).Where(s => s?.Channel == name).Min(s => stamps.Read(channel, caller.KeyBytes, s.Stamp));
+    }
 
     /// <summary>
-    /// The caller, a member of all of these, shows up in them: after what time it is served each side of a channel whose history is
-    /// approved (docs/conversation-modes-plan.md §7), which is now for a channel it was never seen in. Not before the first CONNACK.
+    /// The caller's own stamp for each channel they are a member of and named by its Direct side: from the earliest they show, or from now for
+    /// a channel they show none for. Also where nothing is stored: whoever is in a channel when its history starts has all of it, whether
+    /// their app is on at that moment or not.
     /// </summary>
-    private async Task<Dictionary<KeyedConversationId, long>> JoinAsync(HistoryCaller caller, HistoryIndex index, IEnumerable<KeyedConversationId> sides, CancellationToken ct)
+    private async Task<ShownStamp[]> StampsForAsync(HistoryCaller caller, IEnumerable<KeyedConversationId> asked, ShownStamp[]? shown, CancellationToken ct)
     {
-        var joined = new Dictionary<KeyedConversationId, long>();
+        var own = new List<ShownStamp>();
         long? now = null;
-        foreach (var side in sides.Where(id => Joins(index, id)))
+        foreach (var channel in asked.Where(id => id.ChannelId is not null))
         {
-            if (await approved.ChannelOfAsync(side, ct).ConfigureAwait(false) is not { } channel) continue;
-            joined[side] = members.AfterOf(channel, caller.Key) ?? members.Join(channel, caller.Key, now ??= await JoinTimeAsync(ct).ConfigureAwait(false));
+            var start = StartOf(caller, channel, shown) ?? (now ??= await NowAsync(ct).ConfigureAwait(false));
+            own.Add(new ShownStamp(channel.ToString(), stamps.ForMember(channel, caller.KeyBytes, start).Text));
         }
-        return joined;
+        return [.. own];
     }
 
     /// <summary>Now, or the newest time stored so far when that is later: whatever is here already was there before a new member.</summary>
-    private async Task<long> JoinTimeAsync(CancellationToken ct)
+    private async Task<long> NowAsync(CancellationToken ct)
         => Math.Max(relay.JoinMs ?? throw new InvalidOperationException("The relay's time is not known yet."),
             await repository.GetNewestRelayTimeAsync(ct).ConfigureAwait(false) ?? 0);
 

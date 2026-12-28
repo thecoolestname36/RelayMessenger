@@ -18,6 +18,8 @@ namespace RelayMessenger.Server.Services.UnitTests;
 /// </summary>
 internal sealed class TestChannel
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, TestChannel> Made = new();
+
     /// <summary>LongFast on the default key: hash 8, as <see cref="TestEnvelope"/> builds it. Its key is one of the public ones.</summary>
     public static readonly TestChannel LongFast = new("LongFast", Convert.FromHexString("d4f1bb3a20290759f0bcffabcf4e6901"));
 
@@ -40,7 +42,15 @@ internal sealed class TestChannel
         Id = ChannelSigner.ConversationId(name, psk);
         Direct = DirectChannelKeys.Derive(name, psk);
         DirectId = KeyedConversationId.DirectChannel(Direct.ChannelId);
+        Made[Id.ToString()] = Made[DirectId.ToString()] = this;
     }
+
+    /// <summary>The channel with this side, when a test made it.</summary>
+    public static TestChannel? Of(string id) => Made.GetValueOrDefault(id);
+
+    /// <summary>What an app says of the other side of a channel it names by its Direct side alone; null for anything else.</summary>
+    public static string? ThumbprintFor(ConversationProof[] sides)
+        => sides is [{ } only] && Of(only.Id) is { } channel && only.Id == channel.DirectId.ToString() ? ChannelThumbprint.Of(channel.Id) : null;
 
     public byte Hash => Id.ChannelHash;
 
@@ -180,7 +190,7 @@ internal sealed class ServicesStack : IAsyncDisposable
     public async Task<ApprovalStatus> AskAsync(TestIdentity member, string what, ConversationProof[] sides, int? number = null, string? peerNode = null)
     {
         var (status, answer) = await CallAsync<ApprovalStatus>(member, HttpMethod.Post, ServicesRoutes.ApprovalRequests,
-            new ApprovalRequestBody(what, sides, "Member", number, peerNode));
+            new ApprovalRequestBody(what, sides, "Member", number, peerNode, TestChannel.ThumbprintFor(sides)));
         Assert.Equal(HttpStatusCode.OK, status);
         return answer!;
     }
@@ -215,12 +225,26 @@ internal sealed class ServicesStack : IAsyncDisposable
 
     // ---- History ----
 
-    /// <summary>A member's app syncs: it has joined these channels from now on, and is a reader of its message conversations.</summary>
+    /// <summary>The stamps the people's apps have, by the person and the channel's Direct side: they outlive every restart of a server.</summary>
+    private readonly Dictionary<(TestIdentity Who, string Channel), string> _stamps = [];
+
+    private ShownStamp[] StampsOf(TestIdentity who) => [.. _stamps.Where(s => s.Key.Who == who).Select(s => new ShownStamp(s.Key.Channel, s.Value))];
+
+    /// <summary>
+    /// A member's app syncs: it gets its stamp for each of these channels, which it names by their Direct sides as well, and is a reader of its message
+    /// conversations.
+    /// </summary>
     public async Task<HistorySyncResponse> SyncAsync(TestIdentity who, params ConversationProof[] conversations)
     {
-        var (status, sync) = await CallAsync<HistorySyncResponse>(who, HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest(conversations));
-        Assert.Equal(HttpStatusCode.OK, status);
-        return sync!;
+        var channels = conversations.Select(c => TestChannel.Of(c.Id)?.DirectProofFor(who)).OfType<ConversationProof>().Where(c => !conversations.Contains(c));
+        foreach (var asked in new[] { [.. channels], conversations }.Where(c => c.Length > 0 || c == conversations))
+        {
+            var (status, sync) = await CallAsync<HistorySyncResponse>(who, HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest(asked, StampsOf(who)));
+            Assert.Equal(HttpStatusCode.OK, status);
+            foreach (var stamp in sync!.Stamps) _stamps[(who, stamp.Channel)] = stamp.Stamp;
+            if (asked == conversations) return sync;
+        }
+        throw new InvalidOperationException();
     }
 
     /// <summary>A page of everything stored for these conversations (newest first); the caller must be a member of each.</summary>
@@ -231,9 +255,14 @@ internal sealed class ServicesStack : IAsyncDisposable
         return page!;
     }
 
-    public Task<(HttpStatusCode Status, HistoryPageResponse? Body)> TryPageAsync(TestIdentity who, params ConversationProof[] conversations)
-        => CallAsync<HistoryPageResponse>(who, HttpMethod.Post, ServicesRoutes.HistoryPage,
-            new HistoryPageRequest(conversations, 0, null, ServicesLimits.MaxPageLimit));
+    /// <summary>As an app asks: with its stamps, after a sync for a channel it has none for.</summary>
+    public async Task<(HttpStatusCode Status, HistoryPageResponse? Body)> TryPageAsync(TestIdentity who, params ConversationProof[] conversations)
+    {
+        var news = conversations.Where(c => TestChannel.Of(c.Id) is { } channel && !_stamps.ContainsKey((who, channel.DirectId.ToString()))).ToArray();
+        if (news.Length > 0) await SyncAsync(who, news);
+        return await CallAsync<HistoryPageResponse>(who, HttpMethod.Post, ServicesRoutes.HistoryPage,
+            new HistoryPageRequest(conversations, 0, null, ServicesLimits.MaxPageLimit, StampsOf(who)));
+    }
 
     /// <summary>Waits until History has stored <paramref name="count"/> packets of <paramref name="conversation"/> (ingest is asynchronous).</summary>
     public async Task<HistoryPageResponse> WaitStoredAsync(TestIdentity who, ConversationProof conversation, int count)

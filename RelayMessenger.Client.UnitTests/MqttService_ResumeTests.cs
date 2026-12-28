@@ -177,6 +177,55 @@ public class MqttService_ResumeTests : IAsyncDisposable
         Assert.Equal(0, published);
     }
 
+    // ---- Before something is sent ----
+
+    /// <summary>What goes out on each client: the app sends nothing twice by itself, so nothing may go into a link that is dead.</summary>
+    private List<int> CountPublishes(Fake fake)
+    {
+        var sent = new List<int>();
+        fake.Mock.Setup(c => c.PublishAsync(It.IsAny<MqttApplicationMessage>(), It.IsAny<CancellationToken>()))
+            .Returns(() => { lock (sent) sent.Add(sent.Count); return Task.FromResult(new MqttClientPublishResult(1, MqttClientPublishReasonCode.Success, null, [])); });
+        return sent;
+    }
+
+    [Theory]
+    [InlineData(25, 0)]
+    [InlineData(31, 1)]
+    public async Task APublish_AsksALinkFirst_ThatWasSilentForHalfAMinute(int silentSeconds, int pings)
+    {
+        await _service.ConnectAsync();
+        await _service.HandleConnectedAsync(new MqttClientConnectedEventArgs(new MqttClientConnectResult())); // the relay was just heard
+        var sent = CountPublishes(_clients[0]);
+        var heard = DateTime.UtcNow;
+        _service.Clock = () => heard.AddSeconds(silentSeconds);
+
+        await _service.PublishTextAsync();
+        Assert.Equal((pings, 1), (_pings, sent.Count));
+    }
+
+    /// <summary>The phone woke up with a socket that had died, and the user sends at once: the message waits for a link that works.</summary>
+    [Fact]
+    public async Task APublishOnALinkThatDiedUnnoticed_DoesNotGoIntoIt_AndTheLinkIsReplaced()
+    {
+        _service.PingTimeout = TimeSpan.FromMilliseconds(80);
+        await _service.ConnectAsync();
+        var sent = CountPublishes(_clients[0]);
+        _ping = ct => Task.Delay(Timeout.Infinite, ct);
+
+        var resumed = _service.ResumeAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _service.PublishTextAsync()); // the queue keeps it and tries again once connected
+        await resumed;
+        Assert.Equal(1, _pings); // the check that ran already
+        Assert.Empty(sent);
+        await Eventually(() => _service.IsConnected);
+        Assert.True(_clients[0].Disposed);
+
+        _ping = _ => Task.CompletedTask;
+        var onTheNewOne = CountPublishes(_clients[1]);
+        await _service.PublishTextAsync();
+        Assert.Single(onTheNewOne);
+    }
+
     private static MqttApplicationMessageReceivedEventArgs Heard()
         => new("c", new MqttApplicationMessageBuilder().WithTopic("msh/US/2/e/LongFast/!2").WithPayload([1]).Build(), new MQTTnet.Packets.MqttPublishPacket(), (_, _) => Task.CompletedTask);
 

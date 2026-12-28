@@ -370,13 +370,13 @@
             var check = HistoryNotice.CheckKey(r.Key, node != 0 ? Nodes.GetPublicKey(node) : null);
             var subject = Label(r.Conversations);
             var title = ApprovalText.Title(r.What, subject, r.Number);
-            var sides = SidesOf(r.Conversations);
+            var sides = SidesOf(r.Conversations, r.Thumbprint);
             <div class="conn-request" data-testid="approval-request" data-what="@r.What">
                 <span class="pref-text">
                     <span class="pref-title">@title</span>
                     <span class="pref-summary">@(string.IsNullOrWhiteSpace(r.Label) ? name : r.Label) · @r.Node · key …@HistoryNotice.Fingerprint(r.Key) · @FmtMs(r.AtMs)</span>
                     <span class="conn-keycheck @(check == HistoryNotice.KeyMatch.Matches ? "ok" : check == HistoryNotice.KeyMatch.Different ? "bad" : "")">@HistoryNotice.KeyCheckText(check, name)</span>
-                    @WhatAYesHolds(r.What, r.Conversations, r.PublicKey, r.PeerNode is { } node1 ? [node1] : [])
+                    @WhatAYesHolds(r.What, r.Conversations, r.Thumbprint, r.PublicKey, r.PeerNode is { } node1 ? [node1] : [])
                     @if (NameUnknown(r.Conversations))
                     {
                         <span class="pref-summary" data-testid="request-unknown-name">@ApprovalText.UnknownName(r.Conversations[0], _overview.Decisions.Where(d => d.Approved).Select(d => d.Conversations), requests.Select(o => o.Conversations))</span>
@@ -395,15 +395,16 @@
         }
     };
 
-    private ChannelSides SidesOf(string[] conversations)
-        => Ids.Compare(conversations.Select(c => KeyedConversationId.TryParse(c, out var id) ? id : null).OfType<KeyedConversationId>().ToArray());
+    private ChannelSides SidesOf(string[] conversations, string? thumbprint)
+        => Ids.Compare(conversations.Select(c => KeyedConversationId.TryParse(c, out var id) ? id : null).OfType<KeyedConversationId>().ToArray(), thumbprint);
 
     /// <summary>What an admin says yes to beside the words of the title: the same for a request and for a no that is turned into a yes.</summary>
-    private RenderFragment WhatAYesHolds(string what, string[] conversations, bool publicKey, string[] peerNodes) => __builder =>
+    private RenderFragment WhatAYesHolds(string what, string[] conversations, string? thumbprint, bool publicKey, string[] peerNodes) => __builder =>
     {
-        @if (ApprovalText.Sides(SidesOf(conversations), conversations) is { } sides)
+        var compared = SidesOf(conversations, thumbprint);
+        @if (ApprovalText.Sides(compared, conversations) is { } sides)
         {
-            <span class="conn-keycheck @(SidesOf(conversations) == ChannelSides.Different ? "bad" : "")" data-testid="request-sides">@sides</span>
+            <span class="conn-keycheck @(compared == ChannelSides.Different ? "bad" : "")" data-testid="request-sides">@sides</span>
         }
         @if (publicKey)
         {
@@ -469,10 +470,10 @@
                 <span class="pref-text">
                     <span class="pref-title">@title</span>
                     <span class="pref-summary">By @AdminName(d.By) · @FmtMs(d.AtMs)</span>
-                    @WhatAYesHolds(d.What, d.Conversations, d.PublicKey, d.PeerNodes ?? [])
+                    @WhatAYesHolds(d.What, d.Conversations, d.Thumbprint, d.PublicKey, d.PeerNodes ?? [])
                 </span>
                 <span class="conn-refused-actions">
-                    @if (SidesOf(d.Conversations) != ChannelSides.Different)
+                    @if (SidesOf(d.Conversations, d.Thumbprint) != ChannelSides.Different)
                     {
                         <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="approve-refused" disabled="@_adminBusy" aria-label="Approve @title"
                                 @onclick="() => RunAdminAsync(() => Approvals.ApproveAsync(d))">Approve</button>

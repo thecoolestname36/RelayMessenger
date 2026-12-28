@@ -82,8 +82,8 @@ public class NotificationTextTests
         string Words(int status, string? code, string? other = null) => ApprovalText.Refusal(new ServicesResult(status, code), other);
 
         Assert.Equal(NotificationText.Offline, Words(0, null));
-        Assert.Contains("the channel Ridge", Words(409, ServicesErrors.SideTaken, "Ridge"));
-        Assert.Contains("another channel", Words(409, ServicesErrors.SideTaken));
+        Assert.Equal("This channel already exists on the server: on the air it is Ridge.", Words(409, ServicesErrors.SideTaken, "Ridge"));
+        Assert.StartsWith("This channel already exists on the server", Words(409, ServicesErrors.SideTaken));
         Assert.Contains("a new channel with another name", Words(409, ServicesErrors.NameTaken)); // a channel cannot be renamed
         Assert.Contains("Try again", Words(503, ServicesErrors.NotReady));
         Assert.Contains("waiting", Words(429, ServicesErrors.Busy));

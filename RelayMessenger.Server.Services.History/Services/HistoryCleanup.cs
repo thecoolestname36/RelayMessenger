@@ -9,7 +9,7 @@ namespace RelayMessenger.Server.Services.History.Services;
 /// started, or because the store did not answer. It does not ask what is approved, because Access, which knows, asks the rule that uses
 /// this (<see cref="HistoryApprovalRule"/>).
 /// </summary>
-public sealed class HistoryCleanup(IHistoryRepository repository, ChannelMembers members, ILogger<HistoryCleanup> logger)
+public sealed class HistoryCleanup(IHistoryRepository repository, ILogger<HistoryCleanup> logger)
 {
     private long _noted = 1; // how often something may have been left; a start counts
     private long _done;      // ... of which a pass has taken care
@@ -53,7 +53,6 @@ public sealed class HistoryCleanup(IHistoryRepository repository, ChannelMembers
             // First what is there, then what is approved: a conversation approved in between is then never taken for a leftover.
             var usage = await repository.GetUsageAsync(ct).ConfigureAwait(false);
             var index = await approved.GetAsync(ct).ConfigureAwait(false);
-            members.Keep(index);
             foreach (var bucket in usage.Buckets.Select(b => b.Bucket).Where(b => !index.Owns(b)))
             {
                 var removed = await repository.PurgeAsync(bucket, ct).ConfigureAwait(false);

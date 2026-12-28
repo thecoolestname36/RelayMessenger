@@ -155,7 +155,7 @@ public class BroadcastApprovalTests
 
         AssertRefused(RelayProtocol.BroadcastNotApproved, await TextAsync(web, 1));
         services.Approve(AboutHikers);
-        AssertPassed(await TextAsync(web, 1)); // the very same bytes: a refused packet is not remembered
+        AssertPassed(await TextAsync(web, 1)); // the very same bytes
         services.Withdraw(AboutHikers);
         AssertRefused(RelayProtocol.BroadcastNotApproved, await TextAsync(web, 2));
 
@@ -359,48 +359,22 @@ public class BroadcastApprovalTests
 
     // ---- A packet that is sent again ----
 
+    /// <summary>The relay remembers neither its answers nor what it has passed on. The app sends nothing twice by itself, so this is its user's Resend.</summary>
     [Fact]
-    public async Task APacketThatWasPassedOn_IsConfirmedWithoutAQuestion_WhenItIsSentAgain_AlsoWhileRelayServicesIsDown()
+    public async Task APacketThatIsSentAgain_IsAskedAboutAgain_AndGoesOutAgainOnlyWithAYes()
     {
-        var services = await FakeRelayServices.StartAsync();
+        await using var services = await FakeRelayServices.StartAsync();
         services.Approve(AboutHikers);
         await using var relay = await services.RegisteredRelayAsync();
         var radio = await ListeningRadioAsync(relay);
         var me = TestIdentity.Create();
-        AssertPassed(await TextAsync(await relay.WebAsync(me), 1));
+        for (var i = 0; i < 2; i++) AssertPassed(await TextAsync(await relay.WebAsync(me), 1));
 
         services.Withdraw(AboutHikers);
-        AssertPassed(await TextAsync(await relay.WebAsync(me), 1)); // the radios have it, whatever holds now
-        Assert.Single(services.Questions);
-        await services.DisposeAsync();
-        AssertPassed(await TextAsync(await relay.WebAsync(me), 1));
+        AssertRefused(RelayProtocol.BroadcastNotApproved, await TextAsync(await relay.WebAsync(me), 1));
 
-        Assert.Single(await ReceivedByAsync(relay, radio));
-    }
-
-    [Theory, InlineData(0, 1), InlineData(1, 0)]
-    public async Task RadioSafety_APacketSentAgain_WhileItsFirstCopyWaitsForAnAnswer_GoesOnTheAirOnce(int first, int second)
-    {
-        // The link dies while the relay waits, and the app sends the same bytes on a new connection. Both copies then get a yes. Whichever
-        // comes second is a repeat: a radio would get an old packet otherwise.
-        await using var services = await FakeRelayServices.StartAsync();
-        var held = HoldAnswers(services);
-        await using var relay = await services.RegisteredRelayAsync();
-        var radio = await ListeningRadioAsync(relay);
-        var me = TestIdentity.Create();
-        var copies = new Task<MqttClientPublishResult>[2];
-        for (var i = 0; i < 2; i++)
-        {
-            copies[i] = TextAsync(await relay.WebAsync(me), 1);
-            await services.WaitForQuestionsAsync(i + 1);
-        }
-
-        await LetGoAsync(held, first);
-        AssertPassed(await copies[first]);
-        await LetGoAsync(held, second);
-        AssertPassed(await copies[second]); // confirmed, so the app stops sending it
-
-        Assert.Single(await ReceivedByAsync(relay, radio));
+        Assert.Equal([AboutHikers, AboutHikers, AboutHikers], services.Questions);
+        Assert.Equal(2, (await ReceivedByAsync(relay, radio)).Length);
     }
 
     // ---- A Will message ----

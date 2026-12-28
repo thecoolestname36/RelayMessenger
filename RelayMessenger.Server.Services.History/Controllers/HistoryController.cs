@@ -21,8 +21,8 @@ internal sealed class HistoryController(IHistoryService history) : HistoryContro
 
     [HttpPost(ServicesRoutes.HistoryLinks)]
     [Authorize(Policy = ServicesAuth.Proven)]
-    public async Task<ActionResult> Links(HistoryLinkRequest request, CancellationToken ct)
-        => NoContentFrom(await history.UseLinkAsync(Caller, request, ct));
+    public async Task<ActionResult<HistoryLinkResponse>> Links(HistoryLinkRequest request, CancellationToken ct)
+        => From(await history.LinkAsync(Caller, request, ct));
 
     [HttpPost(ServicesRoutes.HistoryPage)]
     [Authorize(Policy = ServicesAuth.Proven)]

@@ -63,4 +63,19 @@ public sealed class RelayKeyTests : IDisposable
     [Fact]
     public void ThePublicHalf_IsTheOneOpensslReads()
         => Assert.Equal("2vy94FanAjh6O2a0Qn1TE4GF3OEP1o/eidAyfiRXy3o=", Convert.ToBase64String(RelayIdentityProof.PublicKeyOf("relaymessenger-dev-throwaway-key"u8)));
+
+    // ---- What else is derived from it ----
+
+    [Fact]
+    public void ASecret_IsTheSameAfterARestart_AndAnotherForEveryPurposeAndEveryKey()
+    {
+        var key = RelayKey.Load("", File_, new Lines());
+        var made = new ServerSecrets(key).For("purpose/v1");
+        Assert.Equal(32, made.Length);
+        Assert.Equal(made, new ServerSecrets(RelayKey.Load("", File_, new Lines())).For("purpose/v1"));
+        Assert.NotEqual(made, new ServerSecrets(key).For("purpose/v2"));
+        Assert.NotEqual(made, new ServerSecrets(RelayKey.Load("", File_ + "2", new Lines())).For("purpose/v1"));
+        Assert.NotEqual(made, key.PrivateKey);
+        Assert.ThrowsAny<ArgumentException>(() => new ServerSecrets(key).For(" "));
+    }
 }

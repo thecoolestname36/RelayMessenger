@@ -11,6 +11,7 @@
 @inject IChatNotifications Notifications
 @inject ConversationIds Ids
 @inject MeshIdentityService Identity
+@inject MessageRouterService Router
 
 @if ((Invites.Error ?? (Asked is null ? _error : null)) is { } error)
 {
@@ -49,7 +50,7 @@ else if (Asked is { } offered)
         @if (_error is not null) { <p class="text-danger" role="alert">@_error</p> }
         <div class="app-modal-actions">
             <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="invite-cancel" @onclick="Invites.Dismiss">Cancel</button>
-            <button type="button" class="btn btn-sm btn-danger" disabled="@_busy" data-testid="invite-replace" @onclick="() => JoinAsync(offered, replace: true)">@ChannelInviteText.Replace</button>
+            <button type="button" class="btn btn-sm btn-danger" disabled="@_busy" data-testid="invite-replace" @onclick="() => JoinAsync(offered, replace: true)">@(_busy ? ChannelInviteText.Replacing : ChannelInviteText.Replace)</button>
         </div>
     </Modal>
 }
@@ -89,6 +90,7 @@ else if (_joined.Count > 0)
         List<ChannelConfig> added = [];
         try
         {
+            if (replace) await Router.WhenRestoredAsync(); // the old channel's messages go with it, so they have to be here
             added = offered.Where(c => Channels.Match(c) != ChannelMatch.Joined).ToList();
             await Channels.JoinAsync(offered, replace);
             Invites.Dismiss();

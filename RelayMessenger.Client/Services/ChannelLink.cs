@@ -1,6 +1,6 @@
 using Google.Protobuf;
 using Meshtastic.Protobufs;
-using RelayMessenger.Client.Services.Mesh;
+using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;
 
@@ -12,8 +12,8 @@ namespace RelayMessenger.Client.Services;
 /// position precision (<c>module_settings.position_precision</c>, 0 = no position sharing), as the Meshtastic apps do.
 /// A <c>ChannelSettings</c> has no field for what a single-channel link of ours says beside it: the channel's number
 /// (<c>&amp;number=1</c>, 0 to 7, left out when it has none), and that the sharer has notifications on (<c>&amp;notify=1</c>), which
-/// only has the app ask after joining, and grants nothing. A link that gives history from when it was made on also has the private half of
-/// its own key pair (<c>&amp;history=</c>, <see cref="HistoryLinkKey"/>). How the sharer sends is not in it: everyone starts on Direct.
+/// only has the app ask after joining, and grants nothing. A link that gives history from when it was made on also has the server's stamp for it
+/// (<c>&amp;history=</c>, <see cref="HistoryStamp"/>). How the sharer sends is not in it: everyone starts on Direct.
 /// A radio gets a link of its own (<see cref="RadioUrl"/>): Meshtastic's apps do not open ours.
 /// </summary>
 public static class ChannelLink
@@ -27,7 +27,7 @@ public static class ChannelLink
     /// <summary>A parameter of a single-channel link: <c>number=1</c>, the channel's number (docs/conversation-modes-plan.md §4.2).</summary>
     public const string NumberParam = "number";
 
-    /// <summary>A parameter of a single-channel link: the private half of its key pair, for a link that gives history (<see cref="HistoryLinkKey"/>).</summary>
+    /// <summary>A parameter of a single-channel link: the server's stamp, for a link that gives history (<see cref="HistoryStamp"/>).</summary>
     public const string HistoryParam = "history";
 
     /// <summary>What a link says beside its channels: the first value of each parameter, maybe empty; null when it is not there.</summary>
@@ -44,10 +44,10 @@ public static class ChannelLink
 
     /// <summary>
     /// The share link for <paramref name="channel"/>: <c>{baseUri}#channel={payload}</c>, with <c>&amp;number=</c> when it has one,
-    /// <c>&amp;notify=1</c> when its notifications switch is on and <c>&amp;history=</c> with <paramref name="history"/>, a key made for this
-    /// link. The one we joined with ourselves (<see cref="ChannelConfig.LinkKey"/>) is never handed on.
+    /// <c>&amp;notify=1</c> when its notifications switch is on and <c>&amp;history=</c> with <paramref name="history"/>, the stamp the server gave for
+    /// this link. Those we joined with ourselves (<see cref="ChannelConfig.LinkStamps"/>) are never handed on.
     /// </summary>
-    public static string ShareUrl(string baseUri, ChannelConfig channel, HistoryLinkKey? history = null)
+    public static string ShareUrl(string baseUri, ChannelConfig channel, HistoryStamp? history = null)
     {
         ArgumentNullException.ThrowIfNull(baseUri);
         var root = baseUri.Split('#', 2)[0].Split('?', 2)[0];
@@ -126,7 +126,7 @@ public static class ChannelLink
     /// <summary>
     /// Reads the channels from an invite: one of our links, a Meshtastic channel link (<c>meshtastic.org/e/#...</c>)
     /// or the bare payload. Unnamed channels get their preset's name, as on a radio ("LongFast"). A link of ours with one channel gives
-    /// it the link's <c>number</c>, <c>Notify</c> on when it says <c>notify=1</c> and its <c>history</c> key (anything else is ignored); with
+    /// it the link's <c>number</c>, <c>Notify</c> on when it says <c>notify=1</c> and its <c>history</c> stamp (anything else is ignored); with
     /// several it ignores them all. A Meshtastic link is a radio's whole set of channels, which
     /// have the numbers of its order, from 0; one that says <c>add=true</c> gives none.
     /// </summary>
@@ -182,7 +182,7 @@ public static class ChannelLink
         {
             if (extras.Number is [>= '0' and <= '9' and var digit] && digit - '0' <= ChannelService.MaxNumber) one = one with { Number = digit - '0' };
             if (extras.Notify == "1") one = one with { Notify = true };
-            if (HistoryLinkKey.TryParse(extras.History, out _)) one = one with { LinkKey = extras.History };
+            if (HistoryStamp.TryParse(extras.History, out var stamp) && stamp.ForAnyone) one = one with { LinkStamps = stamp.Text };
             list[0] = one;
         }
         channels = list;

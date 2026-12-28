@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { open, sleep, ok, done, closeAll, identity, radio, radioKey, openConversation, openAdmin, pushInit, pushesFor, resetOrigin, channelSpec, askApproval, approvalStatus, answerRequest, pendingRequests, broadcastChannel, closeHistory, say, waitSynced, syncState, A_URL, B_URL, PROJECT, RUN } from './lib.mjs';
+import { open, sleep, ok, done, closeAll, identity, radio, radioKey, openConversation, openAdmin, pushInit, pushesFor, resetOrigin, channelSpec, askApproval, approvalStatus, answerRequest, pendingRequests, broadcastChannel, closeHistory, say, waitSynced, syncState, forgetLoaded, A_URL, B_URL, PROJECT, RUN } from './lib.mjs';
 import { connect } from './keyless-radio.mjs';
 
 const services = how => execFileSync(path.join(PROJECT, 'scripts', 'start-services.sh'), [how], { stdio: ['ignore', 'ignore', 'inherit'] });
@@ -118,7 +118,7 @@ const memberOfLd = await stored(A); // the server takes the app in: what is stor
 radio('fill', 'canon', 'SE41', String(FILL), 'se', ...on(LD));
 await sleep(2000);
 const gateway = await connect(); await gateway.subscribe('msh/US/2/e/#'); await sleep(500);
-await A.ev(`localStorage.removeItem('history_sync'); true`);
+await forgetLoaded(A);
 await A.close();
 let A2 = await open(A_URL, { seed: false, init: initA + `; window.__pace = 1500;` });
 const started = await A2.waitFor(`window.__pages >= 2`, 60000);

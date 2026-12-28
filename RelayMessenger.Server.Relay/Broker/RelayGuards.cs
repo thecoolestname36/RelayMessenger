@@ -152,7 +152,6 @@ public static class RelayGuards
 
         // The order of the checks is docs/approvals-contract.md §2.2. The broker works on one packet of a client at a time, so the wait
         // for an answer holds up this client and nobody else. A Will message comes through here as well.
-        var forwarded = new ForwardedWebPackets();
         server.InterceptingPublishAsync += async args =>
         {
             var topic = args.ApplicationMessage.Topic;
@@ -213,26 +212,9 @@ public static class RelayGuards
             args.ApplicationMessage.QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce;
             args.ApplicationMessage.Dup = false;
 
-            if (kind == ClientKind.Web)
-            {
-                // RADIO SAFETY: a packet a web client sends again because our acknowledgment got lost is acknowledged, but not passed on
-                // again. It is no new broadcast, so nobody is asked: the radios have it, also when Relay Services is down by now.
-                var packet = ForwardedWebPackets.Fingerprint(topic, args.ApplicationMessage.Payload);
-                var isRepeat = forwarded.Contains(packet);
-                if (!isRepeat)
-                {
-                    if (broadcast is not null && !await MayBroadcastAsync(approval!, args, identity, broadcast, logger)) return;
-                    // Remembered only now, so a refused packet can be sent again. RADIO SAFETY: the client may have reconnected and sent the
-                    // same packet again while this copy waited for its answer. Only one of the two gets through here.
-                    isRepeat = !forwarded.TryAdd(packet);
-                }
-                if (isRepeat)
-                {
-                    args.ProcessPublish = false;
-                    logger.LogDebug("Client {Client} sent a packet again that was already passed on.", args.ClientId);
-                    return;
-                }
-            }
+            // Asked about every packet, also one that is sent again: the relay remembers neither an answer nor what it has passed on. The web
+            // app sends nothing twice by itself, so a second copy is its user's wish, and goes out as the first did.
+            if (broadcast is not null && !await MayBroadcastAsync(approval!, args, identity, broadcast, logger)) return;
             RelayStamp.Apply(args, clock);
         };
 

@@ -70,7 +70,7 @@ public class HistorySyncTests
         _pages = _ => new HistoryPageResponse([], false, _asOf);
         _services.Handle = (method, route, body) => route switch
         {
-            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, true)).ToArray(), _epoch), null),
+            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, true)).ToArray(), _epoch, []), null),
             ServicesRoutes.HistoryPage => (200, _pages((HistoryPageRequest)body!), null),
             ServicesRoutes.HistoryStatus => (200, new HistoryStatusResponse(((HistoryStatusRequest)body!).Conversations.Select(c => new HistoryStatus(c.Id, false)).ToArray()), null),
             ServicesRoutes.ApprovalStatus => (200, new ApprovalStatusResponse(((ApprovalStatusRequest)body!).Conversations.Select(c => new ApprovalStatus(c.Id, ApprovalStates.None)).ToArray()), null),
@@ -260,7 +260,7 @@ public class HistorySyncTests
         var named = KeyedConversationId.Direct(_identity.Current!.PublicKey, other.PublicKey).ToString();
         // The server lists a stored DM that names our key: the thread is filed under the node the key makes, and nothing more.
         _services.Handle = (method, route, body) => route == ServicesRoutes.HistorySync
-            ? (200, new HistorySyncResponse([new HistoryStatus(named, true)], _epoch), null)
+            ? (200, new HistorySyncResponse([new HistoryStatus(named, true)], _epoch, []), null)
             : (200, new HistoryPageResponse([], false, _asOf), null);
         var sync = NewSync();
         Connect();
@@ -559,7 +559,7 @@ public class HistorySyncTests
         HistoryStatus Status(ConversationProof c) => new(c.Id, c.Id == ChanId || radiosToo());
         _services.Handle = (method, route, body) => route switch
         {
-            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(Status).ToArray(), _epoch), null),
+            ServicesRoutes.HistorySync => (200, new HistorySyncResponse(((HistorySyncRequest)body!).Conversations.Select(Status).ToArray(), _epoch, []), null),
             ServicesRoutes.HistoryStatus => (200, new HistoryStatusResponse(((HistoryStatusRequest)body!).Conversations.Select(Status).ToArray()), null),
             ServicesRoutes.ApprovalSides => named(),
             _ => answer!(method, route, body),

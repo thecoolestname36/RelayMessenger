@@ -79,7 +79,7 @@ public class DirectChannelTests
     }
 
     [Fact]
-    public async Task APublishSentAgain_IsConfirmed_ButNotPassedOnAgain()
+    public async Task APublishSentAgain_IsPassedOnAgain()
     {
         await using var relay = await TestRelay.StartAsync();
         var (ann, ben) = (TestIdentity.Create(), TestIdentity.Create());
@@ -90,9 +90,9 @@ public class DirectChannelTests
         for (var i = 0; i < 2; i++)
             Assert.Equal(MqttClientPublishReasonCode.Success, (await sender.SendAsync(WebDirect.Topic(WebTopic.Text, Hikers, ann), payload)).ReasonCode);
 
-        await member.WaitForWebAsync(1);
+        await member.WaitForWebAsync(2);
         await relay.SentinelAsync(sender, member);
-        Assert.Single(member.WebMessages());
+        Assert.Equal(2, member.WebMessages().Length); // its app keeps one, by the message's id
     }
 
     // ---- Who may subscribe ----

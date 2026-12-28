@@ -253,7 +253,7 @@ public sealed class HistoryIngestTests
         using var f = new HistoryFixture();
         await f.ApproveAsync(Fast);
         await f.FeedChannelAsync(Fast, 1, 1, at: 9_000);
-        var fresh = new Hosted.HistoryIngest(new ApprovedHistory(f.Approvals), f.Repository, new HistoryCleanup(f.Repository, f.Members, NullLogger<HistoryCleanup>.Instance), f.Members, f.Relay, NullLogger<Hosted.HistoryIngest>.Instance);
+        var fresh = new Hosted.HistoryIngest(new ApprovedHistory(f.Approvals), f.Repository, new HistoryCleanup(f.Repository, NullLogger<HistoryCleanup>.Instance), f.Relay, NullLogger<Hosted.HistoryIngest>.Instance);
         await fresh.OnPacketAsync(new RelayPacket(TestEnvelope.ChannelTopic("LongFast"), TestEnvelope.Channel(1, 2, "LongFast", Fast.ChannelHash),
             HistoryFixture.Props(RelayProperties.SourceRadio, 100)), CancellationToken.None);
         Assert.Equal(new long[] { 9_001, 9_000 }, (await f.StoredAsync(Fast.Bucket)).Select(p => p.RelayTimeMs));

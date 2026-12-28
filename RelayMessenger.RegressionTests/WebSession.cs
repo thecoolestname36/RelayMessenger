@@ -82,16 +82,22 @@ internal sealed class WebSession : IDisposable
     }
 
     /// <summary>Publishes a text in the held channel; <c>Refused</c> is null when the relay took it.</summary>
-    public async Task<(uint Id, string? Refused)> SayAsync(string text)
+    public Task<(uint Id, string? Refused)> SayAsync(string text) => PublishAsync(WebTopic.Text, new WebText(text, NowMs, "Web tool", "WEB"));
+
+    /// <summary>Says in the held channel that a link was made, which a history link's stamp is given for.</summary>
+    public Task<(uint Id, string? Refused)> ShareAsync() => PublishAsync(WebTopic.Share, new WebShare(NowMs, "Web tool", "WEB"));
+
+    private static long NowMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    private async Task<(uint Id, string? Refused)> PublishAsync<T>(string kind, T content)
     {
         var keys = _channel ?? throw new InvalidOperationException("No channel is held.");
         var id = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
-        var topic = WebTopic.ForChannel(WebTopic.Text, keys.ChannelId, _publicKey);
-        var content = ServicesJson.Serialize(new WebText(text, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "Web tool", "WEB"));
+        var topic = WebTopic.ForChannel(kind, keys.ChannelId, _publicKey);
         try
         {
             var result = await _client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic.Topic)
-                .WithPayload(WebMessage.SealForChannel(keys.SealingKey, topic, id, content))
+                .WithPayload(WebMessage.SealForChannel(keys.SealingKey, topic, id, ServicesJson.Serialize(content)))
                 .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).Build());
             return (id, result.IsSuccess ? null : result.ReasonCode.ToString());
         }
@@ -124,6 +130,8 @@ internal sealed class WebSession : IDisposable
                 return FormattableString.Invariant($"name {location.Name} lat {location.Position.LatitudeI / 1e7:F5} lon {location.Position.LongitudeI / 1e7:F5} bits {location.Position.PrecisionBits}");
             case WebTopic.Pin when WebMessage.ReadPin(content) is { } pin:
                 return $"name {pin.Name} pin {pin.PinId} title {pin.Title}";
+            case WebTopic.Share when WebMessage.ReadShare(content) is { } share:
+                return $"name {share.Name}";
             case WebTopic.NodeInfo:
                 try { return $"name {User.Parser.ParseFrom(content).LongName}"; }
                 catch (InvalidProtocolBufferException) { return "unreadable"; }

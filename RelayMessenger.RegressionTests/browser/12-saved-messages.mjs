@@ -3,8 +3,8 @@
 // A (the admin, who approves LongFast's history) checks the merge with the server's history and that deleted history stays gone, and, on
 // a channel it approves too, that a busy conversation holds more than the archive's 500 texts in memory (and counts them unread)
 // while the device saves 500, and that scrolling to the top after a reload streams the older ones back, first in priority
-// (docs/history-sync-plan.md §6, "Router" and "Archive and scrolling further back"). The server gives a member what it stored from the
-// moment it saw the member in the approved channel, so A shows up there before the radios talk. Both channels are on Broadcast.
+// (docs/history-sync-plan.md §6, "Router" and "Archive and scrolling further back"). A device is served what was stored since it was first
+// in the channel, so A shows up there before the radios talk. Both channels are on Broadcast.
 // Needs a running stack whose A is the admin (01-03 first); it ends by reinstalling A.
 import crypto from 'node:crypto';
 import { open, ok, done, closeAll, sleep, identity, access, radio, openConversation, askApproval, channelSpec, broadcastChannel, LONGFAST, waitSynced, radios, A_URL, B_URL, drawAllMessages } from './lib.mjs';
@@ -59,20 +59,22 @@ await openConversation(B, NAME);
 const afterReload = await bubbles(B);
 ok('SM.4 the thread holds both messages once, oldest first (nothing from the server: nobody approved this channel\'s history)', afterReload.join('|') === 'saved one|saved mine', afterReload.join('|'));
 
-// ---- SM.5-SM.6: our own messages still queued when the page closed come back "Not sent" ----
+// ---- SM.5-SM.7: our own messages still queued when the page closed come back "Unconfirmed", and only the user sends them again ----
 // The queue sends one message a second, so most of these are still waiting when the page closes.
 for (const t of ['queued a', 'queued b', 'queued c', 'queued d', 'queued e', 'queued f', 'queued g', 'queued h']) { await send(B, t); await sleep(120); }
 await sleep(300);
 B = await reload(B, B_URL);
 await openConversation(B, NAME);
-const failed = await B.ev(`document.querySelectorAll('.conv-status-failed').length`);
-ok('SM.5 a message that never left shows the red "Failed to deliver to relay" status after the reload', failed >= 1, `${failed} not sent; ${(await bubbles(B)).join('|')}`);
-await B.ev(`document.querySelector('.conv-status-failed')?.closest('button')?.click()`); await sleep(500);
+const UNSURE = `[...document.querySelectorAll('[data-testid=conv-status][data-status=Unconfirmed]')]`;
+const unsure = await B.ev(`${UNSURE}.length`), words = await B.ev(`${UNSURE}[0]?.innerText.trim() ?? ''`);
+await sleep(4000);
+ok('SM.5 a message that was still waiting when the page closed says "Unconfirmed" after the reload, and does not go out by itself', unsure >= 1 && words === 'Unconfirmed' && await B.ev(`${UNSURE}.length`) === unsure, `${unsure} unconfirmed; ${(await bubbles(B)).join('|')}`);
+await B.ev(`${UNSURE}[0]?.click(); true`); await sleep(500);
 const statusText = await B.ev(`document.querySelector('.app-modal')?.innerText ?? ''`);
-ok('SM.6 its status dialog offers Resend, and Resend sends it', /Resend/.test(statusText) && await B.clickExact('.app-modal button', 'Resend'));
+ok('SM.6 its status dialog says that the relay may have it or not, and offers Resend', /The relay did not answer, so it may have this message or not\./.test(statusText) && await B.clickExact('.app-modal button', 'Resend'), statusText);
 await sleep(3000);
-const failedAfter = await B.ev(`document.querySelectorAll('.conv-status-failed').length`);
-ok('SM.7 after Resend one fewer message has failed', failedAfter === failed - 1 || failedAfter === 0, `${failed} -> ${failedAfter}`);
+const unsureAfter = await B.ev(`${UNSURE}.length`);
+ok('SM.7 Resend sends that one, and none of the others', unsureAfter === unsure - 1, `${unsure} -> ${unsureAfter}`);
 
 // ---- SM.8-SM.10: deleting messages ----
 await openConversation(B, NAME);

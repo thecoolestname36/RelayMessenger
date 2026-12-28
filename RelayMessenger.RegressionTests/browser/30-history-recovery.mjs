@@ -1,9 +1,9 @@
 // HR: history sync when things do not go in order: a channel added while offline, history turned off in the middle of a large
 // stream, a DM whose sender's key comes only after a reload, and a page that reconnected in the background. The admin approves the
-// channels' history (tool), and the tool joins the admin's identity on their Broadcast side before the radios talk, so what was
-// stored is the app's to load whenever it adds them. The page's WebSocket and fetch are wrapped (window.__net) to go offline (the
-// relay's socket and Relay Services both), to slow history pages down and to count the packets they carry (history is paged over
-// HTTPS).
+// channels' history (tool), and the tool makes a history link of the two that the app adds later before the radios talk, so what
+// was stored is the app's to load once it opens the link. The page's WebSocket and fetch are wrapped (window.__net) to go offline
+// (the relay's socket and Relay Services both), to slow history pages down and to count the packets they carry (history is paged
+// over HTTPS).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,11 +15,11 @@ const channel = name => ({ name: `${name}${TAG}`, key: crypto.randomBytes(32).to
 const OLD = channel('Ol'), BIG = channel('Bi'), BACK = channel('Bk');
 const on = c => ['--channel', `${c.name}:${c.key}`];
 const spec = c => channelSpec(c.name, c.key); // the tool proves membership of a channel from its PSK
-/** The channel's link as this app makes them (a Meshtastic ChannelSet: psk, name, no position), with its number. */
+/** The channel's link as this app makes them (a Meshtastic ChannelSet: psk, name, no position), with its number and the stamp that gives its history. */
 const field = (tag, bytes) => Buffer.concat([Buffer.from([tag, bytes.length]), bytes]);
 const linkOf = (c, number) => {
   const settings = Buffer.concat([field(0x12, Buffer.from(c.key, 'base64')), field(0x1a, Buffer.from(c.name)), field(0x3a, Buffer.from([0x08, 0]))]);
-  return `${A_URL}#channel=${field(0x0a, settings).toString('base64url')}&number=${number}`;
+  return `${A_URL}#channel=${field(0x0a, settings).toString('base64url')}&number=${number}&history=${stampOf(c)}`;
 };
 
 const me = JSON.stringify(JSON.stringify({ LongName: 'Admin', ShortName: 'ADM', PrivateKey: fs.readFileSync(KEYFILE, 'utf8').trim() }));
@@ -81,16 +81,18 @@ const unread = (p, t) => p.ev(`[...document.querySelectorAll('.conv-card')].find
 const showList = async p => { await p.tab('Conversations'); await p.ev(`document.querySelector('.conv-thread .conv-back')?.click(); true`); await sleep(500); };
 
 await closeAll();
-// Approved in advance by the admin, whose identity the tool then joins on each channel's Broadcast side: stored from here on.
+// Approved in advance by the admin: stored from here on, and the links begin here.
 const approved = [OLD, BIG, BACK].map(c => askApproval('history', spec(c)));
-const joined = [OLD, BIG, BACK].map(c => radioTry('webstream', ...on(c), '--side', 'broadcast', '--keyfile', KEYFILE, '--starts', '1'));
-radio('nodeinfo', 'canon', 'HR30', 'Hr Thirty', ...on(BACK)); // known, so the app does not ask it on the air who it is
+const links = [OLD, BIG].map(c => radioTry('weblink', `${c.name}:${c.key}`)); // by somebody else in the channel
+const stampOf = c => links[c === OLD ? 0 : 1].out.replace(/^stamp /, '');
 for (const n of [1, 2, 3]) radio('text', 'canon', 'HR30', `older ${n}`, ...on(OLD));
 const FILL = 5000;
 radio('fill', 'canon', 'HR30', String(FILL), 'big', ...on(BIG));
 let A = await open(A_URL, opts);
 const admin = await identity(A);
-ok('HR.0 setup: the three channels are approved for history and the app is up to date', approved.every(a => a.out.startsWith('approved')) && joined.every(j => j.code === 0) && await waitSynced(A, 60000), JSON.stringify([approved, joined]));
+const ready = await waitSynced(A, 60000);
+radio('nodeinfo', 'canon', 'HR30', 'Hr Thirty', ...on(BACK)); // known, so the app does not ask it on the air who it is
+ok('HR.0 setup: the three channels are approved for history, two have a link that gives it, and the app is up to date', approved.every(a => a.out.startsWith('approved')) && links.every(l => /^stamp [\w-]{32}$/.test(l.out)) && ready, JSON.stringify([approved, links]));
 
 // ---- A channel added while offline ----
 await net(A, 'offline()');
@@ -104,7 +106,7 @@ await showList(A);
 const badge = await unread(A, OLD.name);
 await openConversation(A, OLD.name);
 let t = await thread(A);
-ok('HR.1 a channel added while offline gets its older history once connected, already read', added && synced && [1, 2, 3].every(n => t.includes(`older ${n}`)) && badge === '', JSON.stringify({ added, synced, t, badge }));
+ok('HR.1 a channel added while offline by a link with history gets it once connected, already read', added && synced && [1, 2, 3].every(n => t.includes(`older ${n}`)) && badge === '', JSON.stringify({ added, synced, t, badge }));
 
 // ---- An admin turns the history off in the middle of a stream that is the only one ----
 await net(A, 'pace = 1000'); // each history page takes a second (the thread's open waits up to 10 s for its stream)

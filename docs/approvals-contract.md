@@ -66,7 +66,7 @@ Two contracts, both owned by Relay Services, the one that is called:
 
 ### 2.2 The check
 
-For a publish on `msh/`, each step only when the one before passed. Steps 2b and 4 exist only on a relay that has Relay Services
+For a publish on `msh/`, each step only when the one before passed. Steps 2b and 3 exist only on a relay that has Relay Services
 registered:
 
 1. the publish limit (web sessions), as today;
@@ -74,13 +74,11 @@ registered:
    not an open (`decoded`) one. No web app sends an open packet, also on a channel with no key, and a gateway radio with its MQTT
    encryption off would send one on with the channel's key. A sealed message names no channel hash (0): a radio tries a packet that has
    one on its channels, whatever the envelope says (read in 2.7.26 and 2.8.3, `Router.cpp`);
-3. **a repeat** (web sessions): a packet that was already passed on is confirmed again and goes no further, as today, without a
-   question;
-4. **the question** (section 3), for a web session. A sealed message needs a proven key, and that key's node number as its sender;
-5. remember it for the repeat check, stamp and pass on, as today.
+3. **the question** (section 3), for a web session. A sealed message needs a proven key, and that key's node number as its sender;
+4. stamp and pass on, as today.
 
-So a packet that was passed on, and whose confirmation got lost, is confirmed when it is sent again, also while Relay Services is
-down: the radios have it. One that was refused is not remembered, so it can be sent again once its channel is approved.
+The relay remembers no packet (user, 2026-12-28; before, one that came again was confirmed and went no further). The app sends a
+packet once. When the user sends an unconfirmed message again, it is asked about again and goes on the air again.
 
 ### 2.3 What a publisher is told
 
@@ -95,8 +93,8 @@ down: the radios have it. One that was refused is not remembered, so it can be s
 
 - **The reason travels in the answer**, as a user property `broadcast` on the PUBACK. Read in MQTTnet 5.2.0: what the publish hook
   puts in `Response.UserProperties` goes into the PUBACK, and the client's publish result has it. Tried, in the browser too.
-- **Only this answer changes the card**, and lets a text fall back to `web/`. A packet whose confirmation never came is sent again
-  as today, the same bytes.
+- **Only this answer changes the card**, and lets a text fall back to `web/`. A packet whose confirmation never came is
+  "Unconfirmed", and only the user sends it again.
 - The relay only names the reason. It never moves a packet from `msh/` to `web/`, and could not: they are sealed with different keys.
 
 ### 2.4 What a web app is told when it connects
@@ -181,8 +179,8 @@ packet by the key its session proved (section 3). The other person is named by t
 
 | Route | Who | Does |
 |---|---|---|
-| `POST /api/v1/approvals/requests` `{ what, conversations: ConversationProof[], label, number, peerNode }` | proven, a member of each | asks for one service. A channel names every side it has, each with its certificate: that is one request and one approval, and Relay Services then knows that the sides are one channel (user, 2026-12-23). Asking again changes nothing. An admin's own is approved at once: so an admin approves a channel without being asked, with the certificate that proves they are in it (user, 2026-12-22) |
-| `POST /api/v1/approvals/sides` `{ what, conversations: ConversationProof[2] }` | proven, a member of both sides | names the Broadcast side of a channel that was approved by its Direct side alone: the approval covers it from then on. No request, and nobody is asked: the approval is the channel's. Without an approval nothing changes. A side on a public key, or on none, only an admin adds, because anybody can prove it; for others nothing changes |
+| `POST /api/v1/approvals/requests` `{ what, conversations: ConversationProof[], label, number, peerNode, thumbprint }` | proven, a member of each | asks for one service. A channel names every side it has, each with its certificate: that is one request and one approval, and Relay Services then knows that the sides are one channel (user, 2026-12-23). One that names its Direct side alone adds the thumbprint of the other (below). Asking again changes nothing. An admin's own is approved at once: so an admin approves a channel without being asked, with the certificate that proves they are in it (user, 2026-12-22) |
+| `POST /api/v1/approvals/sides` `{ what, conversations: ConversationProof[2] }` | proven, a member of both sides | names the Broadcast side of a channel that was approved by its Direct side alone: the approval covers it from then on. No request, and nobody is asked: the approval is the channel's. It has to be the side of the approval's thumbprint, else it is refused with `side-taken`. Without an approval nothing changes. A side on a public key, or on none, only an admin adds, because anybody can prove it; for others nothing changes |
 | `POST /api/v1/approvals/status` `{ what, conversations: ConversationProof[] }` | proven, a member of each | `approved`, `pending`, `denied` or `none` for each, and with an approved Broadcast the channel's number |
 | `POST /api/v1/approvals/requests/withdraw` `{ what, conversation }` | who asked | takes the request back |
 | `POST /api/v1/approvals/end` `{ what: "history", conversation }` | proven, one of the two people of a message conversation | ends the approval and deletes what was stored (user, 2026-12-23). It is no denial: either may ask again. For a channel it is refused |
@@ -203,9 +201,16 @@ packet by the key its session proved (section 3). The other person is named by t
   is a new request; what was approved goes on holding until it is answered. For anything else `peerNode` is refused.
 - **A Direct side has one Broadcast side.** A request that pairs it with a second one is refused with `side-taken`, and the answer
   names the first (the plan, section 6).
+- **`thumbprint`** (user, 2026-12-28): SHA-256 (hex) over `relaymessenger/broadcast-side/v1` and the id of the channel's Broadcast side. A
+  request that names the Direct side alone has to carry it, and no other request may. It is kept with the request and the answer, and
+  shown to the admin. Once the side itself is known it is no longer needed.
+  - Any later request or `sides` call for that channel has to fit it, else `side-taken`: "This channel already exists on the server".
+  - An admin's own request holds against it while the side is not known: they are in the channel. An admin's yes to somebody else's
+    request does not.
+  - An answer saved before this has none. Only an admin adds its side.
 - **The server cannot tell that two sides are one channel**: they are made from one name and key, but the public keys show nothing of it.
-  So the admin's app checks, where it has the channel or its key is a public one. Two that are not one get no "Approve" there. Where it cannot
-  check, it says so.
+  So the admin's app checks both, or the one and the thumbprint, where it has the channel or its key is a public one. Two that are not one
+  get no "Approve" there. Where it cannot check, it says so.
 - **It takes the place of today's access request**, which approves a *user*, for good, to keep history. There are no approved
   users any more (user, 2026-12-22): Access is the admins' keys and these approvals (the plan, section 6).
 - **The module that owns a thing has its say before an approval is given** (`IApprovalRule` in `Common`): History refuses a second
@@ -264,6 +269,8 @@ The web app is never trusted. The lock is in the relay, and it asks from server 
 | sends an open (`decoded`) packet under an approved channel's name | refused (section 2.2, step 2b) |
 | approves its own channel | only an admin's key can, and admin keys come from Relay Services' settings |
 | answers a radio, or acknowledges its message, without an approval | refused: a radio's message opens nothing |
+| names a Broadcast side it made up, or another channel's, for a channel that is approved Direct | refused: it does not fit the approval's thumbprint (section 4) |
+| sends the same packet again and again | each one counts for the publish limit and is asked about. What is approved is passed on each time |
 
 What is left, and is so today:
 
@@ -299,8 +306,7 @@ channel, what web apps broadcast is refused (the plan, section 13).
   nothing of approval; told not to ask, it warns at its start.
 - **The relay, with a fake Relay Services, for a web app:** yes, no, no answer, a slow answer (another client is served
   meanwhile), a wrong key; the refusal carries its reason, one of today's refusals carries none; a packet that got a no goes
-  through when sent again after a yes; an approved one sent twice reaches a radio once, and its second copy is confirmed without a
-  question, also with Relay Services down; a sealed message is asked about with the key its session proved, and refused when the
+  through when sent again after a yes; one that is sent again is asked about again, and goes out again only with a yes; a sealed message is asked about with the key its session proved, and refused when the
   packet names another sender; an envelope that names another channel than its topic is refused, and so is an open (`decoded`)
   one; with half of the settings, or a Relay Services that never connected, every broadcast is refused and the relay still runs; a `web/`
   message causes no question; the CONNACK says `broadcast-approval` = `1`.
@@ -309,7 +315,8 @@ channel, what web apps broadcast is refused (the plan, section 13).
   both ways and for nobody else; an approval for a channel holds for both its sides, also for one that was added later with an
   approved request; a packet to one node on a channel's topic is allowed by its channel alone, never by a conversation; a message
   conversation's approval answers the question for its own key and the other's node number, the one of the key and one that was
-  approved with it, and a made-up key with an approved person's node number gets a no; a second Broadcast side for one Direct side is refused and told the first; a channel's request
+  approved with it, and a made-up key with an approved person's node number gets a no; a second Broadcast side for one Direct side is refused and told the first; a channel named by its Direct side alone carries the
+  thumbprint of the other, and a side that does not fit it is refused; a channel's request
   for Broadcast carries its number, the approval keeps it and the status tells it; two channels may have the same number; a
   request without one is refused; only a member requests; an admin approves a channel without a request only with its certificate,
   or with an empty key by its name; a message conversation that neither of the two asked for cannot be approved; a no survives a
@@ -320,13 +327,14 @@ channel, what web apps broadcast is refused (the plan, section 13).
   does not alert again; nothing in Push refers to History.
 - **History:** a conversation approved for history is stored, and one that is not is not; a channel approved by its Direct side alone is stored
   whole once a member names the other one, without a second answer; taken back, what was stored of both sides is deleted
-  at once; a new member gets what is sent from when they joined, or from when the link they came with was made, and a returning one everything since they were there; either person
+  at once; a new member gets what is sent from when they joined, or from when the link they came with was made, and a returning one everything since they were there;
+  a stamp that is changed, another member's or for another channel gives nothing; either person
   of a message conversation ends its history, and nobody but the admin a channel's; no approval is given without a store, or for a
   second key on one channel bucket; an unencrypted channel's packets are stored in the form radios send them, an open (`decoded`)
   upload never, and any proven key that names the channel loads them.
 - **Web app:** a Broadcast text goes out on `msh/` only, and a Direct one on `web/` only; a refusal changes the card, names the
   reason and sends the text on `web/` once, under the same id, to a person only when they have the web app; a Resend shows once; a
-  lost confirmation does neither; nothing an app has received ever goes on `msh/`; without Relay Services nothing about approval
+  lost confirmation does neither, and the app sends nothing twice by itself; nothing an app has received ever goes on `msh/`; without Relay Services nothing about approval
   shows.
 - **Together**, real relay and host: an approval lets the next packet through to a radio; a withdrawal stops the next one; a radio's
   message reaches the web user, and the answer passes only once that conversation is approved; with the host stopped, nothing a web

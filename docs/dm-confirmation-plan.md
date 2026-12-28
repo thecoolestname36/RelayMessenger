@@ -29,6 +29,7 @@ The words are the Meshtastic Android app's.
 | the other device confirmed it | "Delivered to recipient" | no |
 | nothing yet, or never | "Relayed, not confirmed by recipient", as today | no |
 | the other device said it could not take it | "Not received", with the reason in the dialog | yes |
+| the relay did not answer (since 2026-12-28) | "Unconfirmed" | yes, and only by the user |
 
 - **A status only moves up.** A confirmation that comes late still counts, also after "Not received". Nothing takes
   "Delivered to recipient" back.
@@ -112,8 +113,8 @@ the outbound queue means that the relay has the packet; that stays.
    per node. The user then taps Resend. It goes only for a live answer that is not old, about a Broadcast text of ours that is not
    confirmed, and on the channel the answer came in on: for an answer sealed to us there is none, and nothing goes.
 
-**No automatic repeat.** No answer does not mean that it was lost: the acknowledgment may be. The relay does not pass on an
-identical packet twice, and a new packet id would show the text twice on a radio that had it. After an error answer a new id
+**No automatic repeat.** No answer does not mean that it was lost: the acknowledgment may be. A new packet id would show the text
+twice on a radio that had it. (Until 2026-12-28 the relay did not pass on an identical packet twice either.) After an error answer a new id
 is safe, because the radio has shown nothing.
 
 A web app that gets a Broadcast DM answers as a radio does (`AnswerWantAckAsync`, as today), so two web apps with Direct

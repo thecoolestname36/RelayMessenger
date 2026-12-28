@@ -310,7 +310,9 @@ const nodeNumber = parseInt(unkeyed.node.replace('!', ''), 16);
 await A.send('Page.navigate', { url: 'about:blank' });
 await A.send('Page.navigate', { url: `${A_URL}#open=${encodeURIComponent('d:' + nodeNumber)}` });
 const dmOpened = await A.waitFor(`!!document.querySelector('.conv-thread [data-testid=direct-settings-button]')`, 60000);
-await A.ev(`document.querySelector('[data-testid=direct-settings-button]')?.click()`); await sleep(2000);
+await A.send('Page.bringToFront'); // a tab behind another one draws nothing: the page would stay an outline (its first opening since the start)
+await A.ev(`document.querySelector('[data-testid=direct-settings-button]')?.click()`);
+await A.waitFor(`!!document.querySelector('.pref-page-title')`, 15000); await sleep(1500);
 const calm = await A.ev(`({ waiting: (document.body.innerText.match(/Waiting for this node's NODEINFO \\(public key\\)\\./g) ?? []).length, error: !!document.querySelector('[data-testid=history-error], [data-testid=notify-error]'), ask: !!document.querySelector('[data-testid=history-ask], [data-testid=notify-action]'), page: document.querySelector('.pref-page-title')?.textContent.trim() ?? null })`);
 ok('HS.24 a message with a node whose public key the app does not know: its page says "Waiting for this node\'s NODEINFO (public key)." calmly (no error), and nothing can be asked for yet', dmOpened && calm.waiting >= 1 && !calm.error && !calm.ask, JSON.stringify({ ...calm, dmOpened }));
 await A.ev(`document.querySelector('.pref-page-head .pref-back')?.click(); true`); await sleep(800);

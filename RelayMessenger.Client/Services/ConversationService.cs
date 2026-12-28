@@ -34,7 +34,7 @@ public sealed class ConversationService : IDisposable
         _router.OnMessagesChanged += HandleChanged;
         _router.OnRequestDropped += DropRequest;
         _channels.OnChannelsChanged += HandleChanged;
-        _channels.OnChannelReplaced += ForgetReadMarker;
+        _channels.OnChannelReplaced += OnChannelReplaced;
         _nodes.OnNodesUpdated += HandleChanged;
         if (_archive is not null)
         {
@@ -212,6 +212,15 @@ public sealed class ConversationService : IDisposable
         return removed;
     }
 
+    // Not before the saved markers are read: saving now would write the few there are over all of them.
+    private void OnChannelReplaced(string channel) => _ = ForgetReplacedAsync(channel);
+
+    private async Task ForgetReplacedAsync(string channel)
+    {
+        await _router.WhenRestoredAsync().ConfigureAwait(false);
+        ForgetReadMarker(channel);
+    }
+
     private void ForgetReadMarker(string channel)
     {
         lock (_gate) { _readMarkers.Remove(ConversationKey.ForChannel(channel)); }
@@ -295,12 +304,13 @@ public sealed class ConversationService : IDisposable
 
     /// <summary>
     /// Deny: the request and its texts are deleted as deleting a conversation does, and nothing is sent. There is no block list:
-    /// the next text from that sender is a new request. Nothing when no request of that sender waits.
+    /// the next text from that sender is a new request. Nothing when no request of that sender waits. Right after the start it waits for the
+    /// messages kept on this device, or they would come back as a conversation nobody denied.
     /// </summary>
-    public Task DenyRequestAsync(uint peer)
+    public async Task DenyRequestAsync(uint peer)
     {
+        await _router.WhenRestoredAsync().ConfigureAwait(false);
         if (_router.IsRequest(peer)) DeleteConversations([ConversationKey.ForDirect(peer)]);
-        return Task.CompletedTask;
     }
 
     /// <summary>Whether this DM is a request that still waits for the user's answer.</summary>
@@ -406,7 +416,7 @@ public sealed class ConversationService : IDisposable
         _router.OnRequestDropped -= DropRequest;
         if (_archive is not null) _archive.Loaded -= OnArchiveLoaded;
         _channels.OnChannelsChanged -= HandleChanged;
-        _channels.OnChannelReplaced -= ForgetReadMarker;
+        _channels.OnChannelReplaced -= OnChannelReplaced;
         _nodes.OnNodesUpdated -= HandleChanged;
     }
 }

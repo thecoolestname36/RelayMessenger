@@ -53,7 +53,7 @@ internal sealed class ViewHost
             .AddSingleton(a.Identity).AddSingleton(a.Archive).AddSingleton(a.Mqtt.Object).AddSingleton(keyring).AddSingleton(ids).AddSingleton(js)
             .AddSingleton<IRelayServicesClient>(Services).AddSingleton(Notes.Object).AddSingleton(Ask.Object).AddSingleton<IHeldDirects>(a.Router)
             .AddSingleton(Invites).AddSingleton(new ContactInvites(a.Router, a.Conversations, Nav, a.Nodes))
-            .AddSingleton(location).AddSingleton(new HistoryLinks(Services, a.Router, sync, location, NullLogger<HistoryLinks>.Instance))
+            .AddSingleton(location).AddSingleton(new HistoryLinks(Services, a.Router, sync, ids, location, NullLogger<HistoryLinks>.Instance))
             .AddSingleton(sync).AddSingleton(approvals).AddSingleton<NavigationManager>(new FixedAddress())
             .AddSingleton(new OwnLocation()).AddSingleton<Microsoft.Extensions.Logging.ILogger<Views.NodesView>>(NullLogger<Views.NodesView>.Instance)
             .BuildServiceProvider();

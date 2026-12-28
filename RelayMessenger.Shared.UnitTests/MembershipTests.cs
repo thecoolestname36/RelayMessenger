@@ -318,7 +318,7 @@ public class NoKeyContractTests
         Assert.Equal(["Channel", "From", "Hash", "Id", "To"], typeof(BroadcastQuestion).GetProperties().Select(p => p.Name).Order());
         Assert.Equal(["Allowed", "Id"], typeof(BroadcastAnswer).GetProperties().Select(p => p.Name).Order());
         foreach (var added in new[] { typeof(ApprovalRequestBody), typeof(ApprovalStatusRequest), typeof(ApprovalStatusResponse), typeof(ApprovalBody),
-                     typeof(ApprovalsOverview), typeof(PendingApproval), typeof(ApprovalDecision), typeof(ApprovalNews), typeof(WebLocation), typeof(WebPin), typeof(WebShare), typeof(HistoryLinkRequest) })
+                     typeof(ApprovalsOverview), typeof(PendingApproval), typeof(ApprovalDecision), typeof(ApprovalNews), typeof(WebLocation), typeof(WebPin), typeof(WebShare), typeof(HistoryLinkRequest), typeof(HistoryLinkResponse), typeof(ShownStamp) })
             Assert.Contains(added, seen);
 
         // No route names one, and no type of the contract's namespace is a sealed-key or key-proof type.

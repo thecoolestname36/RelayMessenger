@@ -134,9 +134,11 @@ public sealed class HistoryControllerTests : IAsyncLifetime
     public async Task PackedPackets_AreBase64InJson_AndComeBackByteForByte()
     {
         Approve(Fast);
-        await SendAsync(HttpMethod.Post, ServicesRoutes.HistorySync, Bob, body: Chans.Sync(Bob, Fast));
+        var sync = await ReadAsync<HistorySyncResponse>(await SendAsync(HttpMethod.Post, ServicesRoutes.HistorySync, Bob, body: Chans.Sync(Bob, Chans.DirectSide(Fast), Fast)));
+        Assert.Equal(Chans.DirectSide(Fast).ToString(), Assert.Single(sync.Stamps).Channel);
         await FeedAsync(id: 6, after: 5);
-        var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([Chans.Entry(Bob, Fast)], 0, null, 10));
+        Assert.Equal((ServicesErrors.StampNeeded, 409), await ProblemAsync(await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([Chans.Entry(Bob, Fast)], 0, null, 10))));
+        var r = await SendAsync(HttpMethod.Post, ServicesRoutes.HistoryPage, Bob, body: new HistoryPageRequest([Chans.Entry(Bob, Fast)], 0, null, 10, sync.Stamps));
         var page = await ReadAsync<HistoryPageResponse>(r);
         var p = Assert.Single(page.Packets);
         Assert.Equal(TestEnvelope.Channel(5, 6, "LongFast", Fast.ChannelHash), p.Payload);

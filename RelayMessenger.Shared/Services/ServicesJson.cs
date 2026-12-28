@@ -50,6 +50,7 @@ public static class ServicesJson
 [JsonSerializable(typeof(HistoryStatusRequest))]
 [JsonSerializable(typeof(HistoryStatusResponse))]
 [JsonSerializable(typeof(HistoryLinkRequest))]
+[JsonSerializable(typeof(HistoryLinkResponse))]
 [JsonSerializable(typeof(HistoryPageRequest))]
 [JsonSerializable(typeof(HistoryCursorsRequest))]
 [JsonSerializable(typeof(HistoryPageResponse))]

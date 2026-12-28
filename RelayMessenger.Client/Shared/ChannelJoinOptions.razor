@@ -18,7 +18,7 @@
         <div class="join-name">
             <label class="pref-title" for="join-name">Your name</label>
             <input id="join-name" class="form-control form-control-sm" data-testid="join-name" autocomplete="off" maxlength="@MeshIdentityService.MaxLongNameBytes"
-                   placeholder="@Identity.Current?.LongName" value="@_name" aria-describedby="join-name-note" @onchange="e => SaveNameAsync(e.Value?.ToString())" />
+                   placeholder="@Identity.Current?.LongName" value="@_name" aria-describedby="join-name-note" @onchange="e => _saving = SaveNameAsync(e.Value?.ToString())" />
             <span id="join-name-note" class="pref-summary @(_nameError is null ? "" : Failed)" role="status" data-testid="join-name-note">@(_nameError ?? ChannelInviteText.NameNote(_name.Length == 0 ? null : Identity.Current?.ShortName))</span>
         </div>
     }
@@ -57,7 +57,7 @@
         }
     }
     <div class="app-modal-actions">
-        <button type="button" class="btn btn-sm btn-success" data-testid="join-done" @onclick="OnClose">Done</button>
+        <button type="button" class="btn btn-sm btn-success" data-testid="join-done" @onclick="DoneAsync">Done</button>
     </div>
 </Modal>
 
@@ -82,6 +82,7 @@
     private bool _asksName;                   // decided once: the field stays while its name is being given
     private string _name = "";
     private string? _nameError;
+    private Task _saving = Task.CompletedTask;
 
     protected override async Task OnInitializedAsync()
     {
@@ -102,6 +103,13 @@
         if (_name.Length == 0) return; // the name there is stays
         try { await Identity.UpdateNamesAsync(_name, MeshIdentityService.ShortNameFor(_name) ?? (await Identity.GetAsync()).ShortName); }
         catch (ArgumentException ex) { _nameError = ErrorText.Of(ex); }
+    }
+
+    /// <summary>Done, unless the name could not be taken: then the popup stays, with the reason under the field. An empty field asks for nothing.</summary>
+    private async Task DoneAsync()
+    {
+        await _saving; // leaving the field to tap the button saves it
+        if (_nameError is null) await OnClose.InvokeAsync();
     }
 
     // ---- Location ----

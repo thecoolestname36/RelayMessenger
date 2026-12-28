@@ -17,6 +17,8 @@ public sealed class HistoryRelayState(TimeProvider time)
     private RelayConnected? _said; // the relay's clock, and when it said so
     private long _asOfMs;
     private long _stampMs; // the newest stamp seen
+    private Moment? _stampAt; // and when
+    private bool _countsOn; // the relay's clock was set back, and its stamps only count on until it is there again
 
     /// <summary>
     /// Taken off the relay time we work out ourselves: a client must never close a hole above a time History had not yet received,
@@ -31,10 +33,17 @@ public sealed class HistoryRelayState(TimeProvider time)
     public long AsOfMs { get { lock (_gate) return _asOfMs; } }
 
     /// <summary>
-    /// The relay time at which somebody who shows up now joins a channel's history; null before the first CONNACK. Everything up to
-    /// <see cref="AsOfMs"/> has arrived already, and nothing that is still to come is stamped at or before either time.
+    /// The relay time after which somebody who shows up now is served a channel's history; null before the first CONNACK. What was sent before it
+    /// may still be on its way (we stood still, and catch up), so it is the relay's clock and not what has arrived. Only while the relay's stamps
+    /// count on, behind which its clock is, is it the newest of them: what comes next is hardly later.
     /// </summary>
-    public long? JoinMs { get { lock (_gate) return RelayTimeLocked(Moment.Now(time)) is { } now ? Math.Max(now, _asOfMs) : null; } }
+    public long? JoinMs { get { lock (_gate) return RelayTimeLocked(Moment.Now(time)) is { } now ? _countsOn ? _asOfMs : Math.Max(now, _asOfMs) : null; } }
+
+    /// <summary>A stamp at most this much later than the one before may only count on: several packets can come with each millisecond.</summary>
+    private const long CountsOnWithinMs = 10;
+
+    /// <summary>... when at least this much time passed between the two.</summary>
+    private static readonly TimeSpan CountsOnAfter = TimeSpan.FromSeconds(1);
 
     /// <summary>A CONNACK: the relay's clock from here on.</summary>
     public void Connected(RelayConnected connected)
@@ -50,9 +59,10 @@ public sealed class HistoryRelayState(TimeProvider time)
     /// <summary>
     /// A packet was handled: its relay time and, when it was stored, the time it was filed under (never earlier).
     /// <para>
-    /// Its stamp is the relay's clock, or one more than the stamp before while the clock is behind that: in a burst of more than one packet
-    /// for each millisecond, or after the clock was set back. So a stamp never is behind the clock, and one that is earlier than we thought it
-    /// is puts us right; one that only counts on says nothing of a later time.
+    /// Its stamp is the relay's clock when it came to the relay, or one more than the stamp before while the clock is behind that: in a burst of more
+    /// than one packet for each millisecond, or after the clock was set back. A stamp that is later than we thought it is puts us right, unless
+    /// it only counts on, which says nothing of a later time. One that is earlier is a packet that took its time, and no sign of an earlier clock: only
+    /// stamps that hardly move while time passes are.
     /// </para>
     /// </summary>
     public void PacketSeen(long relayTimeMs, long? filedMs = null)
@@ -61,9 +71,10 @@ public sealed class HistoryRelayState(TimeProvider time)
         {
             _asOfMs = Math.Max(_asOfMs, filedMs ?? relayTimeMs);
             var now = Moment.Now(time);
-            var countsOn = relayTimeMs == _stampMs + 1;
-            _stampMs = Math.Max(_stampMs, relayTimeMs);
-            if (!countsOn || relayTimeMs < RelayTimeLocked(now) + AliveMarginMs) _said = new RelayConnected(relayTimeMs, now);
+            var isNext = relayTimeMs == _stampMs + 1;
+            _countsOn = relayTimeMs <= _stampMs + CountsOnWithinMs && (_countsOn || _stampAt is { } last && last.Until(now, time) >= CountsOnAfter);
+            (_stampMs, _stampAt) = (Math.Max(_stampMs, relayTimeMs), now);
+            if (_countsOn || !isNext && relayTimeMs > RelayTimeLocked(now)) _said = new RelayConnected(relayTimeMs, now);
         }
     }
 

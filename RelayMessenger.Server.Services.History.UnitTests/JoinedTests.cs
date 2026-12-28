@@ -5,8 +5,8 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.History.UnitTests;
 
 /// <summary>
-/// A member of a channel is served history from the moment they joined, and nothing from before (docs/conversation-modes-plan.md §7).
-/// Both sides of a channel are one channel: it is joined at the first sync, status or page that names either while its history is approved.
+/// A member of a channel is served its history from the time in the stamp their app has, and nothing from before (docs/history-link-plan.md):
+/// for somebody who came without a link, from their app's first sync with the channel. Both sides of a channel are one channel.
 /// </summary>
 public sealed class JoinedTests
 {
@@ -46,7 +46,7 @@ public sealed class JoinedTests
                      new HistoryPageRequest([Chans.Entry(Carol, side)], 0, 250, 500),
                      new HistoryPageRequest([Chans.Entry(Carol, side)], 50, 299, 1),
                  })
-            Assert.Empty((await f.Service.PageAsync(Carol.Caller, request)).Value!.Packets);
+            Assert.Empty((await f.PageAsync(Carol, request)).Value!.Packets);
     }
 
     [Fact]
@@ -62,23 +62,61 @@ public sealed class JoinedTests
         Assert.Equal([5_000L, 4_000L, 3_000L, 2_000L, 1_000L], await TimesAsync(f, Alice, Fast, FastDirect));
     }
 
-    [Theory]
-    [InlineData("sync")]
-    [InlineData("status")]
-    [InlineData("page")]
-    public async Task ASyncAStatusOrAPage_IsWhereAMemberJoins(string call)
+    /// <summary>What the app says it has already is its own business. What it may have at all is in its stamp.</summary>
+    [Fact]
+    public async Task TheAppsOwnCursor_IsBelieved_AndNeverReachesBelowItsStamp()
     {
         using var f = new HistoryFixture();
-        await f.ApproveAsync(FastDirect);
+        await f.ApproveAsync(Fast, FastDirect);
         await FeedAsync(f, FastDirect, 1, at: 100);
-        switch (call)
+        await f.SyncAsync(Alice, FastDirect);
+        for (uint i = 2; i <= 4; i++) await FeedAsync(f, i == 3 ? Fast : FastDirect, i, at: i * 100);
+        async Task<long[]> AfterAsync(long cursor)
+            => [.. (await f.PageAsync(Alice, new HistoryPageRequest([Chans.Entry(Alice, FastDirect), Chans.Entry(Alice, Fast)], cursor, null, 500))).Value!.Packets.Select(p => p.RelayTimeMs)];
+        Assert.Equal(new[] { 400L, 300L }, await AfterAsync(200));
+        Assert.Equal(new[] { 400L, 300L, 200L }, await AfterAsync(0));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("nonsense")]
+    [InlineData("AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")] // a link's, from the beginning, that nobody signed
+    public async Task APage_WithoutAStampOfTheCallers_IsRefused_AndSaysSo(string? shown)
+    {
+        using var f = new HistoryFixture();
+        var dm = Person.Dm(Alice, Bob);
+        await f.ApproveAsync(Fast, FastDirect);
+        await f.ApproveAsync(dm);
+        foreach (var side in new[] { Fast, FastDirect })
         {
-            case "sync": await f.SyncAsync(Alice, FastDirect); break;
-            case "status": Assert.True((await f.Service.StatusAsync(Alice.Caller, new HistoryStatusRequest([Chans.Entry(Alice, FastDirect)]))).IsOk); break;
-            default: Assert.Empty(await f.AllAsync(Alice, FastDirect)); break;
+            var refused = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Entry(Alice, side)], 0, null, 10,
+                shown is null ? null : [new ShownStamp(FastDirect.ToString(), shown), null!]));
+            Assert.Equal((409, ServicesErrors.StampNeeded), (refused.Failure!.Status, refused.Failure.Code));
         }
-        await FeedAsync(f, FastDirect, 2, at: 200);
-        Assert.Equal([200L], await TimesAsync(f, Alice, FastDirect));
+        // A message conversation, and a channel nothing is stored of, need none.
+        Assert.True((await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Entry(Alice, dm), Chans.Entry(Alice, HistoryFixture.Hiking)], 0, null, 10))).IsOk);
+    }
+
+    /// <summary>Finding of 2026-12-28: History stood still while people wrote, and a newcomer's stamp said a time before all of it.</summary>
+    [Theory]
+    [InlineData(0, 60)]
+    [InlineData(5, 60)]
+    [InlineData(5, 300)]
+    public async Task WhoComesWhileThePacketsOfAStandstillArrive_IsServedNoneOfThem(int arrivedBefore, int seconds)
+    {
+        using var f = new HistoryFixture();
+        await f.ApproveAsync(Fast, FastDirect);
+        await f.SyncAsync(Alice, FastDirect);
+        f.Time.Advance(TimeSpan.FromSeconds(seconds)); // a text every second, of which nothing arrives yet
+        for (var i = 1; i <= arrivedBefore; i++) await FeedAsync(f, FastDirect, (uint)i, at: i * 1_000);
+        await f.SyncAsync(Carol, FastDirect);
+        for (var i = arrivedBefore + 1; i <= seconds; i++) await FeedAsync(f, FastDirect, (uint)i, at: i * 1_000);
+        await FeedAsync(f, FastDirect, 9_999, at: seconds * 1_000 + 500);
+        var got = (await TimesAsync(f, Carol, FastDirect)).ToArray();
+        Assert.Contains(seconds * 1_000 + 500L, got);
+        Assert.All(got, t => Assert.InRange(t, seconds * 1_000 - HistoryRelayState.AliveMarginMs, long.MaxValue)); // our clock's margin, no more
+        Assert.Equal(seconds + 1, (await TimesAsync(f, Alice, FastDirect)).Count());
     }
 
     [Fact]
@@ -95,31 +133,56 @@ public sealed class JoinedTests
     }
 
     [Fact]
-    public async Task NobodyJoins_BeforeHistoryIsApproved()
+    public async Task WhoWasInTheChannelWhenItsHistoryStarted_HasAllOfIt_AlsoWhenTheirAppWasOff()
     {
         using var f = new HistoryFixture();
-        await f.SyncAsync(Alice, FastDirect); // she is a member, but nothing is stored yet
-        Assert.Null(f.Members.AfterOf(FastDirect, Alice.Key));
+        await f.SyncAsync(Alice, FastDirect); // she is a member, and nothing is stored yet
         await f.ApproveAsync(FastDirect);
-        await FeedAsync(f, FastDirect, 1, at: 100); // her app was off
-        await f.SyncAsync(Alice, FastDirect);
-        await FeedAsync(f, FastDirect, 2, at: 200);
-        Assert.Equal([200L], await TimesAsync(f, Alice, FastDirect));
+        await FeedAsync(f, FastDirect, 1, at: 100); // her app is off
+        Assert.Equal([100L], await TimesAsync(f, Alice, FastDirect));
+        Assert.Empty(await TimesAsync(f, Carol, FastDirect));
     }
 
     [Fact]
-    public async Task WhoIsNoMember_JoinsNothing()
+    public async Task WhoIsNoMember_GetsNoStampAndNoPage()
     {
         using var f = new HistoryFixture();
         await f.ApproveAsync(Fast, FastDirect);
         foreach (var side in new[] { Fast, FastDirect })
         {
             var stolen = new ConversationProof(side.ToString(), Chans.Proof(Alice, side));
-            await f.Service.SyncAsync(Carol.Caller, new HistorySyncRequest([stolen]));
-            await f.Service.StatusAsync(Carol.Caller, new HistoryStatusRequest([stolen]));
-            await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(stolen.Id, stolen.Proof)], 0, null, 10));
+            Assert.Empty((await f.Service.SyncAsync(Carol.Caller, new HistorySyncRequest([stolen]))).Value!.Stamps);
+            Assert.Empty((await f.Service.StatusAsync(Carol.Caller, new HistoryStatusRequest([stolen]))).Value!.Statuses);
+            Assert.Equal(403, (await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([stolen], 0, null, 10))).Failure!.Status);
         }
-        Assert.Null(f.Members.AfterOf(FastDirect, Carol.Key));
+    }
+
+    [Fact]
+    public async Task AStamp_IsGoodForItsMemberItsChannelAndItsTime_AndNoOther()
+    {
+        using var f = new HistoryFixture();
+        var hiking = Chans.DirectSide(HistoryFixture.Hiking);
+        await f.ApproveAsync(Fast, FastDirect);
+        await f.SyncAsync(Alice, FastDirect);
+        await f.SyncAsync(Carol, hiking); // Carol has been in another channel from the start
+        await FeedAsync(f, FastDirect, 1, at: 100);
+        await f.SyncAsync(Carol, FastDirect);
+        string alices = f.Apps[(Alice.Key, FastDirect)], hers = f.Apps[(Carol.Key, FastDirect)];
+        Assert.True(HistoryStamp.TryParse(hers, out var own));
+        var earlier = HistoryStamp.Of(false, 0, own.Mac()).Text;
+        var asALinks = HistoryStamp.Of(true, own.AfterMs, own.Mac()).Text;
+        using var another = new HistoryFixture();
+        var elsewhere = another.Stamps.ForMember(FastDirect, Carol.PublicKey, 0).Text;
+        foreach (var made in new[] { alices, f.Apps[(Carol.Key, hiking)], earlier, asALinks, elsewhere })
+        {
+            var page = await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([Chans.Entry(Carol, FastDirect)], 0, null, 10, [new ShownStamp(FastDirect.ToString(), made)]));
+            Assert.Equal(ServicesErrors.StampNeeded, page.Failure!.Code);
+            // Shown at a sync it is passed over, with or without one of her own: neither gets her more.
+            await f.OpenAsync(Carol, FastDirect, made);
+            Assert.Equal(hers, f.Apps[(Carol.Key, FastDirect)]);
+            Assert.Empty(await f.AllAsync(Carol, FastDirect));
+        }
+        Assert.Equal([100L], await TimesAsync(f, Alice, FastDirect)); // hers is good, for her
     }
 
     [Fact]
@@ -139,7 +202,7 @@ public sealed class JoinedTests
     }
 
     [Fact]
-    public async Task TakenBackAndApprovedAgain_EverybodyJoinsAnew()
+    public async Task TurnedOffAndOnAgain_WhatWasDeletedIsGone_AndTheMembersGoOn()
     {
         using var f = new HistoryFixture();
         await f.ApproveAsync(FastDirect);
@@ -148,9 +211,8 @@ public sealed class JoinedTests
         await f.TakeBackAsync(FastDirect);
         await f.ApproveAsync(FastDirect);
         await FeedAsync(f, FastDirect, 2, at: 200);
-        Assert.Empty(await f.AllAsync(Alice, FastDirect));
-        await FeedAsync(f, FastDirect, 3, at: 300);
-        Assert.Equal([300L], await TimesAsync(f, Alice, FastDirect));
+        Assert.Equal([200L], await TimesAsync(f, Alice, FastDirect));
+        Assert.Empty(await f.AllAsync(Carol, FastDirect));
     }
 
     [Fact]
@@ -221,24 +283,41 @@ public sealed class JoinedTests
         Assert.InRange(f.Relay.JoinMs!.Value, 0, 60_001 + 14_000 - HistoryRelayState.AliveMarginMs);
     }
 
-    [Fact]
-    public async Task AStatus_IsNotReady_WhileAMemberCannotJoin_AndOnlyThen()
+    /// <summary>The same, and she comes 20 s after the last text, not 4: the relay's stamps have hardly moved since, whatever time passed.</summary>
+    [Theory]
+    [InlineData(60, 4)]
+    [InlineData(60, 20)]
+    [InlineData(300, 120)]
+    public async Task WhoComesAfterTheRelaysClockWasSetBack_IsServedWhatIsWrittenFromThenOn(int by, int quiet)
     {
-        var dm = Person.Dm(Alice, Bob);
+        using var f = new HistoryFixture();
+        await f.ApproveAsync(FastDirect);
+        var (clock, stamp) = (400_000L, 0L); // the relay's clock, and its last stamp (RelayClock.Next)
+        f.Time.Advance(TimeSpan.FromMilliseconds(clock));
+        uint id = 0;
+        async Task WrittenAsync(int seconds)
+        {
+            f.Time.Advance(TimeSpan.FromSeconds(seconds));
+            clock += seconds * 1_000;
+            await FeedAsync(f, FastDirect, ++id, at: stamp = Math.Max(clock, stamp + 1));
+        }
+        for (var i = 0; i < 3; i++) await WrittenAsync(1);
+        clock -= by * 1_000;
+        await WrittenAsync(1);
+        f.Time.Advance(TimeSpan.FromSeconds(quiet)); clock += quiet * 1_000;
+        await f.SyncAsync(Carol, FastDirect);
+        for (var i = 0; i < 30; i++) await WrittenAsync(1);
+        Assert.Equal(30, (await f.AllAsync(Carol, FastDirect)).Count);
+    }
+
+    [Fact]
+    public async Task AStatus_NeedsNeitherTheRelaysTimeNorTheStore()
+    {
         using var f = new HistoryFixture(connected: false);
         await f.ApproveAsync(FastDirect);
-        await f.ApproveAsync(dm);
-        Task<HistoryResult<HistoryStatusResponse>> StatusAsync(params KeyedConversationId[] ids)
-            => f.Service.StatusAsync(Alice.Caller, new HistoryStatusRequest(ids.Select(i => Chans.Entry(Alice, i)).ToArray()));
-
-        Assert.Equal((503, ServicesErrors.NotReady), ((await StatusAsync(FastDirect)).Failure!.Status, (await StatusAsync(FastDirect)).Failure!.Code)); // the relay's time is not known
-        Assert.True((await StatusAsync(dm, HistoryFixture.Hiking)).IsOk);
-        f.Connect();
         f.Link.Down = true;
-        Assert.Equal(503, (await StatusAsync(FastDirect)).Failure!.Status);
-        Assert.Equal([true, false], (await StatusAsync(dm, HistoryFixture.Hiking)).Value!.Statuses.Select(s => s.Stored));
-        f.StoreIsBack();
-        Assert.True(Assert.Single((await StatusAsync(FastDirect)).Value!.Statuses).Stored);
+        var status = await f.Service.StatusAsync(Alice.Caller, new HistoryStatusRequest([Chans.Entry(Alice, FastDirect), Chans.Entry(Alice, HistoryFixture.Hiking)]));
+        Assert.Equal([true, false], status.Value!.Statuses.Select(s => s.Stored));
     }
 
     [Fact]
@@ -247,11 +326,25 @@ public sealed class JoinedTests
         using var before = new HistoryFixture();
         await before.ApproveAsync(FastDirect);
         await before.SyncAsync(Alice, FastDirect);
-        using var after = new HistoryFixture(connected: false, state: before.State); // a new process, and an empty store
+        using var after = new HistoryFixture(connected: false, before: before); // a new process with the same key, and an empty store
         after.Approvals.Add(ApprovalKinds.History, FastDirect); // Access has it saved
         after.Connect(1_000);
         await FeedAsync(after, FastDirect, 1, at: 2_000); // Alice's app is off
         Assert.Equal([2_000L], await TimesAsync(after, Alice, FastDirect));
         Assert.Empty(await TimesAsync(after, Carol, FastDirect));
+    }
+
+    [Fact]
+    public async Task WithAnotherServerKey_EverybodyIsANewcomerOnce()
+    {
+        using var before = new HistoryFixture();
+        await before.SyncAsync(Alice, FastDirect);
+        using var after = new HistoryFixture();
+        await after.ApproveAsync(FastDirect);
+        await FeedAsync(after, FastDirect, 1, at: 100);
+        after.Apps[(Alice.Key, FastDirect)] = before.Apps[(Alice.Key, FastDirect)];
+        await after.SyncAsync(Alice, FastDirect);
+        await FeedAsync(after, FastDirect, 2, at: 200);
+        Assert.Equal([200L], await TimesAsync(after, Alice, FastDirect));
     }
 }

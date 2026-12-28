@@ -207,7 +207,7 @@ public class OutboundQueueWebTests
     }
 
     [Fact]
-    public async Task AWebTextNeverConfirmed_IsFailedWithItsBytes_ForTheSameBytesToGoAgain()
+    public async Task AWebTextNeverConfirmed_IsKeptWithItsBytes_ForTheUserToSendAgain()
     {
         _mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new PublishUnconfirmedException("no puback"));
@@ -236,7 +236,7 @@ public class OutboundQueueWebTests
     }
 
     [Fact]
-    public async Task ReplaceWaiting_SwapsAMessageThatWaitsAndWasNeverTried_InItsPlace()
+    public async Task ReplaceWaiting_SwapsAMessageThatWaits_InItsPlace()
     {
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.FromMilliseconds(200));
         queue.EnqueueWeb(Web(1), OutboundKind.WebText); // goes at once
@@ -252,48 +252,23 @@ public class OutboundQueueWebTests
     }
 
     [Fact]
-    public async Task ReplaceWaiting_IsFalseForAMessageThatIsGone_InFlightOrTried()
+    public async Task ReplaceWaiting_IsFalseForAMessageThatIsGone_InFlight_OrWasTurnedDownBefore()
     {
         var gate = new TaskCompletionSource();
         var calls = 0;
         _mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .Returns<string, byte[], CancellationToken>((_, payload, _) =>
-            {
-                lock (_sentWeb) _sentWeb.Add(payload[0]);
-                // The first try fails unconfirmed, then the message stays in flight until released.
-                return Interlocked.Increment(ref calls) == 1 ? Task.FromException(new PublishUnconfirmedException("no puback")) : gate.Task;
-            });
-        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero) { ConnectedRetryDelay = TimeSpan.Zero };
+            .Returns(() => Interlocked.Increment(ref calls) == 1 ? Task.FromException(new InvalidOperationException("not now")) : gate.Task);
+        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero) { ConnectedRetryDelay = TimeSpan.FromMilliseconds(200) };
 
         queue.EnqueueWeb(Web(1), OutboundKind.WebText);
-        await Until(() => Volatile.Read(ref calls) >= 2); // tried once, now in flight again
-
-        Assert.False(queue.ReplaceWaiting(1, Web(2))); // in flight (and tried)
+        await Until(() => Volatile.Read(ref calls) == 1 && queue.IsQueued(1));
+        Assert.False(queue.ReplaceWaiting(1, Web(2)));  // the relay turned it down for the moment, and it waits
+        await Until(() => Volatile.Read(ref calls) == 2);
+        Assert.False(queue.ReplaceWaiting(1, Web(2)));  // in flight
         Assert.False(queue.ReplaceWaiting(99, Web(3))); // gone
         gate.SetResult();
         await Until(() => queue.Count == 0);
-        Assert.False(queue.ReplaceWaiting(1, Web(4))); // sent
-    }
-
-    [Fact]
-    public async Task ReplaceWaiting_IsFalseForATriedMessageThatWaitsAgain()
-    {
-        var calls = 0;
-        var again = new TaskCompletionSource();
-        _mqtt.Setup(m => m.PublishWebAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .Returns<string, byte[], CancellationToken>((_, payload, _) =>
-            {
-                if (payload[0] == 1 && Interlocked.Increment(ref calls) == 1) return Task.FromException(new PublishUnconfirmedException("no puback"));
-                return payload[0] == 1 ? again.Task : Task.CompletedTask;
-            });
-        using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero) { ConnectedRetryDelay = TimeSpan.Zero };
-        queue.EnqueueWeb(Web(1), OutboundKind.WebText);
-        await Until(() => Volatile.Read(ref calls) >= 1);
-        queue.EnqueueWeb(Web(2, WebTopic.NodeInfo), OutboundKind.WebNodeInfo);
-
-        Assert.True(queue.ReplaceWaiting(2, Web(3, WebTopic.NodeInfo))); // never tried: replaced
-        Assert.False(queue.ReplaceWaiting(1, Web(4))); // tried: its bytes must go again
-        again.SetResult();
+        Assert.False(queue.ReplaceWaiting(1, Web(4)));  // sent
     }
 
     [Fact]

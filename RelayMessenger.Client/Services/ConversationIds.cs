@@ -114,16 +114,22 @@ public sealed class ConversationIds(ChannelService channels, MeshIdentityService
     /// <summary>
     /// Whether what an admin is asked about is one channel. The two sides of a channel are made from the same name and key, but with public
     /// keys that show nothing of it, so the server takes the asker's word. Only a device that has the channel can check, and any device for a
-    /// key everybody has (the default keys, or none).
+    /// key everybody has (the default keys, or none). Of a channel named by its Direct side alone the asker says the other one by its
+    /// <paramref name="thumbprint"/> (<see cref="ChannelThumbprint"/>).
     /// </summary>
-    public ChannelSides Compare(IReadOnlyList<KeyedConversationId> sides)
+    public ChannelSides Compare(IReadOnlyList<KeyedConversationId> sides, string? thumbprint = null)
     {
         ArgumentNullException.ThrowIfNull(sides);
-        if (sides.FirstOrDefault(s => s.ChannelId is not null) is not { } direct || sides.FirstOrDefault(s => s.ChannelName is not null) is not { } broadcast) return ChannelSides.Same;
+        if (sides.FirstOrDefault(s => s.ChannelId is not null) is not { } direct) return ChannelSides.Same;
+        if (sides.FirstOrDefault(s => s.ChannelName is not null) is not { } broadcast)
+            return thumbprint is not null && ConfigOf(direct) is { } known && ThumbprintOf(known) != thumbprint ? ChannelSides.Different : ChannelSides.Same;
         if ((ConfigOf(broadcast) ?? WithPublicKey(broadcast)) is { } channel)
             return Channel(channel) == broadcast && DirectSide(channel) == direct ? ChannelSides.Same : ChannelSides.Different;
         return ConfigOf(direct) is null ? ChannelSides.Unknown : ChannelSides.Different;
     }
+
+    /// <summary>What the server is told of a channel's Broadcast side while it is not told the side itself; null for a name or key that is not valid.</summary>
+    public string? ThumbprintOf(ChannelConfig channel) => Channel(channel) is { } broadcast ? ChannelThumbprint.Of(broadcast) : null;
 
     // The channel a Broadcast side names, when everybody can make it: no key, or a default key.
     private static ChannelConfig? WithPublicKey(KeyedConversationId broadcast)

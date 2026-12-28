@@ -128,6 +128,14 @@ public sealed class JsonRepositoryTests : RepositoryContract, IDisposable
     }
 
     [Fact]
+    public async Task AThumbprint_SurvivesARestart()
+    {
+        var hikers = new TestChannel("Hikers");
+        await Create().SaveAsync([new Decision(ApprovalKinds.History, [Id(hikers.Direct)], true, "!0a0b0c0d", 1, Thumbprint: hikers.Thumbprint)]);
+        Assert.Equal(hikers.Thumbprint, Assert.Single(await Create().GetAsync()).Thumbprint);
+    }
+
+    [Fact]
     public async Task InvalidEntries_AreSkipped_SoThatNoneOfThemApprovesAnything()
     {
         var hikers = new TestChannel("Hikers");
@@ -157,6 +165,9 @@ public sealed class JsonRepositoryTests : RepositoryContract, IDisposable
             Entry("broadcast", $"\"{message}\"", more: ", \"peerNodes\": 7"),
             Entry("history", $"\"{message}\"", more: Peers(message.KeyLo!, "!00002601")),
             Entry("broadcast", $"\"{ridge.Direct}\", \"{ridge.Broadcast}\"", more: ", \"number\": 1" + Peers(message.KeyLo!, "!00002601")),
+            Entry("history", $"\"{ridge.Direct}\"", more: ", \"thumbprint\": \"ridge\""),
+            Entry("history", $"\"{ridge.Direct}\"", more: ", \"thumbprint\": 7"),
+            Entry("history", $"\"{message}\"", more: $", \"thumbprint\": \"{ridge.Thumbprint}\""), // no channel
         ];
         var good = Entry("history", $"\"{hikers.Direct}\"", "false");
         var twice = Entry("history", $"\"{hikers.Direct}\", \"{hikers.Broadcast}\"");

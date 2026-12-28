@@ -27,6 +27,9 @@ public static class ChannelInviteText
     public static string LinkReady(string time) => $"Link ready, with history from {time}.";
     public const string LinkReadyMore = "Whoever opens it gets everything sent since then.";
     public const string LinkFailed = "The server did not confirm the link, so it would give no history.";
+    public const string Asking = "Asking the server whether this channel\u2019s history is stored\u2026";
+    public const string NoHistory = "This channel\u2019s history is not stored: whoever opens the link sees what is sent from then on.";
+    public const string HistoryNotKnown = "The server does not answer, so this link gives no history. Close this and share again once it does.";
 
     /// <summary>Whether an offered channel's link asks for your position. Joining shares none.</summary>
     public static bool AsksForPosition(ChannelConfig offered)
@@ -61,6 +64,7 @@ public static class ChannelInviteText
     // ---- A name that is here with another key (docs/conversation-modes-plan.md §4.2) ----
 
     public const string Replace = "Replace";
+    public const string Replacing = "Replacing\u2026";
 
     /// <summary>What the user is asked about: names are unique on a device.</summary>
     public static string OtherKey(string name) => $"{name} is on this device with another key.";

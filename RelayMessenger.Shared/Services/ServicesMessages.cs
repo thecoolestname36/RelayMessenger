@@ -46,17 +46,19 @@ public sealed record TokenResponse(string Token, long ExpiresAtMs, string Node);
 /// <paramref name="PeerNode"/>: for a message's Broadcast and nothing else, the other person's node number as the asker's app knows it
 /// (<c>!xxxxxxxx</c>). A radio before firmware 2.8 takes its number from its hardware address, not from its key, and the relay knows the
 /// recipient of a packet by nothing but that number; the admin sees it and approves it. Null: the number of their key.
+/// <paramref name="Thumbprint"/>: for a channel named by its Direct side alone, what its other side is (<see cref="ChannelThumbprint"/>).
 /// </summary>
 public sealed record ApprovalRequestBody(
     [Required, MaxLength(16)] string What,
     [Required, MinLength(1), MaxLength(ServicesLimits.MaxSides)] ConversationProof[] Conversations,
     [MaxLength(ServicesLimits.MaxLabelLength)] string? Label = null,
     [Range(0, ServicesLimits.MaxChannelNumber)] int? Number = null,
-    [MaxLength(9)] string? PeerNode = null);
+    [MaxLength(9)] string? PeerNode = null,
+    [MaxLength(ChannelThumbprint.Length)] string? Thumbprint = null);
 
 /// <summary>
 /// The two sides of one channel, each with its certificate, for a service (<paramref name="What"/>) that is approved for it: the approval was
-/// given before the server knew the Broadcast side.
+/// given before the server knew the Broadcast side, whose thumbprint it has (<see cref="ChannelThumbprint"/>).
 /// </summary>
 public sealed record ApprovalSidesBody(
     [Required, MaxLength(16)] string What,
@@ -94,17 +96,19 @@ public sealed record ApprovalBody(
 /// every request, so it names the request in the admin's answer).
 /// <paramref name="PublicKey"/>: the channel's key is a public one (<see cref="PublicChannelKeys"/>), known only from a Broadcast side.
 /// <paramref name="PeerNode"/>: the other person's node number the asker named, when it is not the one of their key.
+/// <paramref name="Thumbprint"/>: a channel's Broadcast side as the asker says it is; an admin's app that has the channel can check it.
 /// </summary>
 public sealed record PendingApproval(string What, string[] Conversations, string Key, string Node, string Label, long AtMs, bool PublicKey, int? Number = null,
-    string? PeerNode = null);
+    string? PeerNode = null, string? Thumbprint = null);
 
 /// <summary>
 /// An admin's answer that is saved: a yes, or a no that blocks (<paramref name="Approved"/>). <paramref name="By"/>: the admin's node,
 /// <paramref name="AtMs"/>: when. <paramref name="Number"/> and <paramref name="PeerNodes"/> (for a message's Broadcast, the node numbers named beside
-/// those of its two keys, if any): what is approved, or with a no what an admin's later yes would approve.
+/// those of its two keys, if any): what is approved, or with a no what an admin's later yes would approve. <paramref name="Thumbprint"/>: as in a
+/// <see cref="PendingApproval"/>.
 /// </summary>
 public sealed record ApprovalDecision(string What, string[] Conversations, bool Approved, string By, long AtMs, bool PublicKey, int? Number = null,
-    string[]? PeerNodes = null);
+    string[]? PeerNodes = null, string? Thumbprint = null);
 
 /// <summary>The admin's inbox and what was answered.</summary>
 public sealed record ApprovalsOverview(PendingApproval[] Requests, ApprovalDecision[] Decisions);
@@ -125,15 +129,26 @@ public sealed record CountResponse(int Count);
 
 // ===== History =====
 
-/// <summary>This device's sync set.</summary>
+/// <summary>
+/// A stamp the app has for a channel (<see cref="HistoryStamp"/>), which is named by its Direct side and is one channel with both its sides.
+/// An app may have several, from links it opened: the earliest that the server signed counts, and any other is passed over.
+/// </summary>
+public sealed record ShownStamp(
+    [Required, MaxLength(KeyedConversationId.MaxLength)] string Channel,
+    [Required, MaxLength(HistoryStamp.TextLength)] string Stamp);
+
+/// <summary>This device's sync set, and from when it may read the channels in it.</summary>
 public sealed record HistorySyncRequest(
-    [Required, MaxLength(ServicesLimits.MaxConversations)] ConversationProof[] Conversations);
+    [Required, MaxLength(ServicesLimits.MaxConversations)] ConversationProof[] Conversations,
+    [MaxLength(ServicesLimits.MaxStamps)] ShownStamp[]? Stamps = null);
 
 /// <summary>
 /// A status per conversation asked (an entry that does not parse or whose caller is not a member is skipped), plus every
-/// stored DM that names the token's key. <paramref name="EpochMs"/>: "nothing older exists" in relay time.
+/// stored DM that names the token's key. <paramref name="EpochMs"/>: "nothing older exists" in relay time. <paramref name="Stamps"/>: the caller's
+/// own stamp for every channel it named by its Direct side, whether anything is stored there or not: the earliest it showed, or now for a
+/// channel it showed none for. It takes the place of the one the app has.
 /// </summary>
-public sealed record HistorySyncResponse(HistoryStatus[] Statuses, long EpochMs);
+public sealed record HistorySyncResponse(HistoryStatus[] Statuses, long EpochMs, ShownStamp[] Stamps);
 
 /// <summary>What History holds for one conversation. <paramref name="Stored"/>: its history is approved, so it is being stored.</summary>
 public sealed record HistoryStatus(string Conversation, bool Stored);
@@ -145,24 +160,29 @@ public sealed record HistoryStatusRequest(
 public sealed record HistoryStatusResponse(HistoryStatus[] Statuses);
 
 /// <summary>
-/// The caller joined the channel <paramref name="Channel"/> (its Direct side) with a link that has history (<see cref="HistoryLink"/>):
-/// <paramref name="Link"/> is the link's public key, <paramref name="Signature"/> what its private key signed for the caller's own key.
+/// The caller said in the channel <paramref name="Channel"/> (its Direct side) that they made a link (<see cref="WebTopic.Share"/>), with the message id
+/// <paramref name="Share"/>, and asks for the stamp that goes into it.
 /// </summary>
 public sealed record HistoryLinkRequest(
     [Required] ConversationProof Channel,
-    [Required, MaxLength(ChannelKeyId.Length)] string Link,
-    [Required, MaxLength(ChannelSignature.Base64Length)] string Signature);
+    uint Share);
+
+/// <summary>The stamp for a link (<see cref="HistoryStamp.ForAnyone"/>): from the member's word in the channel on.</summary>
+public sealed record HistoryLinkResponse(string Stamp);
 
 /// <summary>
 /// One page of a hole: packets with relay time in (<paramref name="After"/>, <paramref name="Before"/>] (null = now), newest
 /// first across the conversations, at most <paramref name="Limit"/>. The next page is asked only after this one was handled,
 /// with <c>Before</c> = <see cref="HistoryPageResponse.NextBeforeMs"/> (relay times are unique per bucket).
+/// <paramref name="After"/> is the app's own business and nobody checks it. A channel is served from its stamp on, whatever it says:
+/// <paramref name="Stamps"/> has one for every channel that a side is named of.
 /// </summary>
 public sealed record HistoryPageRequest(
     [Required, MaxLength(ServicesLimits.MaxConversations)] ConversationProof[] Conversations,
     long After,
     long? Before,
-    [Range(1, ServicesLimits.MaxPageLimit)] int Limit);
+    [Range(1, ServicesLimits.MaxPageLimit)] int Limit,
+    [MaxLength(ServicesLimits.MaxStamps)] ShownStamp[]? Stamps = null);
 
 /// <summary>
 /// The packets, newest first; <paramref name="More"/> when the limit cut the page short. <paramref name="AsOfMs"/>: the

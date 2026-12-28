@@ -533,6 +533,53 @@ public class LocationSharingServiceTests
         VerifyPublished(1);
     }
 
+    /// <summary>Finding of 2026-12-28: the last place went on going out with the time now, by itself and with a link, after the browser had stopped allowing location.</summary>
+    [Fact]
+    public async Task OnceTheBrowserAllowsNoLocation_TheLastPlaceIsNotToldAnyMore()
+    {
+        _js.Permission = "granted";
+        await _service.StartSharingAsync();
+        try
+        {
+            int Sent() => _mqtt.Invocations.ToArray().Count(i => i.Method.Name == nameof(IMqttService.PublishAsync));
+            await _service.OnFixAsync(Home);
+            for (var i = 0; i < 300 && Sent() < 2; i++) await Task.Delay(10); // by itself: our NodeInfo, then the place
+            Assert.Equal(2, Sent());
+            _js.WatchError!("User denied Geolocation");
+            Assert.True(_service.IsBlocked);
+
+            await _service.SendLatestAsync("LongFast"); // a link is made
+            for (var i = 0; i < 3; i++)
+            {
+                _time.Advance(TimeSpan.FromMinutes(6));
+                Assert.Equal(PositionSendReason.None, await _service.EvaluateAndSendAsync(CancellationToken.None));
+                await Task.Delay(30); // the loop's own turn
+            }
+            Assert.Equal(2, Sent());
+        }
+        finally { await _service.StopSharingAsync(); }
+    }
+
+    [Fact]
+    public async Task APlaceOverAMinuteOld_IsNotSentAsWhereWeAre_ButANewOneIfTheBrowserHasIt()
+    {
+        await _service.OnFixAsync(North111m);
+        await _service.EvaluateAndSendAsync(CancellationToken.None);
+        VerifyPublished(1);
+
+        _time.Advance(TimeSpan.FromMinutes(6)); // the interval is over
+        _js.FailWith = "Timeout expired";
+        Assert.Equal(PositionSendReason.None, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(1);
+        Assert.Null(_service.LastError); // the watch reports its own errors; this one is tried again
+
+        _js.FailWith = null;
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(PositionSendReason.Interval, await _service.EvaluateAndSendAsync(CancellationToken.None));
+        VerifyPublished(2);
+        Assert.Equal(Home, _service.LastSent); // the place the browser gave just now
+    }
+
     [Fact]
     public async Task SendLatest_SendsTheKnownLocationNow_ButOnlyToTheChannelThatSharesIt()
     {

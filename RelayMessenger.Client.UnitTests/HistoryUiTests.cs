@@ -231,7 +231,7 @@ public class HistoryUiTests
     {
         Assert.Contains("an admin who is in this channel", HistoryNotice.RadiosLeftOut(new ServicesResult(200)));
         Assert.Contains("another key already has history", HistoryNotice.RadiosLeftOut(new ServicesResult(409, ServicesErrors.NameTaken)));
-        Assert.Contains("the channel LongFast", HistoryNotice.RadiosLeftOut(new ServicesResult(409, ServicesErrors.SideTaken, TestIds.Channel("LongFast", "AQ=="))));
+        Assert.Contains("on the air it is LongFast", HistoryNotice.RadiosLeftOut(new ServicesResult(409, ServicesErrors.SideTaken, TestIds.Channel("LongFast", "AQ=="))));
     }
 
     [Fact]

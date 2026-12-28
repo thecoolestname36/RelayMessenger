@@ -55,7 +55,8 @@ internal sealed class HistoryFixture : IDisposable
     /// <summary>The relay's time at the first CONNACK: zero, so the tests' small packet times come after it, as a packet's time always does.</summary>
     public const long Epoch = 0;
 
-    private readonly bool _ownsStore, _ownsState;
+    private readonly bool _ownsStore;
+    private readonly byte[] _secret;
 
     public ManualTime Time { get; } = new(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero));
     public Mock<IHubNotifier> Hub { get; } = new();
@@ -71,9 +72,10 @@ internal sealed class HistoryFixture : IDisposable
     public IHistoryRepository Repository { get; }
     public HistoryRelayState Relay { get; }
 
-    /// <summary>The folder of Relay Services' state files.</summary>
-    public string State { get; }
-    public ChannelMembers Members { get; }
+    public HistoryStamps Stamps { get; }
+
+    /// <summary>What the people's apps keep: by a person's key and a channel's Direct side, the stamp the server gave them last.</summary>
+    public Dictionary<(string Key, KeyedConversationId Channel), string> Apps { get; }
     public IMembership Membership { get; } = new ServiceCollection().AddMembership().BuildServiceProvider().GetRequiredService<IMembership>();
     public HistoryApprovalRule Rule { get; }
     public HistoryService Service { get; }
@@ -81,12 +83,12 @@ internal sealed class HistoryFixture : IDisposable
     public List<KeyedConversationId> Nudges { get; } = [];
 
     /// <param name="store">The store of an earlier fixture, which is then its own to dispose: Relay Services restarted.</param>
-    /// <param name="state">The state folder of an earlier fixture, which is then its own to delete.</param>
-    public HistoryFixture(int maxPackets = 50_000, bool connected = true, TestStore? store = null, string? state = null)
+    /// <param name="before">An earlier fixture with the same server key and the same people's apps: a restart. Without it, another server.</param>
+    public HistoryFixture(int maxPackets = 50_000, bool connected = true, TestStore? store = null, HistoryFixture? before = null)
     {
-        _ownsState = state is null;
-        State = state ?? Directory.CreateTempSubdirectory("history-").FullName;
-        Members = new ChannelMembers(Path.Combine(State, ChannelMembers.FileName), NullLogger<ChannelMembers>.Instance);
+        _secret = before?._secret ?? System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        Stamps = new HistoryStamps(_secret);
+        Apps = before?.Apps ?? [];
         _ownsStore = store is null;
         Store = store ?? TestStore.Start(maxPackets: maxPackets);
         Repository = Store.Repository(null);
@@ -97,10 +99,10 @@ internal sealed class HistoryFixture : IDisposable
             .Returns(Task.CompletedTask);
         Relay = new HistoryRelayState(Time);
         var approved = new ApprovedHistory(Approvals);
-        var cleanup = new HistoryCleanup(repository, Members, NullLogger<HistoryCleanup>.Instance);
-        Rule = new HistoryApprovalRule(isOn: true, cleanup, Members, Hub.Object, NullLogger<HistoryApprovalRule>.Instance);
-        Service = new HistoryService(approved, repository, cleanup, Members, Relay, Membership, Hub.Object, NullLogger<HistoryService>.Instance);
-        Ingest = new HistoryIngest(approved, repository, cleanup, Members, Relay, NullLogger<HistoryIngest>.Instance);
+        var cleanup = new HistoryCleanup(repository, NullLogger<HistoryCleanup>.Instance);
+        Rule = new HistoryApprovalRule(isOn: true, cleanup, Hub.Object, NullLogger<HistoryApprovalRule>.Instance);
+        Service = new HistoryService(approved, repository, cleanup, Stamps, Relay, Membership, Hub.Object, NullLogger<HistoryService>.Instance);
+        Ingest = new HistoryIngest(approved, repository, cleanup, Relay, NullLogger<HistoryIngest>.Instance);
         if (connected) Connect();
     }
 
@@ -182,28 +184,58 @@ internal sealed class HistoryFixture : IDisposable
     public Task FeedDirectChannelAsync(KeyedConversationId directSide, Person from, uint id, long at)
         => FeedWebAsync(WebTopic.ForChannel(WebTopic.Text, directSide.ChannelId!, from.PublicKey), id, at);
 
-    /// <summary>A member says in the channel that they made this link; <paramref name="link"/> is what the header says, null for no header.</summary>
-    public Task FeedShareAsync(KeyedConversationId directSide, Person from, uint id, long at, string? link)
-    {
-        var props = Props(RelayProperties.SourceWebProven, at, from.Key);
-        if (link is not null) props[AppHeaders.Link] = link;
-        return FeedAsync(WebTopic.ForChannel(WebTopic.Share, directSide.ChannelId!, from.PublicKey).Topic, WebPayload(id), props);
-    }
+    /// <summary>A member says in the channel that they made a link.</summary>
+    public Task FeedShareAsync(KeyedConversationId directSide, Person from, uint id, long at)
+        => FeedWebAsync(WebTopic.ForChannel(WebTopic.Share, directSide.ChannelId!, from.PublicKey), id, at);
 
     // ---- What a person's app asks ----
 
-    /// <summary>The person's app syncs with these conversations: where it joins the channels among them that are approved.</summary>
+    /// <summary>
+    /// The person's app syncs with these conversations, as it does at every connect. It names each channel by its Direct side as well, shows the stamps
+    /// it has and keeps the ones it gets. That is where a newcomer begins.
+    /// </summary>
     public async Task<HistorySyncResponse> SyncAsync(Person who, params KeyedConversationId[] conversations)
     {
-        var sync = await Service.SyncAsync(who.Caller, Chans.Sync(who, conversations));
+        await StampAsync(who, conversations);
+        var sync = await Service.SyncAsync(who.Caller, Chans.Sync(who, conversations) with { Stamps = StampsOf(who, conversations) });
         Assert.True(sync.IsOk);
         return sync.Value;
+    }
+
+    /// <summary>The app opens a link to a channel, or several, and syncs.</summary>
+    public Task OpenAsync(Person who, KeyedConversationId channel, params string[] links) => StampAsync(who, [channel], links);
+
+    private async Task StampAsync(Person who, KeyedConversationId[] conversations, params string[] links)
+    {
+        foreach (var channel in DirectSidesOf(conversations))
+        {
+            var sync = await Service.SyncAsync(who.Caller, new HistorySyncRequest([Chans.Entry(who, channel)],
+                [.. StampsOf(who, [channel]), .. links.Select(l => new ShownStamp(channel.ToString(), l))]));
+            Assert.True(sync.IsOk);
+            Apps[(who.Key, channel)] = Assert.Single(sync.Value.Stamps).Stamp;
+        }
+    }
+
+    /// <summary>The channels of these sides, by their Direct sides. A channel no test made has none.</summary>
+    private static IEnumerable<KeyedConversationId> DirectSidesOf(IEnumerable<KeyedConversationId> sides)
+        => sides.Where(s => !s.IsMessage && Chans.IsMade(s)).Select(Chans.DirectSide).Distinct();
+
+    /// <summary>The stamps this person's app has for these channels.</summary>
+    public ShownStamp[] StampsOf(Person who, params KeyedConversationId[] conversations)
+        => [.. DirectSidesOf(conversations).Where(c => Apps.ContainsKey((who.Key, c))).Select(c => new ShownStamp(c.ToString(), Apps[(who.Key, c)]))];
+
+    /// <summary>A page as the person's app asks for it: with its stamps, after a sync for a channel it has none for.</summary>
+    public async Task<HistoryResult<HistoryPageResponse>> PageAsync(Person who, HistoryPageRequest request)
+    {
+        var ids = request.Conversations.Select(c => KeyedConversationId.TryParse(c?.Id, out var id) ? id : null).OfType<KeyedConversationId>().ToArray();
+        if (Relay.NowMs is not null && !Link.Down) await StampAsync(who, [.. DirectSidesOf(ids).Where(c => !Apps.ContainsKey((who.Key, c)))]);
+        return await Service.PageAsync(who.Caller, request with { Stamps = StampsOf(who, ids) });
     }
 
     /// <summary>Everything stored of these conversations that this person is given.</summary>
     public async Task<IReadOnlyList<HistoryPacket>> AllAsync(Person who, params KeyedConversationId[] conversations)
     {
-        var page = await Service.PageAsync(who.Caller, new HistoryPageRequest(conversations.Select(c => Chans.Entry(who, c)).ToArray(), 0, null, 500));
+        var page = await PageAsync(who, new HistoryPageRequest(conversations.Select(c => Chans.Entry(who, c)).ToArray(), 0, null, 500));
         Assert.True(page.IsOk);
         return page.Value.Packets;
     }
@@ -216,6 +248,5 @@ internal sealed class HistoryFixture : IDisposable
     {
         Link.Dispose();
         if (_ownsStore) Store.Dispose();
-        if (_ownsState) Directory.Delete(State, recursive: true);
     }
 }

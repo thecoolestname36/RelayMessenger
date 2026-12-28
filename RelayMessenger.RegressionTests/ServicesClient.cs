@@ -98,7 +98,9 @@ internal sealed class ServicesClient : IDisposable
         ApprovalRequestBody b => ServicesJson.Serialize(b),
         ApprovalStatusRequest b => ServicesJson.Serialize(b),
         ApprovalBody b => ServicesJson.Serialize(b),
+        HistorySyncRequest b => ServicesJson.Serialize(b),
         HistoryPageRequest b => ServicesJson.Serialize(b),
+        HistoryLinkRequest b => ServicesJson.Serialize(b),
         PushRegistration b => ServicesJson.Serialize(b),
         _ => throw new ArgumentException("Unsupported body type " + body.GetType().Name),
     };

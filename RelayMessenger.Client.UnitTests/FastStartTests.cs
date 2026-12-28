@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
+using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Views;
 using Xunit;
 
@@ -185,4 +186,96 @@ public class FastStartTests
     }
 
     private static string ClientFolder([CallerFilePath] string here = "") => Path.Combine(Path.GetDirectoryName(here)!, "..", "RelayMessenger.Client");
+
+    // ---- What deletes or confirms waits for what is still being read (finding of 2026-12-28) ----
+
+    /// <summary>Ann, with Bobby's chat read and Sam's request waiting. Her app starts again, and the messages are not read yet.</summary>
+    private async Task<(DirectPeer Ann, DirectPeer Bob, DirectPeer Sam, Task Start)> WithARequestAsync()
+    {
+        var (ann, bob, sam) = (await DirectPeer.StartAsync(_relay, "Ann"), await DirectPeer.StartAsync(_relay, "Bobby"), await DirectPeer.StartAsync(_relay, "Sam"));
+        ann.Know(bob); bob.Know(ann); ann.OpenThread(bob); bob.OpenThread(ann);
+        sam.Know(ann); sam.OpenThread(ann);
+        await bob.Router.SendDirectTextAsync(ann.Me.NodeNum, "see you there");
+        await sam.Router.SendDirectTextAsync(ann.Me.NodeNum, "hello, do you know me?");
+        await Until(() => ann.Thread(bob).Count == 1 && ann.Conversations.IsRequest(sam.Me.NodeNum) && ann.Thread(sam).Count == 1);
+        ann.Conversations.MarkRead(ConversationKey.ForDirect(bob.Me.NodeNum));
+        await ann.Conversations.SaveListAsync();
+        ann.Store.Reading = new TaskCompletionSource();
+        await ann.ReloadAsync(start: false);
+        var start = ann.Router.StartAsync();
+        await ann.Router.WhenListReadyAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(ann.Router.IsRestored);
+        return (ann, bob, sam, start);
+    }
+
+    private static int UnreadOf(DirectPeer ann, DirectPeer peer) => ann.Conversations.GetConversations().SingleOrDefault(c => c.Key == ConversationKey.ForDirect(peer.Me.NodeNum))?.UnreadCount ?? -1;
+
+    [Fact]
+    public async Task ARequestDeniedWhileTheMessagesAreRead_StaysDenied_AndTheOtherChatsStayRead()
+    {
+        var (ann, bob, sam, start) = await WithARequestAsync();
+        var deny = ann.Conversations.DenyRequestAsync(sam.Me.NodeNum);
+        Assert.False(deny.IsCompleted);
+        ann.Store.Reading!.SetResult();
+        await start; await deny;
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Empty(ann.Thread(sam));
+            Assert.False(ann.Conversations.IsRequest(sam.Me.NodeNum));
+            Assert.Equal((-1, 0), (UnreadOf(ann, sam), UnreadOf(ann, bob)));
+            ann.Store.Reading = null;
+            await ann.ReloadAsync(); // and at the next start
+        }
+    }
+
+    [Fact]
+    public async Task ARequestApprovedWhileTheMessagesAreRead_IsConfirmedToItsSender()
+    {
+        var (ann, _, sam, start) = await WithARequestAsync();
+        var approve = ann.Conversations.ApproveRequestAsync(sam.Me.NodeNum);
+        ann.Store.Reading!.SetResult();
+        await start; await approve;
+        await Until(() => sam.Thread(ann).Single().Receipt == Receipt.Delivered);
+        Assert.False(ann.Conversations.IsRequest(sam.Me.NodeNum));
+    }
+
+    [Fact]
+    public async Task AChannelReplacedWhileTheMessagesAreRead_DoesNotGetTheOldOnesMessages()
+    {
+        var ann = await DirectPeer.StartAsync(_relay, "Ann");
+        await ann.Channels.JoinAsync([new ChannelConfig("Hikers", Convert.ToBase64String(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }))]);
+        await ann.Router.SendTextAsync("in the old one", "Hikers");
+        await ann.Router.SendTextAsync("elsewhere", "LongFast");
+        await ann.Conversations.SaveListAsync();
+        ann.Store.Reading = new TaskCompletionSource();
+        await ann.ReloadAsync(start: false);
+        var start = ann.Router.StartAsync();
+        await ann.Router.WhenListReadyAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await ann.Channels.JoinAsync([new ChannelConfig("Hikers", Convert.ToBase64String(new byte[] { 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9 }))], replace: true);
+        ann.Store.Reading!.SetResult();
+        await start;
+        await Until(() => ann.Channel("Hikers").Count == 0);
+        Assert.Single(ann.Channel("LongFast"));
+        ann.Store.Reading = null;
+        await ann.ReloadAsync();
+        Assert.Empty(ann.Channel("Hikers"));
+    }
+
+    [Fact]
+    public async Task TheAnswerToARequest_IsAnOutline_UntilItCanBeGiven()
+    {
+        var (ann, _, sam, start) = await WithARequestAsync();
+        var view = new ViewHost();
+        view.Nav.OpenConversation(ConversationKey.ForDirect(sam.Me.NodeNum));
+        var html = await view.RenderAsync<ConversationsView>(ann);
+        Assert.Contains("data-testid=\"request-skeleton\"", html);
+        Assert.DoesNotContain("request-deny", html);
+        Assert.DoesNotContain("request-approve", html);
+        ann.Store.Reading!.SetResult();
+        await start;
+        html = await view.RenderAsync<ConversationsView>(ann);
+        Assert.DoesNotContain("request-skeleton", html);
+        Assert.Contains("request-deny", html);
+        Assert.Contains("request-approve", html);
+    }
 }

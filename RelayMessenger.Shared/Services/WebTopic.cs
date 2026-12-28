@@ -38,8 +38,8 @@ public sealed record WebTopic
     public const string NodeInfo = "nodeinfo";
 
     /// <summary>
-    /// A member made a link to the channel whose history begins here (<see cref="HistoryLink"/>). The members see it as a line in the thread;
-    /// to History it is the stamp the link is checked against. Channels only. Never alerts.
+    /// A member made a link to the channel whose history begins here (docs/history-link-plan.md). The members see it as a line in the thread; its
+    /// time is the one History signs for the link (<see cref="HistoryStamp"/>). Channels only. Never alerts.
     /// </summary>
     public const string Share = "share";
 

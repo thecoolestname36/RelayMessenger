@@ -27,7 +27,7 @@ public sealed class StoreOutageTests
         f.Link.Down = true;
         await f.FeedChannelAsync(Fast, 1, 2, HistoryFixture.Epoch + 20); // does not throw
         Assert.Equal(503, (await f.Service.SyncAsync(Alice.Caller, Chans.Sync(Alice, Fast))).Failure!.Status);
-        Assert.Equal(503, (await f.Service.PageAsync(Alice.Caller, PageFast(Alice))).Failure!.Status);
+        Assert.Equal(503, (await f.PageAsync(Alice, PageFast(Alice))).Failure!.Status);
         Assert.Equal(503, (await f.Service.OverviewAsync()).Failure!.Status);
         Assert.Equal(503, (await f.Service.PurgeAsync(new AdminPurgeBody(Everything: true))).Failure!.Status);
         f.Connect(HistoryFixture.Epoch + 25); // a relay reconnect meanwhile does not throw either
@@ -46,7 +46,7 @@ public sealed class StoreOutageTests
         await before.SyncAsync(Alice, Fast);
         await before.FeedChannelAsync(Fast, 1, 1, HistoryFixture.Epoch + 10);
 
-        using var after = new HistoryFixture(connected: false, store: before.Store, state: before.State);
+        using var after = new HistoryFixture(connected: false, store: before.Store, before: before);
         after.Approvals.Add(ApprovalKinds.History, Fast, Chans.DirectSide(Fast)); // Access has it saved
         after.Connect(HistoryFixture.Epoch + 60_000);
         await after.Service.TidyAsync(); // deletes nothing of it

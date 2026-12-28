@@ -1,7 +1,8 @@
 // FS: a start draws the conversation list as it was saved, and it is the real one: a tap opens a conversation. Nodes, messages and the libraries of the
-// connection come after it. A page shows its outline on its first opening (Shared/PageSkeleton), and only then. Reading the messages is held up here, so the
-// order does not depend on how fast this computer is.
-import { open, sleep, ok, done, closeAll, radio, A_URL } from './lib.mjs';
+// connection come after it. A page shows its outline on its first opening (Shared/PageSkeleton), and only then. What decides about messages (a request's
+// answer, replacing a channel) waits for them. Reading the messages is held up here, so the order does not depend on how fast this computer is.
+import crypto from 'node:crypto';
+import { open, sleep, ok, done, closeAll, radio, identity, openCard, say, directChannel, A_URL } from './lib.mjs';
 
 const J = JSON.stringify, run = Date.now().toString(36);
 const HOLD = `try {
@@ -90,6 +91,46 @@ await A.waitFor('window.__held > 0', 15000);
 const listed = await cards();
 await A.ev('window.__go(); true');
 ok('FS.10 what is deleted leaves the saved list at once: the next start never shows it', had && !left.includes(`fs one ${run}`) && !listed.some(c => c.includes(`fs one ${run}`)), J([had, listed]));
-await A.ev(`sessionStorage.removeItem('hold59'); true`);
+
+// ---- What decides about messages waits for them: done before, it would be undone by what comes from the device ----
+const me = await identity(A), asks = `fs asks ${run}`, has = t => `[...document.querySelectorAll('.conv-card')].find(c => c.innerText.includes(${J(t)}))`;
+radio('nodeinfo', 'canon', `FA-${run}`, `Asker ${run}`);
+radio('dm', 'canon', `FA-${run}`, me.node.slice(1), me.pub, asks);
+await A.tab('Conversations');
+const waits = await A.waitFor(`!!${has(asks)}`, 15000);
+await sleep(3500);
+await reload(true);
+await A.waitFor('window.__held > 0', 15000);
+await A.ev(`${has(asks)}.click(); true`);
+await A.waitFor(`!!document.querySelector('[data-testid=request-skeleton], [data-testid=request-deny]')`, 10000);
+const boxOf = q => A.ev(`(() => { const r = document.querySelector(${J(q)})?.getBoundingClientRect(); return r ? [r.x, r.y, r.width, r.height].map(Math.round) : null; })()`);
+const bar = await A.ev(`({ outline: !!document.querySelector('[data-testid=request-skeleton]'), buttons: document.querySelectorAll('[data-testid=request-deny], [data-testid=request-approve]').length })`), barAt = await boxOf('[data-testid=request-skeleton]');
+await A.ev('window.__go(); true');
+const buttons = await A.waitFor(`!!document.querySelector('[data-testid=request-deny]') && !document.querySelector('[data-testid=request-skeleton]')`, 15000), realAt = await boxOf('.conv-request');
+await A.ev(`document.querySelector('[data-testid=request-deny]')?.click(); true`); await sleep(3500);
+const denied = !(await cards()).some(c => c.includes(asks));
+await reload(false); await sleep(3000);
+ok('FS.11 a request opened while the messages are still being read shows the outline of its buttons, where they then are; they come with the messages, and what is denied then stays away at the next start',
+  waits && bar.outline && bar.buttons === 0 && buttons && near(barAt, realAt, 4) && denied && !(await cards()).some(c => c.includes(asks)), J([waits, bar, barAt, realAt, buttons, denied, await cards()]));
+
+const RIDGE = `Ridge${run.slice(-4)}`, OLD = crypto.randomBytes(32), NEW = crypto.randomBytes(32), bytes = (tag, b) => Buffer.concat([Buffer.from([tag, b.length]), b]);
+const psk = `JSON.parse(localStorage.getItem('mesh_channels')).find(c => c.Name === ${J(RIDGE)})?.Psk`;
+await A.ev(`(() => { const c = JSON.parse(localStorage.getItem('mesh_channels')); c.push(${J(directChannel(RIDGE, OLD.toString('base64')))}); localStorage.setItem('mesh_channels', JSON.stringify(c)); return true; })()`);
+await reload(false); await openCard(A, RIDGE); await say(A, 'of the old one'); await sleep(3500);
+await A.ev(`sessionStorage.setItem('hold59', '1'); sessionStorage.removeItem('rm_view'); true`);
+await A.send('Page.navigate', { url: 'about:blank' });
+await A.send('Page.navigate', { url: `${A_URL}#channel=${bytes(0x0a, Buffer.concat([bytes(0x12, NEW), bytes(0x1a, Buffer.from(RIDGE))])).toString('base64url')}` });
+await A.waitFor(`window.__held > 0 && !!document.querySelector('[data-testid=invite-replace]')`, 60000);
+await A.ev(`document.querySelector('[data-testid=invite-replace]').click(); true`); await sleep(1000);
+const held = await A.ev(`({ word: document.querySelector('[data-testid=invite-replace]')?.innerText.trim() ?? null, off: document.querySelector('[data-testid=invite-replace]')?.disabled ?? null, old: ${psk} === ${J(OLD.toString('base64'))} })`);
+await A.ev('window.__go(); true');
+const replaced = await A.waitFor(`${psk} === ${J(NEW.toString('base64'))} && !document.querySelector('[data-testid=invite-replace]')`, 15000);
+await sleep(3500);
+const now = await thread();
+await reload(false); await sleep(2000); await openCard(A, RIDGE);
+const next = await thread();
+ok('FS.12 Replace, tapped on a link that started the app, says "Replacing…" until the messages are read; the old channel\'s messages are gone then, also at the next start',
+  held.word === 'Replacing…' && held.off === true && held.old && replaced && now.title === RIDGE && now.texts.length === 0 && next.title === RIDGE && next.texts.length === 0, J([held, replaced, now, next]));
+await A.ev(`sessionStorage.removeItem('hold59'); localStorage.setItem('mesh_channels', JSON.stringify(JSON.parse(localStorage.getItem('mesh_channels')).filter(c => c.Name !== ${J(RIDGE)}))); true`);
 await A.close();
 done();

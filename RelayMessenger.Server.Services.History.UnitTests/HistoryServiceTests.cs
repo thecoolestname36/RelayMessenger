@@ -27,7 +27,7 @@ public sealed class HistoryServiceTests
         using var f = new HistoryFixture(connected: false);
         var sync = await f.Service.SyncAsync(Alice.Caller, Chans.Sync(Alice, Fast));
         Assert.Equal((503, ServicesErrors.NotReady), (sync.Failure!.Status, sync.Failure.Code));
-        var page = await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast]));
+        var page = await f.PageAsync(Alice, Page(Alice, [Fast]));
         Assert.Equal(503, page.Failure!.Status);
         f.Connect();
         Assert.True((await f.Service.SyncAsync(Alice.Caller, new HistorySyncRequest([]))).IsOk);
@@ -122,16 +122,16 @@ public sealed class HistoryServiceTests
         await f.ApproveAsync(hikingDirect);
         await f.SyncAsync(Alice, Fast, hikingDirect);
         for (uint i = 1; i <= 5; i++) { await f.FeedChannelAsync(Fast, 1, i, at: i * 100); await f.FeedDirectChannelAsync(hikingDirect, Bob, 100 + i, at: i * 100 + 50); }
-        var all = await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, hikingDirect]));
+        var all = await f.PageAsync(Alice, Page(Alice, [Fast, hikingDirect]));
         Assert.Equal([550, 500, 450, 400, 350, 300, 250, 200, 150, 100], all.Value!.Packets.Select(p => p.RelayTimeMs));
         Assert.False(all.Value.More);
 
-        var first = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, hikingDirect], limit: 4))).Value!;
+        var first = (await f.PageAsync(Alice, Page(Alice, [Fast, hikingDirect], limit: 4))).Value!;
         Assert.Equal([550, 500, 450, 400], first.Packets.Select(p => p.RelayTimeMs));
         Assert.True(first.More);
-        var second = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, hikingDirect], before: first.NextBeforeMs, limit: 4))).Value!;
+        var second = (await f.PageAsync(Alice, Page(Alice, [Fast, hikingDirect], before: first.NextBeforeMs, limit: 4))).Value!;
         Assert.Equal([350, 300, 250, 200], second.Packets.Select(p => p.RelayTimeMs));
-        var third = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast, hikingDirect], before: second.NextBeforeMs, limit: 4))).Value!;
+        var third = (await f.PageAsync(Alice, Page(Alice, [Fast, hikingDirect], before: second.NextBeforeMs, limit: 4))).Value!;
         Assert.Equal([150, 100], third.Packets.Select(p => p.RelayTimeMs));
         Assert.False(third.More);
     }
@@ -144,7 +144,7 @@ public sealed class HistoryServiceTests
         await f.ApproveAsync(Hiking);
         await f.SyncAsync(Alice, Fast, Hiking);
         for (uint i = 1; i <= 5; i++) { await f.FeedChannelAsync(Fast, 1, i, at: i * 100); await f.FeedChannelAsync(Hiking, 2, 100 + i, at: i * 100 + 50); }
-        var r = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Entry(Alice, Fast), Chans.Entry(Alice, Hiking)], 200, 450, 500));
+        var r = await f.PageAsync(Alice, new HistoryPageRequest([Chans.Entry(Alice, Fast), Chans.Entry(Alice, Hiking)], 200, 450, 500));
         Assert.Equal([450, 400, 350, 300, 250], r.Value!.Packets.Select(p => p.RelayTimeMs));
     }
 
@@ -155,7 +155,7 @@ public sealed class HistoryServiceTests
         await f.ApproveAsync(Fast);
         await f.SyncAsync(Alice, Fast);
         await f.FeedChannelAsync(Fast, 1, 1, at: HistoryFixture.Epoch + 77);
-        var r = (await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast]))).Value!;
+        var r = (await f.PageAsync(Alice, Page(Alice, [Fast]))).Value!;
         var p = Assert.Single(r.Packets);
         Assert.Equal(TestEnvelope.ChannelTopic("LongFast"), p.Topic);
         Assert.Equal(TestEnvelope.Channel(1, 1, "LongFast", Fast.ChannelHash), p.Payload);
@@ -172,10 +172,10 @@ public sealed class HistoryServiceTests
         Assert.Single(await f.AllAsync(Alice, dm));
         Assert.Single(await f.AllAsync(Bob, dm));
 
-        var carol = await f.Service.PageAsync(Carol.Caller, Page(Carol, [dm]));
+        var carol = await f.PageAsync(Carol, Page(Carol, [dm]));
         Assert.Equal((403, ServicesErrors.Forbidden), (carol.Failure!.Status, carol.Failure.Code));
         // one foreign conversation refuses the whole request: no packets leak next to a legitimate entry
-        var mixed = await f.Service.PageAsync(Carol.Caller, Page(Carol, [Fast, dm]));
+        var mixed = await f.PageAsync(Carol, Page(Carol, [Fast, dm]));
         Assert.Equal(403, mixed.Failure!.Status);
     }
 
@@ -194,11 +194,11 @@ public sealed class HistoryServiceTests
         foreach (var (side, other) in new[] { (Fast, direct), (direct, Fast) })
             foreach (var proof in new string?[] { null, Chans.Proof(Bob, side), Chans.Proof(Alice, Hiking), Chans.Proof(Alice, other), "", new string('A', 88) })
             {
-                var r = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([new ConversationProof(side.ToString(), proof)], 0, null, 500));
+                var r = await f.PageAsync(Alice, new HistoryPageRequest([new ConversationProof(side.ToString(), proof)], 0, null, 500));
                 Assert.Equal((403, ServicesErrors.Forbidden), (r.Failure!.Status, r.Failure.Code));
             }
         // one entry without a certificate refuses the whole request, a good entry next to it does not help
-        var mixed = await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([Chans.Entry(Alice, Fast), new ConversationProof(Hiking.ToString())], 0, null, 500));
+        var mixed = await f.PageAsync(Alice, new HistoryPageRequest([Chans.Entry(Alice, Fast), new ConversationProof(Hiking.ToString())], 0, null, 500));
         Assert.Equal(403, mixed.Failure!.Status);
     }
 
@@ -210,7 +210,7 @@ public sealed class HistoryServiceTests
     public async Task Page_RejectsMalformedRequests(int limit, long after, long? before)
     {
         using var f = new HistoryFixture();
-        var r = await f.Service.PageAsync(Alice.Caller, Page(Alice, [Fast], after, before, limit));
+        var r = await f.PageAsync(Alice, Page(Alice, [Fast], after, before, limit));
         Assert.Equal(ServicesErrors.BadRequest, r.Failure!.Code);
     }
 
@@ -218,8 +218,8 @@ public sealed class HistoryServiceTests
     public async Task Page_RejectsAnUnparseableConversation_AndTooMany()
     {
         using var f = new HistoryFixture();
-        Assert.Equal(400, (await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest([new ConversationProof("nonsense")], 0, null, 10))).Failure!.Status);
-        Assert.Equal(400, (await f.Service.PageAsync(Alice.Caller, new HistoryPageRequest(Enumerable.Repeat(Chans.Entry(Alice, Fast), 201).ToArray(), 0, null, 10))).Failure!.Status);
+        Assert.Equal(400, (await f.PageAsync(Alice, new HistoryPageRequest([new ConversationProof("nonsense")], 0, null, 10))).Failure!.Status);
+        Assert.Equal(400, (await f.PageAsync(Alice, new HistoryPageRequest(Enumerable.Repeat(Chans.Entry(Alice, Fast), 201).ToArray(), 0, null, 10))).Failure!.Status);
     }
 
     // ---- what is approved, by the whole id ----
@@ -282,10 +282,10 @@ public sealed class HistoryServiceTests
         Assert.Equal([30L, 10L], (await f.AllAsync(Alice, open, direct)).Select(p => p.RelayTimeMs));
         Assert.Equal([10L], (await f.AllAsync(Carol, open)).Select(p => p.RelayTimeMs)); // she names it, that is all it takes
         // its Direct side takes a certificate, as any
-        Assert.Equal(403, (await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(direct.ToString())], 0, null, 10))).Failure!.Status);
+        Assert.Equal(403, (await f.PageAsync(Carol, new HistoryPageRequest([new ConversationProof(direct.ToString())], 0, null, 10))).Failure!.Status);
         // and a hash that is not the name's own names no unencrypted channel
         var wrong = KeyedConversationId.Channel("Open", (byte)(open.ChannelHash ^ 1), ChannelKeyId.Keyless);
-        Assert.Equal(403, (await f.Service.PageAsync(Carol.Caller, new HistoryPageRequest([new ConversationProof(wrong.ToString())], 0, null, 10))).Failure!.Status);
+        Assert.Equal(403, (await f.PageAsync(Carol, new HistoryPageRequest([new ConversationProof(wrong.ToString())], 0, null, 10))).Failure!.Status);
     }
 
     [Fact]

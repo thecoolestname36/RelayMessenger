@@ -163,35 +163,25 @@ public class AppHeaderTests
     }
 
     [Fact]
-    public async Task AppLink_IsKeptOnAMembersShareOnly_AndNoMemberIsHandedIt()
+    public async Task OnWeb_NoAppHeaderIsKept_WhateverTheKind()
     {
         await using var relay = await TestRelay.StartAsync();
-        var (ann, ben) = (TestIdentity.Create(), TestIdentity.Create());
+        var ann = TestIdentity.Create();
         var hikers = WebDirect.Channel("Hikers");
-        var (sender, member, service) = (await relay.WebAsync(ann), await relay.WebAsync(ben), await relay.ServiceAsync());
+        var (sender, service) = (await relay.WebAsync(ann), await relay.ServiceAsync());
         await sender.JoinAsync(hikers);
-        await member.JoinAsync(hikers);
-        foreach (var kind in new[] { WebTopic.Share, WebTopic.Text }) await service.SubscribeAsync(WebTopic.ServiceFilter(WebTopic.Channel, kind));
-        await service.SubscribeAsync();
-
-        foreach (var kind in new[] { WebTopic.Share, WebTopic.Text })
+        string[] kinds = [WebTopic.Share, WebTopic.Text];
+        foreach (var kind in kinds)
         {
+            await service.SubscribeAsync(WebTopic.ServiceFilter(WebTopic.Channel, kind));
             var message = new MqttApplicationMessageBuilder().WithTopic(WebDirect.Topic(kind, hikers, ann).Topic).WithPayload(WebDirect.Payload())
                 .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce);
-            foreach (var name in new[] { AppHeaders.Link, AppHeaders.Kind, AppHeaders.To, AppHeaders.Channel }) message.WithUserProperty(name, (ReadOnlyMemory<byte>)Encoding.UTF8.GetBytes(Key64));
+            foreach (var name in new[] { AppHeaders.Kind, AppHeaders.To, AppHeaders.Channel, "app-link" }) message.WithUserProperty(name, (ReadOnlyMemory<byte>)Encoding.UTF8.GetBytes(Key64));
             Assert.True((await sender.Client.PublishAsync(message.Build())).IsSuccess);
         }
-        await PublishWithAsync(sender, TestRelay.TopicOf(), ann.Node, 1, (AppHeaders.Link, Key64));
-        await member.WaitForWebAsync(2);
-        await service.WaitForWebAsync(2);
-        await service.WaitForMeshAsync(1);
-
-        var share = service.WebMessages().Single(m => m.Topic.Contains("/share/"));
-        Assert.Equal((Key64, Convert.ToBase64String(ann.PublicKey)), (share.Get(AppHeaders.Link), share.Get(RelayProperties.Key))); // who made the link is proven
-        Assert.Equal([AppHeaders.Link], Names(share));
-        Assert.Empty(Names(service.WebMessages().Single(m => m.Topic.Contains("/text/"))));
-        Assert.Empty(Names(service.Mesh().Single()));
-        Assert.All(member.WebMessages(), m => Assert.Empty(Names(m)));
+        await service.WaitForWebAsync(kinds.Length);
+        Assert.All(service.WebMessages(), m => Assert.Empty(Names(m)));
+        Assert.All(service.WebMessages(), m => Assert.Equal(Convert.ToBase64String(ann.PublicKey), m.Get(RelayProperties.Key))); // who said it is proven all the same
     }
 
     [Fact]

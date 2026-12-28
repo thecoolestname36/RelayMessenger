@@ -13,13 +13,28 @@ namespace RelayMessenger.RegressionTests;
 internal static class WebCommands
 {
     /// <summary>
-    /// <c>webstream</c>: pages a channel's whole stored history from <c>POST /history/page</c> newest first, <paramref name="starts"/>
+    /// <c>webstream</c>: pages a conversation's whole stored history from <c>POST /history/page</c> newest first, <paramref name="starts"/>
     /// times over (as a client that keeps re-syncing would). Prints <c>paged: N starts, P packets per start</c> (exit 0, the
     /// counts equal), <c>paged: ... counts differ ...</c> or the first refusal (exit 4).
+    /// <para>
+    /// As an app it syncs first: <paramref name="channel"/>, the Direct side of the channel that <paramref name="conversation"/> is a side of
+    /// (null for a message), gets this identity a stamp from the server, from now on or from the one it shows, and the pages are asked with it.
+    /// With <paramref name="stamps"/> it keeps them for the next call, as an app does; <paramref name="shown"/> is shown in place of the kept one.
+    /// </para>
     /// </summary>
-    public static async Task<int> PageAllAsync(string conversation, string? proof, byte[] key, int starts)
+    public static async Task<int> PageAllAsync(byte[] key, ConversationProof conversation, ConversationProof? channel, int starts, StampFile? stamps, string? shown)
     {
         using var services = await ServicesClient.ConnectAsync(key);
+        ShownStamp[] mine = [];
+        if (channel is not null)
+        {
+            var has = shown ?? stamps?.Of(channel.Id);
+            var (_, synced) = await services.PostAsync<HistorySyncResponse>(ServicesRoutes.HistorySync,
+                new HistorySyncRequest([channel], has is null ? null : [new ShownStamp(channel.Id, has)]));
+            if (synced is null) { Console.WriteLine($"refused before the first page: {services.Refusal}"); return 4; }
+            mine = synced.Stamps;
+            foreach (var stamp in mine) stamps?.Keep(stamp);
+        }
         var counts = new List<int>();
         for (var start = 1; start <= starts; start++)
         {
@@ -27,9 +42,9 @@ internal static class WebCommands
             long? before = null;
             while (true)
             {
-                var (status, page) = await services.PostAsync<HistoryPageResponse>(ServicesRoutes.HistoryPage,
-                    new HistoryPageRequest([new ConversationProof(conversation, proof)], 0, before, ServicesLimits.MaxPageLimit));
-                if (page is null) { Console.WriteLine($"refused at start {start} after {count} packets: HTTP {(int)status}"); return 4; }
+                var (_, page) = await services.PostAsync<HistoryPageResponse>(ServicesRoutes.HistoryPage,
+                    new HistoryPageRequest([conversation], 0, before, ServicesLimits.MaxPageLimit, mine));
+                if (page is null) { Console.WriteLine($"refused at start {start} after {count} packets: {services.Refusal}"); return 4; }
                 count += page.Packets.Length;
                 if (!page.More || page.Packets.Length == 0) break;
                 before = page.Packets.Min(p => p.RelayTimeMs) - 1;
@@ -39,6 +54,28 @@ internal static class WebCommands
         var same = counts.Distinct().Count() == 1;
         Console.WriteLine($"paged: {starts} starts, {counts[^1]} packets per start{(same ? "" : " (counts differ: " + string.Join(',', counts) + ")")}");
         return same ? 0 : 4;
+    }
+
+    /// <summary>
+    /// <c>weblink</c>: says in a Direct channel that a link was made, as a member's app does, and gets the stamp for it from the server
+    /// (<c>POST /history/links</c>). Prints <c>stamp TEXT</c>, which goes behind <c>history=</c> in the channel's link, or <c>refused: ...</c> (exit 3).
+    /// </summary>
+    public static async Task<int> LinkAsync(byte[] key, (string Name, byte[] Key) channel)
+    {
+        using var session = await WebSession.ConnectAsync(key);
+        if (await session.HoldAsync(channel.Name, channel.Key) is { } refusal) { Console.WriteLine($"refused: {refusal}"); return 3; }
+        var (id, refused) = await session.ShareAsync();
+        if (refused is not null) { Console.WriteLine($"refused: {refused}"); return 3; }
+        using var services = await ServicesClient.ConnectAsync(key);
+        var request = new HistoryLinkRequest(DirectSide(channel, services.PublicKeyBytes), id);
+        for (var attempt = 0; attempt < 40; attempt++) // History files what the relay passes on a moment later
+        {
+            var (status, answer) = await services.PostAsync<HistoryLinkResponse>(ServicesRoutes.HistoryLinks, request);
+            if (answer is not null) { Console.WriteLine($"stamp {answer.Stamp}"); return 0; }
+            if (status != HttpStatusCode.NotFound) break;
+            await Task.Delay(250);
+        }
+        return Refused(services);
     }
 
     /// <summary>

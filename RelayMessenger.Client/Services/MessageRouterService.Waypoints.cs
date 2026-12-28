@@ -293,8 +293,8 @@ public sealed partial class MessageRouterService
 
     private void SettlePin(uint sendId, Func<PinPlace, PinPlace> change)
     {
-        // A failed one too: our own copy can still come back, which shows that the relay has it.
-        if (Pins.Sent(sendId) is not var (pin, place) || place.State is not (PinSend.Sending or PinSend.Failed)) return;
+        // One that was given up too: our own copy can still come back, which shows that the relay has it.
+        if (Pins.Sent(sendId) is not var (pin, place) || place.State is not (PinSend.Sending or PinSend.Unconfirmed or PinSend.Failed)) return;
         Pins.Update(pin.Id, place.Conversation, change);
         OnSendQueueChanged?.Invoke();
     }
@@ -303,13 +303,14 @@ public sealed partial class MessageRouterService
         ? p with { State = PinSend.FellBack, OnWeb = true }
         : p with { State = PinSend.Sent });
 
-    private void PinWebGivenUp(uint sendId) => SettlePin(sendId, p => p with { State = p.Refused != BroadcastRefusal.None ? PinSend.NotSent : PinSend.Failed });
+    private void PinWebGivenUp(uint sendId, bool unconfirmed)
+        => SettlePin(sendId, p => p with { State = unconfirmed ? PinSend.Unconfirmed : p.Refused != BroadcastRefusal.None ? PinSend.NotSent : PinSend.Failed });
 
     /// <summary>
     /// A pin of ours was given up on <c>msh/</c>. Refused, it goes Direct under the same id, in a channel to its members, in a message only to
     /// somebody who was seen on the web app; else nobody has it. Either way the map says so, because the user sent it by hand.
     /// </summary>
-    private void PinGivenUp(uint sendId, BroadcastRefusal refusal)
+    private void PinGivenUp(uint sendId, BroadcastRefusal refusal, bool unconfirmed)
     {
         if (Pins.Sent(sendId) is not var (pin, place) || place.State != PinSend.Sending) return;
         WebPublish? web = null;
@@ -322,7 +323,7 @@ public sealed partial class MessageRouterService
             else if (ResolveChannel(place.Channel) is var channel && NoWebChannel(channel) is null)
                 web = SealFor(me, channel, WebTopic.Pin, sendId, WebContent(me, pin.Id, content));
         }
-        SettlePin(sendId, p => refusal == BroadcastRefusal.None ? p with { State = PinSend.Failed }
+        SettlePin(sendId, p => refusal == BroadcastRefusal.None ? p with { State = unconfirmed ? PinSend.Unconfirmed : PinSend.Failed }
             : web is not null ? p with { Mode = DeliveryMode.Direct, Refused = refusal }
             : p with { State = p.OnWeb ? PinSend.FellBack : PinSend.NotSent, Refused = refusal });
         if (web is not null) _outbound.EnqueueWeb(web, OutboundKind.WebText);

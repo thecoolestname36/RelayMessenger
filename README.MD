@@ -107,6 +107,8 @@ history must never be delivered to one. The split guarantees it, without trustin
   in a conversation the user sends in on Broadcast. Stored packets are decoded and shown, never sent back, and never answered on
   `msh/` (no acknowledgments, position or NodeInfo replies to history). The one thing it may answer a stored message with is a
   confirmation on `web/`, which no radio can subscribe to.
+- **Each packet goes out once.** When the relay does not confirm one, the message says "Unconfirmed", and only the user sends it
+  again, with a long press. The relay keeps no memory of packets, so one that had arrived then goes on the air a second time.
 - **A confirmation puts nothing old on the air.** When a radio answers a message, the web client may send it two things: an
   acknowledgment, if the radio asks for one, and its own NodeInfo, if the radio said that it lacks the key. Only a live answer
   gets either, never a stored or an old one.
@@ -132,7 +134,9 @@ Chat is stored in two places.
 
 - **On the server, only what an admin approved for history**, and only with a [store](#store-relaymessengerserverstore), which
   holds it in memory: a restart of the store empties it, a restart of Relay Services does not. Storage starts when it is approved:
-  nothing older exists. Only members read it, a channel's from the time they joined. Taking the approval back deletes it at once,
+  nothing older exists. Only members read it, a channel's from the time they joined, or from when the link was made that they
+  opened ([docs/history-link-plan.md](docs/history-link-plan.md)). The server signs that time and the app keeps it, so the server has
+  no list of who is in a channel, and a new device starts from then on. Taking the approval back deletes it at once,
   and either of two people can end the history of their conversation. A message between two people leaves the server once both
   sides have it. A radio's message is filed by node number; with a radio before firmware 2.8 nothing of the conversation is stored.
 - **On each device, the newest 5,000 messages per conversation** (10,000 in all), in that browser's own storage. It is not shared:
@@ -238,10 +242,10 @@ start-up with a message.
 |---|---|---|
 | `Kestrel:Endpoints:Web:Url` | `http://localhost:5100` | Where the REST API and the hub listen. Put TLS in front, on its own hostname, without asking browsers for client certificates |
 | `Services:RelayUrl` | `ws://localhost:5002/msh` | The relay's port for Relay Services: `ws(s)://host:5002/msh`. The default fits a relay on the same machine |
-| `Services:PrivateKey` | generated | The private key for the relay (base64 X25519). Leave it empty: it is then made at the first start and kept in `relay.key` in the state folder. A lost or new key means a new `RelayServices:PublicKey` at the relay |
+| `Services:PrivateKey` | generated | The private key for the relay (base64 X25519). Leave it empty: it is then made at the first start and kept in `relay.key` in the state folder. A lost or new key means a new `RelayServices:PublicKey` at the relay, and ends the history of every channel link and what each member may read of a channel so far: they start from then on |
 | `Services:Region` | `US` | The root-topic region. It must match the client's `MqttSettings:Region` |
 | `Services:AllowedOrigins` | `[]` | Web app origins allowed. **Empty refuses every browser** |
-| `Services:StateDirectory` | `.` | Where `relay.key` (the private key for the relay), `approvals.json` (what the admins answered), `history-members.json` (who is in which channel since when, and the links with history) and `subscriptions.json` are saved. Back them up |
+| `Services:StateDirectory` | `.` | Where `relay.key` (the private key for the relay), `approvals.json` (what the admins answered) and `subscriptions.json` are saved. Back them up |
 | `Access:AdminKeys` | `[]` | Admins: base64 X25519 **public** keys (see below) |
 | `Access:MaxApprovalRequests` | `100` | Most approval requests waiting for an admin at once |
 | `History:Enabled` | `true` | Turn history off: its routes answer 404 and nothing is stored |
@@ -288,6 +292,8 @@ before releasing it. A tag that moved after it was released is refused; to go ba
 The release scripts copy the settings into each release, so there "restart" means releasing again: `--no-pull` builds what is checked out.
 
 To replace the key, delete `relay.key` in the state folder, then do steps 1 and 2 again and restart both. The private key never leaves that server.
+It also signs from when each member may read a channel's stored history ([docs/history-link-plan.md](docs/history-link-plan.md)), so with a new one everybody
+starts from then on, and links made before give no history any more.
 
 **Becoming the admin.** The admin is an identity (key pair) in the web app; Relay Services is told its **public** key.
 1. Open the app, Settings → Security, and copy the **public key** (never the private key: only the

@@ -22,7 +22,6 @@ public sealed class HistoryIngest(
     ApprovedHistory approved,
     IHistoryRepository repository,
     HistoryCleanup cleanup,
-    ChannelMembers members,
     HistoryRelayState relay,
     ILogger<HistoryIngest> logger) : IRelayPacketHandler
 {
@@ -50,7 +49,6 @@ public sealed class HistoryIngest(
             await repository.AddAsync(new StoredPacket(packet.Topic, packet.Payload.ToArray(), stamp, from, id, bucket, proven, sender), readers, ct)
                 .ConfigureAwait(false);
             filed = stamp;
-            if (TryReadLink(packet, bucket, out var channel, out var link)) members.LinkMade(channel, link, stamp);
             await cleanup.AfterWriteAsync(approved, index, [bucket]).ConfigureAwait(false);
             if (Interlocked.Exchange(ref _storeDown, 0) == 1) logger.LogInformation("The store answers again; packets are stored.");
         }
@@ -123,19 +121,6 @@ public sealed class HistoryIngest(
         }
         readers = [Convert.ToBase64String(topic.FromKey), Convert.ToBase64String(topic.AddressKey)];
         return TryDirectKeys(topic.FromKey, topic.AddressKey, out bucket);
-    }
-
-    /// <summary>
-    /// A member's word that they made a link to the channel (<see cref="HistoryLink"/>): its public key is in the header the relay hands to
-    /// service accounts only, and the time it is filed under is the one the link's history begins at.
-    /// </summary>
-    private static bool TryReadLink(RelayPacket packet, ConversationId bucket, out KeyedConversationId channel, out string link)
-    {
-        (channel, link) = (null!, "");
-        if (bucket.ChannelId is not { } id || !WebTopic.TryParse(packet.Topic, out var topic) || topic.Kind != WebTopic.Share) return false;
-        if (!packet.Properties.TryGetValue(AppHeaders.Link, out var named) || !ChannelKeyId.TryGetPublicKey(named, out _)) return false;
-        (channel, link) = (KeyedConversationId.DirectChannel(id), named);
-        return true;
     }
 
     public async Task OnConnectedAsync(RelayConnected connected, CancellationToken ct)

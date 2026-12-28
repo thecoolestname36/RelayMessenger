@@ -17,12 +17,17 @@ namespace RelayMessenger.Server.Services.Access.Services;
 /// A mere request or a no never does, so nobody ties somebody else's channel to a side by asking. The pair lasts as long as anything is
 /// approved for it; once an admin has taken everything back, nothing rests on it any more.
 /// </para>
+/// <para>
+/// Before the server knows a channel's second side it has its <b>thumbprint</b> (<see cref="ChannelThumbprint"/>), from the request that was approved, the
+/// same for every service. Any other side is another channel's.
+/// </para>
 /// </summary>
 internal sealed class SavedAnswers
 {
     private readonly Dictionary<(string What, KeyedConversationId Id), Decision> _byId = [];
     private readonly Dictionary<string, IReadOnlyList<KeyedConversationId>> _approved;
     private readonly Dictionary<KeyedConversationId, KeyedConversationId> _otherSide = [];
+    private readonly Dictionary<KeyedConversationId, string> _thumbprints = [];
     private readonly HashSet<(string Name, byte Hash)> _broadcastChannels;
 
     public SavedAnswers(IReadOnlyList<Decision> decisions)
@@ -36,6 +41,7 @@ internal sealed class SavedAnswers
                 _otherSide[direct] = broadcast;
                 _otherSide[broadcast] = direct;
             }
+            if (decision.Approved && Sides.ThumbprintOf(decision.Sides, decision.Thumbprint) is { } thumbprint) _thumbprints[decision.Sides[0]] = thumbprint;
         }
         _approved = ApprovalKinds.All.ToDictionary(what => what,
             what => (IReadOnlyList<KeyedConversationId>)[.. decisions.Where(d => d.Approved && d.What == what).SelectMany(d => d.Sides)]);
@@ -105,19 +111,29 @@ internal sealed class SavedAnswers
         return _otherSide.TryGetValue(broadcast, out var owner) && owner != direct ? broadcast : null;
     }
 
+    /// <summary>Which Broadcast side this channel, named by its Direct side, has by what is approved of it; null when nothing says so.</summary>
+    public string? ThumbprintOf(KeyedConversationId direct) => _thumbprints.GetValueOrDefault(direct);
+
     /// <summary>The other services whose approval grows when these two sides become one channel, because an approval is the whole channel's.</summary>
     public IEnumerable<string> Growing(string what, IReadOnlyList<KeyedConversationId> sides)
         => sides.Count < 2 ? [] : ApprovalKinds.All.Where(other => other != what && ApprovalOf(other, sides[0]) is { } yes && !yes.Sides.Contains(sides[1]));
 
     // ---- Changing: each gives the list to save ----
 
-    /// <summary>With this answer in place of what was saved for its sides, and with what grows by it.</summary>
+    /// <summary>
+    /// With this answer in place of what was saved for its sides, and with what grows by it. A yes also says of every service's approval which
+    /// other side the channel has: there is one thumbprint for a channel.
+    /// </summary>
     public IReadOnlyList<Decision> With(Decision answer)
     {
         List<Decision> next = [.. Without(Decisions, answer), answer];
-        if (!answer.Approved) return next;
-        foreach (var other in Growing(answer.What, answer.Sides).Select(other => ApprovalOf(other, answer.Sides[0])! with { Sides = answer.Sides }))
-            next = [.. Without(next, other), other];
+        if (!answer.Approved || answer.Sides[0].IsMessage) return next;
+        foreach (var other in ApprovalKinds.All.Where(what => what != answer.What).Select(what => ApprovalOf(what, answer.Sides[0])).OfType<Decision>().ToArray())
+        {
+            if (other.Sides.Count >= answer.Sides.Count && other.Thumbprint == answer.Thumbprint) continue;
+            var same = other with { Sides = answer.Sides.Count > other.Sides.Count ? answer.Sides : other.Sides, Thumbprint = answer.Thumbprint };
+            next = [.. Without(next, same), same];
+        }
         return next;
     }
 

@@ -49,31 +49,36 @@ public enum OutboundKind
     WebAck,
 }
 
-/// <summary>A message for the <c>web/</c> lane: its topic, the sealed bytes and the message id (kept so a retry sends the same bytes).</summary>
+/// <summary>A message for the <c>web/</c> lane: its topic, the sealed bytes and the message id.</summary>
 public sealed record WebPublish(string Topic, byte[] Payload, uint Id);
+
+/// <summary>A packet that left the queue without a yes from the relay (<see cref="OutboundQueue.OnGivenUp"/>).</summary>
+/// <param name="Refusal">Why Broadcast was refused: then nobody has it. <see cref="BroadcastRefusal.None"/> for any other reason.</param>
+/// <param name="Unconfirmed">It went out and the relay did not answer: it may have it or not.</param>
+public readonly record struct GivenUp(OutboundKind Kind, uint Id, BroadcastRefusal Refusal, bool Unconfirmed);
 
 /// <summary>
 /// Paces everything this client publishes to the relay: at most one publish per <see cref="Interval"/> (the shared
 /// <see cref="RelayProtocol.ClientSendInterval"/>, 1 s, or longer if the relay asks for it in its CONNACK), first in,
 /// first out. The relay disconnects a web client that goes over its own (looser) limit, so this keeps us well inside it.
 /// <para>
-/// Packets are built (and encrypted) when queued; this only decides when they go out. A packet stays queued until the
-/// relay has confirmed it. When it does not, the same bytes go again on a new connection (the relay passes on only one copy),
-/// as a radio repeats a packet: <see cref="MaxTries"/> tries within <see cref="GiveUpAfter"/>, then it is given up and only
-/// the user sends it again. Our NodeInfo and waypoints are not given up for that (others would never learn the state our own map
-/// and settings show): they let the packets behind them go first and try again. While the relay is unreachable, packets not tried yet wait and go out, still in order, once it is back. A position or NodeInfo still waiting is replaced by a newer
+/// Packets are built (and encrypted) when queued; this only decides when they go out. <b>Each goes out once</b> (user, 2026-12-28). When the relay
+/// does not answer, it may have the packet or not, and nothing is sent a second time by the app: a text, a reaction and a pin say that they are
+/// unconfirmed, and the user sends them again or not. The others go silently: the next position says what the last one said, and a NodeInfo goes
+/// along with the next thing we send in its channel. What the relay certainly does not have waits and goes out, still in order: while it is
+/// unreachable, and when it turned a packet down for the moment. A position or NodeInfo still waiting is replaced by a newer
 /// one (only the latest matters). Queued packets live in memory: a reload loses them.
 /// </para>
 /// <para>
 /// <c>web/</c> messages (Direct, to a person or in a channel) have a lane of their own, paced by the <c>web/</c> budget: the two lanes run side by side and
-/// neither waits for the other's pacing, tries or failures. Both share one send loop. In the <c>web/</c> lane a text goes before
+/// neither waits for the other's pacing or failures. Both share one send loop. In the <c>web/</c> lane a text goes before
 /// everything else, so the app's own answers never hold up what the user wrote. Without a proven key (<see cref="WebDmStatus.Unproven"/>)
 /// a text there is given up at once as failed and the rest is dropped; while not connected all of it waits.
 /// </para>
 /// <para>
-/// A packet is given up (and reported by <see cref="IsFailed"/>, so its bubble shows "Failed to deliver to relay") when it can never
+/// A packet is given up (and reported by <see cref="IsFailed"/>) when it stayed unconfirmed (above; <see cref="Unconfirmed"/>), or can never
 /// go out: the relay rejects it as invalid (<see cref="ArgumentException"/>), or it fails <see cref="MaxConnectedFailures"/>
-/// times while we are connected (the relay refuses it), or it stayed unconfirmed (above). So is one whose Broadcast was refused
+/// times while we are connected (the relay refuses it). So is one whose Broadcast was refused
 /// (<see cref="BroadcastRefusedException"/>), of any kind and at once; <see cref="OnGivenUp"/> says why, and the router sends a text Direct
 /// instead. This queue never moves anything from one lane to the other.
 /// </para>
@@ -91,12 +96,6 @@ public sealed class OutboundQueue : IDisposable
     /// <summary>The wall clock, for packets that are worth sending only for a while.</summary>
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
-    /// <summary>How often a packet is sent without a confirmation before it is given up (firmware: <c>NUM_RELIABLE_RETX</c>).</summary>
-    public const int MaxTries = 3;
-
-    /// <summary>How long after its first try a packet may still go out, reconnecting included; a radio's three tries take about as long.</summary>
-    internal TimeSpan GiveUpAfter { get; set; } = TimeSpan.FromSeconds(30);
-
     private sealed class Item(MeshPublish? mesh, WebPublish? web, OutboundKind kind, uint? slot, DateTime? expiresUtc)
     {
         public DateTime? ExpiresUtc { get; } = expiresUtc;
@@ -109,19 +108,12 @@ public sealed class OutboundQueue : IDisposable
         public OutboundKind Kind { get; } = kind;
         public uint? Slot { get; } = slot;
         public int ConnectedFailures { get; set; }
-        /// <summary>When it first went out without being confirmed; null while it never did.</summary>
-        public DateTime? FirstTryUtc { get; set; }
-        public int Tries { get; set; }
         /// <summary>The relay sent us our own copy of it: it has it, whatever becomes of this send.</summary>
         public bool Arrived { get; set; }
-        /// <summary>The latest state of something, not an event: it never gets too old to send, a newer one replaces it.</summary>
-        public bool IsState => Kind is OutboundKind.NodeInfo or OutboundKind.Waypoint;
         /// <summary>A newer mesh packet of the same kind and slot replaces it while it waits (texts and <c>web/</c> messages never).</summary>
         public bool Replaceable => Mesh is not null && Kind != OutboundKind.Text;
         /// <summary>Failed and reported to the user when given up; the others go silently.</summary>
         public bool ReportsFailure => Kind is OutboundKind.Text or OutboundKind.WebText;
-        /// <summary>Never sent and never failed: nothing about it has reached the relay.</summary>
-        public bool Untried => FirstTryUtc is null && Tries == 0 && ConnectedFailures == 0;
     }
 
     /// <summary>One line of packets with its own pacing and its own turn; <c>msh/</c> and <c>web/</c> each have one.</summary>
@@ -132,7 +124,7 @@ public sealed class OutboundQueue : IDisposable
         public Item? InFlight { get; set; }
         public bool Running { get; set; }
         public long? LastSentTicks { get; set; }
-        /// <summary>Texts given up, by id; with the packet when the relay may have it all the same (it was never confirmed).</summary>
+        /// <summary>Texts given up, by id; with the packet when it was not confirmed, so that the relay may have it all the same.</summary>
         public Dictionary<uint, object?> Failed { get; } = new();
     }
 
@@ -169,11 +161,8 @@ public sealed class OutboundQueue : IDisposable
     /// <summary>Raised after the relay confirmed a packet, with its kind (the header's location pin pulses on positions) and packet id.</summary>
     public event Action<OutboundKind, uint>? OnSent;
 
-    /// <summary>
-    /// Raised after a packet was given up, with its kind, its id and why Broadcast was refused (<see cref="BroadcastRefusal.None"/> for any
-    /// other reason, and where an earlier try of it may have gone out all the same). A text counts as failed already (<see cref="IsFailed"/>).
-    /// </summary>
-    public event Action<OutboundKind, uint, BroadcastRefusal>? OnGivenUp;
+    /// <summary>Raised after a packet was given up. A text counts as failed already (<see cref="IsFailed"/>).</summary>
+    public event Action<GivenUp>? OnGivenUp;
 
     /// <summary>The time kept between publishes: ours, or the relay's if it asks for more.</summary>
     public TimeSpan Interval => _mqtt.MinPublishInterval > _baseInterval ? _mqtt.MinPublishInterval : _baseInterval;
@@ -231,8 +220,8 @@ public sealed class OutboundQueue : IDisposable
     }
 
     /// <summary>
-    /// The relay has this packet (it sent us our own copy): it is not sent again and not given up. False when it was neither
-    /// waiting nor given up. Raises nothing.
+    /// The relay has this packet (it sent us our own copy): it neither waits nor is given up any more. False when it was neither
+    /// before. Raises nothing.
     /// </summary>
     public bool MarkArrived(uint id)
     {
@@ -277,7 +266,6 @@ public sealed class OutboundQueue : IDisposable
                 {
                     if (n.Value.Kind != kind || n.Value.Slot != slot) continue;
                     n.Value.Mesh = publish; // keep its place in line, send the newer one
-                    n.Value.FirstTryUtc = null; n.Value.Tries = 0; // a new packet
                     replaced = true;
                     break;
                 }
@@ -333,8 +321,8 @@ public sealed class OutboundQueue : IDisposable
     }
 
     /// <summary>
-    /// Swaps a <c>web/</c> message that still waits and was never tried for a newer one, in its place. False when it is gone,
-    /// in flight or tried: the caller then sends the newer one as a message of its own.
+    /// Swaps a <c>web/</c> message that still waits for a newer one, in its place. False when it is gone, in flight or was turned
+    /// down before: the caller then sends the newer one as a message of its own.
     /// </summary>
     public bool ReplaceWaiting(uint id, WebPublish newer)
     {
@@ -345,7 +333,7 @@ public sealed class OutboundQueue : IDisposable
         {
             for (var n = _web.Queue.First; n is not null; n = n.Next)
             {
-                if (n.Value.Id != id || !n.Value.Untried) continue;
+                if (n.Value.Id != id || n.Value.ConnectedFailures > 0) continue;
                 n.Value.Web = newer;
                 return true;
             }
@@ -403,12 +391,6 @@ public sealed class OutboundQueue : IDisposable
                     continue;
                 }
 
-                if (!item.IsState && item.FirstTryUtc is { } first && Clock() - first >= GiveUpAfter)
-                {
-                    GiveUp(item, null, lane);
-                    continue;
-                }
-
                 // The relay could not confirm our key: nothing goes out on web/, and nothing would ever help it.
                 if (lane.Web && _mqtt.WebDm == WebDmStatus.Unproven)
                 {
@@ -416,7 +398,6 @@ public sealed class OutboundQueue : IDisposable
                     continue;
                 }
 
-                var started = Clock();
                 try
                 {
                     await (item.Web is { } web ? _mqtt.PublishWebAsync(web.Topic, web.Payload, ct) : _mqtt.PublishAsync(item.Topic, item.Payload, item.Mesh!.Headers, ct)).ConfigureAwait(false);
@@ -429,9 +410,7 @@ public sealed class OutboundQueue : IDisposable
                 }
                 catch (BroadcastRefusedException ex) when (!item.Arrived)
                 {
-                    // Trying again would only ask again. Held back by our own gate after a try that was never confirmed, it may be on
-                    // the air: then it counts as unconfirmed, and nothing goes out in its place.
-                    GiveUp(item, ex, lane, ex.ByRelay || item.Tries == 0 ? ex.Reason : BroadcastRefusal.None);
+                    GiveUp(item, ex, lane, ex.Reason); // trying again would only ask again
                     continue;
                 }
                 catch (Exception) when (item.Arrived)
@@ -440,14 +419,11 @@ public sealed class OutboundQueue : IDisposable
                 }
                 catch (PublishUnconfirmedException ex)
                 {
-                    item.FirstTryUtc ??= started;
-                    var tired = ++item.Tries >= MaxTries;
-                    if (tired && !item.IsState) { GiveUp(item, ex, lane); continue; }
-                    if (tired) { item.Tries = 0; _logger.LogInformation("Our {Kind} is not confirmed; it tries again after the packets behind it", item.Kind); }
-                    _logger.LogInformation("Publish not confirmed (try {Try} of {Max}); sending it again once connected: {Message}", item.Tries, MaxTries, ex.InnerException?.Message ?? ex.Message);
-                    Requeue(item, lane, last: tired);
-                    if (_mqtt.IsConnected) await Task.Delay(ConnectedRetryDelay, ct).ConfigureAwait(false); // a dying connection says so soon
-                    await WaitForConnectionAsync(ct, item).ConfigureAwait(false);
+                    // Once is all: the relay may have it, and only the user sends it again.
+                    GiveUp(item, ex, lane, unconfirmed: true);
+                    // The link it went into is dead, or says so soon: what waits must not go the same way.
+                    if (_mqtt.IsConnected) await Task.Delay(ConnectedRetryDelay, ct).ConfigureAwait(false);
+                    await WaitForConnectionAsync(ct).ConfigureAwait(false);
                     continue;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -465,7 +441,7 @@ public sealed class OutboundQueue : IDisposable
                     // Not connected: keep it first in line and try again once the relay is back.
                     _logger.LogInformation("Publish deferred until the relay is reachable: {Message}", ex.Message);
                     Requeue(item, lane);
-                    await WaitForConnectionAsync(ct, item).ConfigureAwait(false);
+                    await WaitForConnectionAsync(ct).ConfigureAwait(false);
                     continue;
                 }
 
@@ -490,46 +466,43 @@ public sealed class OutboundQueue : IDisposable
         }
     }
 
-    /// <summary>Puts a packet that did not get out back in line: first, or <paramref name="last"/>. A newer one of its slot that came in meanwhile takes over.</summary>
-    private void Requeue(Item item, Lane lane, bool last = false)
+    /// <summary>Puts a packet that did not get out back in line, first. A newer one of its slot that came in meanwhile takes over.</summary>
+    private void Requeue(Item item, Lane lane)
     {
         lock (_gate)
         {
             lane.InFlight = null;
             if (item.Arrived) return; // shown to have arrived after all
             if (item.Replaceable && lane.Queue.Any(i => i.Kind == item.Kind && i.Slot == item.Slot)) return;
-            if (last) lane.Queue.AddLast(item); else Place(lane, item, retry: true);
+            Place(lane, item, retry: true);
         }
     }
 
-    private void GiveUp(Item item, Exception? ex, Lane lane, BroadcastRefusal refusal = BroadcastRefusal.None)
+    private void GiveUp(Item item, Exception? ex, Lane lane, BroadcastRefusal refusal = BroadcastRefusal.None, bool unconfirmed = false)
     {
-        _logger.LogWarning(ex, "Gave up on outbound packet {PacketId} ({Kind}) after {Tries} unconfirmed tries.", item.Id, item.Kind, item.Tries);
+        if (unconfirmed) _logger.LogInformation("The relay did not confirm {PacketId} ({Kind}): {Message}", item.Id, item.Kind, ex?.InnerException?.Message ?? ex?.Message);
+        else _logger.LogWarning(ex, "Gave up on outbound packet {PacketId} ({Kind}).", item.Id, item.Kind);
         lock (_gate)
         {
             lane.InFlight = null;
-            // The others go silently. A refused Broadcast is with nobody, however often it was tried before.
-            if (item.ReportsFailure && !item.Arrived)
-                lane.Failed[item.Id] = item.Tries > 0 && refusal == BroadcastRefusal.None ? (object?)item.Mesh ?? item.Web : null;
+            if (item.ReportsFailure && !item.Arrived) lane.Failed[item.Id] = unconfirmed ? (object?)item.Mesh ?? item.Web : null; // the others go silently
         }
         if (!item.Arrived)
         {
-            try { OnGivenUp?.Invoke(item.Kind, item.Id, refusal); }
+            try { OnGivenUp?.Invoke(new GivenUp(item.Kind, item.Id, refusal, unconfirmed)); }
             catch (Exception handler) { _logger.LogWarning(handler, "An OnGivenUp handler failed"); }
         }
         RaiseChanged();
     }
 
-    /// <summary>Waits until connected, but no longer than <paramref name="item"/> may still go out once it was tried.</summary>
-    private async Task WaitForConnectionAsync(CancellationToken ct, Item item)
+    /// <summary>Waits until connected, or for the next look whether we are.</summary>
+    private async Task WaitForConnectionAsync(CancellationToken ct)
     {
-        var wait = ReconnectPoll;
-        if (!item.IsState && item.FirstTryUtc is { } first && first + GiveUpAfter - Clock() is var left && left < wait) wait = (left > TimeSpan.Zero ? left : TimeSpan.Zero) + TimeSpan.FromMilliseconds(20); // timers may fire a little early
         TaskCompletionSource tcs;
         lock (_gate) { tcs = _connected ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); }
         if (_mqtt.IsConnected) return;
         // The event is the fast path; the poll covers a connection that came back without us hearing about it.
-        await Task.WhenAny(tcs.Task, Task.Delay(wait, ct)).ConfigureAwait(false);
+        await Task.WhenAny(tcs.Task, Task.Delay(ReconnectPoll, ct)).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
     }
 

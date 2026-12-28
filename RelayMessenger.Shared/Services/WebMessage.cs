@@ -53,7 +53,7 @@ public sealed record WebAck(uint[] Ids);
 /// </summary>
 public sealed record WebReaction(uint ReplyId, string Emoji, long SentMs, string Name, string ShortName);
 
-/// <summary>The content of a <see cref="WebTopic.Share"/>: the sender's names. What makes the link valid is not in it: a member is not to know it from the thread.</summary>
+/// <summary>The content of a <see cref="WebTopic.Share"/>: the sender's names. The link's stamp is not in it: the server gives that to its maker alone.</summary>
 public sealed record WebShare(long SentMs, string Name, string ShortName);
 
 /// <summary>

@@ -285,12 +285,13 @@ public sealed partial class MessageRouterService
         if (kind is OutboundKind.Waypoint or OutboundKind.WebText) PinSent(id);
     }
 
-    private void OnLocationGivenUp(OutboundKind kind, uint id, BroadcastRefusal refusal)
+    private void OnLocationGivenUp(GivenUp given)
     {
+        var (kind, id, _, unconfirmed) = given;
         bool byHand = false;
         if (kind == OutboundKind.WebPosition) lock (_gate) { byHand = _positionOnWeb?.Id == id && _positionOnWeb.ByHand; }
         if (byHand) OnPositionNotSent?.Invoke(PositionChannelText.NotSent(BroadcastRefusal.None, false));
-        if (kind == OutboundKind.WebText) PinWebGivenUp(id);
+        if (kind == OutboundKind.WebText) PinWebGivenUp(id, unconfirmed);
     }
 
     /// <summary>A member's position in a Direct channel: recorded on that channel; never answered, and our own from another device is not.</summary>

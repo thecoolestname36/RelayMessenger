@@ -17,8 +17,8 @@ namespace RelayMessenger.Client.Services.History;
 /// as an HTTPS response to this device and never goes near MQTT.
 /// <para>
 /// A channel is in the set by each side the server is told (<see cref="ConversationIds.SidesOf"/>), each with its own certificate and
-/// its own holes. The server takes a member in at the first sync or status that shows the certificate after history is approved, so
-/// both are sent as soon as an approval says so (<see cref="ApprovalsClient.HistoryChanged"/>).
+/// its own holes. From when we are served it is in our stamp (<see cref="HistoryStamp"/>): every sync shows the server the ones we have, our own
+/// and those of links, and gets our own back, which goes into the book. So nothing about us is kept there.
 /// </para>
 /// <para>
 /// History is on or off for a whole conversation and everybody in it: what the server stores, every member's app loads. There is no
@@ -199,6 +199,15 @@ public sealed class HistorySync : IDisposable
     }
 
     /// <summary>
+    /// Whether this thread's history is stored: what the server said last, else what was approved as far as this device knows. Null while neither
+    /// says anything, so "not stored" is never taken from a server that has not answered.
+    /// </summary>
+    public bool? IsStored(ConversationKey key)
+        => !_services.IsAvailable ? false
+            : GetStatus(key) is { } status ? HistoryNotice.IsStored(status)
+            : _approvals.Get(ApprovalKinds.History, key) is var approval && approval == ApprovalState.Unknown ? null : approval == ApprovalState.Approved;
+
+    /// <summary>
     /// Why what radios write in this channel is not stored, though its history is; null when it is, while the app is seeing to it, and while the
     /// server has not said. A history is the whole channel's, so this is only what stands in the way (<see cref="CoverChannelsAsync"/>).
     /// </summary>
@@ -225,7 +234,7 @@ public sealed class HistorySync : IDisposable
             if (_ids.For(key)?.ToString() is not { } channel) continue;
             lock (_lock) { if (_disposed || !_covered.TryAdd(channel, null)) continue; }
             var result = await _approvals.NameSidesAsync(ApprovalKinds.History, key).ConfigureAwait(false);
-            if (result.Ok) await FetchStatusesAsync(_ids.SidesOf(key).Select(id => id.ToString()).ToArray()).ConfigureAwait(false); // which is also how this member joins it
+            if (result.Ok) await FetchStatusesAsync(_ids.SidesOf(key).Select(id => id.ToString()).ToArray()).ConfigureAwait(false);
             lock (_lock)
             {
                 if (!result.Ok && HistoryErrors.IsTransient(HistoryErrors.Of(result.Status, result.Code))) _covered.Remove(channel);
@@ -478,8 +487,6 @@ public sealed class HistorySync : IDisposable
             await PrepareAsync(ct).ConfigureAwait(false);
             if (gen != _gen) return;
 
-            var begun = await UseLinksAsync(ct).ConfigureAwait(false); // first: what it is served then goes back to when the link was made
-            if (gen != _gen) return;
             var entries = BuildSet();
             var answer = await SyncAsync(entries, ct).ConfigureAwait(false);
             if (gen != _gen) return;
@@ -503,16 +510,19 @@ public sealed class HistorySync : IDisposable
 
             ConnectResult result;
             var now = RelayNowMs();
+            bool stamped;
             lock (_lock)
             {
                 result = _book!.Connect(epoch, loaded, now);
                 _set = entries.ToDictionary(e => e.Id, StringComparer.Ordinal);
                 _added.Clear();
                 foreach (var a in added) _added.Add(a);
-                foreach (var id in begun.Intersect(loaded).Except(result.Joined)) JoinAnewLocked(id, now);
+                (stamped, var earlier) = TakeStampsLocked(answer.Stamps);
+                foreach (var id in earlier.Except(result.Joined)) JoinAnewLocked(id, now);
                 _ready = true;
                 AfterBookChangeLocked();
             }
+            if (stamped || LinksWait()) await SettleStampsAsync(answer.Stamps, ct).ConfigureAwait(false);
             // What joins now (everything on a first run) gets its older history already read. Not a DM the relay named on a
             // later connect: that is a first message from someone new, and unread. Nor a channel this device follows already, whose other
             // side joins: what was written while it was away is unread.
@@ -592,7 +602,7 @@ public sealed class HistorySync : IDisposable
     }
 
     /// <summary>The answer of <c>/history/sync</c>, or its failure as an <see cref="SyncAnswer.Error"/>.</summary>
-    private sealed record SyncAnswer(string? Error, HistoryStatus[] Statuses, long EpochMs, long Asked);
+    private sealed record SyncAnswer(string? Error, HistoryStatus[] Statuses, long EpochMs, ShownStamp[] Stamps, long Asked);
 
     private void Absorb(SyncAnswer answer)
     {
@@ -606,11 +616,11 @@ public sealed class HistorySync : IDisposable
         // The hub tells which of these change. It is told first, so that no change falls between the answer and the watch.
         _approvals.Follow(ids);
         var asked = _statuses.Ask();
-        var r = await _services.SendAsync<HistorySyncResponse>(HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest(ProofsOf(ids)), ct).ConfigureAwait(false);
-        if (r.Value is not { } v) return new SyncAnswer(HistoryErrors.Of(r.Status, r.Code), [], 0, asked);
+        var r = await _services.SendAsync<HistorySyncResponse>(HttpMethod.Post, ServicesRoutes.HistorySync, new HistorySyncRequest(ProofsOf(ids), StampsFor(entries)), ct).ConfigureAwait(false);
+        if (r.Value is not { } v) return new SyncAnswer(HistoryErrors.Of(r.Status, r.Code), [], 0, [], asked);
         var more = v.Statuses.Select(s => s.Conversation).Except(ids, StringComparer.Ordinal).ToArray(); // stored DMs we did not name
         if (more.Length > 0) _approvals.Follow(more);
-        return new SyncAnswer(null, v.Statuses, v.EpochMs, asked);
+        return new SyncAnswer(null, v.Statuses, v.EpochMs, v.Stamps ?? [], asked);
     }
 
     // The conversations with what proves we are in them (a channel's certificate); one that is not ours cannot be proved and is left out.
@@ -656,11 +666,9 @@ public sealed class HistorySync : IDisposable
             var me = _identity.Current;
             if (me is null || _book is null || _book.Node != me.UserId) return; // a new identity: the reconnect starts afresh
 
-            var begun = await UseLinksAsync(ct).ConfigureAwait(false);
-            if (gen != _gen) return;
             var entries = BuildSet();
             var next = entries.ToDictionary(e => e.Id, StringComparer.Ordinal);
-            if (begun.Count == 0 && SameSet(old, next)) return;
+            if (SameSet(old, next) && !LinksWait()) return;
 
             var answer = await SyncAsync(entries, ct).ConfigureAwait(false);
             if (gen != _gen) return;
@@ -677,17 +685,13 @@ public sealed class HistorySync : IDisposable
             var joined = new List<SetEntry>();
             var now = RelayNowMs();
             var holesChanged = false;
+            bool stamped;
             lock (_lock)
             {
                 var book = _book!;
                 foreach (var id in old.Keys)
                 {
                     if (!next.ContainsKey(id) && book.Leave(id)) holesChanged = true;
-                }
-                foreach (var id in begun.Where(id => old.ContainsKey(id) && next.ContainsKey(id)))
-                {
-                    JoinAnewLocked(id, now);
-                    holesChanged = true;
                 }
                 foreach (var (id, n) in next)
                 {
@@ -698,10 +702,17 @@ public sealed class HistorySync : IDisposable
                     if (!old.Values.Any(o => o.Key == n.Key)) joined.Add(n); // (not the other side of a channel that is followed already)
                 }
                 _set = next;
+                (stamped, var earlier) = TakeStampsLocked(answer.Stamps);
+                foreach (var id in earlier.Where(old.ContainsKey))
+                {
+                    JoinAnewLocked(id, now);
+                    holesChanged = true;
+                }
                 // Scrolling further back in a conversation that left ends with it.
                 if (_scrolls.RemoveAll(s => !next.ContainsKey(s.Conversation)) > 0) { _scrollHole = null; holesChanged = true; }
                 AfterBookChangeLocked();
             }
+            if (stamped || LinksWait()) await SettleStampsAsync(answer.Stamps, ct).ConfigureAwait(false);
             foreach (var entry in joined) SetReadMarker(entry.Key, now);
             MarkDirty();
             RaiseChanged();
@@ -718,34 +729,65 @@ public sealed class HistorySync : IDisposable
         _book.Join(id, now);
     }
 
-    // ---- A link that gives history (docs/history-link-plan.md) ----
+    // ---- From when we are served a channel (docs/history-link-plan.md) ----
 
-    /// <summary>
-    /// Shows the server the links this device joined with, and returns every side of the channels whose history begins earlier for it. A key
-    /// the server took, or refused for good, is dropped; while the server cannot be asked it stays for the next time.
-    /// </summary>
-    private async Task<IReadOnlyCollection<string>> UseLinksAsync(CancellationToken ct)
+    /// <summary>What we have to show for the channels of this set: our own stamp for each, and those of the links it was opened with.</summary>
+    private ShownStamp[] StampsFor(IEnumerable<SetEntry> entries)
     {
-        var begun = new List<string>();
-        foreach (var channel in _channels.Configs.Where(c => c.LinkKey is not null).ToArray())
+        var shown = new List<ShownStamp>();
+        foreach (var entry in entries.Where(e => e.Key.Channel is not null && _ids.For(e.Key)?.ToString() == e.Id))
         {
-            var answer = HistoryLinkKey.TryParse(channel.LinkKey, out var key) ? await UseLinkAsync(channel, key, ct).ConfigureAwait(false) : null;
-            if (answer is { Ok: false } no && no.Status is not (400 or 403 or 404)) continue;
-            if (answer is { Ok: true }) begun.AddRange(_ids.SidesOf(ConversationKey.ForChannel(channel.Name)).Select(id => id.ToString()));
-            else _logger.LogInformation("The server does not take the link this channel was joined with; it is served from now on");
-            await _channels.DropLinkKeyAsync(channel.Name, channel.LinkKey!, ct).ConfigureAwait(false);
+            HistoryStamp? own;
+            lock (_lock) { own = _book?.StampOf(entry.Id); }
+            if (own is not null) shown.Add(new ShownStamp(entry.Id, own.Text));
+            shown.AddRange(LinkStamps.Read(_channels.Find(entry.Key.Channel)?.LinkStamps).Select(l => new ShownStamp(entry.Id, l.Text)));
         }
-        return begun;
+        return [.. shown.Take(ServicesLimits.MaxStamps)];
     }
 
-    /// <summary>Asks the server to serve us this channel from when the link with <paramref name="key"/> was made. Sends a signature, never the key.</summary>
-    internal async Task<ServicesResult> UseLinkAsync(ChannelConfig channel, HistoryLinkKey key, CancellationToken ct = default)
+    /// <summary>Our own stamps for the channels that these sides are of.</summary>
+    private ShownStamp[] StampsLocked(IEnumerable<string> sides)
+        => [.. sides.Select(ChannelOfLocked).OfType<string>().Distinct(StringComparer.Ordinal)
+            .Select(c => _book?.StampOf(c) is { } own ? new ShownStamp(c, own.Text) : null).OfType<ShownStamp>()];
+
+    // The channel's Direct side, for either side of one that is in the set.
+    private string? ChannelOfLocked(string side) => _set.GetValueOrDefault(side)?.Key is { Channel: not null } key ? _ids.For(key)?.ToString() : null;
+
+    /// <summary>A link was opened that may give a channel more than we have: the server is to be asked, though the set is the same.</summary>
+    private bool LinksWait()
+        => _channels.Configs.Any(c =>
+        {
+            if (c.LinkStamps is null || _ids.DirectSide(c)?.ToString() is not { } id) return false;
+            lock (_lock) { return LinkStamps.Wait(c.LinkStamps, _book?.StampOf(id)); }
+        });
+
+    /// <summary>
+    /// Takes our own stamps into the book. <c>Changed</c>: one is another than before. <c>Earlier</c>: the sides, of those in the set, of every channel
+    /// whose history begins earlier for us than what was read of it. The book knows that by itself, so a call that failed after a link was
+    /// taken loses nothing: the next one says the same.
+    /// </summary>
+    private (bool Changed, List<string> Earlier) TakeStampsLocked(ShownStamp[] stamps)
     {
-        var me = await _identity.GetAsync(ct).ConfigureAwait(false);
-        if (_ids.DirectSide(channel) is not { ChannelId: { } channelId } side || _ids.ProofFor(channel, side) is not { } proof)
-            return new ServicesResult(0);
-        return await _services.SendAsync(HttpMethod.Post, ServicesRoutes.HistoryLinks,
-            new HistoryLinkRequest(proof, key.Id, Convert.ToBase64String(key.Sign(channelId, me.PublicKey))), ct).ConfigureAwait(false);
+        var (changed, earlier) = (false, new List<string>());
+        foreach (var given in stamps)
+        {
+            if (given is null || !HistoryStamp.TryParse(given.Stamp, out var stamp) || stamp.ForAnyone || _book!.StampOf(given.Channel) == stamp) continue;
+            changed = true;
+            if (_book.SetStamp(given.Channel, stamp)) earlier.AddRange(_set.Keys.Where(side => ChannelOfLocked(side) == given.Channel));
+        }
+        return (changed, earlier);
+    }
+
+    /// <summary>
+    /// Saves new stamps at once, with the holes that go with them. Only then are the links let go that the server has passed over. Also when our own
+    /// stamps are as before: a link that begins earlier and gave nothing was refused, and would have us ask again at every change.
+    /// </summary>
+    private async Task SettleStampsAsync(ShownStamp[] stamps, CancellationToken ct)
+    {
+        await SaveAsync().ConfigureAwait(false);
+        foreach (var given in stamps)
+            if (HistoryStamp.TryParse(given.Stamp, out var own) && KeyedConversationId.TryParse(given.Channel, out var id) && _ids.KeyOf(id)?.Channel is { } name)
+                await _channels.SettleLinksAsync(name, own, ct).ConfigureAwait(false);
     }
 
     private static bool SameSet(Dictionary<string, SetEntry> a, Dictionary<string, SetEntry> b)
@@ -847,6 +889,7 @@ public sealed class HistorySync : IDisposable
             ct.ThrowIfCancellationRequested();
             if (_hidden) return false;
             ConversationProof[] conversations;
+            ShownStamp[] stamps;
             int limit;
             lock (_lock)
             {
@@ -854,9 +897,10 @@ public sealed class HistorySync : IDisposable
                 conversations = spec.Conversations
                     .Select(c => new ConversationProof(c, _ids.ProofOf(c)?.Proof))
                     .ToArray();
+                stamps = StampsLocked(spec.Conversations);
             }
             var r = await _services.SendAsync<HistoryPageResponse>(HttpMethod.Post, ServicesRoutes.HistoryPage,
-                new HistoryPageRequest(conversations, spec.After, before, limit), ct).ConfigureAwait(false);
+                new HistoryPageRequest(conversations, spec.After, before, limit, stamps), ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if (r.Value is not { } page)
             {
@@ -866,6 +910,7 @@ public sealed class HistorySync : IDisposable
                     _streamActive = false;
                     _scrollHole = null;
                     _refused = !HistoryErrors.IsTransient(error);
+                    if (error == ServicesErrors.StampNeeded) _setBroken = true; // the server signs with another key now: the next sync gives new ones
                     if (r.Unreachable) _pageLimit = Math.Max(MinPageLimit, limit / 2); // a bad link: less to lose at a time
                 }
                 ApplyRouter();

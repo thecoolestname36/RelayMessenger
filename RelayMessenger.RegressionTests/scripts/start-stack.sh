@@ -23,7 +23,7 @@ for port in "${PORTS[@]}"; do
 done
 
 mkdir -p "$RUN"
-rm -rf "$RUN/state" "$RUN/vapid.key" "$RUN/asks-for-approval" "$RUN/fakepush.jsonl" "$RUN/chrome-profile" "$RUN"/*.log "$RUN"/*.pid
+rm -rf "$RUN/state" "$RUN/vapid.key" "$RUN/asks-for-approval" "$RUN/fakepush.jsonl" "$RUN/chrome-profile" "$RUN"/*.log "$RUN"/*.pid "$RUN"/*.stamps
 # The client is stamped with a fixed release (16-update.mjs relies on it): a "dev" build never offers an update.
 [ -n "$NO_BUILD" ] || dotnet build "$REPO/RelayMessenger.sln" --nologo -v q -p:RelayReleaseVersion=20000101000000 | grep -E 'Warning\(s\)|Error\(s\)'
 dotnet run --no-build --project "$PROJECT" -- keygen "$RUN" > /dev/null

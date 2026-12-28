@@ -32,6 +32,9 @@ subscription (`pushsub`): headless Chromium cannot subscribe. The tool also make
 `ch:{hash}:{public signing key}:{name}` (on the air); `convid <name>:<psk>` prints both. A message conversation is `dm:{keyLo}:{keyHi}`,
 the two identity public keys. `webask`, `webanswer` and `webstatus` ask for, answer and read an approval; `webstream` pages one side of
 a channel or a conversation as a member (`--noproof` sends no certificate); `weblisten` and `websay` hold a Direct channel.
+From when somebody is served a channel is in a stamp that the server signs (`docs/history-link-plan.md`). So `webstream` syncs first, as an app
+does, and with a key file it keeps its stamps beside it (`admin.key.stamps`): from its first call on an identity is served what
+comes. `--stamp` shows another one instead. `weblink <name>:<psk>` makes a history link as a member's app does and prints its stamp.
 `webusage <keyA> <keyB> --keyfile run/admin.key [--seconds S [--buckets N]]` reads the admin's storage numbers (`GET /history/admin`)
 for the DM of two keys: the packets in its key-pair bucket and in its node-pair bucket, once or as a watch
 (`peak keys K nodes N, last keys K nodes N`).
@@ -261,6 +264,7 @@ code is checked for being drawn for the link, not decoded.
 | IN.12c | The browser refuses the location; the switch turned on twice | Asked each time; off again each time, with the reason and how to allow it; the channel shares nothing |
 | IN.12f | The name field, for a user with the made-up name | Saved, with a short name made from it |
 | IN.12d–IN.12e | Allowed, turned on; turned off | On, the channel shares the position; off, nothing is shared and the location is off again |
+| IN.12g | A name of 24 Cyrillic letters (47 bytes), and Done straight away; then a shorter one | The popup stays with the reason and the name is as it was; the shorter one is saved and the popup closes |
 | IN.15–IN.15b | The channel's settings, switch on and Save with location off; Skip | "Turn on location?" over the thread; the pin stays as it was (grey, crossed out) and the bar green, with the question open and after Skip |
 | IN.15c–IN.15d | Enable, refused; Enable, allowed | One attempt, then the thread: pin red and the bar says the browser blocks it; pin green, no bar |
 | IN.15e–IN.15f | Turn sharing on in another channel while location works; then with location switched off | Nothing asked; asked, over the channel's thread |
@@ -375,7 +379,7 @@ Chat is kept in the browser (IndexedDB, newest 5,000 per conversation) and can b
 History is synced, not fetched (`docs/history-sync-plan.md`): a busy conversation keeps up to 50,000 texts in memory while
 the device saves them, and scrolling to the top of a reloaded thread streams the older ones back. B has a channel whose history
 nobody approved, so what it shows after a reload comes from its own storage; A (admin) approves LongFast's history and checks
-the merge with the server's. A member gets what is stored from when the server saw it in the approved channel, so A shows up
+the merge with the server's. A device gets what is stored since it was first in the channel, so A shows up
 there before the radios talk. Both channels are on Broadcast. Long press is a touch gesture handled in `gestures.js`; the script
 uses right-click (`contextmenu`), which selects the same way.
 
@@ -383,7 +387,7 @@ uses right-click (`contextmenu`), which selects the same way.
 |---|---|---|
 | SM.0 | Setup | Channel text and my message show in the thread |
 | SM.1–SM.4 | Reload | The channel card shows its last message at once; the DM thread is back and still unread; a thread I had read is still read; the thread holds both messages once |
-| SM.5–SM.7 | Failed | A message still queued when the page closed comes back as "Failed to deliver to relay" (red); its status dialog offers Resend; Resend sends it |
+| SM.5–SM.7 | Unconfirmed | A message still queued when the page closed comes back as "Unconfirmed" and does not go out by itself; its status dialog says that the relay may have it or not, and offers Resend; Resend sends that one and no other |
 | SM.8–SM.11 | Delete messages | Right-click selects ("1 selected", Delete); "Delete message?"; the message is gone and stays gone after a reload |
 | SM.12–SM.16 | Delete conversations | Right-click selects a card, a tap adds one, Cancel leaves; "Delete conversation?"; the DM thread leaves the list, a channel is emptied but stays; both after a reload |
 | SM.17–SM.21 | Delete all | New traffic after a deletion shows; Settings → Device has "Delete all saved messages" with a confirm; every thread is empty, DM threads gone, the storage empty, also after a reload |
@@ -450,7 +454,7 @@ because 22 already uses `HS.0`-`HS.25`.
 
 | ID | Check | Expected |
 |---|---|---|
-| HS.S0 | Setup | A is Admin and has the history of both channels approved (pill cloud filled) |
+| HS.S0 | Setup | A is Admin and has the history of both channels approved (pill cloud filled); the tool, as the admin on another device, has a stamp for both |
 | HS.S1 | A NodeInfo sent while the tab was closed | On the Nodes tab after reopening, with no thread or map opened first |
 | HS.S2 | A first DM from a stranger (its NodeInfo, older, never seen live; the conversation's history approved by the admin) | Arrives through the stream and shows in Conversations (name from the NodeInfo, the text as preview) |
 | HS.S3 | 66 DMs from 66 new senders, each newer than its sender's NodeInfo (so the stream brings every DM first and holds it for the key) | Each is a first DM, so a request, and at most 50 requests wait: exactly the newest 50 (`hs25c dm 17`–`66`) are listed |
@@ -535,16 +539,16 @@ survive. The stored packets are in the store, which goes on running. The admin a
 
 ## 30-history-recovery: history sync out of order (`browser/30-history-recovery.mjs`)
 
-History sync out of order, with a real relay. The admin approves the history of three channels (`webask`), and the tool joins
-the admin's identity on their Broadcast side (`webstream`) before the radios talk, so what was stored is the app's to load whenever
-it adds them. A channel is added with "Join link" (a link with its number, so that its Broadcast side is loaded). The page's
+History sync out of order, with a real relay. The admin approves the history of three channels (`webask`), and the tool makes a
+history link of two of them (`weblink`) before the radios talk, so what was stored is the app's to load once it opens the link. A channel
+is added with "Join link" (a link with its number, so that its Broadcast side is loaded, and with its history). The page's
 WebSocket and `fetch` are wrapped to go offline (the relay's socket and Relay Services both refuse), to slow `/history/page`
 answers down (one per second) and to count the packets the pages carry.
 
 | Check | Action | Expected |
 |---|---|---|
-| HR.0 | Setup | The three channels are approved for history; the app is up to date |
-| HR.1 | Add a channel while offline, then connect | Its older history arrives, already read |
+| HR.0 | Setup | The three channels are approved for history, two have a link that gives it; the app is up to date |
+| HR.1 | Add a channel by such a link while offline, then connect | Its older history arrives, already read |
 | HR.2–HR.2b | The admin turns the history off while only that channel pages in (5,000 texts, 200 a page, a page a second) | No more of it comes: the rest is gone from the server; the sync is up to date |
 | HR.3 | A DM from a node whose key is unknown, reload, then its NodeInfo | The DM shows (nobody asked for its history, so it cannot come from Services) |
 | HR.4 | Reconnect while hidden, live texts a minute later, then show the page | Only the text missed while away is paged in; every text is there once. The minute counts from the last history sync, not from the relay's reconnect: until 60 s after it the app pages live texts again on purpose and drops the copies |
@@ -606,6 +610,8 @@ docs/start-up-plan.md. Reading the saved messages is held up in the page, so wha
 | FS.5–FS.8 | The first tap on Nodes, Map, Settings and Connection | The page's outline, its first card or bar within 6 px of where the page then has it |
 | FS.9 | All of them again | No outline |
 | FS.10 | Delete a conversation, reload | Its text is out of the saved list at once and never shows at the next start |
+| FS.11 | A request is opened while the messages are being read; then Deny | An outline in place of Deny and Approve, within 6 px of where they then are; they come with the messages, and the denied one stays away at the next start |
+| FS.12 | A link with another key for a channel that is here starts the app; Replace is tapped before the messages are read | "Replacing…" until they are; then the link's channel, without the old messages, also at the next start |
 
 ## Not covered yet (manual)
 
@@ -822,23 +828,24 @@ Connection tab's row; the Map tab shows nothing extra.
 | RC.9d | The LongFast thread | Every text exactly once (old, heartbeat, missed) |
 | RC.9e | The Nodes list | The node announced while away is there |
 
-## 32-send-confirm: sent means the relay has it (`browser/32-send-confirm.mjs`)
+## 32-send-confirm: sent means the relay has it, and once (`browser/32-send-confirm.mjs`)
 
-Browsers A and B broadcast in LongFast. A's WebSocket to the relay is wrapped: "dead" = nothing goes in or out and nothing says so (the
-signal died); "deaf" = what the app sends arrives, the answers do not. That the relay never passes a repeated packet to a radio
-again is tested in `RadioSafetyTests` (`RelayMessenger.Server.Relay.UnitTests`).
+Browsers A and B broadcast in a channel whose history nobody approved (a new one every run), and for SC.9 in LongFast, whose history is stored. A's
+WebSocket to the relay is wrapped: "dead" = nothing goes in or out and nothing says so (the signal died); "deaf" = what the app sends arrives,
+the answers do not. A message goes out once: without an answer it is "Unconfirmed", and only the user sends it again
+(docs/conversation-modes-plan.md §11.1, 2026-12-28).
 
 | ID | Check | Expected |
 |---|---|---|
 | SC.1 | A sends on a good link | "Delivered to relay" at once; B has it |
 | SC.2 | The link dies unnoticed, A sends | The message says "Sending...", not delivered |
-| SC.3 | The app is left alone | Within seconds it replaces the link and sends the message; B has it once |
-| SC.4 | The relay's answers are lost, A sends | B has the message; A's still says "Sending..." |
-| SC.5 | The app is left alone | Sent again and confirmed; A and B have every message exactly once |
-| SC.6 | The link dies and the relay cannot be reached, A sends | "Failed to deliver to relay" after about 30 s |
-| SC.7 | The relay can be reached again | The message does not go out by itself |
-| SC.8 | Tap the status, Resend | The dialog says it failed; then delivered, B has it once |
-| SC.9 | The relay got a message but could never confirm it | Failed; then delivered (its copy in the history where that is stored, or Resend), once on both sides |
+| SC.3 | The app is left alone | Within seconds "Unconfirmed", and the link is replaced; the message does not go out by itself on the new one |
+| SC.4–SC.4b | A selects it (right-click, as a long press); then one that was delivered | A Resend button in the bar, which sends it: B has it once. None for the delivered one |
+| SC.5 | The relay's answers are lost, A sends | B has the message; A's says "Unconfirmed" |
+| SC.6 | Tap the status, Resend | The dialog says that the relay may have it or not; then delivered, and A and B have every message exactly once |
+| SC.7 | The link dies and the relay cannot be reached; A sends, and writes one more once the app says it is offline; the relay comes back | What was written while offline waited ("Sending...") and goes out by itself, once |
+| SC.8 | The one that went into the dead link | Still "Unconfirmed"; B does not have it |
+| SC.9 | As SC.5, in a channel whose history is stored | "Delivered to relay" by itself: our own copy came back with the history. Once on both sides |
 
 ## 33-dm-ack: direct messages are acknowledged (`browser/33-dm-ack.mjs`)
 
@@ -1056,7 +1063,7 @@ A is the admin, B a new identity; both channels are on Broadcast, Web Push is st
 | SE.3 | The server's word and its files | Both `denied`; no file in `run/state/` holds the channel's PSK |
 | SE.4–SE.5 | A radio and B write again | Nobody is pushed; the texts still arrive live |
 | SE.6 | The admin's storage list (Connection → History) | It held the channel before and holds it no more: deleted at once, nothing new stored |
-| SE.7 | 2,000 stored texts load, 1.5 s a page; Services are killed after two pages | "Relay Services offline" |
+| SE.7 | 2,000 stored texts load again (the app's note of what it has is cleared, its stamp stays), 1.5 s a page; Services are killed after two pages | "Relay Services offline" |
 | SE.8 | Chat meanwhile | A radio's text arrives, the app's goes out |
 | SE.9 | **Radio safety:** a radio connected since before the load | One packet from the fake radio on that channel (the live text) and the app's own; none of the stored ones |
 | SE.10 | Services start again | Recovers by itself, "Up to date" |
@@ -1075,8 +1082,8 @@ Bob (A, the relay admin, localhost), Alice (B, 127.0.0.1), a third web client Sa
 | DD.4–DD.4b | Both write | Every own message is a Direct one (`data-mode=direct` on its status line; the line itself says what happened to it, not how it went); Bob's DM card keeps Alice's name as its title |
 | DD.5 | **Window**: all of the above | The fake radio and the third web client received no packet on a `PKI` topic and nothing on `web/` |
 | DD.6 | **Control**: a radio sends Bob a DM | The same two counters each read 1, so DD.5 could have moved |
-| DD.7–DD.7b | Alice's app goes away (`goOffline` in `direct.mjs`: its relay and Services connections refused); Bob writes; a fresh browser with Bob's key (the other device) syncs (the DM's history is approved) | The text Alice has not saved is held for her and comes to the fresh browser (what both had saved is gone from the server): it shows as a Direct one (`data-mode=direct`); the card is titled with Alice's name, not Bob's |
-| DD.7c | Alice's app comes back (`goOnline`) | She gets the text from History |
+| DD.7–DD.7b | Alice's app goes away (`goOffline` in `direct.mjs`: its relay and Services connections refused); Bob writes; a fresh browser with Bob's key (the other device) syncs (the DM's history is approved) | The text Alice has not saved is held for her and comes to the fresh browser (what both had saved is gone from the server): it shows as a Direct one (`data-mode=direct`); the card is titled with Alice's node id, never with Bob's name: a new device is served the channels from then on, so it has not heard of her |
+| DD.7c–DD.7d | Alice's app comes back (`goOnline`); she writes | She gets the text from History; the fresh browser has her name |
 | DD.8 | A radio that holds Alice's key (`--keyfile`) sends Bob a DM while the DM is Direct on his side | Shown, marked Broadcast |
 | DD.9 | Bob opens the settings page and chooses Broadcast | Before it he was still Direct (a radio writing changes nothing); then `data-mode=broadcast`, "To Alice … over the mesh" |
 | DD.10 | Bob writes | The radio and the third web client each get the packet; Alice's app shows it, marked Broadcast; Bob's line says "Delivered to recipient" |
@@ -1235,6 +1242,7 @@ A phone drops a background tab and loads it again when the browser comes back. T
 | VR.5 | A new tab of the same site | The first screen; its session storage holds no view |
 | VR.6 | A channel's settings page, opened from its thread; the page is reloaded | The thread, without the page |
 | VR.7 | A message's settings page; the page is reloaded | The same page |
+| VR.8 | A link starts the app in a tab that had kept a view; the user goes on to another conversation; the page is reloaded | That conversation is open |
 
 Without view restore VR.1, VR.3 fail (every load starts on the conversation list) and VR.2 has nothing to go back from.
 
@@ -1376,15 +1384,21 @@ and carries A's position.
 ## 58-history-link: a channel link that gives history (`browser/58-history-link.mjs`)
 
 docs/history-link-plan.md. A shares a position in a channel whose history is stored, writes a text, makes a link, writes another and closes the app.
+HL.9 tries by hand what the server takes, with the tool.
 
 | ID | Check | Expected |
 |---|---|---|
 | HL.1 | The share dialog opens | It says what a link will do; no link and no QR code yet, and nothing in the thread |
-| HL.2 | "Create link" | The link has a `history` key; A's thread says "You shared a link" and that its history starts here |
+| HL.2 | "Create link" | The link has the server's stamp (`history=`, 32 characters); A's thread says "You shared a link" and that its history starts here |
 | HL.3 | A's location | Sent again right after it |
 | HL.4 | B opens the link while A is away | What was sent since is there and nothing older; the first thing in the thread is who shared the link |
-| HL.5 | B's saved channel, and the unread marks | The key is gone from it; nothing is unread |
+| HL.5 | B's saved sync state, and the unread marks | A stamp of B's own for the same time; nothing is unread |
 | HL.6 | B's map | A has its pin |
-| HL.7 | A link without history, and one with a key nobody made | The channel is joined; nothing from before |
+| HL.7 | A link without history, and one whose time was moved back | The channel is joined; nothing from before |
 | HL.8 | Who joined with that one makes a link of their own, and somebody opens it | It begins when it was made: they cannot pass on what they do not have |
-| HL.9 | The server does not answer while a link is made | "The server did not confirm the link", and the channel was told nothing; "Share without history" gives the plain link |
+| HL.9 | Somebody new with the channel's key pages with: the link's stamp; none; the link's with an earlier time; B's own; random bytes; the link's for another channel | Only the first gives anything |
+| HL.10 | The server does not answer while a link is made | "The server did not confirm the link", and the channel was told nothing; "Share without history" gives the plain link |
+| HL.11 | Who is in the channel already, by a plain link, opens the history link; reload | What was sent since it was made, beside what they had |
+| HL.12 | Two history links opened while Relay Services are away | Both wait; once they are back the earlier one counts |
+| HL.13 | Share, before the server has said whether it stores the channel | No link while the dialog asks; without an answer a plain link that says it gives no history; once the server has answered, "Create link" |
+| HL.14 | Somebody whose browser stopped allowing their location over a minute ago makes a link | The channel hears of the link; the old location is not sent |

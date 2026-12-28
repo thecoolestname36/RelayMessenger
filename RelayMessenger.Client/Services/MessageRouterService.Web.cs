@@ -602,10 +602,12 @@ public sealed partial class MessageRouterService
     /// <summary>
     /// Approve: the request is a conversation as any other, in the mode it has. Records the key it held and the newest name, marks the
     /// person seen on the web app from the earliest Direct text held, ends the waiting, and confirms what it holds on <c>web/</c> with an
-    /// <c>ack</c> when that person has the web app (not texts over 7 days old). Nothing when no request waits.
+    /// <c>ack</c> when that person has the web app (not texts over 7 days old). Nothing when no request waits. Right after the start it waits for
+    /// the messages kept on this device: before that it holds none that could be confirmed.
     /// </summary>
     public async Task ApproveRequestAsync(uint peer)
     {
+        await WhenRestoredAsync().ConfigureAwait(false);
         await _delivery.EnsureLoadedAsync().ConfigureAwait(false);
         if (!_delivery.IsWaiting(peer)) return;
         ChatMessage[] held;

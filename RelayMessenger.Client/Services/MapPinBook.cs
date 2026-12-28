@@ -15,10 +15,12 @@ public enum PinSend
     Sent,
     /// <summary>Broadcast was refused and it went Direct: the web apps have it, radios do not.</summary>
     FellBack,
-    /// <summary>The relay did not confirm it, or refused the packet.</summary>
+    /// <summary>The relay refused the packet.</summary>
     Failed,
     /// <summary>Nobody has it: Broadcast was refused with no web app it could go to, or nothing can be written there.</summary>
     NotSent,
+    /// <summary>It went out and the relay did not answer: it may have it or not.</summary>
+    Unconfirmed,
 }
 
 /// <summary>
@@ -44,7 +46,7 @@ public sealed record PinPlace(string? Channel, string? ChannelHash, uint? Peer, 
 
     /// <summary>Our send did not reach everybody it was meant for. The other person's device having it beats whatever the relay said.</summary>
     [JsonIgnore]
-    public bool IsProblem => Receipt != Receipt.Delivered && (NotReceived || State is PinSend.FellBack or PinSend.Failed or PinSend.NotSent);
+    public bool IsProblem => Receipt != Receipt.Delivered && (NotReceived || State is PinSend.FellBack or PinSend.Unconfirmed or PinSend.Failed or PinSend.NotSent);
 }
 
 /// <summary>Meshtastic's waypoint as we last sent it, for sending it again once it is gone from the map (a delete).</summary>
@@ -205,9 +207,9 @@ public sealed class MapPinBook
             {
                 foreach (var pin in saved.Where(p => p is { Id: not 0, Places.Count: > 0 }))
                 {
-                    // What still waited when the page closed never went out: the queue is gone with it.
+                    // What was on its way when the page closed: the queue is gone with it, and nobody knows whether it went out.
                     var places = pin.Places.Where(p => p.Channel is not null || p.Peer is not null)
-                        .Select(p => p.State == PinSend.Sending ? p with { State = p.OnWeb ? PinSend.FellBack : PinSend.NotSent } : p);
+                        .Select(p => p.State == PinSend.Sending ? p with { State = p.OnWeb ? PinSend.FellBack : PinSend.Unconfirmed } : p);
                     // The saved maker stands: what arrived before the read adds only that node's places.
                     if (_pins.TryGetValue(pin.Id, out var now))
                         _pins[pin.Id] = now with

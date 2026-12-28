@@ -35,8 +35,9 @@ public static class ServicesRoutes
 
     /// <summary>
     /// POST <see cref="ApprovalSidesBody"/> (<c>Proven</c>, a member of both sides) → <see cref="ApprovalStatus"/> of the Broadcast side: a channel
-    /// that was approved by its Direct side alone is approved whole. No request: without an approval nothing changes. A Broadcast side on a
-    /// public key, or on none, only an admin adds; for anybody else nothing changes. 400, 403, 409 and 503 as <see cref="ApprovalRequests"/>.
+    /// that was approved by its Direct side alone is approved whole. No request: without an approval nothing changes. The side must be the one of the
+    /// approval's thumbprint (409 <see cref="ServicesErrors.SideTaken"/>). One on a public key, or on none, only an admin adds; for anybody else
+    /// nothing changes. 400, 403, 409 and 503 as <see cref="ApprovalRequests"/>.
     /// </summary>
     public const string ApprovalSides = Base + "/approvals/sides";
 
@@ -87,7 +88,8 @@ public static class ServicesRoutes
     /// <summary>
     /// POST <see cref="HistoryPageRequest"/> (<c>Proven</c>, a member of every conversation) → <see cref="HistoryPageResponse"/>.
     /// 400 <see cref="ServicesErrors.BadRequest"/> for an entry that does not parse, 403 <see cref="ServicesErrors.Forbidden"/> for
-    /// one the caller is not a member of; 503 as <see cref="HistorySync"/>.
+    /// one the caller is not a member of, 409 <see cref="ServicesErrors.StampNeeded"/> for a stored channel without a stamp for the caller; 503 as
+    /// <see cref="HistorySync"/>.
     /// </summary>
     public const string HistoryPage = Base + "/history/page";
 
@@ -95,10 +97,9 @@ public static class ServicesRoutes
     public const string HistoryStatus = Base + "/history/status";
 
     /// <summary>
-    /// POST <see cref="HistoryLinkRequest"/> (<c>Proven</c>, a member of the channel) → 204, no body: the caller is served the channel's history
-    /// from when the link was made, if that is earlier than when they joined. Whoever made the link asks it too, to learn that the link
-    /// works. 400 <see cref="ServicesErrors.BadRequest"/>, 403 <see cref="ServicesErrors.Forbidden"/> for a non-member or a signature that
-    /// does not verify, 404 <see cref="ServicesErrors.UnknownLink"/>, 503 as <see cref="HistorySync"/>.
+    /// POST <see cref="HistoryLinkRequest"/> (<c>Proven</c>, a member of the channel) → <see cref="HistoryLinkResponse"/>: the stamp for the link the
+    /// caller said in the channel that they made. 400 <see cref="ServicesErrors.BadRequest"/>, 403 <see cref="ServicesErrors.Forbidden"/> for a
+    /// non-member, 404 <see cref="ServicesErrors.UnknownLink"/> while the store does not have the caller's word, 503 as <see cref="HistorySync"/>.
     /// </summary>
     public const string HistoryLinks = Base + "/history/links";
 

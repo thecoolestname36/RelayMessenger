@@ -68,6 +68,7 @@ public class ApprovalsClientTests
         // Only ever used Direct: the server does not learn the name.
         await client.AskAsync(ApprovalKinds.History, Chan);
         Assert.Equal([Direct], Asked().Conversations.Select(c => c.Id));
+        Assert.Equal(_ids.ThumbprintOf(_channels.Find(Chan.Channel)!), Asked().Thumbprint); // which side it is, and nothing that says its name
         Assert.Null(Asked().Number);
 
         // Broadcast names both sides, each with its own certificate, and the number.
@@ -281,6 +282,7 @@ public class ApprovalsClientTests
         Assert.Equal([TestIds.DirectSide("Ridge", psk), TestIds.Channel("Ridge", psk)], asked[0].Conversations.Select(c => c.Id));
         Assert.Equal(3, asked[0].Number);
         Assert.Equal([TestIds.DirectSide("Ridge", psk)], asked[1].Conversations.Select(c => c.Id)); // never on the air: no name for history
+        Assert.Equal([null, _ids.ThumbprintOf(new ChannelConfig("Ridge", psk))], asked.Select(a => a.Thumbprint)); // but which side it is
         Assert.All(asked.SelectMany(a => a.Conversations), c => Assert.True(Certifies(c)));
         Assert.DoesNotContain(psk, JsonSerializer.Serialize(asked));
 

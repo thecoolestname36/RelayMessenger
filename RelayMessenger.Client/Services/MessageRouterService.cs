@@ -135,7 +135,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
         if (_approvals is not null) _approvals.Changed += OnApprovalsChanged;
         _channels.OnChannelsChanged += OnApprovalsChanged; // a channel that just came may be approved already
         // Threads are kept by channel name: the messages of a channel that was replaced by another of its name go with it.
-        _channels.OnChannelReplaced += name => RemoveChannelMessages(name);
+        _channels.OnChannelReplaced += name => _ = RemoveReplacedAsync(name);
     }
 
     // The nodes the user has a conversation with; null while the saved messages are not back yet.
@@ -154,7 +154,18 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
     /// <summary>True while one of our outgoing messages is still waiting to be handed to the relay.</summary>
     public bool IsQueued(ChatMessage message) => message.IsOutgoing && _outbound.IsQueued(message.PacketId);
 
-    /// <summary>True for an outgoing message that was given up: the relay never confirmed it (see <see cref="OutboundQueue"/>).</summary>
+    /// <summary>
+    /// True for an outgoing message that went out once and that the relay did not confirm: it may have it or not. Also for one that was still
+    /// on its way when the page closed. Such a message counts as given up (<see cref="IsFailed"/>), and the user can send it again.
+    /// </summary>
+    public bool IsUnconfirmed(ChatMessage message)
+    {
+        if (!message.IsOutgoing) return false;
+        if (_outbound.Unconfirmed(message.PacketId) is not null || _outbound.UnconfirmedWeb(message.PacketId) is not null) return true;
+        lock (_gate) { return _unsent.Contains((message.From, message.PacketId)); }
+    }
+
+    /// <summary>True for an outgoing message that was given up: the relay refused it or did not confirm it (see <see cref="OutboundQueue"/>).</summary>
     public bool IsFailed(ChatMessage message)
     {
         if (!message.IsOutgoing) return false;
@@ -713,7 +724,7 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
 
     /// <summary>
     /// A sent message stops being "pending" in the saved copy once it left the queue (handed to the relay); one given up
-    /// stays pending, so it also comes back as not sent.
+    /// stays pending, so it also comes back as one the user can send again.
     /// </summary>
     private void OnOutboundChanged()
     {
@@ -731,6 +742,13 @@ public sealed partial class MessageRouterService : Notifications.IHeldDirects
             foreach (var m in sent) _archive.Save(m, false);
         }
         OnSendQueueChanged?.Invoke();
+    }
+
+    // A channel replaced right after the start, from a link the app was opened with: what is still being read is the old channel's.
+    private async Task RemoveReplacedAsync(string channelName)
+    {
+        await WhenRestoredAsync().ConfigureAwait(false);
+        RemoveChannelMessages(channelName);
     }
 
     /// <summary>The channel of this name is gone: deletes the chat held for it, and nobody counts as heard on it. Returns how many messages were removed.</summary>

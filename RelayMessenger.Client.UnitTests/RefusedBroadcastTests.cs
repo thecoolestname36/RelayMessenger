@@ -22,7 +22,7 @@ public class RefusedBroadcastTests
     private static ConversationKey With(MeshIdentity peer) => ConversationKey.ForDirect(peer.NodeNum);
     private static Task SettledAsync(DirectPeer peer) => EverythingTheAppSends.SettledAsync(peer);
 
-    private static SendStatus StatusOf(DirectPeer a, ChatMessage m) => SendStatusText.Of(m, a.Router.IsQueued(m), a.Router.IsFailed(m));
+    private static SendStatus StatusOf(DirectPeer a, ChatMessage m) => SendStatusText.Of(m, a.Router.IsQueued(m), a.Router.IsFailed(m), a.Router.IsUnconfirmed(m));
 
     /// <summary>Two apps on a relay that asks; LongFast is approved, and both send on Broadcast there.</summary>
     private async Task<(DirectPeer A, DirectPeer B)> PairAsync()
@@ -146,7 +146,7 @@ public class RefusedBroadcastTests
         Assert.True(await a.Router.ResendAsync(a.Channel().Single()));
         await DirectPeer.UntilAsync(() => a.Router.IsFailed(a.Channel().Single()));
         Assert.True(await a.Router.ResendAsync(a.Channel().Single()));
-        await DirectPeer.UntilAsync(() => tries.Count == 2 * OutboundQueue.MaxTries && a.Router.IsFailed(a.Channel().Single()));
+        await DirectPeer.UntilAsync(() => tries.Count == 2 && a.Router.IsFailed(a.Channel().Single()));
         Assert.All(tries, h => Assert.DoesNotContain(AppHeaders.Kind, h.Keys));
 
         await a.Router.ChooseDirectAsync(ConversationKey.ForChannel(Name));
@@ -200,9 +200,9 @@ public class RefusedBroadcastTests
 
     // ---- What does not fall back ----
 
-    /// <summary>The relay may have it: it is tried again as before, or it would arrive twice.</summary>
+    /// <summary>The relay may have it: it says that it is unconfirmed, and nothing goes again or another way by itself.</summary>
     [Fact]
-    public async Task ATextTheRelayNeverConfirmed_IsTriedAgain_AndNeverGoesDirectByItself()
+    public async Task ATextTheRelayNeverConfirmed_IsUnconfirmed_AndNeverGoesDirectByItself()
     {
         var (a, _) = await PairAsync();
         a.Queue.ConnectedRetryDelay = TimeSpan.FromMilliseconds(1);
@@ -212,8 +212,11 @@ public class RefusedBroadcastTests
         await a.Router.SendTextAsync("hello", Name);
         await DirectPeer.UntilAsync(() => a.Router.IsFailed(a.Channel().Single()));
         var text = a.Channel().Single();
-        Assert.Equal((OutboundQueue.MaxTries, DeliveryMode.Broadcast, BroadcastRefusal.None, SendStatus.Failed), (tries, text.Mode, text.Refused, StatusOf(a, text)));
+        Assert.Equal((1, DeliveryMode.Broadcast, BroadcastRefusal.None, SendStatus.Unconfirmed), (tries, text.Mode, text.Refused, StatusOf(a, text)));
         Assert.Empty(a.WebPublished);
+        await a.ReloadAsync();
+        Assert.Equal(SendStatus.Unconfirmed, StatusOf(a, a.Channel().Single())); // the app started again: still nobody knows
+        Assert.Equal(1, tries);
     }
 
     /// <summary>One of today's refusals (too large, a bad topic) carries no reason: given up, as before.</summary>

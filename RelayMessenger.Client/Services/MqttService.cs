@@ -72,8 +72,6 @@ public interface IMqttService
     /// <see cref="InvalidOperationException"/> unless <see cref="WebDm"/> is <see cref="WebDmStatus.Ready"/>.
     /// </summary>
     Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default);
-    /// <summary>As the other, with app headers: only a <see cref="WebTopic.Share"/> has one (<see cref="AppHeaders.Link"/>).</summary>
-    Task PublishWebAsync(string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken ct = default);
     /// <summary>
     /// A packet (<c>msh/</c> or <c>web/</c>) crossed the relay link: one of ours (after <see cref="PublishAsync"/> or
     /// <see cref="PublishWebAsync"/> was confirmed, never when it threw) or a live one that came in. For show (the light in the Connection icon): a
@@ -143,7 +141,8 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     internal TimeSpan ConfirmLimit { get; set; } = TimeSpan.FromSeconds(20);
     /// <summary>
     /// A link heard from this recently is not pinged again. Every click back into the window, and on a phone every time
-    /// the on-screen keyboard opens or closes, "resumes" the page; only a stretch this long means it may have slept.
+    /// the on-screen keyboard opens or closes, "resumes" the page; only a stretch this long means it may have slept. A longer silence has
+    /// the link checked before anything goes into it, too: the app sends nothing twice by itself, so what goes into a dead one stays unconfirmed.
     /// </summary>
     internal TimeSpan TrustLinkFor { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>On resume, an attempt older than this is taken to be left over from before the app was away.</summary>
@@ -184,7 +183,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     private long _attemptStartedTicks;
     private DateTime _lastHeardUtc;
     private long _lastHeardTicks;
-    private bool _checkingLink;
+    private Task? _linkCheck; // under _gate
     /// <summary>
     /// The current connection has finished subscribing (every SUBACK is in) and "connected" has been announced. Only then
     /// is <see cref="IsConnected"/> true for consumers: a packet published between the CONNACK and the SUBACK would
@@ -739,14 +738,24 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         }
     }
 
-    /// <summary>A phone that slept may hold a socket that died without saying so: ask the relay, and drop the link if it does not answer.</summary>
-    private async Task CheckLinkAsync(IMqttClient client)
+    /// <summary>
+    /// A phone that slept may hold a socket that died without saying so: asks the relay, and drops the link if it does not answer. Not for one
+    /// that was heard from a moment ago. One check at a time, which everybody waits for: resume events arrive in bunches, and something to send with them.
+    /// </summary>
+    private Task CheckLinkAsync(IMqttClient client)
     {
-        if (_checkingLink || Since(_lastHeardUtc, _lastHeardTicks) < TrustLinkFor) return; // resume events arrive in bunches
-        _checkingLink = true;
+        lock (_gate)
+        {
+            if (_linkCheck is { IsCompleted: false } running) return running;
+            return Since(_lastHeardUtc, _lastHeardTicks) < TrustLinkFor ? Task.CompletedTask : _linkCheck = PingAsync(client);
+        }
+    }
+
+    private async Task PingAsync(IMqttClient client)
+    {
         try
         {
-            _logger.LogInformation("Resumed: checking the connection to the relay");
+            _logger.LogInformation("Nothing heard for a while: checking the connection to the relay");
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
             limit.CancelAfter(PingTimeout);
             await client.PingAsync(limit.Token).WaitAsync(limit.Token).ConfigureAwait(false);
@@ -755,12 +764,8 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         catch (Exception ex)
         {
             if (_disposed || !ReferenceEquals(client, _client)) return;
-            _logger.LogInformation(ex, "Resumed: the connection is dead; reconnecting");
+            _logger.LogInformation(ex, "The connection is dead; reconnecting");
             DropDeadLink(client);
-        }
-        finally
-        {
-            _checkingLink = false;
         }
     }
 
@@ -824,15 +829,10 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         return PublishCoreAsync(topic, payload, headers, _meshBucket, () => PassGate(topic, payload), ct);
     }
 
-    public Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default) => PublishWebAsync(topic, payload, MeshPublish.NoHeaders, ct);
-
-    public async Task PublishWebAsync(string topic, byte[] payload, IReadOnlyDictionary<string, string> headers, CancellationToken ct = default)
+    public async Task PublishWebAsync(string topic, byte[] payload, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(topic);
         ArgumentNullException.ThrowIfNull(payload);
-        ArgumentNullException.ThrowIfNull(headers);
-        if (headers.Keys.Any(name => name != AppHeaders.Link))
-            throw new ArgumentException("No other header goes with a web/ publish.", nameof(headers));
         if (!WebTopic.TryParse(topic, out var parsed))
             throw new ArgumentException("Topic must be a web/ topic.", nameof(topic));
         if (!parsed.IsMessage)
@@ -848,7 +848,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             throw new ArgumentException("A web/ message goes out only from the key this connection proved.", nameof(topic));
         if (!parsed.IsMessage && ChannelStatus(parsed.Address) != WebChannelStatus.Ready)
             throw new ArgumentException("This connection does not hold the channel.", nameof(topic));
-        await PublishCoreAsync(topic, payload, headers, _webBucket, null, ct).ConfigureAwait(false);
+        await PublishCoreAsync(topic, payload, MeshPublish.NoHeaders, _webBucket, null, ct).ConfigureAwait(false);
     }
 
     /// <summary>The send both lanes share: its own turn in the bucket, QoS 1, the relay's confirmation, and what its silence means.</summary>
@@ -869,7 +869,8 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         var message = builder.Build();
         await bucket.TakeAsync(ct).ConfigureAwait(false);
         var client = _client;
-        if (!client.IsConnected) throw new InvalidOperationException("MQTT client is not connected."); // lost while waiting for our turn
+        if (client.IsConnected) await CheckLinkAsync(client).WaitAsync(ct).ConfigureAwait(false);
+        if (!client.IsConnected || !ReferenceEquals(client, _client)) throw new InvalidOperationException("MQTT client is not connected."); // lost while waiting for our turn, or dead without having said so
         // RADIO SAFETY: nothing may come between here and the send. What the user switched to Direct, or an admin took back, while the
         // packet waited must not go out.
         gate?.Invoke();

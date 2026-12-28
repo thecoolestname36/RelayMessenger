@@ -24,6 +24,17 @@ internal static class Sides
     /// <summary>A channel's side on <c>msh/</c>, the one that has a name and a hash.</summary>
     public static bool IsBroadcast(KeyedConversationId id) => id.ChannelName is not null;
 
+    /// <summary>
+    /// Which Broadcast side a channel has: the one that is here, else the one with the thumbprint that was named for it. Null for a message, and for a
+    /// channel nobody said it of.
+    /// </summary>
+    public static string? ThumbprintOf(IReadOnlyList<KeyedConversationId> sides, string? named)
+        => sides is [_, var broadcast] ? ChannelThumbprint.Of(broadcast) : named;
+
+    /// <summary>A channel that is named by its Direct side alone comes with its thumbprint; with both sides, or for a message, there is none to give.</summary>
+    public static bool IsThumbprintFor(IReadOnlyList<KeyedConversationId> sides, string? thumbprint)
+        => sides is [{ IsMessage: false }] ? ChannelThumbprint.IsValid(thumbprint) : thumbprint is null;
+
     /// <summary>A Broadcast side on a key that everybody has, or on none: anybody can name it and prove it.</summary>
     public static bool IsOpen(KeyedConversationId broadcast) => broadcast.IsKeyless || PublicChannelKeys.Contains(broadcast.KeyId);
 
