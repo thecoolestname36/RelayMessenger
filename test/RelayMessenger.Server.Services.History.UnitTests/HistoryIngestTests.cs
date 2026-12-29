@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using RelayMessenger.Server.Services.Common.Relay;
 using RelayMessenger.Server.Services.History.Services;
-using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.History.UnitTests;

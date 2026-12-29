@@ -8,10 +8,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="RelayMessenger.Server.Services.UnitTests" />
-  </ItemGroup>
-
-  <ItemGroup>
     <!-- Editor schema for appsettings*.json: development aid, not part of a deployment. -->
     <Content Update="appsettings.schema.json" CopyToPublishDirectory="Never" CopyToOutputDirectory="Never" />
   </ItemGroup>
@@ -22,7 +18,6 @@
     <ProjectReference Include="..\RelayMessenger.Server.Services.Access\RelayMessenger.Server.Services.Access.csproj" />
     <ProjectReference Include="..\RelayMessenger.Server.Services.History\RelayMessenger.Server.Services.History.csproj" />
     <ProjectReference Include="..\RelayMessenger.Server.Services.Push\RelayMessenger.Server.Services.Push.csproj" />
-    <ProjectReference Include="..\RelayMessenger.Shared\RelayMessenger.Shared.csproj" />
   </ItemGroup>
 
 </Project>

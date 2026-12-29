@@ -109,7 +109,6 @@ await A.ev(`document.querySelector('.map-toolbar [aria-label="Chat on the map"]'
 await A.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 892, deviceScaleFactor: 1, mobile: true }); await sleep(1000);
 
 // Waypoints: right-click (mouse) or long press (touch) on the map opens the editor; sending shows the waypoint.
-const mb = await rect(A, '#map');
 // A place on the bare map: not under a chip, a waypoint or a control.
 const bare = (fx, fy) => A.ev(`(()=>{const m=document.querySelector('#map').getBoundingClientRect(); for (let i=0;i<40;i++){ const x=Math.round(m.left+m.width*${fx}+(i%8)*14), y=Math.round(m.top+m.height*${fy}+Math.floor(i/8)*14); const e=document.elementFromPoint(x,y); if(e&&e.classList.contains('maplibregl-canvas')) return {x,y}; } return null})()`);
 const spot = await bare(0.15, 0.3);

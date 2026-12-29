@@ -332,7 +332,7 @@ public class MqttService_ChannelTests : IAsyncDisposable
         var ex = await Record.ExceptionAsync(() => _service.PublishTextAsync());
 
         if (reason is null) Assert.IsType<ArgumentException>(ex);
-        else Assert.Equal((reason, true), (Assert.IsType<BroadcastRefusedException>(ex).Reason, ((BroadcastRefusedException)ex).ByRelay));
+        else Assert.Equal(reason, Assert.IsType<BroadcastRefusedException>(ex).Reason);
     }
 
     /// <summary>On a relay that asks, the app's own lock lets nothing out that no admin has approved, also what was approved when it was queued.</summary>
@@ -342,7 +342,7 @@ public class MqttService_ChannelTests : IAsyncDisposable
         _asks = "1";
         _channels.OnBroadcast();
         await _service.ConnectAsync();
-        Assert.False((await Assert.ThrowsAsync<BroadcastRefusedException>(() => _service.PublishTextAsync())).ByRelay);
+        await Assert.ThrowsAsync<BroadcastRefusedException>(() => _service.PublishTextAsync());
         Assert.Empty(_published);
 
         _approvals.Set("LongFast", ApprovalState.Approved, 0);

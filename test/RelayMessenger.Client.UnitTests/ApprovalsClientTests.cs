@@ -4,7 +4,6 @@ using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
 using RelayMessenger.Client.Services.Approvals;
 using RelayMessenger.Client.Services.Mesh;
-using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 using Xunit;
 

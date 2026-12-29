@@ -21,12 +21,10 @@ internal sealed class ServicesClient : IDisposable
     {
         _http = http;
         PublicKey = publicKey;
-        Token = token;
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
     }
 
     public string PublicKey { get; }
-    public TokenResponse Token { get; }
     public byte[] PublicKeyBytes => Convert.FromBase64String(PublicKey);
 
     /// <summary>The last refusal as printed: <c>HTTP N</c>, with the error's code and, for <c>side-taken</c>, the side that is there.</summary>

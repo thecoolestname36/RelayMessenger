@@ -35,11 +35,4 @@ public static class QrSvg
         var title = System.Net.WebUtility.HtmlEncode(label);
         return $"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" shape-rendering="crispEdges" role="img" aria-label="{title}"><rect width="{size}" height="{size}" fill="#fff"/><path fill="#000" d="{path}"/></svg>""";
     }
-
-    /// <summary>The module grid (quiet zone included), for tests.</summary>
-    public static bool[][] Modules(string text)
-    {
-        using var data = QRCodeGenerator.GenerateQrCode(text, QRCodeGenerator.ECCLevel.M);
-        return data.ModuleMatrix.Select(r => Enumerable.Range(0, r.Count).Select(i => r[i]).ToArray()).ToArray();
-    }
 }

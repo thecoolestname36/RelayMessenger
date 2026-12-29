@@ -103,29 +103,8 @@ internal sealed class Probe
     public Received[] Snapshot() { lock (Log) return Log.ToArray(); }
     public Received[] Mesh() => Snapshot().Where(r => r.Topic.StartsWith("msh/", StringComparison.Ordinal)).ToArray();
 
-    /// <summary>When false, QoS 1 messages are not acknowledged on receipt: they wait until <see cref="AckAsync"/>.</summary>
-    public volatile bool AutoAck = true;
-    private readonly List<MqttApplicationMessageReceivedEventArgs> _unacked = new();
-
-    public async Task<int> AckAsync(int count = int.MaxValue)
-    {
-        MqttApplicationMessageReceivedEventArgs[] batch;
-        lock (_unacked)
-        {
-            batch = _unacked.Take(count).ToArray();
-            _unacked.RemoveRange(0, batch.Length);
-        }
-        foreach (var e in batch) await e.AcknowledgeAsync(CancellationToken.None);
-        return batch.Length;
-    }
-
     public void Record(MqttApplicationMessageReceivedEventArgs e)
     {
-        if (!AutoAck && e.ApplicationMessage.QualityOfServiceLevel > MqttQualityOfServiceLevel.AtMostOnce)
-        {
-            e.AutoAcknowledge = false;
-            lock (_unacked) _unacked.Add(e);
-        }
         var props = (e.ApplicationMessage.UserProperties ?? []).Select(p => (p.Name, p.ReadValueAsString())).ToArray();
         lock (Log) Log.Add(new Received(e.ApplicationMessage.Topic, System.Buffers.BuffersExtensions.ToArray(e.ApplicationMessage.Payload), e.ApplicationMessage.QualityOfServiceLevel, props));
     }
@@ -179,7 +158,6 @@ internal sealed class TestRelay : IAsyncDisposable
 
     public MqttServer Server = null!;
     public int Port;
-    public bool AsDevicePort;
     public ManualTime Time = new(new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero));
     public RelayClock Clock = null!;
     public CapturingLogger Log = new();
@@ -199,7 +177,7 @@ internal sealed class TestRelay : IAsyncDisposable
     public static async Task<TestRelay> StartAsync(bool asDevicePort = false, RelayAuthOptions? auth = null, RateLimitOptions? limits = null, int maxPendingMessagesPerClient = 2_000,
         IBroadcastApproval? approval = null, bool hasServices = true)
     {
-        var relay = new TestRelay { Port = FreePort(), AsDevicePort = asDevicePort };
+        var relay = new TestRelay { Port = FreePort() };
         relay.Clock = new RelayClock(relay.Time);
         relay.Server = new MqttServerFactory().CreateMqttServer(new MqttServerOptionsBuilder()
             .WithDefaultEndpoint().WithDefaultEndpointBoundIPAddress(IPAddress.Loopback).WithDefaultEndpointPort(relay.Port)

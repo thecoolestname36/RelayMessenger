@@ -57,7 +57,6 @@ const uncheckChannels = async p => {
 };
 /** The app reads location permission when the page loads (07-location): a changed permission or fix needs the page loaded again, and the DM opened again. */
 const reloadDm = async (p, peer) => { await p.send('Page.bringToFront'); await p.send('Page.reload'); await p.waitFor(`document.querySelectorAll('.app-tab').length > 0`, 60000); await sleep(5000); await openDm(p, peer); };
-const gotoThread = p => p.ev(`document.querySelector('.conv-thread .conv-back')?.offsetParent && document.querySelector('.conv-thread .conv-back').click(); true`);
 
 await closeAll();
 // Ann and Ben keep their storage in the shared profile of their origin (a granted permission belongs to it), which an earlier script left behind.
@@ -178,7 +177,7 @@ await shot(B, 'share-message-ben');
 
 // Ben taps the message: Ann's node page, with where the position came from.
 await click(B, 'conv-share', 1500);
-const atPosition = p => p.ev(`(() => { const h = document.querySelector('[data-testid=node-position]'), bar = document.querySelector('.node-detail-bar'), box = h?.closest('.app-content, .node-detail');
+const atPosition = p => p.ev(`(() => { const h = document.querySelector('[data-testid=node-position]'), bar = document.querySelector('.node-detail-bar');
   const t = h?.getBoundingClientRect().top ?? null, under = bar ? bar.getBoundingClientRect().bottom : 0, map = document.querySelector('.node-minimap, [data-testid=node-minimap]')?.getBoundingClientRect() ?? null;
   return { headingTop: t === null ? null : Math.round(t), barBottom: Math.round(under), viewport: innerHeight, mapBottom: map ? Math.round(map.bottom) : null }; })()`);
 const bAt = await atPosition(B);

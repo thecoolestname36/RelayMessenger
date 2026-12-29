@@ -6,34 +6,33 @@ namespace RelayMessenger.Server.Services.Common.UnitTests;
 public class IdentityTokenTests
 {
     [Fact]
-    public void ATokenCarriesTheKeyAndTheNode_UntilItExpires()
+    public void ATokenCarriesTheKey_UntilItExpires()
     {
         var clock = new TestClock();
         var tokens = new IdentityToken(clock);
         var who = new TestIdentity();
-        var (token, expires) = tokens.Issue(who.Key, who.Node);
+        var (token, expires) = tokens.Issue(who.Key);
         Assert.Equal((clock.Now + ServicesLimits.TokenLifetime).ToUnixTimeMilliseconds(), expires);
 
-        Assert.True(tokens.TryValidate(token, out var key, out var node));
-        Assert.Equal((who.Key, who.Node), (key, node));
+        Assert.True(tokens.TryValidate(token, out var key));
+        Assert.Equal(who.Key, key);
         clock.Now += ServicesLimits.TokenLifetime - TimeSpan.FromSeconds(1);
-        Assert.True(tokens.TryValidate(token, out _, out _));
+        Assert.True(tokens.TryValidate(token, out _));
         clock.Now += TimeSpan.FromSeconds(1);
-        Assert.False(tokens.TryValidate(token, out _, out _));
+        Assert.False(tokens.TryValidate(token, out _));
     }
 
     [Theory]
     [InlineData(0)]  // the key
-    [InlineData(33)] // the node
-    [InlineData(40)] // the expiry
+    [InlineData(36)] // the expiry
     [InlineData(60)] // the MAC
     public void ATamperedToken_IsRefused(int index)
     {
         var tokens = new IdentityToken(new TestClock());
         var who = new TestIdentity();
-        var raw = System.Buffers.Text.Base64Url.DecodeFromChars(tokens.Issue(who.Key, who.Node).Token);
+        var raw = System.Buffers.Text.Base64Url.DecodeFromChars(tokens.Issue(who.Key).Token);
         raw[index] ^= 1;
-        Assert.False(tokens.TryValidate(System.Buffers.Text.Base64Url.EncodeToString(raw), out _, out _));
+        Assert.False(tokens.TryValidate(System.Buffers.Text.Base64Url.EncodeToString(raw), out _));
     }
 
     [Fact]
@@ -41,8 +40,8 @@ public class IdentityTokenTests
     {
         var clock = new TestClock();
         var who = new TestIdentity();
-        var token = new IdentityToken(clock).Issue(who.Key, who.Node).Token;
+        var token = new IdentityToken(clock).Issue(who.Key).Token;
         var restarted = new IdentityToken(clock);
-        foreach (var junk in new[] { token, null, "", "x", new string('A', 102), token + "A" }) Assert.False(restarted.TryValidate(junk, out _, out _));
+        foreach (var junk in new[] { token, null, "", "x", new string('A', 96), token + "A" }) Assert.False(restarted.TryValidate(junk, out _));
     }
 }

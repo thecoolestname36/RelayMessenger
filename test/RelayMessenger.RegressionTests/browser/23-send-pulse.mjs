@@ -102,7 +102,7 @@ const newGlow = where => `(() => { ${GLOW} const e = document.querySelector(${JS
   return !!e && getComputedStyle(e).display !== 'none' && glows(e).length === 1; })()`;
 const markOldGlow = p => p.ev(`document.querySelectorAll('.loc-pulse').forEach(e => e.dataset.old = '1'); true`);
 await L.ev(`localStorage.removeItem('position_sent'); true`);
-const sharing = shareLocation(L); // the first location is broadcast
+shareLocation(L); // not waited for: the first location is broadcast
 ok('SP.7 a position broadcast: the location pin in the app bar glows', await L.waitFor(newGlow('.app-bar .app-loc'), 20000));
 const look = await L.ev(`(() => { const e = document.querySelector('.app-bar .loc-pulse'); const kf = [...document.styleSheets].flatMap(s => { try { return [...s.cssRules]; } catch { return []; } })
   .find(r => r.type === CSSRule.KEYFRAMES_RULE && r.name === 'loc-pulse'); const cs = getComputedStyle(e);

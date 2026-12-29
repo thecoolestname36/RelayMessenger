@@ -1,5 +1,4 @@
 using RelayMessenger.Server.Services.History.Storage;
-using RelayMessenger.Shared;
 
 namespace RelayMessenger.Server.Store.UnitTests;
 

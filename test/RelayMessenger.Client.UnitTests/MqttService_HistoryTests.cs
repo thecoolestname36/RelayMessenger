@@ -1,17 +1,13 @@
-using System.Text;
-using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using MQTTnet;
-using MQTTnet.Packets;
 using RelayMessenger.Client.Services;
-using RelayMessenger.Client.Services.Mesh;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;
 
 /// <summary>
 /// What the history sync needs from the MQTT service (docs/history-sync-plan.md §4 connect step 2, §6): "connected"
-/// means subscribed, history is acknowledged after handling, and the relay's tags are passed on.
+/// means subscribed.
 /// </summary>
 public class MqttService_HistoryTests : IAsyncDisposable
 {
@@ -50,16 +46,6 @@ public class MqttService_HistoryTests : IAsyncDisposable
             Assert.True(DateTime.UtcNow < end, "Timed out waiting.");
             await Task.Delay(10);
         }
-    }
-
-    private static ReadOnlyMemory<byte> Utf8(string v) => Encoding.UTF8.GetBytes(v);
-
-    private static MqttApplicationMessageReceivedEventArgs Incoming(Func<Task> acknowledge, bool replayed, string? hole = null)
-    {
-        var b = new MqttApplicationMessageBuilder().WithTopic("msh/US/2/e/LongFast/!1").WithPayload(new byte[] { 1 });
-        if (replayed) b = b.WithUserProperty("relay-replay", Utf8("1"));
-        if (hole is not null) b = b.WithUserProperty("relay-hole", Utf8(hole));
-        return new MqttApplicationMessageReceivedEventArgs("c", b.Build(), new MqttPublishPacket(), (_, _) => acknowledge());
     }
 
     // ---- "Connected" means subscribed ----

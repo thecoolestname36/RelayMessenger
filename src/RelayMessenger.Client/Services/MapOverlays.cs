@@ -19,7 +19,7 @@ public sealed record MapOverlaySettings(
 public sealed record PrecisionCircle(uint NodeId, double Latitude, double Longitude, double RadiusMeters);
 
 /// <summary>A reported radio link between two positioned nodes.</summary>
-public sealed record NeighborLine(uint FromId, uint ToId, string FromName, string ToName,
+public sealed record NeighborLine(string FromName, string ToName,
     double FromLatitude, double FromLongitude, double ToLatitude, double ToLongitude, double Snr);
 
 /// <param name="Editable">We may change or delete it (unlocked, or locked to us).</param>
@@ -92,7 +92,7 @@ public static class MapOverlayBuilder
                 {
                     var a = positioned[l.From];
                     var b = positioned[l.To];
-                    return new NeighborLine(l.From, l.To, nameOf(l.From), nameOf(l.To), a.Latitude, a.Longitude, b.Latitude, b.Longitude, l.Snr);
+                    return new NeighborLine(nameOf(l.From), nameOf(l.To), a.Latitude, a.Longitude, b.Latitude, b.Longitude, l.Snr);
                 })
                 .ToList();
         }

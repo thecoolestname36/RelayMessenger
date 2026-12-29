@@ -21,7 +21,7 @@ public enum TextStanding
 public readonly record struct RequestInput(bool ConversationExists, bool LinkOpened, bool CarriesToken, bool RequestWaiting, bool OwnText = false);
 
 /// <summary>A text a request holds. Equal relay times keep list order (later = newer).</summary>
-public readonly record struct HeldText(uint From, uint PacketId, long RelayMs);
+public readonly record struct HeldText(uint PacketId, long RelayMs);
 
 /// <summary>A request that waits: <paramref name="StartedMs"/> is the relay time at which it began to wait.</summary>
 public readonly record struct WaitingRequest(uint Peer, long StartedMs);

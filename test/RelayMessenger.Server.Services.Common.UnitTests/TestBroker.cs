@@ -13,7 +13,7 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.Common.UnitTests;
 
 /// <summary>What the broker saw in one CONNECT.</summary>
-internal sealed record Connect(string ClientId, string? UserName, string? PublicKey, string? AuthMethod, ushort KeepAlive, bool CleanSession);
+internal sealed record Connect(string ClientId, string? UserName, string? PublicKey, string? AuthMethod, ushort KeepAlive);
 
 /// <summary>
 /// An in-process MQTT broker on a free loopback TCP port with the bits the relay adds that Common depends on: the check of the key
@@ -39,7 +39,7 @@ internal sealed class TestBroker : IAsyncDisposable
         broker.Server = new MqttServerFactory().CreateMqttServer(new MqttServerOptionsBuilder().WithDefaultEndpoint().WithDefaultEndpointPort(broker.Port).Build());
         broker.Server.ValidatingConnectionAsync += async e =>
         {
-            broker.Connects.Enqueue(new Connect(e.ClientId, e.UserName, Convert.ToBase64String(e.AuthenticationData ?? []), e.AuthenticationMethod, e.KeepAlivePeriod ?? 0, true));
+            broker.Connects.Enqueue(new Connect(e.ClientId, e.UserName, Convert.ToBase64String(e.AuthenticationData ?? []), e.AuthenticationMethod, e.KeepAlivePeriod ?? 0));
             var (oneTime, challenge) = RelayIdentityProof.CreateChallenge();
             var answer = await e.ExchangeEnhancedAuthenticationAsync(new ExchangeEnhancedAuthenticationOptions { AuthenticationData = challenge }, e.CancellationToken);
             if (!RelayIdentityProof.Verify(RelayIdentityProof.LoginTo.RelayAsServices, oneTime, Key.PublicKey, challenge, e.ClientId, answer.AuthenticationData ?? []))

@@ -1,6 +1,8 @@
+using System.Text.RegularExpressions;
 using Google.Protobuf;
 using Meshtastic.Protobufs;
 using Moq;
+using QRCoder;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
 using Xunit;
@@ -274,30 +276,33 @@ public class QrSvgTests
 {
     private const string Link = "https://messenger.example.org/#channel=CiwSICcAdU1AkFHfaHQF9xgC2alc4KeReMAr2zKfku-TTJBjGghJbnZpdGUwOQ";
 
-    [Fact]
-    public void Svg_DrawsExactlyTheModuleGrid()
+    /// <summary>The SVG's path, painted back onto a grid.</summary>
+    private static bool[][] Drawn(string svg)
     {
-        var modules = QrSvg.Modules(Link);
-        var svg = QrSvg.Render(Link, "QR");
-        var size = modules.Length;
-        Assert.Contains($"viewBox=\"0 0 {size} {size}\"", svg);
-
-        // Paint the path's runs back onto a grid: it must be the same grid.
-        var drawn = new bool[size][];
-        for (var i = 0; i < size; i++) drawn[i] = new bool[size];
-        var d = System.Text.RegularExpressions.Regex.Match(svg, "<path fill=\"#000\" d=\"([^\"]*)\"").Groups[1].Value;
-        foreach (System.Text.RegularExpressions.Match run in System.Text.RegularExpressions.Regex.Matches(d, @"M(\d+) (\d+)h(\d+)v1h-\d+z"))
+        var size = int.Parse(Regex.Match(svg, "viewBox=\"0 0 (\\d+) ").Groups[1].Value);
+        var drawn = Enumerable.Range(0, size).Select(_ => new bool[size]).ToArray();
+        var path = Regex.Match(svg, "<path fill=\"#000\" d=\"([^\"]*)\"").Groups[1].Value;
+        foreach (System.Text.RegularExpressions.Match run in Regex.Matches(path, @"M(\d+) (\d+)h(\d+)v1h-\d+z"))
         {
             int x = int.Parse(run.Groups[1].Value), y = int.Parse(run.Groups[2].Value), w = int.Parse(run.Groups[3].Value);
             for (var i = 0; i < w; i++) drawn[y][x + i] = true;
         }
-        for (var y = 0; y < size; y++) Assert.Equal(modules[y], drawn[y]);
+        return drawn;
     }
 
     [Fact]
-    public void Grid_HasTheQuietZoneAndFinderPatterns()
+    public void Svg_DrawsExactlyTheModuleGrid()
     {
-        var m = QrSvg.Modules(Link);
+        using var data = QRCodeGenerator.GenerateQrCode(Link, QRCodeGenerator.ECCLevel.M);
+        var drawn = Drawn(QrSvg.Render(Link, "QR"));
+        Assert.Equal(data.ModuleMatrix.Count, drawn.Length);
+        for (var y = 0; y < drawn.Length; y++) Assert.Equal(data.ModuleMatrix[y].Cast<bool>(), drawn[y]);
+    }
+
+    [Fact]
+    public void Svg_HasTheQuietZoneAndFinderPatterns()
+    {
+        var m = Drawn(QrSvg.Render(Link, "QR"));
         var size = m.Length;
         Assert.Equal(0, (size - 8 - 21) % 4); // 4-module quiet zone each side, QR versions grow by 4
         Assert.All(m.Take(4).Concat(m.TakeLast(4)), row => Assert.DoesNotContain(true, row));

@@ -500,14 +500,14 @@ public class OutboundQueueTests
 
     /// <summary>Given up at once, whatever kind it is, with the reason: nobody has it, whether the relay said no or our own gate.</summary>
     [Theory]
-    [InlineData(true, BroadcastRefusal.Unchecked)]
-    [InlineData(false, BroadcastRefusal.NotApproved)]
-    public async Task ARefusedBroadcast_IsGivenUpAtOnce_WithItsReason(bool byRelay, BroadcastRefusal reason)
+    [InlineData(BroadcastRefusal.Unchecked)]
+    [InlineData(BroadcastRefusal.NotApproved)]
+    public async Task ARefusedBroadcast_IsGivenUpAtOnce_WithItsReason(BroadcastRefusal reason)
     {
         _mqtt.SetupGet(m => m.IsConnected).Returns(true);
         var tries = 0;
         _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
-            .Returns(() => { Interlocked.Increment(ref tries); return Task.FromException(new BroadcastRefusedException(reason, byRelay)); });
+            .Returns(() => { Interlocked.Increment(ref tries); return Task.FromException(new BroadcastRefusedException(reason)); });
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero);
         var givenUp = new List<(GivenUp, bool)>();
         queue.OnGivenUp += given => givenUp.Add((given, queue.IsFailed(given.Id)));
@@ -530,7 +530,7 @@ public class OutboundQueueTests
     {
         _mqtt.SetupGet(m => m.IsConnected).Returns(true);
         _mqtt.Setup(m => m.PublishAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
-            .Returns(() => Task.FromException(new BroadcastRefusedException(BroadcastRefusal.NotApproved, byRelay: true)));
+            .Returns(() => Task.FromException(new BroadcastRefusedException(BroadcastRefusal.NotApproved)));
         using var queue = new OutboundQueue(_mqtt.Object, interval: TimeSpan.Zero);
         var givenUp = new List<GivenUp>();
         queue.OnGivenUp += givenUp.Add;

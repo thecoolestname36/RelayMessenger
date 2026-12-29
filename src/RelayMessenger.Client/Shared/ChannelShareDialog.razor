@@ -12,7 +12,7 @@
     <ChildContent>
         @if (ChannelKey.KindOf(Channel.Psk) == ChannelKeyKind.Secret)
         {
-            @* The app's danger look (prefs.css .pref-danger, #ff6b6b). *@
+            @* The app's danger look (app.css .share-danger). *@
             <div class="share-danger" role="alert" data-testid="share-danger">
                 <i class="bi bi-exclamation-octagon-fill" aria-hidden="true"></i>
                 @if (_url is null)

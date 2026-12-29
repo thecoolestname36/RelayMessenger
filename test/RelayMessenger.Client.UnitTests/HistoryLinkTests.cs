@@ -199,7 +199,6 @@ public sealed class HistoryLinkTests : IDisposable
         private readonly Dictionary<string, string> _items = [];
         public Task<string?> GetItemAsync(string key) { lock (_items) return Task.FromResult(_items.GetValueOrDefault(key)); }
         public Task SetItemAsync(string key, string value) { lock (_items) _items[key] = value; return Task.CompletedTask; }
-        public Task RemoveItemAsync(string key) { lock (_items) _items.Remove(key); return Task.CompletedTask; }
     }
 
     private (HistorySync Sync, HistoryLinks Links, LocationSharingService Location) App(DirectPeer peer, Server server, bool connect = true, IStorageInterop? storage = null)

@@ -1,4 +1,3 @@
-using Google.Protobuf;
 using Meshtastic.Protobufs;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;

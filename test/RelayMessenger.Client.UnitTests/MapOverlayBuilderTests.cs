@@ -67,7 +67,7 @@ public class MapOverlayBuilderTests
             [new NodeLink(1, 2, 6f, Now), new NodeLink(1, 3, 2f, Now), new NodeLink(2, 9, 1f, Now), new NodeLink(2, 1, -4f, Now.AddHours(-30))]);
 
         var line = Assert.Single(p.Links);
-        Assert.Equal((1u, 2u, "n1", "n2", 6.0), (line.FromId, line.ToId, line.FromName, line.ToName, line.Snr));
+        Assert.Equal(("n1", "n2", 6.0), (line.FromName, line.ToName, line.Snr));
     }
 
     [Fact]

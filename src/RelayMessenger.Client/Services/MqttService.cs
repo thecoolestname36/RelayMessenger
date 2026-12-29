@@ -28,15 +28,10 @@ public enum BroadcastRefusal
 /// text goes Direct instead. The same packet can go out later, once the conversation is approved.
 /// </summary>
 /// <param name="reason">What the relay said (PUBACK <see cref="RelayProtocol.BroadcastRefusalProperty"/>).</param>
-/// <param name="byRelay">
-/// The relay refused it, so no copy of it was ever passed on: it confirms the repeat of a packet it did pass on. False when the app's own
-/// gate held it back (<see cref="MeshPass.NotApproved"/>): then only this try did not go out.
-/// </param>
-public sealed class BroadcastRefusedException(BroadcastRefusal reason, bool byRelay)
+public sealed class BroadcastRefusedException(BroadcastRefusal reason)
     : Exception(reason == BroadcastRefusal.Unchecked ? "Broadcast could not be checked." : "Broadcast is not approved there.")
 {
     public BroadcastRefusal Reason { get; } = reason;
-    public bool ByRelay { get; } = byRelay;
 }
 
 public interface IMqttService
@@ -1018,7 +1013,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         if (result is { IsSuccess: false })
         {
             if (result.ReasonCode == MqttClientPublishReasonCode.NotAuthorized && ReadBroadcastRefusal(result.UserProperties) is { } reason)
-                throw new BroadcastRefusedException(reason, byRelay: true);
+                throw new BroadcastRefusedException(reason);
             var refusal = $"The relay refused the packet: {result.ReasonCode}.";
             if (result.ReasonCode is MqttClientPublishReasonCode.NotAuthorized or MqttClientPublishReasonCode.TopicNameInvalid or MqttClientPublishReasonCode.PayloadFormatInvalid)
                 throw new ArgumentException(refusal, nameof(topic)); // never accepted, however often
@@ -1032,7 +1027,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         switch (_meshGate.Check(topic, payload, BroadcastNeedsApproval))
         {
             case MeshPass.Allowed: return;
-            case MeshPass.NotApproved: throw new BroadcastRefusedException(BroadcastRefusal.NotApproved, byRelay: false);
+            case MeshPass.NotApproved: throw new BroadcastRefusedException(BroadcastRefusal.NotApproved);
             default: throw new ArgumentException("Not sent: the user does not send on Broadcast there.", nameof(topic));
         }
     }

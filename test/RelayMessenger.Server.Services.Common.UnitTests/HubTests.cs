@@ -39,7 +39,7 @@ public class HubTests
             context.SetupGet(c => c.Items).Returns(new Dictionary<object, object?>());
             context.SetupGet(c => c.ConnectionAborted).Returns(CancellationToken.None);
             context.SetupGet(c => c.User).Returns(new ClaimsPrincipal(new ClaimsIdentity(
-                [new Claim(ServicesAuth.KeyClaim, Who.Key), new Claim(ServicesAuth.NodeClaim, Who.Node.ToString())], "test")));
+                [new Claim(ServicesAuth.KeyClaim, Who.Key)], "test")));
             context.Setup(c => c.Abort()).Callback(() => Aborted = true);
             Hub.Context = context.Object;
             Hub.Groups = groups.Object;

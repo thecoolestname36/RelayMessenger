@@ -514,7 +514,7 @@ public class BroadcastApprovalTests
         await a.Router.SendDirectTextAsync(radio.NodeNum, "one");
         await SettledAsync(a);
 
-        async Task AllThreeAsync(string text)
+        async Task AllThreeAsync()
         {
             var dm = a.Thread(radio).Last(m => m.IsOutgoing);
             try { await a.Router.RequestUserInfoAsync(radio.NodeNum); } catch (InvalidOperationException) { }
@@ -527,12 +527,12 @@ public class BroadcastApprovalTests
         a.MeshPublished.Clear();
         a.Approvals.Set(Name, ApprovalState.Denied); // no number any more; the conversation is approved as before
         Assert.Null(a.Channels.Find(Name)!.Number);
-        await AllThreeAsync("without");
+        await AllThreeAsync();
         Assert.Empty(a.MeshPublished);
         Assert.Empty(a.HeldBack);
 
         a.Approvals.Set(Name, ApprovalState.Approved, 0);
-        await AllThreeAsync("with");
+        await AllThreeAsync();
         Assert.Equal(3, PortsOn(a, Name).Count(p => p == PortNum.NodeinfoApp));
     }
 

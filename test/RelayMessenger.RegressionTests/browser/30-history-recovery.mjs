@@ -64,7 +64,6 @@ const net = (p, js) => p.ev(`(window.__net.${js}, true)`);
 const seen = (p, c, streamed = true) => p.ev(`window.__net.seen.filter(([t, r]) => t.startsWith(${JSON.stringify(c.name + '/')}) && (r || ${!streamed})).length`);
 /** Which packets on a channel this page got from history pages, each once however often it was loaded. */
 const loaded = (p, c) => p.ev(`[...new Set(window.__net.seen.filter(([t, r]) => r && t.startsWith(${JSON.stringify(c.name + '/')})).map(x => x[2]))]`);
-const setValue = (p, sel, v) => p.ev(`(()=>{const i=document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); return true})()`);
 // Joined by its link, so the channel has a number and its Broadcast side (what radios write) is loaded.
 async function addChannel(p, c, number) {
   await p.tab('Conversations');

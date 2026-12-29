@@ -21,12 +21,12 @@ public sealed record HoleBookSnapshot(string Relay, string Node, long? EpochMs, 
     Dictionary<string, string>? Stamps = null);
 
 /// <summary>
-/// What <see cref="HoleBook.Connect"/> did. <see cref="ConnectHoleId"/> is null when nothing is loaded.
+/// What <see cref="HoleBook.Connect"/> did. <see cref="ConnectHoleId"/> (tests read it) is null when nothing is loaded.
 /// <see cref="Joined"/> are the conversations that joined now: every one on a first run, afterwards those added
 /// while we were not connected. The caller sets each one's read marker to <see cref="ReadMarkerMs"/> (its older
 /// history then arrives already read); null when none joined.
 /// </summary>
-public sealed record ConnectResult(bool FirstRun, bool EpochChanged, bool ClockWentBack, string? ConnectHoleId, long? ReadMarkerMs, IReadOnlyList<string> Joined);
+public sealed record ConnectResult(bool FirstRun, string? ConnectHoleId, long? ReadMarkerMs, IReadOnlyList<string> Joined);
 
 /// <summary>Scrolling past the saved archive: stream <see cref="Conversation"/> below relay time <see cref="BelowMs"/> (exclusive), first.</summary>
 public sealed record ArchiveScroll(string Conversation, long BelowMs);
@@ -131,15 +131,9 @@ public sealed class HoleBook
         var loadedSet = new HashSet<string>(loaded, StringComparer.Ordinal);
         var floor = Floor(relayEpochMs);
         var firstRun = LastHeardMs is null;
-        var epochChanged = EpochMs is not null && EpochMs != relayEpochMs;
 
         // The relay restarted with its clock behind what we heard: lastHeard would hide everything, so reset it.
-        var clockBack = false;
-        if (EpochMs != relayEpochMs && LastHeardMs is { } lh0 && relayEpochMs < lh0)
-        {
-            LastHeardMs = relayEpochMs;
-            clockBack = true;
-        }
+        if (EpochMs != relayEpochMs && LastHeardMs is { } lh0 && relayEpochMs < lh0) LastHeardMs = relayEpochMs;
         EpochMs = relayEpochMs;
 
         // Clip to the epoch and drop conversations that are not loaded any more.
@@ -185,7 +179,7 @@ public sealed class HoleBook
             _holes.Add(new HoleState(id, cf, null, part, nowMs));
         }
 
-        return new ConnectResult(firstRun, epochChanged, clockBack, _connectHole,
+        return new ConnectResult(firstRun, _connectHole,
             fresh.Count > 0 ? nowMs : null, fresh);
     }
 

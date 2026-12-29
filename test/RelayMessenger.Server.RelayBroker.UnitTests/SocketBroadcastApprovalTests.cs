@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.WebSockets;
-using System.Text;
 using Microsoft.Extensions.Logging;
 using RelayMessenger.Server.RelayBroker.Approval;
 using RelayMessenger.Server.RelayBroker.Broker;

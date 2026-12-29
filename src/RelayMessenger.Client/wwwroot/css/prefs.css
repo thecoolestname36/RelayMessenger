@@ -38,7 +38,6 @@
 .chan-key { flex: 0 0 auto; font-size: 1.15rem; }
 .chan-key-default { color: #e6a23c; }
 .chan-key-none { color: #ff6b6b; }
-.pref-danger .pref-icon { background: #3d1a1a; color: #ff6b6b; }
 .pref-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pref-title { font-weight: 400; }
 .pref-summary { font-size: .8rem; color: var(--text-2); overflow-wrap: anywhere; }

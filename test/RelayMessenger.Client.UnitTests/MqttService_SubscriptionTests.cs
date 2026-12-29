@@ -3,7 +3,6 @@ using Xunit;
 using MQTTnet;
 using Microsoft.Extensions.Logging;
 using RelayMessenger.Client.Services;
-using RelayMessenger.Client.Services.Mesh;
 using RelayMessenger.Client.Interops;
 
 namespace RelayMessenger.Client.UnitTests;

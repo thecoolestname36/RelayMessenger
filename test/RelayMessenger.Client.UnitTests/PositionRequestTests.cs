@@ -415,7 +415,7 @@ public class PositionRequestTests
 
     // ---- Our names on the channels we write on ----
 
-    /// <summary>What went out, as "channel:<names>" for a NodeInfo, "channel:text" for a text, "channel:pos" and "channel:wp".</summary>
+    /// <summary>What went out, as "channel:&lt;names&gt;" for a NodeInfo, "channel:text" for a text, "channel:pos" and "channel:wp".</summary>
     private static List<string> Log(Rig rig, int first = int.MaxValue) => rig.Sent.Take(first).Select(s =>
     {
         var d = MeshPacketCodec.TryDecode(s.Payload, [rig.Public, rig.Private])!;

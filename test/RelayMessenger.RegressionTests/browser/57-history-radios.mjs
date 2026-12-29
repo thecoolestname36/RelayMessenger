@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sleep, ok, done, closeAll, radio, say, openCard, openHistory, closeHistory, answerAsAdmin, radioTry, pendingRequests, openAdmin, directConversation, channelConversation, channelSpec, ownStamp, A_URL, B_URL, RUN } from './lib.mjs';
+import { sleep, ok, done, closeAll, radio, say, openCard, openHistory, closeHistory, radioTry, pendingRequests, openAdmin, directConversation, channelConversation, ownStamp, A_URL, B_URL, RUN } from './lib.mjs';
 import { person, goOffline, goOnline, TAG } from './direct.mjs';
 
 const J = JSON.stringify;

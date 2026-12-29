@@ -17,7 +17,7 @@ public class MessageRouterRequestTests
     private Task<DirectPeer> PeerAsync(string name, string? key = null)
         => DirectPeer.StartAsync(_relay, name, key);
 
-    /// <summary>A sender that sees <paramref name="to"/> on the web app (its DM is Direct), while <paramref name="to"/> has never heard of it.</summary>
+    /// <summary>A sender that sees me on the web app (its DM is Direct), while I have never heard of it.</summary>
     private async Task<(DirectPeer Stranger, DirectPeer Me)> StrangerAsync()
     {
         var stranger = await PeerAsync("Sam");

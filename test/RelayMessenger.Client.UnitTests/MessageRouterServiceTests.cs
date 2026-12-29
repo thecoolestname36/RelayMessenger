@@ -407,7 +407,7 @@ public class MessageRouterServiceTests
     }
 
     [Theory]
-    [InlineData(true, 0)]   // history delivered by a fetch (relay-replay flag): the request was answered long ago
+    [InlineData(true, 0)]   // from stored history: the request was answered long ago
     [InlineData(false, 1)]  // live: we answer with our own node info
     public async Task NodeInfoRequest_IsAnsweredOnlyWhenLive(bool replayed, int expectedPublishes)
     {
@@ -733,7 +733,7 @@ public class MessageRouterServiceTests
     [Fact]
     public async Task SpoofedNodeInfo_CannotReplaceAKnownKey()
     {
-        var me = await StartAsync();
+        await StartAsync();
         var friend = Other();
         RaiseNodeInfo(friend);
         var forged = MeshPacketCodecTests.ForgedChannelPacket("US", friend.NodeNum, _chan, MeshPacketCodecTests.NodeInfoFor(friend.NodeNum, Other().PublicKey));

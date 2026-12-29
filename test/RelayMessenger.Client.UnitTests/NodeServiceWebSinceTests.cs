@@ -326,8 +326,8 @@ public class NodeServiceWebSinceTests
     [Fact]
     public void ANodeInfo_WinsOverEverySealedName_WhicheverCameFirst()
     {
-        var (nodes, node, key) = (New(), 0u, NewKey());
-        node = NodeOf(key);
+        var (nodes, key) = (New(), NewKey());
+        var node = NodeOf(key);
         nodes.RecordMember(node, key, "Sealed", "SEAL", 9_000_000_000_000);
         nodes.UpdateUser(User(node, key, "Announced"), T0);
         Assert.Equal("Announced", nodes.GetUser(node)!.LongName);

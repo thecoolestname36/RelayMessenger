@@ -63,9 +63,10 @@ public sealed class SocketBroadcastApproval : IBroadcastApproval
 
     // ---- The connection ----
 
+    /// <summary>Tests: whether Relay Services is connected.</summary>
     internal bool IsConnected => Volatile.Read(ref _link) is not null;
 
-    /// <summary>How many connections there have been.</summary>
+    /// <summary>Tests: how many connections there have been.</summary>
     internal int Connections => Volatile.Read(ref _connections);
     private int _connections;
 

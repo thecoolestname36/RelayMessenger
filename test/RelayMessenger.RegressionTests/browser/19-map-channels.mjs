@@ -38,7 +38,7 @@ const click = (p, x, y, button = 'left') => p.send('Input.dispatchMouseEvent', {
 const bare = (p, fx, fy) => p.ev(`(()=>{const m=document.querySelector('#map').getBoundingClientRect(); for (let i=0;i<40;i++){ const x=Math.round(m.left+m.width*${fx}+(i%8)*14), y=Math.round(m.top+m.height*${fy}+Math.floor(i/8)*14); const e=document.elementFromPoint(x,y); if(e&&e.classList.contains('maplibregl-canvas')) return {x,y}; } return null})()`);
 
 await closeAll();
-const c1 = radioKey('MC1'), c2 = radioKey('MC2'), c3 = radioKey('MC3');
+const c1 = radioKey('MC1'), c3 = radioKey('MC3');
 // CH4 reports its place while no browser is connected. LongFast's history is approved, and the browser has joined it before
 // (history is served from then on), so the server stores it and the app streams it at the next connect. A seed of its own, so a
 // node saved by an earlier run cannot stand in.

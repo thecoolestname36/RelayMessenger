@@ -21,7 +21,7 @@ using RelayMessenger.Shared.Services;
 namespace RelayMessenger.Server.Services.History.UnitTests;
 
 /// <summary>
-/// A test authentication scheme named like the real one: <c>X-Key</c>, <c>X-Node</c> and <c>X-Trust</c> (admin)
+/// A test authentication scheme named like the real one: <c>X-Key</c> and <c>X-Trust</c> (admin)
 /// headers become the token's claims. No header = not authenticated (401).
 /// </summary>
 internal sealed class HeaderAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
@@ -32,7 +32,7 @@ internal sealed class HeaderAuthHandler(IOptionsMonitor<AuthenticationSchemeOpti
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         if (!Request.Headers.TryGetValue("X-Key", out var key)) return Task.FromResult(AuthenticateResult.NoResult());
-        var claims = new List<Claim> { new(ServicesAuth.KeyClaim, key.ToString()), new(ServicesAuth.NodeClaim, Request.Headers["X-Node"].ToString()) };
+        var claims = new List<Claim> { new(ServicesAuth.KeyClaim, key.ToString()) };
         if (Request.Headers.TryGetValue("X-Trust", out var trust)) claims.Add(new Claim(TrustClaim, trust.ToString()));
         var identity = new ClaimsIdentity(claims, Scheme.Name);
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
@@ -97,11 +97,7 @@ internal sealed class TestHost : IAsyncDisposable
     public HttpRequestMessage Request(HttpMethod method, string url, Person? who, string? trust = null, object? body = null)
     {
         var request = new HttpRequestMessage(method, url);
-        if (who is not null)
-        {
-            request.Headers.Add("X-Key", who.Key);
-            request.Headers.Add("X-Node", who.Node.ToString());
-        }
+        if (who is not null) request.Headers.Add("X-Key", who.Key);
         if (trust is not null) request.Headers.Add("X-Trust", trust);
         if (body is not null) request.Content = JsonContent.Create(body, options: ServicesJson.Options);
         return request;

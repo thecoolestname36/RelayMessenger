@@ -62,7 +62,7 @@ public sealed partial class MessageRouterService
         _nodes.UpdateUser(UserOf(packet.From, user, PacketTime(decoded)), decoded.RelayTimeUtc, ArrivalChannel(decoded));
         if (_nodes.GetSenderKey(packet.From) is not null) await RetryHeldForKeyAsync(packet.From).ConfigureAwait(false);
 
-        // Never answer a request that is history delivered to us (relay-replay flag): it was answered long ago.
+        // Never answer a request from stored history: it was answered long ago.
         if (replayed || IsStaleRequest(decoded) || !decoded.Data.WantResponse || me is null || (packet.To != me.NodeNum && packet.To != MeshPacketCodec.BroadcastAddress)) return;
         // As firmware does (broadcast and to-us requests alike): the reply goes to the asker on the channel the request came in on, which
         // is how a radio learns the channel that reaches us. Where the user does not send on Broadcast the app keeps silent on the air.

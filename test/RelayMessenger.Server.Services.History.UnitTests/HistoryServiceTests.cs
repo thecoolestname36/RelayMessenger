@@ -1,5 +1,4 @@
 using Moq;
-using RelayMessenger.Server.Services.History.Services;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.History.UnitTests;

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
@@ -21,11 +20,9 @@ internal sealed class IdentityTokenHandler(IOptionsMonitor<AuthenticationSchemeO
     {
         var token = BearerToken();
         if (token is null) return Task.FromResult(AuthenticateResult.NoResult());
-        if (!tokens.TryValidate(token, out var key, out var node)) return Task.FromResult(AuthenticateResult.Fail("The identity token is not valid or has expired."));
+        if (!tokens.TryValidate(token, out var key)) return Task.FromResult(AuthenticateResult.Fail("The identity token is not valid or has expired."));
 
-        var identity = new ClaimsIdentity(
-            [new Claim(ServicesAuth.KeyClaim, key), new Claim(ServicesAuth.NodeClaim, node.ToString(CultureInfo.InvariantCulture))],
-            Scheme.Name);
+        var identity = new ClaimsIdentity([new Claim(ServicesAuth.KeyClaim, key)], Scheme.Name);
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
     }
 

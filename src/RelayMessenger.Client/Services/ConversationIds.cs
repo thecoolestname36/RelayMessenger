@@ -1,5 +1,4 @@
 using RelayMessenger.Client.Services.Mesh;
-using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;

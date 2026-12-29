@@ -36,7 +36,6 @@ public class HoleBookTests
         var r = b.Connect(Epoch, new[] { A, B }, 70_000);
 
         Assert.True(r.FirstRun);
-        Assert.False(r.EpochChanged);
         var h = Hole(b, r.ConnectHoleId);
         Assert.Equal(Epoch - 1, h.FromMs);          // exclusive floor: a packet stamped at the epoch still counts
         Assert.Null(h.ToMs);                         // top is fixed later by the start marker
@@ -239,8 +238,6 @@ public class HoleBookTests
 
         var r = b.Connect(900_000, new[] { A }, 910_000);   // restarted at 900_000, everything older is gone
 
-        Assert.True(r.EpochChanged);
-        Assert.False(r.ClockWentBack);
         Assert.Single(b.Holes);
         var h = Hole(b, r.ConnectHoleId);
         Assert.Equal(900_000 - 1, h.FromMs);
@@ -281,8 +278,6 @@ public class HoleBookTests
 
         var r = b.Connect(300_000, new[] { A }, 310_000);   // new epoch is before what we heard
 
-        Assert.True(r.EpochChanged);
-        Assert.True(r.ClockWentBack);
         Assert.Equal(300_000, b.LastHeardMs);
         Assert.Single(b.Holes);   // the old hole lies in the old timeline and is subsumed by the connect hole
         Assert.Equal(300_000 - 1, Hole(b, r.ConnectHoleId).FromMs);
@@ -293,8 +288,7 @@ public class HoleBookTests
     {
         var (b, _, _) = Started(500_000);
         b.Heard(800_000);
-        var r = b.Connect(Epoch, new[] { A }, 810_000);
-        Assert.False(r.ClockWentBack);
+        b.Connect(Epoch, new[] { A }, 810_000);
         Assert.Equal(800_000, b.LastHeardMs);
     }
 

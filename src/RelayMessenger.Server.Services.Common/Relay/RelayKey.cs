@@ -23,7 +23,8 @@ internal sealed class RelayKey
     public byte[] PrivateKey { get; }
     public byte[] PublicKey { get; }
 
-    public static RelayKey FromPrivate(byte[] privateKey) => new(privateKey);
+    /// <summary>Tests: the pair of a private key. The host reads or makes its own (<see cref="Load"/>).</summary>
+    internal static RelayKey FromPrivate(byte[] privateKey) => new(privateKey);
 
     /// <summary>
     /// Throws (the host refuses to start) on a setting or a file that is no key: a new one in its place would lock Relay Services out of the

@@ -2,7 +2,6 @@ using System.Net;
 using System.Text;
 using RelayMessenger.Server.Services.History.Storage;
 using RelayMessenger.Server.Services.History.Storage.Remote;
-using RelayMessenger.Shared;
 
 namespace RelayMessenger.Server.Store.UnitTests;
 

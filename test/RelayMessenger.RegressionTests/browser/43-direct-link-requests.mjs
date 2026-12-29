@@ -14,7 +14,6 @@ const [a, c] = [A.who, C.who];
 await openConversation(A, 'LongFast'); await openConversation(C, 'LongFast');
 await say(A, `dl hello ${TAG} from Bob`); await sleep(2500); await say(C, `dl hello ${TAG} from Sam`); await sleep(2500);
 const B = await person(B_URL, 'Alice', 'ALIC');
-const b = B.who;
 
 // ---- the link ----
 const link = await contactLink(A);

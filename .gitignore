@@ -79,6 +79,3 @@ publish/
 
 # Cloudflare wrangler local cache (account id, project name)
 .wrangler/
-
-# Throwaway smoke client, not in the solution or the repo for now
-src/RelayMessenger.Client.Cli/

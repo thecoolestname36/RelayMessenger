@@ -379,19 +379,6 @@ export async function askHistory(p) {
   await closeHistory(p);
   return approval;
 }
-/** Ends the history of the open message thread on its settings page ("End", then its confirm step) and goes back. Returns whether it could be tapped. */
-export async function endHistory(p) {
-  await openHistory(p);
-  const there = await p.waitFor(`!!document.querySelector('[data-testid=history-end]')`, 10000);
-  if (there) {
-    await p.ev(`document.querySelector('[data-testid=history-end]').click(); true`);
-    await p.waitFor(`!!document.querySelector('[data-testid=history-end-yes]')`, 5000);
-    await p.ev(`document.querySelector('[data-testid=history-end-yes]')?.click(); true`);
-    await sleep(2500);
-  }
-  await closeHistory(p);
-  return there;
-}
 /** Switches "Share my location" on in the settings the header's pin opens, waits for a location and returns whether one came. */
 export async function shareLocation(p) {
   await p.ev(`document.querySelector('.app-bar .app-loc').click(); true`);

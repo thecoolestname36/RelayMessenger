@@ -3,7 +3,6 @@ using Moq;
 using MQTTnet;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
-using RelayMessenger.Client.Services.Mesh;
 using Xunit;
 
 namespace RelayMessenger.Client.UnitTests;

@@ -10,7 +10,8 @@ internal sealed class HubConnectionLimiter
 
     public int Max { get; init; } = ServicesLimits.MaxHubConnectionsPerKey;
 
-    public int Count(string key) => _counts.GetValueOrDefault(key);
+    /// <summary>Tests: how many connections of <paramref name="key"/> are counted.</summary>
+    internal int Count(string key) => _counts.GetValueOrDefault(key);
 
     public bool TryEnter(string key)
     {

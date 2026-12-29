@@ -6,7 +6,7 @@ namespace RelayMessenger.Shared.Services;
 /// The one membership rule (docs/no-server-keys-plan.md §2.2, docs/conversation-modes-plan.md §5.5), pure. Relay Services ask it through
 /// <c>IMembership</c> (with a cache of certificates already verified); nothing else repeats it.
 /// <list type="bullet">
-/// <item>A channel's Direct side (<c>dc:</c>): <paramref name="proof"/> is the channel's member certificate for the caller's own proven
+/// <item>A channel's Direct side (<c>dc:</c>): the proof is the channel's member certificate for the caller's own proven
 /// key (<see cref="DirectChannel.VerifyMember"/>).</item>
 /// <item>A channel's Broadcast side (<c>ch:</c>): the same with the key in that id and its own label
 /// (<see cref="ChannelSignature.VerifyMember"/>). One certificate is worth nothing for the other side.</item>

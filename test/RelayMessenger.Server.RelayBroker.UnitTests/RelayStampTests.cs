@@ -145,6 +145,5 @@ public class RelayStampTests
 
 internal static class ReceivedEnvelopeExtensions
 {
-    public static uint From(this Received m) => MeshEnvelope.TryReadHeader(m.Topic, m.Payload, out var h) ? h.From : 0;
     public static uint Id(this Received m) => MeshEnvelope.TryReadHeader(m.Topic, m.Payload, out var h) ? h.Id : 0;
 }

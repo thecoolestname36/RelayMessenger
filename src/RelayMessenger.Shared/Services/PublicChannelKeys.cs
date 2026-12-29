@@ -274,8 +274,4 @@ public static class PublicChannelKeys
 
     /// <summary>True for the key id of a public-key channel.</summary>
     public static bool Contains(string? keyId) => keyId is not null && Set.Contains(keyId);
-
-    /// <summary>True for the public key (32 bytes) of a public-key channel.</summary>
-    public static bool Contains(ReadOnlySpan<byte> publicKey)
-        => publicKey.Length == ChannelSignature.PublicKeyLength && Set.Contains(Convert.ToHexStringLower(publicKey));
 }

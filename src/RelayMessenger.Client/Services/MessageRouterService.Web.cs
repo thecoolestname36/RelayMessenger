@@ -642,7 +642,7 @@ public sealed partial class MessageRouterService
             List<HeldText> held;
             lock (_gate)
             {
-                held = _messages.In(DirectId(peer)).Where(m => !m.IsOutgoing).Select(m => new HeldText(m.From, m.PacketId, m.RelayMs ?? 0)).ToList();
+                held = _messages.In(DirectId(peer)).Where(m => !m.IsOutgoing).Select(m => new HeldText(m.PacketId, m.RelayMs ?? 0)).ToList();
             }
             var cut = MessageRequests.TextsToCut(held).Select(h => h.PacketId).ToHashSet();
             if (cut.Count > 0) RemoveMessages(m => m.IsMessage && !m.IsOutgoing && m.From == peer && cut.Contains(m.PacketId));

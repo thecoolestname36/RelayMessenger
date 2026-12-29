@@ -170,11 +170,5 @@ public class FakeJsObjectReference : IJSObjectReference
         return ValueTask.FromResult(Results.TryGetValue(identifier, out var r) ? (T)r : default(T)!);
     }
 
-    public ValueTask InvokeVoidAsync(string identifier, object?[]? args, CancellationToken cancellationToken = default)
-    {
-        InvokedIdentifiers.Add(identifier);
-        return ValueTask.CompletedTask;
-    }
-
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

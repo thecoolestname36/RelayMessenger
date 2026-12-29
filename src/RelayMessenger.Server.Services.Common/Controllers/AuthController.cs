@@ -37,7 +37,7 @@ internal sealed class AuthController(IIdentityChallenges challenges, IdentityTok
         if (await trusted.GetBoundKeyAsync(node, ct) is { } bound && bound != keyText)
             return ServicesProblems.Problem(StatusCodes.Status403Forbidden, ServicesErrors.NodeBound);
 
-        var (token, expiresAtMs) = tokens.Issue(keyText, node);
+        var (token, expiresAtMs) = tokens.Issue(keyText);
         return Ok(new TokenResponse(token, expiresAtMs, IdentityKeys.NodeText(node)));
     }
 }

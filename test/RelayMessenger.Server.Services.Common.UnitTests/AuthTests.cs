@@ -18,7 +18,7 @@ public class AuthTests
 
         var response = await app.Client.SendAsync(app.Request(HttpMethod.Get, "/test/proven", token.Token));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal($"{who.Key}|{who.Node}", await response.Content.ReadAsStringAsync());
+        Assert.Equal(who.Key, await response.Content.ReadAsStringAsync());
     }
 
     [Fact]

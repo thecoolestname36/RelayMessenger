@@ -1,5 +1,4 @@
 using System.Text;
-using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using MQTTnet;
 using MQTTnet.Packets;

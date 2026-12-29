@@ -20,7 +20,6 @@ using RelayMessenger.Server.Services.Common.Trust;
 using RelayMessenger.Server.Services.Push.Hosted;
 using RelayMessenger.Server.Services.Push.Services;
 using RelayMessenger.Server.Services.Push.Storage;
-using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Server.Services.Push.UnitTests;
@@ -34,8 +33,7 @@ internal sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOption
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         if (!Request.Headers.TryGetValue(Header, out var key)) return Task.FromResult(AuthenticateResult.NoResult());
-        var node = MeshNodeNumber.FromPublicKey(Convert.FromBase64String(key.ToString()));
-        var identity = new ClaimsIdentity([new Claim(ServicesAuth.KeyClaim, key.ToString()), new Claim(ServicesAuth.NodeClaim, node.ToString())], Scheme.Name);
+        var identity = new ClaimsIdentity([new Claim(ServicesAuth.KeyClaim, key.ToString())], Scheme.Name);
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
     }
 }
@@ -77,7 +75,6 @@ internal sealed class PushHost : IAsyncDisposable
     public LogCapture Logs { get; }
     public Dictionary<uint, string> Bound { get; } = [];
 
-    public IServiceProvider Services => _app.Services;
     public T Get<T>() where T : notnull => _app.Services.GetRequiredService<T>();
     public PushIngestHandler Handler => Get<PushIngestHandler>();
     public ISubscriptionRepository Subscriptions => Get<ISubscriptionRepository>();

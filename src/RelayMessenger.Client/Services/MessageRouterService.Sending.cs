@@ -1,9 +1,7 @@
-using Google.Protobuf;
 using Meshtastic.Protobufs;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Services.Mesh;
-using RelayMessenger.Shared;
 using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;
@@ -159,7 +157,7 @@ public sealed partial class MessageRouterService
         }
         try
         {
-            return ours is not null ? await ResendAsync(ours, ct).ConfigureAwait(false) : await ReactAsync(me, target, emoji, ct).ConfigureAwait(false);
+            return ours is not null ? await ResendAsync(ours, ct).ConfigureAwait(false) : await ReactAsync(me, target, emoji).ConfigureAwait(false);
         }
         finally
         {
@@ -167,7 +165,7 @@ public sealed partial class MessageRouterService
         }
     }
 
-    private async Task<bool> ReactAsync(MeshIdentity me, ChatMessage target, string emoji, CancellationToken ct)
+    private async Task<bool> ReactAsync(MeshIdentity me, ChatMessage target, string emoji)
     {
         if (!target.IsMessage)
         {

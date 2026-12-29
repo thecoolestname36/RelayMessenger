@@ -450,7 +450,7 @@ public sealed class EndToEndTests
 
     private static byte[] TextContent(string text) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new WebText(text, 1, "Sender", "S"), ServicesJson.Options);
 
-    /// <summary>A sealed Direct text from <paramref name="from"/>, published by a proven web session as the app does.</summary>
+    /// <summary>A sealed Direct text from the session's identity, published by a proven web session as the app does.</summary>
     private static Task SendDirectAsync(Probe session, TestIdentity to, uint id, string text)
     {
         var from = session.Identity!;

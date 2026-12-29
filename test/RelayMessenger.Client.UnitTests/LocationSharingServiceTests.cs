@@ -1245,7 +1245,7 @@ public class LocationSharingServiceTests
     {
         var result = await _service.GetShareFixAsync();
 
-        Assert.True(result.Ok);
+        Assert.NotNull(result.Fix);
         Assert.Equal(Home, result.Fix);
         Assert.Equal(1, _js.CurrentPositionCalls);
         Assert.False(_js.WatchStarted);
@@ -1325,17 +1325,16 @@ public class LocationSharingServiceTests
     [Theory]
     [InlineData("Location permission denied.", LocationHelp.BlockedText)]
     [InlineData(LocationHelp.PositionUnavailableText, LocationHelp.PositionUnavailableText)]
-    [InlineData(LocationHelp.TimedOutText, LocationHelp.TimedOutText)]
     [InlineData("Location needs a secure connection (HTTPS or localhost), and this page is not secure.", LocationHelp.InsecureText)]
     [InlineData("This browser has no location support.", LocationHelp.NoSupportText)]
-    [InlineData("Something odd", "Something odd")]
+    [InlineData("Timed out waiting for a location fix.", "Timed out waiting for a location fix.")] // anything else as the browser's side says it
     public async Task AShareFix_ThatFails_SaysWhy_AndChangesNothing(string browserSays, string reason)
     {
         _js.FailWith = browserSays;
 
         var result = await _service.GetShareFixAsync();
 
-        Assert.False(result.Ok);
+        Assert.Null(result.Fix);
         Assert.Equal(reason, result.Reason);
         Assert.False(_service.IsBlocked);
         Assert.Null(_service.LastError);

@@ -187,9 +187,9 @@ internal sealed class DirectPeer
         if (_gate.Check(topic, payload, NeedsApproval) is var pass and not MeshPass.Allowed)
         {
             HeldBack.Add((topic, payload));
-            return Task.FromException(pass == MeshPass.NotApproved ? new BroadcastRefusedException(BroadcastRefusal.NotApproved, byRelay: false) : new ArgumentException("Not sent"));
+            return Task.FromException(pass == MeshPass.NotApproved ? new BroadcastRefusedException(BroadcastRefusal.NotApproved) : new ArgumentException("Not sent"));
         }
-        if (Refuses != BroadcastRefusal.None) return Task.FromException(new BroadcastRefusedException(Refuses, byRelay: true));
+        if (Refuses != BroadcastRefusal.None) return Task.FromException(new BroadcastRefusedException(Refuses));
         lock (MeshSent) MeshSent.Add((topic, payload, headers));
         MeshPublished.Add((topic, payload));
         _relay.RouteMesh(this, topic, payload);

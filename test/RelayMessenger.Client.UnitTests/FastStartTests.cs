@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
-using RelayMessenger.Client.Services.Direct;
 using RelayMessenger.Client.Views;
 using Xunit;
 

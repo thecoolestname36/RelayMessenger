@@ -39,7 +39,7 @@ public class MessageRequestsTests
     [Fact]
     public void ARequestKeeps_TheNewest20Texts()
     {
-        var held = Enumerable.Range(0, 25).Select(i => new HeldText(5, (uint)i, 1000 + i)).Reverse().ToList(); // newest first, as history brings them
+        var held = Enumerable.Range(0, 25).Select(i => new HeldText((uint)i, 1000 + i)).Reverse().ToList(); // newest first, as history brings them
         var cut = MessageRequests.TextsToCut(held);
         Assert.Equal(5, cut.Count);
         Assert.Equal([0u, 1, 2, 3, 4], cut.Select(t => t.PacketId).Order().ToArray());
@@ -47,12 +47,12 @@ public class MessageRequestsTests
 
     [Fact]
     public void TwentyTexts_AreNotCut()
-        => Assert.Empty(MessageRequests.TextsToCut(Enumerable.Range(0, 20).Select(i => new HeldText(5, (uint)i, i)).ToList()));
+        => Assert.Empty(MessageRequests.TextsToCut(Enumerable.Range(0, 20).Select(i => new HeldText((uint)i, i)).ToList()));
 
     [Fact]
     public void ThePacketThatArrivedLater_IsTheNewer_WhenRelayTimesAreEqual()
     {
-        var held = Enumerable.Range(0, 21).Select(i => new HeldText(5, (uint)i, 1000)).ToList();
+        var held = Enumerable.Range(0, 21).Select(i => new HeldText((uint)i, 1000)).ToList();
         Assert.Equal(0u, MessageRequests.TextsToCut(held).Single().PacketId);
     }
 

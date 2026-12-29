@@ -28,7 +28,6 @@ public enum LocationStatus
 /// <summary>A position for a share, or the reason there is none (<see cref="Reason"/> is the sentence to show).</summary>
 public sealed record ShareFixResult(GeoPosition? Fix, string? Reason)
 {
-    public bool Ok => Fix is not null;
     public static ShareFixResult Success(GeoPosition fix) => new(fix, null);
     public static ShareFixResult Failed(string reason) => new(null, reason);
 }
@@ -53,9 +52,6 @@ public static class LocationHelp
     /// <see cref="LocationSharingService.Status"/> recognises it by this text.
     /// </summary>
     public const string PositionUnavailableText = "Your position is not available right now (no GPS or network location). Check that location services are on.";
-
-    /// <summary>The error for geolocation code 3. Must match <c>_message</c> in <c>wwwroot/js/geolocation.js</c> exactly.</summary>
-    public const string TimedOutText = "Timed out waiting for a location fix. Try again, or move somewhere with a clearer view of the sky.";
     /// <summary>What to tell someone whose browser blocks location (<see cref="BlockedSteps"/> says how to allow it again).</summary>
     public const string BlockedText = "Your browser blocks location for this site. Allow it in the browser's settings, then try again.";
 

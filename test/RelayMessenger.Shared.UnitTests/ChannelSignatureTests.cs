@@ -124,12 +124,11 @@ public class ChannelSignatureTests
             psk[^1] = (byte)last;
             var key = ChannelSigner.Derive(psk)!;
             Assert.Equal(key.KeyId, PublicChannelKeys.KeyIds[last]);
-            Assert.True(PublicChannelKeys.Contains(key.PublicKey));
             Assert.True(PublicChannelKeys.Contains(key.KeyId));
         }
-        Assert.False(PublicChannelKeys.Contains(ChannelSigner.Derive(Convert.FromHexString(Psk16))!.PublicKey));
+        Assert.False(PublicChannelKeys.Contains(ChannelSigner.Derive(Convert.FromHexString(Psk16))!.KeyId));
         Assert.False(PublicChannelKeys.Contains(ChannelKeyId.Keyless));
-        Assert.False(PublicChannelKeys.Contains((string?)null));
+        Assert.False(PublicChannelKeys.Contains(null));
     }
 
     [Fact]

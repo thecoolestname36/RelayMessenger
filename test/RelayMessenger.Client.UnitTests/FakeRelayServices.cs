@@ -18,15 +18,13 @@ internal sealed class FakeRelayServices : IRelayServicesClient
     public string Access { get; set; } = ServicesAccess.Anonymous;
     public IReadOnlyCollection<ConversationProof> Watched { get; private set; } = [];
 
-    public event Action? OnChanged;
+    public event Action? OnChanged { add { } remove { } }
     public event Action<ApprovalNews>? ApprovalChanged;
-    public event Action<int>? AdminChanged;
+    public event Action<int>? AdminChanged { add { } remove { } }
     public event Action<string>? StatusChanged;
     public event Action? Reconnected;
 
-    public void RaiseOnChanged() => OnChanged?.Invoke();
     public void RaiseApprovalChanged(ApprovalNews news) => ApprovalChanged?.Invoke(news);
-    public void RaiseAdminChanged(int n) => AdminChanged?.Invoke(n);
     public void RaiseStatusChanged(string c) => StatusChanged?.Invoke(c);
     public void RaiseReconnected() => Reconnected?.Invoke();
 

@@ -17,7 +17,4 @@ public static class ServicesAuth
 
     /// <summary>Claim: the proven X25519 public key, base64.</summary>
     public const string KeyClaim = "key";
-
-    /// <summary>Claim: the key's node number (<c>crc32(key)</c>), decimal.</summary>
-    public const string NodeClaim = "node";
 }

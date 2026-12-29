@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
 using RelayMessenger.Client.Interops;
 using RelayMessenger.Client.Services;
 using RelayMessenger.Client.Services.Approvals;

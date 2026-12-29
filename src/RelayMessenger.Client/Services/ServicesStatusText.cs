@@ -3,8 +3,8 @@ using RelayMessenger.Shared.Services;
 
 namespace RelayMessenger.Client.Services;
 
-/// <summary>The Relay Services status card on the Connection tab: its colour class, icon, state word and the line under it.</summary>
-public sealed record ServicesStatusView(string Class, string Icon, string Text, string Detail);
+/// <summary>The Relay Services status card on the Connection tab: its colour class, state word and the line under it.</summary>
+public sealed record ServicesStatusView(string Class, string Text, string Detail);
 
 /// <summary>
 /// The wording of Connection → Relay Services (the status card and the Approvals, History and Notifications group headers),
@@ -17,10 +17,10 @@ public static class ServicesStatusText
 
     public static ServicesStatusView Status(ServicesState state, string address, string access) => state switch
     {
-        ServicesState.Connected => new("conn-ok", "bi-cloud-check", "Connected", $"{address} · {HistoryNotice.AccessText(access)} access"),
-        ServicesState.Connecting => new("conn-wait", "bi-cloud-arrow-up", "Connecting", $"Reaching {address}…"),
-        ServicesState.Offline => new("conn-bad", "bi-cloud-slash", "Offline", OfflineDetail),
-        _ => new("conn-off", "bi-cloud", "Not set up", NotSetUpDetail),
+        ServicesState.Connected => new("conn-ok", "Connected", $"{address} · {HistoryNotice.AccessText(access)} access"),
+        ServicesState.Connecting => new("conn-wait", "Connecting", $"Reaching {address}…"),
+        ServicesState.Offline => new("conn-bad", "Offline", OfflineDetail),
+        _ => new("conn-off", "Not set up", NotSetUpDetail),
     };
 
     /// <summary>
