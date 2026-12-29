@@ -242,7 +242,7 @@ internal static class WebCommands
     /// <c>pushsub</c>: registers a stubbed Web Push subscription (headless Chromium cannot subscribe) for the identity of
     /// <paramref name="key"/> over <c>POST /push/subscribe</c>: an endpoint on the fake push origin, a valid P-256 <c>p256dh</c>
     /// and a 16-byte <c>auth</c>. Optional channels (name and expanded PSK) go by their Direct side with the identity's member certificate;
-    /// a muted peer is a public key in hex. Prints <c>subscribed &lt;endpoint&gt;</c> and one <c>channel CONVERSATION enabled B</c> line each.
+    /// a muted peer is a public key in hex. Prints <c>subscribed &lt;endpoint&gt;</c>.
     /// </summary>
     public static async Task<int> PushSubscribeAsync(byte[] key, string endpointName, bool allDirects, (string Name, byte[] Key)[] channels, string? mutedPeer = null)
     {
@@ -256,10 +256,9 @@ internal static class WebCommands
         var endpoint = $"http://127.0.0.1:{FakePushPort()}/push/{endpointName}";
         var entries = channels.Select(c => DirectSide(c, services.PublicKeyBytes)).ToArray();
         var registration = new PushRegistration(endpoint, B64Url(point), B64Url(RandomNumberGenerator.GetBytes(16)), entries, allDirects, mutedPeer is null ? null : [mutedPeer]);
-        var (status, states) = await services.PostAsync<PushStatesResponse>(ServicesRoutes.PushSubscribe, registration);
-        if (states is null) { Console.WriteLine($"refused: HTTP {(int)status}"); return 4; }
+        var (status, _) = await services.PostAsync<object>(ServicesRoutes.PushSubscribe, registration);
+        if (status != HttpStatusCode.NoContent) { Console.WriteLine($"refused: HTTP {(int)status}"); return 4; }
         Console.WriteLine($"subscribed {endpoint}");
-        foreach (var c in states.Channels) Console.WriteLine($"channel {c.Conversation} enabled {c.Enabled}");
         return 0;
     }
 

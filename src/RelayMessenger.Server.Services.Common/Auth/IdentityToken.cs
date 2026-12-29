@@ -17,14 +17,14 @@ internal sealed class IdentityToken(TimeProvider time)
 
     private readonly byte[] _secret = RandomNumberGenerator.GetBytes(32);
 
-    public (string Token, long ExpiresAtMs) Issue(string keyBase64)
+    public string Issue(string keyBase64)
     {
         var raw = new byte[TokenLength];
         Convert.FromBase64String(keyBase64).CopyTo(raw, 0);
         var expires = (time.GetUtcNow() + ServicesLimits.TokenLifetime).ToUnixTimeMilliseconds();
         BinaryPrimitives.WriteInt64BigEndian(raw.AsSpan(KeyLength), expires);
         HMACSHA256.HashData(_secret, raw.AsSpan(0, SignedLength)).CopyTo(raw.AsSpan(SignedLength));
-        return (Base64Url.EncodeToString(raw), expires);
+        return Base64Url.EncodeToString(raw);
     }
 
     public bool TryValidate(string? token, out string key)

@@ -11,8 +11,7 @@ public class IdentityTokenTests
         var clock = new TestClock();
         var tokens = new IdentityToken(clock);
         var who = new TestIdentity();
-        var (token, expires) = tokens.Issue(who.Key);
-        Assert.Equal((clock.Now + ServicesLimits.TokenLifetime).ToUnixTimeMilliseconds(), expires);
+        var token = tokens.Issue(who.Key);
 
         Assert.True(tokens.TryValidate(token, out var key));
         Assert.Equal(who.Key, key);
@@ -30,7 +29,7 @@ public class IdentityTokenTests
     {
         var tokens = new IdentityToken(new TestClock());
         var who = new TestIdentity();
-        var raw = System.Buffers.Text.Base64Url.DecodeFromChars(tokens.Issue(who.Key).Token);
+        var raw = System.Buffers.Text.Base64Url.DecodeFromChars(tokens.Issue(who.Key));
         raw[index] ^= 1;
         Assert.False(tokens.TryValidate(System.Buffers.Text.Base64Url.EncodeToString(raw), out _));
     }
@@ -40,7 +39,7 @@ public class IdentityTokenTests
     {
         var clock = new TestClock();
         var who = new TestIdentity();
-        var token = new IdentityToken(clock).Issue(who.Key).Token;
+        var token = new IdentityToken(clock).Issue(who.Key);
         var restarted = new IdentityToken(clock);
         foreach (var junk in new[] { token, null, "", "x", new string('A', 96), token + "A" }) Assert.False(restarted.TryValidate(junk, out _));
     }

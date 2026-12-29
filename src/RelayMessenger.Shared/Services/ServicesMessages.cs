@@ -33,8 +33,8 @@ public sealed record TokenRequest(
     [Required, MaxLength(128)] string ChallengeId,
     [Required, MaxLength(64)] string Answer);
 
-/// <summary>A bearer token for REST and the hub, its expiry (Unix ms) and the key's node (<c>!xxxxxxxx</c>). Prove again on any 401.</summary>
-public sealed record TokenResponse(string Token, long ExpiresAtMs, string Node);
+/// <summary>A bearer token for REST and the hub, good for <see cref="ServicesLimits.TokenLifetime"/>. Prove again on any 401.</summary>
+public sealed record TokenResponse(string Token);
 
 // ===== Approvals (docs/approvals-contract.md §4) =====
 
@@ -247,14 +247,6 @@ public sealed record PushRegistration(
 
 /// <summary>Forget this endpoint (for the token's key).</summary>
 public sealed record PushUnregisterBody([Required, MaxLength(1024)] string Endpoint);
-
-/// <summary>
-/// One requested channel: its conversation id and whether it notifies now (it is approved for notifications).
-/// </summary>
-public sealed record PushChannelState(string Conversation, bool Enabled);
-
-/// <summary>Per requested channel, plus the message conversations approved for notifications that name the token's key (conversation ids; mutes not applied).</summary>
-public sealed record PushStatesResponse(PushChannelState[] Channels, string[] EnabledDirects);
 
 /// <summary>The Admin section's push data: how many browser subscriptions are registered.</summary>
 public sealed record PushAdminOverview(int Subscriptions);

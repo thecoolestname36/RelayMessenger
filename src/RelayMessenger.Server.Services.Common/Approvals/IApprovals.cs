@@ -24,7 +24,4 @@ public interface IApprovals
     /// changes, so a caller may keep an index made from it.
     /// </summary>
     Task<IReadOnlyList<KeyedConversationId>> GetApprovedAsync(string what, CancellationToken ct = default);
-
-    /// <summary>The message conversations <paramref name="what"/> is approved for that name <paramref name="key"/> (an identity public key, 32 bytes).</summary>
-    Task<IReadOnlyList<KeyedConversationId>> GetApprovedMessagesAsync(string what, byte[] key, CancellationToken ct = default);
 }

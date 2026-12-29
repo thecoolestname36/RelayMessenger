@@ -19,9 +19,9 @@ public sealed class PushClient(IRelayServicesClient services, ConversationIds id
     /// <c>POST /push/subscribe</c>: replaces this endpoint's whole registration; an empty channel set with no DMs removes it.
     /// <paramref name="mutedDirects"/> are the other people's public keys (64 lower-case hex).
     /// </summary>
-    public Task<ServicesResult<PushStatesResponse>> SubscribeAsync(PushSubscriptionInfo subscription, IReadOnlyList<ChannelConfig> channels,
+    public Task<ServicesResult> SubscribeAsync(PushSubscriptionInfo subscription, IReadOnlyList<ChannelConfig> channels,
         bool allDirects, IReadOnlyCollection<string> mutedDirects, CancellationToken ct = default)
-        => services.SendAsync<PushStatesResponse>(HttpMethod.Post, ServicesRoutes.PushSubscribe,
+        => services.SendAsync(HttpMethod.Post, ServicesRoutes.PushSubscribe,
             new PushRegistration(subscription.Endpoint, subscription.P256dh, subscription.Auth, ProofsOf(channels), allDirects,
                 mutedDirects.Distinct().Take(ServicesLimits.MaxConversations).ToArray()), ct);
 

@@ -355,10 +355,6 @@ public class ApprovalAnswerTests
         Assert.Empty(await SidesAsync(History, Hikers.Direct));
         Assert.Empty(await SidesAsync(Notifications, twin.Broadcast));
 
-        Assert.Equal([boss.With(ann.Identity).Id], (await host.Approvals.GetApprovedMessagesAsync(Notifications, ann.Identity.PublicKey)).Select(id => id.ToString()));
-        Assert.Empty(await host.Approvals.GetApprovedMessagesAsync(History, ann.Identity.PublicKey));
-        Assert.Empty(await host.Approvals.GetApprovedMessagesAsync(Notifications, new TestIdentity().PublicKey));
-
         await boss.TakeBackAsync(Notifications, boss.With(ann.Identity).Id);
         Assert.Equal(2, (await host.Approvals.GetApprovedAsync(Notifications)).Count);
         Assert.Equal(3, approved.Count); // the list a caller holds is not changed under it

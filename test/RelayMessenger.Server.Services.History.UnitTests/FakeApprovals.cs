@@ -27,7 +27,4 @@ internal sealed class FakeApprovals : IApprovals
     }
 
     public Task<IReadOnlyList<KeyedConversationId>> GetApprovedAsync(string what, CancellationToken ct = default) => Task.FromResult(Of(what));
-
-    public Task<IReadOnlyList<KeyedConversationId>> GetApprovedMessagesAsync(string what, byte[] key, CancellationToken ct = default)
-        => Task.FromResult<IReadOnlyList<KeyedConversationId>>([.. Of(what).Where(c => c.IncludesKey(key))]);
 }

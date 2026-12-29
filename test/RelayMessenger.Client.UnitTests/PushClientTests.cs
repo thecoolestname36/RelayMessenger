@@ -27,7 +27,7 @@ public class PushClientTests
         _client = new PushClient(_services, ids);
         _services.Handle = (_, route, _) => route switch
         {
-            ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
+            ServicesRoutes.PushSubscribe => (204, null, null),
             _ => (200, null, null),
         };
     }

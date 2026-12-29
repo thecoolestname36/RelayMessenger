@@ -38,7 +38,7 @@ public class NotificationServiceTests
         {
             ServicesRoutes.ApprovalStatus => (200, Statuses((ApprovalStatusRequest)body!), null),
             ServicesRoutes.ApprovalRequests => Ask((ApprovalRequestBody)body!),
-            ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
+            ServicesRoutes.PushSubscribe => (204, null, null),
             ServicesRoutes.PushVapid => (200, new VapidResponse("vapid-key"), null),
             _ => (200, null, null),
         };

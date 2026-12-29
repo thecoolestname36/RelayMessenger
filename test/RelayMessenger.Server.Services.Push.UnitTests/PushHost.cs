@@ -103,10 +103,6 @@ internal sealed class PushHost : IAsyncDisposable
         PushHost? host = null;
         approvalsMock.Setup(a => a.IsApprovedAsync(It.IsAny<string>(), It.IsAny<KeyedConversationId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string what, KeyedConversationId c, CancellationToken _) => host!._approved.Contains((what, c.ToString())));
-        approvalsMock.Setup(a => a.GetApprovedMessagesAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string what, byte[] key, CancellationToken _) => (IReadOnlyList<KeyedConversationId>)host!._approved
-                .Where(a => a.What == what)
-                .Select(a => KeyedConversationId.TryParse(a.Conversation, out var id) ? id : null!).Where(id => id is { IsMessage: true } && id.IncludesKey(key)).ToArray());
         trustMock.Setup(t => t.GetBoundKeyAsync(It.IsAny<uint>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((uint node, CancellationToken _) => host!.Bound.GetValueOrDefault(node));
 

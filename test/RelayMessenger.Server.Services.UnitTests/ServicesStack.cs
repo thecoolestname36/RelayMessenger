@@ -288,7 +288,7 @@ internal sealed class ServicesStack : IAsyncDisposable
     // ---- Push ----
 
     /// <summary>Registers a browser's push subscription at <paramref name="endpoint"/> (a <see cref="FakePush"/> address); the caller must be a member of every channel.</summary>
-    public async Task<PushStatesResponse> SubscribeAsync(TestIdentity who, string endpoint, ConversationProof[] channels, bool allDirects = false, string[]? mutedDirects = null)
+    public async Task SubscribeAsync(TestIdentity who, string endpoint, ConversationProof[] channels, bool allDirects = false, string[]? mutedDirects = null)
     {
         using var browserKey = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
         var q = browserKey.ExportParameters(false).Q;
@@ -296,9 +296,7 @@ internal sealed class ServicesStack : IAsyncDisposable
             System.Buffers.Text.Base64Url.EncodeToString([0x04, .. q.X!, .. q.Y!]),
             System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16)),
             channels, allDirects, mutedDirects);
-        var (status, states) = await CallAsync<PushStatesResponse>(who, HttpMethod.Post, ServicesRoutes.PushSubscribe, registration);
-        Assert.Equal(HttpStatusCode.OK, status);
-        return states!;
+        Assert.Equal(HttpStatusCode.NoContent, (await CallAsync<object>(who, HttpMethod.Post, ServicesRoutes.PushSubscribe, registration)).Status);
     }
 
     public async ValueTask DisposeAsync()

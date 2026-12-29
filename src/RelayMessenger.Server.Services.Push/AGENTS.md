@@ -10,7 +10,7 @@ connection) and `AddModuleControllers`.
 
 ## Layout (one type per file)
 - `Controllers/`: `PushController` (vapid, subscribe, unsubscribe), `PushAdminController` (the device count). They bind, authorise
-  (`ServicesAuth` policies), call a service and map a `PushResult` to RFC 9457 `ProblemDetails` with the `code` extension.
+  (`ServicesAuth` policies), call a service and map a `PushFailure` to RFC 9457 `ProblemDetails` with the `code` extension.
 - `Services/`: `SubscriptionService` (the rules of registering), `Alerts` (which packets alert whom), `PushIngestHandler` (subscribes `msh/{region}/2/e/#` and the `text` filter of each `web/` scope), `EndpointPolicy`, `WebPush` (RFC 8291; the one place that encrypts, a notification for a browser), `Vapid` (RFC 8292), `WebPushClient` (typed `HttpClient`, no redirects), `PushQueue`, `SeenPackets`.
 - `Storage/`: `ISubscriptionRepository` (`subscriptions.json`, the only file Push writes), with a memory and a JSON implementation, async with `CancellationToken`. Contract tests run against the interface.
 - `Options/`: `PushOptions` (`Push`), `PushOptionsValidator` (`ValidateOnStart`), `VapidKeyStartup` (a post-configure step: generates a missing

@@ -59,7 +59,6 @@ public static class ServicesJson
 [JsonSerializable(typeof(VapidResponse))]
 [JsonSerializable(typeof(PushRegistration))]
 [JsonSerializable(typeof(PushUnregisterBody))]
-[JsonSerializable(typeof(PushStatesResponse))]
 [JsonSerializable(typeof(PushAdminOverview))]
 [JsonSerializable(typeof(PushAlert))]
 [JsonSerializable(typeof(WebText))]

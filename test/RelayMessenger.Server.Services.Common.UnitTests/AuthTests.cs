@@ -9,12 +9,11 @@ namespace RelayMessenger.Server.Services.Common.UnitTests;
 public class AuthTests
 {
     [Fact]
-    public async Task AProvenKey_GetsATokenForItsKeyAndNode_AndTheTokenOpensProvenRoutes()
+    public async Task AProvenKey_GetsAToken_AndTheTokenOpensProvenRoutes()
     {
         await using var app = await TestApp.StartAsync();
         var who = new TestIdentity();
         var token = await app.LoginAsync(who);
-        Assert.Equal("!" + who.Node.ToString("x8"), token.Node);
 
         var response = await app.Client.SendAsync(app.Request(HttpMethod.Get, "/test/proven", token.Token));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);

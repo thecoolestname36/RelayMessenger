@@ -233,8 +233,7 @@ public sealed class EndToEndTests
         var (me, sender) = (TestIdentity.Create(), TestIdentity.Create());
         var direct = DirectOf(me, sender);
         await stack.ApproveAsync(me, ApprovalKinds.Notifications, [direct]);
-        var states = await stack.SubscribeAsync(me, fakePush.Endpoint("me"), [], allDirects: true);
-        Assert.Contains(direct.Id, states.EnabledDirects);
+        await stack.SubscribeAsync(me, fakePush.Endpoint("me"), [], allDirects: true);
 
         await WebPkiTextAsync(await stack.Relay.WebAsync(sender), me, 77);
 
@@ -252,8 +251,7 @@ public sealed class EndToEndTests
         var (listener, sender) = (TestIdentity.Create(), TestIdentity.Create());
         await stack.ApproveAsync(stack.Admin, ApprovalKinds.Notifications, channel.SidesFor(stack.Admin));
         await ApproveHistoryAsync(stack, channel, listener);
-        var states = await stack.SubscribeAsync(listener, fakePush.Endpoint("listener"), [channel.DirectProofFor(listener)]);
-        Assert.True(Assert.Single(states.Channels).Enabled);
+        await stack.SubscribeAsync(listener, fakePush.Endpoint("listener"), [channel.DirectProofFor(listener)]);
         var session = await stack.Relay.WebAsync(sender);
         stack.Relay.Time.Advance(TimeSpan.FromMinutes(1));
 

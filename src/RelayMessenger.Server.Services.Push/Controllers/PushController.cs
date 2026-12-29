@@ -18,7 +18,8 @@ internal sealed class PushController(Vapid vapid, ISubscriptionService subscript
     [HttpPost(ServicesRoutes.PushSubscribe)]
     [Authorize(Policy = ServicesAuth.Proven)]
     public async Task<IActionResult> Subscribe(PushRegistration body, CancellationToken ct)
-        => Result(await subscriptions.RegisterAsync(body, User.GetIdentityKey()!, ct));
+        => await subscriptions.RegisterAsync(body, User.GetIdentityKey()!, ct) is { } failure
+            ? ServicesProblems.Problem(failure.Status, failure.Code, failure.Detail) : NoContent();
 
     [HttpPost(ServicesRoutes.PushUnsubscribe)]
     [Authorize(Policy = ServicesAuth.Proven)]
@@ -27,7 +28,4 @@ internal sealed class PushController(Vapid vapid, ISubscriptionService subscript
         await subscriptions.UnsubscribeAsync(User.GetIdentityKey()!, body.Endpoint, ct);
         return NoContent();
     }
-
-    private IActionResult Result<T>(PushResult<T> result)
-        => result.Failure is { } failure ? ServicesProblems.Problem(failure.Status, failure.Code, failure.Detail) : Ok(result.Value);
 }

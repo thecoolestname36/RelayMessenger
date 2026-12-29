@@ -264,7 +264,7 @@ public class SendingHeadersTests
         var services = new FakeRelayServices { Access = ServicesAccess.Admin };
         services.Handle = (_, route, body) => route switch
         {
-            ServicesRoutes.PushSubscribe => (200, new PushStatesResponse([], []), null),
+            ServicesRoutes.PushSubscribe => (204, null, null),
             ServicesRoutes.ApprovalRequests => (200, new ApprovalStatus(((ApprovalRequestBody)body!).Conversations[0].Id, ApprovalStates.Approved), null),
             ServicesRoutes.ApprovalStatus => (200, new ApprovalStatusResponse([]), null),
             _ => (200, null, null),

@@ -38,9 +38,6 @@ internal sealed class ApprovalBook(IApprovalRepository repository) : IApprovals,
     public async Task<IReadOnlyList<KeyedConversationId>> GetApprovedAsync(string what, CancellationToken ct = default)
         => (await GetAsync(ct)).Approved(what);
 
-    public async Task<IReadOnlyList<KeyedConversationId>> GetApprovedMessagesAsync(string what, byte[] key, CancellationToken ct = default)
-        => [.. (await GetAsync(ct)).Approved(what).Where(id => id.IncludesKey(key))];
-
     /// <summary>
     /// The answer to the relay's question (<see cref="BroadcastQuestion"/>); null for one that is not exactly one of its two forms, which
     /// is no answer.

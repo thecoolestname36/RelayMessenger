@@ -123,7 +123,7 @@ public static class ServicesRoutes
     public const string PushVapid = Base + "/push/vapid";
 
     /// <summary>
-    /// POST <see cref="PushRegistration"/> (<c>Proven</c>) → <see cref="PushStatesResponse"/>. Replaces the whole registration of
+    /// POST <see cref="PushRegistration"/> (<c>Proven</c>) → 204. Replaces the whole registration of
     /// this endpoint. One bad channel refuses it whole: 400 <see cref="ServicesErrors.BadRequest"/> (does not parse, or is no Direct
     /// side), 400 <see cref="ServicesErrors.WrongKey"/> (a certificate that does not verify).
     /// </summary>

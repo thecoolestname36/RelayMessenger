@@ -33,11 +33,9 @@ internal sealed class AuthController(IIdentityChallenges challenges, IdentityTok
             return ServicesProblems.Problem(StatusCodes.Status401Unauthorized, ServicesErrors.NotProven);
 
         // Node binding: node = crc32(key) can be brute-forced, so a second key with a trusted key's node gets no token.
-        var node = MeshNodeNumber.FromPublicKey(publicKey);
-        if (await trusted.GetBoundKeyAsync(node, ct) is { } bound && bound != keyText)
+        if (await trusted.GetBoundKeyAsync(MeshNodeNumber.FromPublicKey(publicKey), ct) is { } bound && bound != keyText)
             return ServicesProblems.Problem(StatusCodes.Status403Forbidden, ServicesErrors.NodeBound);
 
-        var (token, expiresAtMs) = tokens.Issue(keyText);
-        return Ok(new TokenResponse(token, expiresAtMs, IdentityKeys.NodeText(node)));
+        return Ok(new TokenResponse(tokens.Issue(keyText)));
     }
 }
