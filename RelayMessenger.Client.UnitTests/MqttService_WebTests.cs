@@ -142,6 +142,23 @@ public class MqttService_WebTests : IAsyncDisposable
         Assert.Equal(1, _connects); // nothing said: nothing to repeat
     }
 
+    /// <summary>The relay answered, so it is not the network of a phone waking up: a key it cannot confirm waits as always.</summary>
+    [Fact]
+    public async Task AKeyTheRelayCannotConfirm_IsNotRepeatedQuickly_AfterAResume()
+    {
+        _service.MinReconnectDelay = _service.MaxReconnectDelay = TimeSpan.FromHours(1);
+        _service.HurriedWaits = [TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10)];
+        _answers.AddRange(["1", "0"]);
+        await _service.ConnectAsync();
+        _connected = false;
+
+        await _service.ResumeAsync();
+        await Eventually(() => _connects == 2);
+        await Task.Delay(200);
+
+        Assert.Equal(2, _connects);
+    }
+
     [Fact]
     public async Task ADirectSend_WithoutWebDm1_PublishesNothing()
     {

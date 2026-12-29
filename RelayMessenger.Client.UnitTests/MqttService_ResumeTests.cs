@@ -82,6 +82,20 @@ public class MqttService_ResumeTests : IAsyncDisposable
         }
     }
 
+    private DateTime _now = DateTime.UtcNow;
+
+    /// <summary>From here on the wall clock is the test's: <see cref="Awake"/> and <see cref="Asleep"/> move it.</summary>
+    private void HoldTheClock() => _service.Clock = () => _now;
+
+    /// <summary>Time passes and the page runs.</summary>
+    private void Awake(int seconds)
+    {
+        for (; seconds > 0; seconds -= 5) { _now = _now.AddSeconds(Math.Min(5, seconds)); _service.Beat(); }
+    }
+
+    /// <summary>Time passes and nothing in the page runs, its timers neither.</summary>
+    private void Asleep(int seconds) => _now = _now.AddSeconds(seconds);
+
     private async Task ConnectFailingAsync() => await Assert.ThrowsAnyAsync<Exception>(() => _service.ConnectAsync());
 
     [Fact]
@@ -123,13 +137,13 @@ public class MqttService_ResumeTests : IAsyncDisposable
     {
         await _service.ConnectAsync();
         await _service.HandleConnectedAsync(new MqttClientConnectedEventArgs(new MqttClientConnectResult())); // the relay was just heard
-        var heard = DateTime.UtcNow;
-        _service.Clock = () => heard.AddSeconds(25); // the on-screen keyboard opening and closing "resumes" the page
+        HoldTheClock();
+        Awake(25); // the on-screen keyboard opening and closing "resumes" the page
 
         await _service.ResumeAsync();
         Assert.Equal(0, _pings);
 
-        _service.Clock = () => heard.AddSeconds(31);
+        Awake(6);
         await _service.ResumeAsync();
         Assert.Equal(1, _pings);
     }
@@ -196,8 +210,8 @@ public class MqttService_ResumeTests : IAsyncDisposable
         await _service.ConnectAsync();
         await _service.HandleConnectedAsync(new MqttClientConnectedEventArgs(new MqttClientConnectResult())); // the relay was just heard
         var sent = CountPublishes(_clients[0]);
-        var heard = DateTime.UtcNow;
-        _service.Clock = () => heard.AddSeconds(silentSeconds);
+        HoldTheClock();
+        Awake(silentSeconds);
 
         await _service.PublishTextAsync();
         Assert.Equal((pings, 1), (_pings, sent.Count));
@@ -397,7 +411,7 @@ public class MqttService_ResumeTests : IAsyncDisposable
         await _service.ConnectAsync();
         await _service.HandleConnectedAsync(new MqttClientConnectedEventArgs(new MqttClientConnectResult())); // the relay was just heard
 
-        ticks += 40_000; // longer than the link is trusted, and the wall clock did not move
+        for (var i = 0; i < 4; i++) { ticks += 10_000; _service.Beat(); } // longer than the link is trusted, and the wall clock did not move
         await _service.ResumeAsync();
 
         Assert.Equal(1, _pings);
@@ -440,6 +454,165 @@ public class MqttService_ResumeTests : IAsyncDisposable
         await Task.Delay(200);
 
         Assert.Equal(1, _connects);
+    }
+
+    // ---- After a sleep ----
+
+    /// <summary>The relay closes a session after 22.5 s without a sign of us, so asking a link that slept longer only costs time.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the page's own timer ran before the browser said that it is back
+    public async Task Resume_AfterASleepTheRelayDidNotWaitFor_ReplacesTheLinkUnasked(bool timerFirst)
+    {
+        HoldTheClock();
+        await _service.ConnectAsync();
+        _ping = _ => new TaskCompletionSource().Task; // dead, and it does not say so
+
+        Asleep(30);
+        if (timerFirst) _service.Beat();
+        await _service.ResumeAsync();
+
+        await Eventually(() => _service.IsConnected);
+        Assert.Equal((0, 2), (_pings, _connects));
+        Assert.True(_clients[0].Disposed);
+    }
+
+    [Fact]
+    public async Task Resume_AfterAShortSleep_AsksTheLink_AndKeepsIt()
+    {
+        HoldTheClock();
+        await _service.ConnectAsync();
+
+        Asleep(20);
+        await _service.ResumeAsync();
+
+        Assert.Equal((1, 1), (_pings, _connects));
+    }
+
+    [Fact]
+    public async Task ANewLinkAfterASleep_IsNotTakenForTheOldOne()
+    {
+        HoldTheClock();
+        await _service.ConnectAsync();
+        Asleep(30);
+        await _service.ResumeAsync();
+        await Eventually(() => _service.IsConnected);
+
+        await _service.ResumeAsync();
+
+        Assert.Equal((1, 2), (_pings, _connects));
+    }
+
+    [Fact]
+    public async Task ASleepWithoutALink_CostsTheNextOneNothing()
+    {
+        HoldTheClock();
+        _plan.Enqueue(Attempt.Fails);
+        await ConnectFailingAsync();
+        Asleep(60);
+        await _service.ResumeAsync();
+        await Eventually(() => _service.IsConnected);
+
+        await _service.ResumeAsync();
+
+        Assert.Equal(2, _connects);
+    }
+
+    /// <summary>The user sends before the browser has said that the app is back: nothing may go into the dead link.</summary>
+    [Fact]
+    public async Task APublishAfterASleep_DoesNotGoIntoTheOldLink()
+    {
+        HoldTheClock();
+        await _service.ConnectAsync();
+        await _service.HandleConnectedAsync(new MqttClientConnectedEventArgs(new MqttClientConnectResult()));
+        var sent = CountPublishes(_clients[0]);
+
+        Asleep(30);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _service.PublishTextAsync());
+
+        Assert.Empty(sent);
+        await Eventually(() => _service.IsConnected);
+        Assert.Equal((0, 2), (_pings, _connects));
+    }
+
+    // ---- Hurried attempts after a resume (the usual wait is an hour here, so only they get through) ----
+
+    [Fact]
+    public async Task AfterAResume_FailedAttemptsAreRepeatedQuickly_ThenTheUsualBackoffGoesOn()
+    {
+        _service.HurriedWaits = [TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10)];
+        await _service.ConnectAsync();
+        _clients[^1].Connected = false;
+        for (var i = 0; i < 5; i++) _plan.Enqueue(Attempt.Fails);
+
+        await _service.ResumeAsync();
+
+        await Eventually(() => _connects == 5); // the first, the one at once, and one after each quick wait
+        await Task.Delay(200);
+        Assert.Equal(5, _connects);
+    }
+
+    [Fact]
+    public async Task ALinkThatClosesRightAfterAResume_IsReplacedQuickly()
+    {
+        await _service.ConnectAsync();
+        await _service.HandleConnectedAsync(new MqttClientConnectedEventArgs(new MqttClientConnectResult())); // just heard: trusted
+        await _service.ResumeAsync();
+        _clients[^1].Connected = false;
+
+        await _service.HandleDisconnectedAsync(Disconnected(MqttClientDisconnectReason.UnspecifiedError));
+
+        await Eventually(() => _service.IsConnected);
+    }
+
+    [Theory]
+    [InlineData(false)] // no resume at all
+    [InlineData(true)] // one long ago
+    public async Task ALinkLostWithoutAResume_WaitsOutTheUsualBackoff(bool resumedBefore)
+    {
+        _service.HurriedWaits = [TimeSpan.FromMilliseconds(10)];
+        HoldTheClock();
+        await _service.ConnectAsync();
+        if (resumedBefore) { await _service.ResumeAsync(); Awake(31); }
+        _clients[^1].Connected = false;
+
+        await _service.HandleDisconnectedAsync(Disconnected(MqttClientDisconnectReason.UnspecifiedError));
+        await Task.Delay(200);
+
+        Assert.Equal(1, _connects);
+    }
+
+    [Fact]
+    public async Task AfterAResume_AHangingAttemptIsGivenUpEarly_AndEachNextOneGetsMoreTime()
+    {
+        _service.HurriedLimits = [TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100)];
+        _service.HurriedWaits = [TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10)];
+        _service.ConnectTimeout = TimeSpan.FromHours(1);
+        await _service.ConnectAsync();
+        _clients[^1].Connected = false;
+        for (var i = 0; i < 4; i++) _plan.Enqueue(Attempt.Hangs);
+
+        await _service.ResumeAsync();
+
+        await Eventually(() => _connects == 4);
+        await Task.Delay(300);
+        Assert.Equal(4, _connects); // the third after the resume has the full time
+    }
+
+    [Fact]
+    public async Task AnAttemptFromJustBeforeAResume_GetsTheShortLimitToo()
+    {
+        _service.HurriedLimits = [TimeSpan.FromMilliseconds(50)];
+        _service.ConnectTimeout = TimeSpan.FromHours(1);
+        _plan.Enqueue(Attempt.Hangs);
+        var first = _service.ConnectAsync();
+
+        await _service.ResumeAsync();
+
+        await Eventually(() => first.IsCompleted);
+        await Assert.ThrowsAsync<TimeoutException>(() => first);
+        await Eventually(() => _service.IsConnected);
+        Assert.Equal(2, _connects);
     }
 
     private static MqttClientDisconnectedEventArgs Disconnected(MqttClientDisconnectReason reason)

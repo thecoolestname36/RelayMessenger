@@ -147,6 +147,24 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     internal TimeSpan TrustLinkFor { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>On resume, an attempt older than this is taken to be left over from before the app was away.</summary>
     internal TimeSpan StaleAttemptAfter { get; set; } = TimeSpan.FromSeconds(5);
+    /// <summary>How often we tell the relay that we are there. It closes a session it heard nothing from for one and a half times this (MQTT-3.1.2-24).</summary>
+    private static readonly TimeSpan KeepAlive = TimeSpan.FromSeconds(15);
+    /// <summary>How often the page notes that it is running (<see cref="Beat"/>).</summary>
+    internal TimeSpan BeatInterval { get; set; } = TimeSpan.FromSeconds(1);
+    /// <summary>The page did not run for this long, so no keep-alive went out and the relay has closed the session. One beat is added: a packet may have left just after the last.</summary>
+    private TimeSpan SleptFor => KeepAlive * 1.5 + BeatInterval;
+    /// <summary>
+    /// The waits between the first attempts after a resume. A phone that wakes often has no network for a moment, so an attempt fails at once and
+    /// the next may work; then the usual backoff goes on.
+    /// </summary>
+    internal TimeSpan[] HurriedWaits { get; set; } = [TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1)];
+    /// <summary>
+    /// How long the first attempts after a resume may take: one made before the network was back can hang where a new one gets through. Each that
+    /// runs out gives the next more time, up to <see cref="ConnectTimeout"/>, so a slow link connects too.
+    /// </summary>
+    internal TimeSpan[] HurriedLimits { get; set; } = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
+    /// <summary>How long after a resume attempts are hurried: a link lost later has another cause, and the relay may need the backoff.</summary>
+    internal TimeSpan HurryFor { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>The wall clock: it moves on while a phone sleeps, which a tick count need not.</summary>
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
     /// <summary>
@@ -184,6 +202,21 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     private DateTime _lastHeardUtc;
     private long _lastHeardTicks;
     private Task? _linkCheck; // under _gate
+    private Task? _beating; // under _gate
+    private (DateTime Utc, long Ticks)? _lastBeat; // under _gate
+    /// <summary>The client whose connection the page slept through, longer than the relay keeps one. Under <see cref="_gate"/>.</summary>
+    private IMqttClient? _sleptThrough;
+    private Hurry? _hurry; // under _gate
+    private Hurry? _attemptHurry; // the one the attempt under way counts in; under _gate
+
+    /// <summary>The attempts after one resume: how many quick waits and short limits are used up.</summary>
+    private sealed class Hurry(DateTime utc, long ticks)
+    {
+        public DateTime Utc { get; } = utc;
+        public long Ticks { get; } = ticks;
+        public int Waits { get; set; }
+        public int Timeouts { get; set; }
+    }
     /// <summary>
     /// The current connection has finished subscribing (every SUBACK is in) and "connected" has been announced. Only then
     /// is <see cref="IsConnected"/> true for consumers: a packet published between the CONNACK and the SUBACK would
@@ -303,6 +336,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             if (_disposed || !ReferenceEquals(old, _client)) return; // already replaced
             Unhook(old);
             ForgetSubscriptions();
+            _sleptThrough = null;
             _client = _createClient();
             Hook(_client);
         }
@@ -406,6 +440,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         if (_rateLimited)
         {
             ClearWake(); // an earlier wake-up must not cut this wait short
+            lock (_gate) { _hurry = null; }
             _logger.LogWarning("The relay disconnected us for publishing too fast; reconnecting in {Delay}.", RateLimitedReconnectDelay);
         }
         StartReconnectLoop();
@@ -470,6 +505,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         lock (_gate)
         {
             _wantConnected = true;
+            _beating ??= KeepBeatingAsync();
             if (_client.IsConnected) return Task.CompletedTask;
             if (_connectTask is not null) return _connectTask;
             var task = ConnectCoreAsync(cancellationToken);
@@ -484,7 +520,11 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         SetConnecting(true);
         // Every attempt ends: we pass MQTTnet a cancellable token, which turns its own time limit off.
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
-        limit.CancelAfter(ConnectTimeout);
+        lock (_gate)
+        {
+            _attemptHurry = CurrentHurry();
+            limit.CancelAfter(LimitOf(_attemptHurry));
+        }
         _attempt = limit;
         _attemptStartedUtc = Clock();
         _attemptStartedTicks = Ticks();
@@ -500,6 +540,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
                 .WithWebSocketServer(o => o.WithUri(_brokerUrl))
                 .WithProtocolVersion(MQTTnet.Formatter.MqttProtocolVersion.V500) // user properties need MQTT 5
                 .WithTimeout(TimeSpan.FromSeconds(15)) // also how long closing a dead socket may take (default 100 s)
+                .WithKeepAlivePeriod(KeepAlive)
                 .WithCleanSession(true);
             RelayAuthHandler.Apply(builder, identity.PrivateKey, identity.PublicKey, clientId);
             // WaitAsync: the limit holds even where the client does not watch the token.
@@ -523,12 +564,15 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             StartReconnectLoop();
             // Our own limit, or a resume, gave the attempt up: an ordinary failure to the caller, who did not cancel it.
             if (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested && !_disposeCts.IsCancellationRequested)
+            {
+                lock (_gate) { if (_attemptHurry is { } hurry) hurry.Timeouts++; }
                 throw new TimeoutException("The relay didn't answer in time.", ex);
+            }
             throw;
         }
         finally
         {
-            lock (_gate) { _connectTask = null; _attempt = null; }
+            lock (_gate) { _connectTask = null; _attempt = null; _attemptHurry = null; }
             SetConnecting(false);
         }
     }
@@ -546,6 +590,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         if (_unprovenKey is null || !_unprovenKey.AsSpan().SequenceEqual(key)) { _unprovenKey = key; _unprovenRetries = 0; }
         if (_unprovenRetries >= MaxUnprovenRetries) return;
         _unprovenRetries++;
+        lock (_gate) { _hurry = null; } // the relay answered: this is not the network of a phone waking up
         _logger.LogInformation("The relay could not confirm our key; connecting again ({Try} of {Max})", _unprovenRetries, MaxUnprovenRetries);
         throw new InvalidOperationException("The relay could not confirm our key.");
     }
@@ -554,21 +599,23 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
     /// Subscribes what was asked for and, when the relay proved <paramref name="key"/>, the two filters for messages made from it
     /// and the Direct channels, each with a member certificate for that key (none of it is kept in <c>_subscriptions</c>: it is made
     /// anew at each connect, so a changed key never leaves the old key's filter or certificate, which the relay would close the
-    /// connection for). True when all of <c>web/</c> is in.
+    /// connection for). All are asked for at once and this waits for every answer: one after the other, each would cost a round trip.
+    /// True when all of <c>web/</c> is in.
     /// </summary>
     private async Task<bool> SubscribeAllAsync(IMqttClient client, byte[]? key, CancellationToken ct)
     {
         string[] topics;
         lock (_gate) { topics = _subscriptions.ToArray(); }
-        foreach (var topic in topics)
+        var asked = topics.Select(topic => SubscribeAsync(client, topic, ct)).ToList();
+        var web = _webDmAnswer is true && key is not null;
+        if (web)
         {
-            await SubscribeAsync(client, topic, ct).ConfigureAwait(false);
+            asked.Add(SubscribeAsync(client, WebTopic.ToMeFilter(key!), ct));
+            asked.Add(SubscribeAsync(client, WebTopic.FromMeFilter(key!), ct));
+            asked.Add(SyncChannelsAsync(client, key!, ct));
         }
-        if (_webDmAnswer is not true || key is null) return false;
-        await SubscribeAsync(client, WebTopic.ToMeFilter(key), ct).ConfigureAwait(false);
-        await SubscribeAsync(client, WebTopic.FromMeFilter(key), ct).ConfigureAwait(false);
-        await SyncChannelsAsync(client, key, ct).ConfigureAwait(false);
-        return true;
+        await Task.WhenAll(asked).ConfigureAwait(false);
+        return web;
     }
 
     public bool BroadcastNeedsApproval { get; private set; }
@@ -688,7 +735,10 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         {
             while (!ct.IsCancellationRequested && !_client.IsConnected)
             {
-                var woken = await _wake.WaitAsync(_rateLimited ? delay : Backoff.Spread(delay), ct).ConfigureAwait(false);
+                var hurry = _rateLimited ? null : CurrentHurry();
+                TimeSpan? quick = hurry is not null && hurry.Waits < HurriedWaits.Length && HurriedWaits[hurry.Waits] < delay ? HurriedWaits[hurry.Waits] : null;
+                var woken = await _wake.WaitAsync(_rateLimited ? delay : Backoff.Spread(quick ?? delay), ct).ConfigureAwait(false);
+                if (quick is not null && !woken) hurry!.Waits++;
                 _rateLimited = false; // the relay's penalty is over: a resume may hurry the next wait
                 if (_client.IsConnected) break;
                 try
@@ -710,7 +760,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
                     _logger.LogWarning(ex, "MQTT reconnect failed; retrying in {Delay}", delay);
                 }
                 // A woken attempt starts the backoff over: the network may need a few more seconds.
-                delay = woken ? MinReconnectDelay : TimeSpan.FromTicks(Math.Min(MaxReconnectDelay.Ticks, delay.Ticks * 2));
+                delay = woken || quick is not null ? MinReconnectDelay : TimeSpan.FromTicks(Math.Min(MaxReconnectDelay.Ticks, delay.Ticks * 2));
             }
             ClearWake(); // connected: a wake-up left over must not hurry the next loop
         }
@@ -728,6 +778,7 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         try
         {
             if (_disposed || !_wantConnected) return;
+            StartHurry();
             var client = _client;
             if (client.IsConnected) await CheckLinkAsync(client).ConfigureAwait(false);
             else RetryNow();
@@ -738,17 +789,70 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
         }
     }
 
+    /// <summary>The app is back in front: for a while a lost link is retried quickly. Resume events arrive in bunches, which count as one.</summary>
+    private void StartHurry()
+    {
+        lock (_gate)
+        {
+            if (_rateLimited || _hurry is { } now && Since(now.Utc, now.Ticks) < StaleAttemptAfter) return;
+            _hurry = new Hurry(Clock(), Ticks());
+        }
+    }
+
+    private Hurry? CurrentHurry()
+    {
+        lock (_gate) { return _hurry is { } hurry && Since(hurry.Utc, hurry.Ticks) < HurryFor ? hurry : null; }
+    }
+
+    private TimeSpan LimitOf(Hurry? hurry)
+        => hurry is not null && hurry.Timeouts < HurriedLimits.Length && HurriedLimits[hurry.Timeouts] < ConnectTimeout ? HurriedLimits[hurry.Timeouts] : ConnectTimeout;
+
+    private async Task KeepBeatingAsync()
+    {
+        Beat();
+        using var timer = new PeriodicTimer(BeatInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_disposeCts.Token).ConfigureAwait(false)) Beat();
+        }
+        catch (OperationCanceledException)
+        {
+            // disposing
+        }
+    }
+
     /// <summary>
-    /// A phone that slept may hold a socket that died without saying so: asks the relay, and drops the link if it does not answer. Not for one
-    /// that was heard from a moment ago. One check at a time, which everybody waits for: resume events arrive in bunches, and something to send with them.
+    /// Notes that the page is running. After a gap of <see cref="SleptFor"/> it was not (a phone put the app to sleep), so the relay has closed the
+    /// connection, whatever the socket says. Only noted here: a page in the background may run once a minute, and would connect each time.
+    /// </summary>
+    internal void Beat()
+    {
+        lock (_gate)
+        {
+            if (_lastBeat is { } last && Since(last.Utc, last.Ticks) >= SleptFor && _client.IsConnected) _sleptThrough = _client;
+            _lastBeat = (Clock(), Ticks());
+        }
+    }
+
+    /// <summary>
+    /// A phone that slept may hold a socket that died without saying so. After a sleep longer than the relay keeps a session the link is dropped
+    /// unasked; else this asks the relay, and drops the link if it does not answer. Not for one that was heard from a moment ago. One check at a time, which everybody waits for: resume events arrive in bunches, and something to send with them.
     /// </summary>
     private Task CheckLinkAsync(IMqttClient client)
     {
         lock (_gate)
         {
-            if (_linkCheck is { IsCompleted: false } running) return running;
-            return Since(_lastHeardUtc, _lastHeardTicks) < TrustLinkFor ? Task.CompletedTask : _linkCheck = PingAsync(client);
+            Beat(); // the timer may not have run yet
+            if (!ReferenceEquals(client, _sleptThrough))
+            {
+                if (_linkCheck is { IsCompleted: false } running) return running;
+                return Since(_lastHeardUtc, _lastHeardTicks) < TrustLinkFor ? Task.CompletedTask : _linkCheck = PingAsync(client);
+            }
+            _sleptThrough = null;
         }
+        _logger.LogInformation("The app slept longer than the relay keeps a connection; reconnecting");
+        DropDeadLink(client);
+        return Task.CompletedTask;
     }
 
     private async Task PingAsync(IMqttClient client)
@@ -788,7 +892,12 @@ public sealed class MqttService : IMqttService, IAsyncDisposable
             {
                 if (_connectTask is not null)
                 {
-                    if (Since(_attemptStartedUtc, _attemptStartedTicks) < StaleAttemptAfter) return; // a fresh attempt is already under way
+                    if (Since(_attemptStartedUtc, _attemptStartedTicks) < StaleAttemptAfter)
+                    {
+                        // A fresh attempt is already under way. One from just before the resume gets the short limit too.
+                        if (_attemptHurry is null && (_attemptHurry = CurrentHurry()) is not null) _attempt?.CancelAfter(LimitOf(_attemptHurry));
+                        return;
+                    }
                     stale = _attempt;
                 }
                 _logger.LogInformation("Resumed while not connected: trying now");

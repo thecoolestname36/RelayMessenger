@@ -35,6 +35,7 @@ public class MqttService_ChannelTests : IAsyncDisposable
     private string _webDm = "1";
     private string? _asks; // the relay's broadcast-approval
     private Task _suback = Task.CompletedTask;
+    private Task _everySuback = Task.CompletedTask;
 
     public MqttService_ChannelTests()
     {
@@ -59,6 +60,7 @@ public class MqttService_ChannelTests : IAsyncDisposable
         client.Setup(c => c.SubscribeAsync(It.IsAny<MqttClientSubscribeOptions>(), It.IsAny<CancellationToken>())).Returns(async (MqttClientSubscribeOptions o, CancellationToken _) =>
         {
             lock (_subscribes) _subscribes.Add(o);
+            await _everySuback;
             if (o.UserProperties is { Count: > 0 }) await _suback;
             return null!;
         });
@@ -89,6 +91,27 @@ public class MqttService_ChannelTests : IAsyncDisposable
         _asks = null;
         await _service.ConnectAsync();
         Assert.False(_service.BroadcastNeedsApproval); // a relay alone says nothing of it
+    }
+
+    /// <summary>One after the other, each subscription would cost a round trip before "connected".</summary>
+    [Fact]
+    public async Task AConnect_AsksForAllItsSubscriptionsAtOnce_AndIsConnectedOnlyWithTheLastAnswer()
+    {
+        var answers = new TaskCompletionSource();
+        _everySuback = answers.Task;
+        await _service.SubscribeAsync("msh/US/2/e/#");
+        var key = (await _identity.GetAsync()).PublicKey;
+
+        var connect = _service.ConnectAsync();
+
+        for (var i = 0; i < 300 && AskedFor().Count < 4; i++) await Task.Delay(10);
+        Assert.Equal(["msh/US/2/e/#", WebTopic.ToMeFilter(key), WebTopic.FromMeFilter(key), WebTopic.ChannelFilter(IdOf(_channels.Find("LongFast")!))], AskedFor());
+        Assert.False(_service.IsConnected);
+        answers.SetResult();
+        await connect;
+        Assert.True(_service.IsConnected);
+
+        List<string> AskedFor() { lock (_subscribes) return _subscribes.SelectMany(s => s.TopicFilters).Select(f => f.Topic).ToList(); }
     }
 
     private static string IdOf(ChannelConfig c) => DirectChannelKeys.Derive(c.Name, MeshCrypto.ExpandPsk(c.Psk)).ChannelId;

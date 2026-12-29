@@ -815,7 +815,9 @@ Connection tab's row; the Map tab shows nothing extra.
 | RC.2 | Retries have backed off to 30 s; reachable again and the app comes back | Connected at once |
 | RC.3 | A connect attempt never finishes | Given up; a later one connects |
 | RC.4 | Same, and the app comes back while it hangs | The old attempt is abandoned; connected at once |
+| RC.4b | Same, but the app comes back just after the attempt began | Given up after 5 s, not 20; connected within 10 s |
 | RC.5 | Page frozen for 40 s, then thawed | Connected within seconds |
+| RC.5b | Page frozen for 30 s with a socket that died silently, then thawed | Replaced within 4 s: the link is not asked first (that takes 5 s) |
 | RC.6 | A fresh load that cannot reach the relay; the network comes back (`online`) | Connected at once |
 | RC.7 | The app is away while radios send, then wakes with its stream held mid-way | The Connection icon turns into the sync arrows and says "Loading history"; the sync row says loading |
 | RC.7b | Same, on the Map tab | No loading bar and no banner there, and the map stage does not move |

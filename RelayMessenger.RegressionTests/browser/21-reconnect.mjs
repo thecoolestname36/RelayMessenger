@@ -47,6 +47,19 @@ const counts = p => p.ev(`({ made: window.__net.made, opened: window.__net.opene
 const comeBack = (p, what = 'visibility') => p.ev(what === 'online'
   ? `(window.dispatchEvent(new Event('online')), true)`
   : `(document.dispatchEvent(new Event('visibilitychange')), true)`);
+/**
+ * Leaves the app, lets its page sleep for a while, and comes back, as on a phone. The window is minimised and restored for it: Chromium leaves a
+ * thawed page hidden (Page.bringToFront too), and the app takes only a visible one as "back". Returns whether it is.
+ */
+async function sleepPage(p, ms) {
+  const { windowId } = await p.send('Browser.getWindowForTarget');
+  await p.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+  await p.send('Page.setWebLifecycleState', { state: 'frozen' });
+  await sleep(ms);
+  await p.send('Page.setWebLifecycleState', { state: 'active' });
+  await p.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+  return p.waitFor(`document.visibilityState === 'visible'`, 3000);
+}
 /** Waits until a socket opened after `before` and the app says it is connected; returns the seconds it took, or null. */
 const reconnected = async (p, before, ms) => {
   const start = Date.now();
@@ -115,14 +128,32 @@ await comeBack(p);
 took = await reconnected(p, before, 8000);
 ok('RC.4 coming back abandons an old hanging attempt and connects', took !== null, await detail(p, `took ${took}s`));
 
+// 4b. The same, but the app comes back just after the attempt began: it may hang all the same, and must not use up its 20 s.
+p = await fresh();
+await p.waitFor(UP, 30000);
+before = (await counts(p)).opened;
+await p.ev(`(window.__net.hangNext = 1, window.__net.drop(), true)`);
+await p.waitFor(`window.__net.hangNext === 0`, 15000);
+await comeBack(p);
+took = await reconnected(p, before, 10000);
+ok('RC.4b an attempt that hangs as the app comes back is given up within seconds', took !== null, await detail(p, `took ${took}s`));
+
 // 5. A frozen page (an idle app in the background), longer than the relay keeps a silent session.
 p = await fresh();
 await p.waitFor(UP, 30000);
-await p.send('Page.setWebLifecycleState', { state: 'frozen' });
-await sleep(40000);
-await p.send('Page.setWebLifecycleState', { state: 'active' });
+let front = await sleepPage(p, 40000);
 await comeBack(p);
-ok('RC.5 a page frozen for 40 s is connected again within seconds of thawing', await p.waitFor(UP, 15000), await detail(p, 'thawed'));
+ok('RC.5 a page frozen for 40 s is connected again within seconds of thawing', front && await p.waitFor(UP, 15000), await detail(p, `visible ${front}`));
+
+// 5b. The same with a socket that died and does not say so: the relay dropped the session long ago, so nobody waits for its answer (5 s).
+p = await fresh();
+await p.waitFor(UP, 30000);
+before = (await counts(p)).opened;
+await p.ev(`(window.__net.silence(), true)`);
+front = await sleepPage(p, 30000);
+await comeBack(p);
+took = await reconnected(p, before, 4000);
+ok('RC.5b after a sleep of 30 s a dead link is replaced without asking it first', front && took !== null, await detail(p, `visible ${front}, took ${took}s`));
 
 // 6. A fresh load (as after the system discarded the app) that cannot reach the relay at first.
 p = await fresh('window.__net.refuse = true;');
