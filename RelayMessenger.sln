@@ -3,45 +3,49 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 16
 VisualStudioVersion = 16.0.0.0
 MinimumVisualStudioVersion = 16.0.0.0
-Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "RelayMessenger.Client", "RelayMessenger.Client\RelayMessenger.Client.csproj", "{6FAE1A51-A4C9-472C-96A9-0595F295C82D}"
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "RelayMessenger.Client", "src\RelayMessenger.Client\RelayMessenger.Client.csproj", "{6FAE1A51-A4C9-472C-96A9-0595F295C82D}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Shared", "RelayMessenger.Shared\RelayMessenger.Shared.csproj", "{CF8A7D6E-6E3A-4CA3-AC40-054217FEEB0A}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Shared", "src\RelayMessenger.Shared\RelayMessenger.Shared.csproj", "{CF8A7D6E-6E3A-4CA3-AC40-054217FEEB0A}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Client.UnitTests", "RelayMessenger.Client.UnitTests\RelayMessenger.Client.UnitTests.csproj", "{16A3EE32-8778-4130-9B7F-18779C2A0F19}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Client.UnitTests", "test\RelayMessenger.Client.UnitTests\RelayMessenger.Client.UnitTests.csproj", "{16A3EE32-8778-4130-9B7F-18779C2A0F19}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Shared.UnitTests", "RelayMessenger.Shared.UnitTests\RelayMessenger.Shared.UnitTests.csproj", "{5B44B1CA-BFC2-4AF3-AAFC-72155361183B}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Shared.UnitTests", "test\RelayMessenger.Shared.UnitTests\RelayMessenger.Shared.UnitTests.csproj", "{5B44B1CA-BFC2-4AF3-AAFC-72155361183B}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.RegressionTests", "RelayMessenger.RegressionTests\RelayMessenger.RegressionTests.csproj", "{BD5B2B09-608A-4118-B322-2F9DDEAFAC20}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.RegressionTests", "test\RelayMessenger.RegressionTests\RelayMessenger.RegressionTests.csproj", "{BD5B2B09-608A-4118-B322-2F9DDEAFAC20}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Relay", "RelayMessenger.Server.Relay\RelayMessenger.Server.Relay.csproj", "{0A075C75-216D-4DD4-9EB4-3ECE91BF02E7}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.RelayBroker", "src\RelayMessenger.Server.RelayBroker\RelayMessenger.Server.RelayBroker.csproj", "{0A075C75-216D-4DD4-9EB4-3ECE91BF02E7}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Relay.UnitTests", "RelayMessenger.Server.Relay.UnitTests\RelayMessenger.Server.Relay.UnitTests.csproj", "{A99B2D0F-0F13-43E4-BA95-F039812204D9}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.RelayBroker.UnitTests", "test\RelayMessenger.Server.RelayBroker.UnitTests\RelayMessenger.Server.RelayBroker.UnitTests.csproj", "{A99B2D0F-0F13-43E4-BA95-F039812204D9}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services", "RelayMessenger.Server.Services\RelayMessenger.Server.Services.csproj", "{F171AF71-17D3-4970-8CEA-8503F50E953E}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services", "src\RelayMessenger.Server.Services\RelayMessenger.Server.Services.csproj", "{F171AF71-17D3-4970-8CEA-8503F50E953E}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Common", "RelayMessenger.Server.Services.Common\RelayMessenger.Server.Services.Common.csproj", "{3E78B1DB-376B-4B1D-87FB-BCD068268619}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Common", "src\RelayMessenger.Server.Services.Common\RelayMessenger.Server.Services.Common.csproj", "{3E78B1DB-376B-4B1D-87FB-BCD068268619}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Access", "RelayMessenger.Server.Services.Access\RelayMessenger.Server.Services.Access.csproj", "{BF72143C-8EFA-4C68-974B-75BEA338EE2B}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Access", "src\RelayMessenger.Server.Services.Access\RelayMessenger.Server.Services.Access.csproj", "{BF72143C-8EFA-4C68-974B-75BEA338EE2B}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.History", "RelayMessenger.Server.Services.History\RelayMessenger.Server.Services.History.csproj", "{B6365076-42EE-4073-B9AD-E34725243648}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.History", "src\RelayMessenger.Server.Services.History\RelayMessenger.Server.Services.History.csproj", "{B6365076-42EE-4073-B9AD-E34725243648}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Push", "RelayMessenger.Server.Services.Push\RelayMessenger.Server.Services.Push.csproj", "{DB6BD179-B334-45DC-AF7E-67F049351F08}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Push", "src\RelayMessenger.Server.Services.Push\RelayMessenger.Server.Services.Push.csproj", "{DB6BD179-B334-45DC-AF7E-67F049351F08}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.UnitTests", "RelayMessenger.Server.Services.UnitTests\RelayMessenger.Server.Services.UnitTests.csproj", "{C34AC5F0-5C10-473F-896B-5F256489825A}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.UnitTests", "test\RelayMessenger.Server.Services.UnitTests\RelayMessenger.Server.Services.UnitTests.csproj", "{C34AC5F0-5C10-473F-896B-5F256489825A}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Common.UnitTests", "RelayMessenger.Server.Services.Common.UnitTests\RelayMessenger.Server.Services.Common.UnitTests.csproj", "{2A1FD4C6-1D17-48C8-B7D8-D6838B1EAE14}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Common.UnitTests", "test\RelayMessenger.Server.Services.Common.UnitTests\RelayMessenger.Server.Services.Common.UnitTests.csproj", "{2A1FD4C6-1D17-48C8-B7D8-D6838B1EAE14}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Access.UnitTests", "RelayMessenger.Server.Services.Access.UnitTests\RelayMessenger.Server.Services.Access.UnitTests.csproj", "{833B696D-424F-42FF-91A4-B946FC783863}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Access.UnitTests", "test\RelayMessenger.Server.Services.Access.UnitTests\RelayMessenger.Server.Services.Access.UnitTests.csproj", "{833B696D-424F-42FF-91A4-B946FC783863}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.History.UnitTests", "RelayMessenger.Server.Services.History.UnitTests\RelayMessenger.Server.Services.History.UnitTests.csproj", "{390D3FA8-F7C3-4429-AE9F-483CE411AA81}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.History.UnitTests", "test\RelayMessenger.Server.Services.History.UnitTests\RelayMessenger.Server.Services.History.UnitTests.csproj", "{390D3FA8-F7C3-4429-AE9F-483CE411AA81}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Push.UnitTests", "RelayMessenger.Server.Services.Push.UnitTests\RelayMessenger.Server.Services.Push.UnitTests.csproj", "{F6E691D1-BED9-4240-95A8-0E33F92523E6}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.Push.UnitTests", "test\RelayMessenger.Server.Services.Push.UnitTests\RelayMessenger.Server.Services.Push.UnitTests.csproj", "{F6E691D1-BED9-4240-95A8-0E33F92523E6}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Store", "RelayMessenger.Server.Store\RelayMessenger.Server.Store.csproj", "{C6D92F2D-39F5-4CBE-A1C6-C4640751117C}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Store", "src\RelayMessenger.Server.Store\RelayMessenger.Server.Store.csproj", "{C6D92F2D-39F5-4CBE-A1C6-C4640751117C}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.History.Storage", "RelayMessenger.Server.Services.History.Storage\RelayMessenger.Server.Services.History.Storage.csproj", "{9C893EEE-169D-45AC-A36C-387D13E17946}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Services.History.Storage", "src\RelayMessenger.Server.Services.History.Storage\RelayMessenger.Server.Services.History.Storage.csproj", "{9C893EEE-169D-45AC-A36C-387D13E17946}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Store.UnitTests", "RelayMessenger.Server.Store.UnitTests\RelayMessenger.Server.Store.UnitTests.csproj", "{554A4C78-777B-4162-AF44-F16A689B94E7}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RelayMessenger.Server.Store.UnitTests", "test\RelayMessenger.Server.Store.UnitTests\RelayMessenger.Server.Store.UnitTests.csproj", "{554A4C78-777B-4162-AF44-F16A689B94E7}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{827E0CD3-B72D-47B6-A68D-7590B98EB39B}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "test", "test", "{0C88DD14-F956-CE84-757C-A364CCF449FC}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -296,6 +300,28 @@ Global
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{6FAE1A51-A4C9-472C-96A9-0595F295C82D} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{CF8A7D6E-6E3A-4CA3-AC40-054217FEEB0A} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{16A3EE32-8778-4130-9B7F-18779C2A0F19} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
+		{5B44B1CA-BFC2-4AF3-AAFC-72155361183B} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
+		{BD5B2B09-608A-4118-B322-2F9DDEAFAC20} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
+		{0A075C75-216D-4DD4-9EB4-3ECE91BF02E7} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{A99B2D0F-0F13-43E4-BA95-F039812204D9} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
+		{F171AF71-17D3-4970-8CEA-8503F50E953E} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{3E78B1DB-376B-4B1D-87FB-BCD068268619} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{BF72143C-8EFA-4C68-974B-75BEA338EE2B} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{B6365076-42EE-4073-B9AD-E34725243648} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{DB6BD179-B334-45DC-AF7E-67F049351F08} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{C34AC5F0-5C10-473F-896B-5F256489825A} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
+		{2A1FD4C6-1D17-48C8-B7D8-D6838B1EAE14} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
+		{833B696D-424F-42FF-91A4-B946FC783863} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
+		{390D3FA8-F7C3-4429-AE9F-483CE411AA81} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
+		{F6E691D1-BED9-4240-95A8-0E33F92523E6} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
+		{C6D92F2D-39F5-4CBE-A1C6-C4640751117C} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{9C893EEE-169D-45AC-A36C-387D13E17946} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{554A4C78-777B-4162-AF44-F16A689B94E7} = {0C88DD14-F956-CE84-757C-A364CCF449FC}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {76F26906-18D6-4BBA-8B17-5B14C595B28A}

@@ -174,7 +174,7 @@
     <polygon class="frame-side" points="1070,130 1084,116 1084,636 1070,650"/>
     <rect class="frame" x="700" y="130" width="370" height="520"/>
     <text class="stereo" x="720" y="160">«server»</text>
-    <text class="frame-name" x="720" y="186" style="font-size:18px">RelayMessenger.Server.Relay</text>
+    <text class="frame-name" x="720" y="186" style="font-size:16px">RelayMessenger.Server.RelayBroker</text>
 
     <use href="#server" xlink:href="#server" x="768" y="200" width="234" height="107"/>
 
@@ -252,7 +252,7 @@
     <polygon class="frame-side" points="1070,742 1084,728 1084,926 1070,940"/>
     <rect class="frame" x="700" y="742" width="370" height="198"/>
     <text class="stereo" x="720" y="768">«server» optional</text>
-    <text class="frame-name" x="720" y="793" style="font-size:18px">RelayMessenger.Server.Services</text>
+    <text class="frame-name" x="720" y="793" style="font-size:16px">RelayMessenger.Server.Services</text>
     <rect class="comp" x="720" y="806" width="330" height="36" rx="6"/>
     <text class="comp-name" x="734" y="829">Access</text><text class="comp-desc" x="808" y="829">admins and their approvals</text>
     <rect class="comp" x="720" y="849" width="330" height="36" rx="6"/>
@@ -273,7 +273,7 @@
     <polygon class="frame-side" points="1070,1032 1084,1018 1084,1130 1070,1144"/>
     <rect class="frame" x="700" y="1032" width="370" height="112"/>
     <text class="stereo" x="720" y="1058">«server» optional</text>
-    <text class="frame-name" x="720" y="1083" style="font-size:18px">RelayMessenger.Server.Store</text>
+    <text class="frame-name" x="720" y="1083" style="font-size:16px">RelayMessenger.Server.Store</text>
     <rect class="comp" x="720" y="1096" width="330" height="36" rx="6"/>
     <text class="comp-name" x="734" y="1119">Packets</text><text class="comp-desc" x="808" y="1119">in memory, still encrypted</text>
   </g>

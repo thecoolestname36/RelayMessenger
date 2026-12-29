@@ -171,10 +171,10 @@ makes it a radio is the login, not the address. A web session can never use a ra
 
 | Part | File |
 |---|---|
-| The proof | `RelayMessenger.Shared/RelayIdentityProof.cs`, `RelayAuthHandler.cs` |
-| The key of Relay Services | `RelayMessenger.Server.Services.Common/Relay/RelayKey.cs`; the relay's side: `RelayMessenger.Server.Relay/Broker/ServicesDoor.cs`, `RelayGuards.cs` |
-| The browser's key | `RelayMessenger.Client/Services/MeshIdentityService.cs` |
-| Signing in, app side | `RelayMessenger.Client/Services/MqttService.cs`, `Services/RelayServices/RelayServicesClient.cs` |
-| Signing in, relay side | `RelayMessenger.Server.Relay/Broker/RelayGuards.cs`, `Hosting/OriginCheck.cs` |
-| Challenge and token | `RelayMessenger.Server.Services.Common/Controllers/AuthController.cs`, `Challenges/`, `Auth/` |
-| Approvals | `RelayMessenger.Server.Services.Access/Services/ApprovalService.cs`; the relay's side: `RelayMessenger.Server.Relay/Approval/SocketBroadcastApproval.cs` |
+| The proof | `src/RelayMessenger.Shared/RelayIdentityProof.cs`, `RelayAuthHandler.cs` |
+| The key of Relay Services | `src/RelayMessenger.Server.Services.Common/Relay/RelayKey.cs`; the relay's side: `src/RelayMessenger.Server.RelayBroker/Broker/ServicesDoor.cs`, `RelayGuards.cs` |
+| The browser's key | `src/RelayMessenger.Client/Services/MeshIdentityService.cs` |
+| Signing in, app side | `src/RelayMessenger.Client/Services/MqttService.cs`, `Services/RelayServices/RelayServicesClient.cs` |
+| Signing in, relay side | `src/RelayMessenger.Server.RelayBroker/Broker/RelayGuards.cs`, `Hosting/OriginCheck.cs` |
+| Challenge and token | `src/RelayMessenger.Server.Services.Common/Controllers/AuthController.cs`, `Challenges/`, `Auth/` |
+| Approvals | `src/RelayMessenger.Server.Services.Access/Services/ApprovalService.cs`; the relay's side: `src/RelayMessenger.Server.RelayBroker/Approval/SocketBroadcastApproval.cs` |

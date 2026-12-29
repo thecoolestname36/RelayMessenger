@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # release-services.sh: installs (on its first run) and releases RelayMessenger Relay Services (Access, History, Push) on this
-# server. A personal utility, like release-relay.sh. Run it as yourself (it asks for sudo where it needs it):
+# server. A personal utility, like release-relaybroker.sh. Run it as yourself (it asks for sudo where it needs it):
 #
 #   scripts/release-services.sh              # the newest release/v* tag on main (release-tag.sh), build, ask (Y/n), switch, restart; back to the last one if it does not start
 #   scripts/release-services.sh --no-pull    # build what is checked out now, tag or not
@@ -10,7 +10,7 @@
 #
 # First run also: creates the service account (unless RUN_AS is you), the folders and the systemd unit.
 #
-# The settings come from RelayMessenger.Server.Services/appsettings.Production.json in the clone (git-ignored), as the
+# The settings come from src/RelayMessenger.Server.Services/appsettings.Production.json in the clone (git-ignored), as the
 # relay's do; dotnet publish copies it into every release. A blank VAPID private key is generated into that file in the
 # clone before the build, so there is nothing to copy back. Without the file, a template is written to edit. It holds the
 # admin keys (Access:AdminKeys), the allowed web origins (Services:AllowedOrigins; empty refuses every browser), the relay

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # release-store.sh: installs (on its first run) and releases the RelayMessenger store (RelayMessenger.Server.Store) on this
-# server. A personal utility, like release-relay.sh. Run it as yourself (it asks for sudo where it needs it):
+# server. A personal utility, like release-relaybroker.sh. Run it as yourself (it asks for sudo where it needs it):
 #
 #   scripts/release-store.sh              # the newest release/v* tag on main (release-tag.sh), build, ask (Y/n), switch, restart; back to the last one if the store does not start
 #   scripts/release-store.sh --no-pull    # build what is checked out now, tag or not
@@ -12,7 +12,7 @@
 #
 # First run also: creates the service account (unless RUN_AS is you), the folders and the systemd unit.
 #
-# The settings come from RelayMessenger.Server.Store/appsettings.Production.json in the clone (git-ignored); dotnet publish
+# The settings come from src/RelayMessenger.Server.Store/appsettings.Production.json in the clone (git-ignored); dotnet publish
 # copies it into every release. It holds the address to listen on (Kestrel:Endpoints:Store:Url, the LAN address) and
 # Store:Key, the same secret as in the settings of Relay Services.
 set -euo pipefail

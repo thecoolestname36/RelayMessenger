@@ -13,6 +13,7 @@ The [main README](../README.MD) says what RelayMessenger is, how to run it and h
 
 **Design records**: why it was built this way. They describe the plan at the time; where they differ, the code and the pages above are right.
 The history was squashed on 2026-12-21 into v0.1 and v0.2, so these pages name no older versions; a design record describes the plan at the time.
+On 2026-12-28 the projects moved into `src/` and `test/`, and `RelayMessenger.Server.Relay` became `RelayMessenger.Server.RelayBroker`: these records keep the paths and the name they were written with.
 - [dm-history-cursors-plan.md](dm-history-cursors-plan.md): A DM's history leaves the server once both sides have it: a cursor per reader, kept with the packets. Built by an Opus orchestrator with Sonnet workers for the web app and the regression scripts.
 - [no-server-keys-plan.md](no-server-keys-plan.md): No key on any server (the sending web app marks a message for notifications), and History, Access, the hub and Push serve members only. Built by an Opus orchestrator with Sonnet workers; the plan is also its run book and record.
 - [location-share-plan.md](location-share-plan.md): sending your location once in a DM, as a position report with a message naming you; and the date on a message from another day.

@@ -18,7 +18,7 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
 - Optional services beside the chat: an admin's approval of Broadcast, push notifications and stored history.
 
 ## Architecture
-- **Relay (`RelayMessenger.Server.Relay`)**: an embedded MQTT broker (`MQTTnet.Server`):
+- **Relay Broker (`RelayMessenger.Server.RelayBroker`)**, "the relay" below: an embedded MQTT broker (`MQTTnet.Server`):
   - A raw TCP listener on port `1883` for Meshtastic nodes.
   - MQTT-over-WebSocket at `/msh` (served as `wss://`) for web clients.
   - It enforces a topic ACL, stamps each packet with its time and source, and forwards the bytes untouched. It never decrypts, stores or publishes. `msh/` is the Meshtastic mesh; `web/` carries what goes between web apps (messages and Direct channels), for a web session with a proven key only: a radio can neither subscribe nor publish there.
@@ -167,22 +167,24 @@ The design of Relay Services is in [docs/relay-services-plan.md](docs/relay-serv
 [docs/approvals-contract.md](docs/approvals-contract.md).
 
 ## Development Commands
+The application's projects are in `src/`, the test projects in `test/`.
+
 ```bash
 dotnet build RelayMessenger.sln --nologo -v normal
 dotnet test RelayMessenger.sln --nologo -v normal
-dotnet test RelayMessenger.Server.Relay.UnitTests/RelayMessenger.Server.Relay.UnitTests.csproj --filter "FullyQualifiedName~<TestName>" --nologo -v normal
+dotnet test test/RelayMessenger.Server.RelayBroker.UnitTests/RelayMessenger.Server.RelayBroker.UnitTests.csproj --filter "FullyQualifiedName~<TestName>" --nologo -v normal
 ```
 
 To run it locally, start each in its own terminal, then open http://localhost:5001 (the store is needed for history only, and the Development settings register nothing at the relay, so nothing needs an approval):
 ```bash
-dotnet run --project RelayMessenger.Server.Relay
-dotnet run --project RelayMessenger.Server.Store
-ASPNETCORE_ENVIRONMENT=Development Store__Url=http://localhost:5200 dotnet run --project RelayMessenger.Server.Services
-dotnet run --project RelayMessenger.Client
+dotnet run --project src/RelayMessenger.Server.RelayBroker
+dotnet run --project src/RelayMessenger.Server.Store
+ASPNETCORE_ENVIRONMENT=Development Store__Url=http://localhost:5200 dotnet run --project src/RelayMessenger.Server.Services
+dotnet run --project src/RelayMessenger.Client
 ```
 
-The browser regression run (`RelayMessenger.RegressionTests/scripts/run-all.sh`) drives the whole system in headless Chromium
-with fake radios; see `RelayMessenger.RegressionTests/AGENTS.md`.
+The browser regression run (`test/RelayMessenger.RegressionTests/scripts/run-all.sh`) drives the whole system in headless Chromium
+with fake radios; see `test/RelayMessenger.RegressionTests/AGENTS.md`.
 
 ## Configuration (for operators)
 
@@ -190,7 +192,7 @@ All four parts are configured with `appsettings` JSON. Nothing is needed to try 
 committed); a deployment adds its own values in a git-ignored `appsettings.Production.json` (the servers also read an
 `appsettings.Local.json`, which is for a development machine: the release scripts leave it out), so secrets and hostnames stay out of the repository.
 
-### Relay (`RelayMessenger.Server.Relay`)
+### Relay Broker (`RelayMessenger.Server.RelayBroker`)
 
 Sources, later wins: `appsettings.json`, `appsettings.{Environment}.json`, `appsettings.Local.json` (next to the app),
 environment variables (`RelayAuth__Web__AllowedOrigins__0`: `__` replaces `:`, a list index replaces the array position), then the
@@ -212,7 +214,7 @@ renewal): restart it after changing anything else.
 | `Logging:LogLevel` | `Information` | Standard ASP.NET Core logging |
 
 Editors with JSON Schema support (Visual Studio, VS Code, Rider) complete and check these settings from
-[`RelayMessenger.Server.Relay/appsettings.schema.json`](RelayMessenger.Server.Relay/appsettings.schema.json): every section, type,
+[`src/RelayMessenger.Server.RelayBroker/appsettings.schema.json`](src/RelayMessenger.Server.RelayBroker/appsettings.schema.json): every section, type,
 default and limit is described there. The committed files point at it with `$schema`; add the same line to your
 `appsettings.Production.json` (`"$schema": "./appsettings.schema.json"` when it sits next to it).
 
@@ -230,7 +232,7 @@ Example `appsettings.Production.json` for a relay behind a tunnel on the same ma
 ```
 
 Direct HTTPS with Let's Encrypt certificate files, plain-HTTP LAN setups and radio TLS are covered in
-`RelayMessenger.Server.Relay/AGENTS.md` (Hosting).
+`src/RelayMessenger.Server.RelayBroker/AGENTS.md` (Hosting).
 
 ### Relay Services (`RelayMessenger.Server.Services`)
 
@@ -257,7 +259,7 @@ start-up with a message.
 | `Push:Vapid:PrivateKey` | generated | Made and saved in `appsettings.Local.json` on the first start. Keep it: a new key ends every subscription |
 | `Push:ExtraEndpointOrigins` | `[]` | For the regression run's fake push service only. Leave it empty: it widens where the server may send requests |
 
-The schema is [`RelayMessenger.Server.Services/appsettings.schema.json`](RelayMessenger.Server.Services/appsettings.schema.json).
+The schema is [`src/RelayMessenger.Server.Services/appsettings.schema.json`](src/RelayMessenger.Server.Services/appsettings.schema.json).
 
 Example `appsettings.Production.json`:
 
@@ -277,7 +279,7 @@ Example `appsettings.Production.json`:
 }
 ```
 
-`scripts/release-relay.sh`, `scripts/release-services.sh` and `scripts/release-store.sh` build and install each part as a systemd
+`scripts/release-relaybroker.sh`, `scripts/release-services.sh` and `scripts/release-store.sh` build and install each part as a systemd
 service on its server and ask before switching to the new release; `--rollback` goes back. They release tags, never a
 branch: the newest `release/v*` tag on GitHub's `main`, checked out detached (`scripts/release-tag.sh`), so tag a release and push the tag
 before releasing it. A tag that moved after it was released is refused; to go back, use `--rollback`.
@@ -356,7 +358,7 @@ the checkout must be exactly that tag, with nothing uncommitted (`--allow-untagg
 The `LocationSharing` values are only defaults: they apply until a user changes them in Settings → Position, and the
 user's saved values then win. Out-of-range values are clamped.
 
-The schema for these settings is [`RelayMessenger.Client/appsettings.schema.json`](RelayMessenger.Client/appsettings.schema.json)
+The schema for these settings is [`src/RelayMessenger.Client/appsettings.schema.json`](src/RelayMessenger.Client/appsettings.schema.json)
 (types, defaults, limits and descriptions for editors). The committed files point at it with `$schema`; in your own
 file add `"$schema": "../appsettings.schema.json"`.
 

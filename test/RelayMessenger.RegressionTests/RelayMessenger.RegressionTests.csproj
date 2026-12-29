@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>RelayMessenger.RegressionTests</RootNamespace>
+    <!-- run/ is run output: 31-release copies the whole source tree into run/release/repo, which must never compile here. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);run/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Meshtastic" Version="2.0.8" />
+    <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
+    <!-- Pinned as in the client: clears CVE-2026-39959 (GHSA-xrw6-gwf8-vvr9) of the version Meshtastic brings. -->
+    <PackageReference Include="Tmds.DBus" Version="0.95.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The web app's channel keys, both sides (BouncyCastle and Shared only): the tool makes the same ids, member certificates and sealed texts. -->
+    <Compile Include="..\..\src\RelayMessenger.Client\Services\Mesh\ChannelSigner.cs" Link="Linked\ChannelSigner.cs" />
+    <Compile Include="..\..\src\RelayMessenger.Client\Services\Mesh\DirectChannelKeys.cs" Link="Linked\DirectChannelKeys.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RelayMessenger.Shared\RelayMessenger.Shared.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="browser\**;scripts\**;*.md" />
+  </ItemGroup>
+
+</Project>

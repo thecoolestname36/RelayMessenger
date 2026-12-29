@@ -5,11 +5,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpose gateway between a Meshtastic mesh network and web clients.
 
+**Layout:** the application's projects are in `src/`, the test projects (unit tests and the regression run) in `test/`, each in a folder with the project's name; `RelayMessenger.sln`, `docs/` and `scripts/` are at the top. "The relay" is `RelayMessenger.Server.RelayBroker`. Design records in `docs/` from before 2026-12-28 name it `RelayMessenger.Server.Relay`, and give paths without `src/` and `test/`.
+
 **Two ways to send, and only one touches `msh/`:** a message between two people and a text in a channel go **Direct** (web app to web app, sealed, on `web/`) unless the user chooses **Broadcast** (Meshtastic on `msh/`, which radios transmit). The choice is each member's own, per conversation, and only about sending: what arrives is shown whichever way it came. A message with a radio is Broadcast by nature. What is built and why: `docs/conversation-modes-plan.md` (the calls for approvals: `docs/approvals-contract.md`).
 
 **Each server adds to the one before it.** A relay alone: everybody talks freely. With Relay Services registered at the relay: an admin approves Broadcast, notifications and history. With the store: history.
 
-- **Relay (`RelayMessenger.Server.Relay`)**: the embedded **MQTT Broker** (`MQTTnet.Server`):
+- **Relay Broker (`RelayMessenger.Server.RelayBroker`)**, "the relay": the embedded **MQTT Broker** (`MQTTnet.Server`):
   - a raw TCP listener on port `1883` (Meshtastic nodes);
   - an MQTT-over-WebSocket endpoint at `/msh` (web clients, and radios behind the Meshtastic phone app, via `wss://`);
   - with Relay Services, an endpoint for them alone (`Kestrel:Endpoints:Services`, e.g. port `5002`): `/msh` for History and Push, `/approval` for Access.
@@ -32,7 +34,7 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
 - **Shared (`RelayMessenger.Shared`)**: `NodeStateModel`, the relay rules both sides need (`RelayProtocol`, the identity proof, `MeshEnvelope`, the relay's question `BroadcastCheck`) and the Relay Services contract (`Services/`: REST records, routes, hub names, conversation ids, channel signatures, the membership rule, the app headers). `WebTopic`, `WebMessage` and `DirectChannel` are the `web/` contract. `/history/page` carries stored packets as opaque bytes (mesh envelopes and sealed `web/` messages); mesh data itself is Meshtastic protobufs only.
 - **Tests**: xUnit projects.
   - `RelayMessenger.Client.UnitTests`: crypto, signers, codec, router, approvals, views.
-  - `RelayMessenger.Server.Relay.UnitTests`: ACL, stamps, app headers, service accounts, the approval question, `RadioSafety_*`.
+  - `RelayMessenger.Server.RelayBroker.UnitTests`: ACL, stamps, app headers, service accounts, the approval question, `RadioSafety_*`.
   - `RelayMessenger.Server.Services.UnitTests`: the composed host, end to end with a real relay and store. Each module and `Common` has its own `.UnitTests`.
   - `RelayMessenger.Server.Store.UnitTests`: the store and the repository contract.
   - `RelayMessenger.Shared.UnitTests`: ids, channel signatures, the membership rule, the contract guard.
@@ -41,28 +43,28 @@ RelayMessenger is a .NET 10 Blazor WebAssembly (WASM) PWA acting as a dual-purpo
 ## Project Plan & Key Files
 - **Implementation Plan**: Read `docs/architecture.md` for the current architecture; `docs/README.md` lists the design records. `docs/archive/` holds historical phase plans that may describe removed processing.
 - **Critical Files**:
-  - `RelayMessenger.Server.Relay/Program.cs`, `Broker/TopicAcl.cs`, `Broker/RelayGuards.cs`, `Broker/RelayStamp.cs`, `Broker/AppHeaderFilter.cs`, `Broker/BroadcastEnvelope.cs`, `Approval/SocketBroadcastApproval.cs` (see its AGENTS.md)
-  - `RelayMessenger.Server.Services/Program.cs`; `...Services.Access/Services/ApprovalService.cs`, `ApprovalBook.cs`, `SavedAnswers.cs`; `...Services.History/Services/HistoryService.cs`, `HistoryStamps.cs`, `Hosted/HistoryIngest.cs`; `...Services.Push/Services/Alerts.cs`
-  - `RelayMessenger.Client/Services/MeshGate.cs`, `BroadcastRule.cs`, `MessageRouterService.Broadcast.cs`
-  - `RelayMessenger.Client/Services/Mesh/MeshCrypto.cs`, `MeshPacketCodec.cs`, `ChannelSigner.cs`, `DirectChannelKeys.cs`; `Services/ConversationIds.cs`; `docs/no-server-keys-plan.md`
-  - `RelayMessenger.Shared/Services/WebTopic.cs`, `WebMessage.cs`, `DirectChannel.cs`, `MembershipRule.cs`, `KeyedConversationId.cs`, `ChannelSignature.cs`, `ChannelThumbprint.cs`, `HistoryStamp.cs`, `AppHeaders.cs`; `Shared/BroadcastCheck.cs`
-  - `RelayMessenger.Client/Services/History/HistorySync.cs`, `Services/Approvals/ApprovalsClient.cs`, `Services/RelayServices/RelayServicesClient.cs`
-  - `RelayMessenger.Client/Services/MessageRouterService.cs`, `MqttService.cs`, `NodeService.cs`, `MeshIdentityService.cs`, `ChannelService.cs`
-  - `RelayMessenger.Client/Pages/Index.razor` (the one page) and its tabs in `RelayMessenger.Client/Views/`
+  - `src/RelayMessenger.Server.RelayBroker/Program.cs`, `Broker/TopicAcl.cs`, `Broker/RelayGuards.cs`, `Broker/RelayStamp.cs`, `Broker/AppHeaderFilter.cs`, `Broker/BroadcastEnvelope.cs`, `Approval/SocketBroadcastApproval.cs` (see its AGENTS.md)
+  - `src/RelayMessenger.Server.Services/Program.cs`; `...Services.Access/Services/ApprovalService.cs`, `ApprovalBook.cs`, `SavedAnswers.cs`; `...Services.History/Services/HistoryService.cs`, `HistoryStamps.cs`, `Hosted/HistoryIngest.cs`; `...Services.Push/Services/Alerts.cs`
+  - `src/RelayMessenger.Client/Services/MeshGate.cs`, `BroadcastRule.cs`, `MessageRouterService.Broadcast.cs`
+  - `src/RelayMessenger.Client/Services/Mesh/MeshCrypto.cs`, `MeshPacketCodec.cs`, `ChannelSigner.cs`, `DirectChannelKeys.cs`; `Services/ConversationIds.cs`; `docs/no-server-keys-plan.md`
+  - `src/RelayMessenger.Shared/Services/WebTopic.cs`, `WebMessage.cs`, `DirectChannel.cs`, `MembershipRule.cs`, `KeyedConversationId.cs`, `ChannelSignature.cs`, `ChannelThumbprint.cs`, `HistoryStamp.cs`, `AppHeaders.cs`; `Shared/BroadcastCheck.cs`
+  - `src/RelayMessenger.Client/Services/History/HistorySync.cs`, `Services/Approvals/ApprovalsClient.cs`, `Services/RelayServices/RelayServicesClient.cs`
+  - `src/RelayMessenger.Client/Services/MessageRouterService.cs`, `MqttService.cs`, `NodeService.cs`, `MeshIdentityService.cs`, `ChannelService.cs`
+  - `src/RelayMessenger.Client/Pages/Index.razor` (the one page) and its tabs in `src/RelayMessenger.Client/Views/`
 
 ## Development Commands
 Always pass `--nologo -v normal` to `dotnet` commands to keep output concise:
 ```bash
 dotnet restore
 dotnet build --nologo -v normal
-dotnet test RelayMessenger.Server.Relay.UnitTests/RelayMessenger.Server.Relay.UnitTests.csproj --nologo -v normal
-dotnet test RelayMessenger.Server.Relay.UnitTests/RelayMessenger.Server.Relay.UnitTests.csproj --filter "FullyQualifiedName~<TestName>" --nologo -v normal
+dotnet test test/RelayMessenger.Server.RelayBroker.UnitTests/RelayMessenger.Server.RelayBroker.UnitTests.csproj --nologo -v normal
+dotnet test test/RelayMessenger.Server.RelayBroker.UnitTests/RelayMessenger.Server.RelayBroker.UnitTests.csproj --filter "FullyQualifiedName~<TestName>" --nologo -v normal
 ```
 
 ## Testing Against Real Firmware (`meshtasticd`)
-For checks by hand, next to the automated regression run (which does not use it: its radios are the fakes in `RelayMessenger.RegressionTests/Program.cs`). Start the local stack first (`RelayMessenger.RegressionTests/scripts/start-stack.sh`, or `--registered` for a relay that asks for approvals: radio port 1883, relay 5000 (5002 for Relay Services), Services 5100, store 5200, app 5001) and stop it afterwards (`stop-stack.sh`).
+For checks by hand, next to the automated regression run (which does not use it: its radios are the fakes in `test/RelayMessenger.RegressionTests/Program.cs`). Start the local stack first (`test/RelayMessenger.RegressionTests/scripts/start-stack.sh`, or `--registered` for a relay that asks for approvals: radio port 1883, relay 5000 (5002 for Relay Services), Services 5100, store 5200, app 5001) and stop it afterwards (`stop-stack.sh`).
 
-The radio login is `RelayAuth:Device` in `RelayMessenger.Server.Relay/appsettings.Development.json`. Read it into `RADIO_USER` and `RADIO_PASS` at run time; never write it into a script, a doc or output.
+The radio login is `RelayAuth:Device` in `src/RelayMessenger.Server.RelayBroker/appsettings.Development.json`. Read it into `RADIO_USER` and `RADIO_PASS` at run time; never write it into a script, a doc or output.
 
 Meshtastic's firmware as a Linux program. With a simulated radio only the LoRa hardware is missing; the MQTT client, encryption, node database and acknowledgments are the real code. Use it when a question is about what a radio really does. Used here on Ubuntu 24.04 with 2.7.26 and 2.8.3.
 
@@ -103,7 +105,7 @@ The order matters; decide it for each release and state it when asking for the g
 
 ## Technical Specifications & Guardrails
 - **NEVER put old packets on the radio (fundamental)**: Meshtastic gateway nodes relay MQTT downlink onto RF, so delivering stored history to a gateway would transmit stale traffic over the air. The split makes this structural: the relay stores nothing, and Relay Services and the store, which hold history only for conversations an admin approved, have no code that publishes to MQTT (the relay refuses every publish of a service account). Stored packets leave only as the HTTPS response to a proven member's `POST /history/page`; the web client never republishes them and answers one only on `web/` (an `ack`, on a topic no radio can subscribe to), never on `msh/`. One thing a stored packet can cause there: a message whose sender's key is unknown makes the app ask that node for its NodeInfo, with a new packet of its own, once in 24 hours at most and only where the user sends on Broadcast. In the app, everything bound for `msh/` passes `MeshGate`, which takes only a packet of our own node, in a conversation the user sends in on Broadcast (and, where the relay asks, one that is approved): nothing received can go out again. Of our own packets each goes out once (`OutboundQueue`): the app never repeats one by itself, and only the user sends one again that the relay did not confirm (user, 2026-12-28; the relay keeps no memory of packets, so such a one may go on the air twice). The relay's question is a yes or no about a packet it already holds, on a connection without MQTT. Keep these passing:
-  - `RelayMessenger.Server.Relay.UnitTests`: `RadioSafetyTests` (`AWebTopic_NeverReachesARadio`, `ADirectChannel_NeverReachesARadio`, `UsernameWithAuthMethodIsADevice`, `AConfirmedWebPacket_ReachesTheRadioAsQoS0_SoNothingWaitsForTheRadio`, `ARadiosPacket_ReachesAnotherRadioAsQoS0_*`, `AResumedSession_HandsOverNothing*`, `NothingIsSentOnConnect`, `ARetainedPublish_IsNeverHandedToALaterSubscriber`, `SubscribingOutsideMsh_IsRefused`, `AWebClientCannotNameARadiosClientId_*`, `AWebClientIdIsNeverALogins_*`, `AClientIdHeldByAnotherLoginOrKey_*`, `AConnectionHoldingARadiosSession_*`), each with the prefix `RadioSafety_`; `ServiceAccount_CannotPublish*`, `RelayTopicsArePublishRefused`; `BroadcastApprovalTests` (`WhateverARadioSends_Passes_AndNobodyIsAsked`, `APacketThatIsSentAgain_IsAskedAboutAgain_AndGoesOutAgainOnlyWithAYes`); `TheRelay_CallsNoOtherServer`; `RelayHostTests` (`EachLogin_WorksOnlyAtItsOwnEndpoint`).
+  - `RelayMessenger.Server.RelayBroker.UnitTests`: `RadioSafetyTests` (`AWebTopic_NeverReachesARadio`, `ADirectChannel_NeverReachesARadio`, `UsernameWithAuthMethodIsADevice`, `AConfirmedWebPacket_ReachesTheRadioAsQoS0_SoNothingWaitsForTheRadio`, `ARadiosPacket_ReachesAnotherRadioAsQoS0_*`, `AResumedSession_HandsOverNothing*`, `NothingIsSentOnConnect`, `ARetainedPublish_IsNeverHandedToALaterSubscriber`, `SubscribingOutsideMsh_IsRefused`, `AWebClientCannotNameARadiosClientId_*`, `AWebClientIdIsNeverALogins_*`, `AClientIdHeldByAnotherLoginOrKey_*`, `AConnectionHoldingARadiosSession_*`), each with the prefix `RadioSafety_`; `ServiceAccount_CannotPublish*`, `RelayTopicsArePublishRefused`; `BroadcastApprovalTests` (`WhateverARadioSends_Passes_AndNobodyIsAsked`, `APacketThatIsSentAgain_IsAskedAboutAgain_AndGoesOutAgainOnlyWithAYes`); `TheRelay_CallsNoOtherServer`; `RelayHostTests` (`EachLogin_WorksOnlyAtItsOwnEndpoint`).
   - Services: `ServicesNeverPublish_NotInCode_AndNotWhileServingHistory`, `TheAssembly_NeverRefersToAPublish`, `Hub_NeverCarriesPackets`, `WithAStore_ServicesRestarts_*`, `NoServicesAssembly_HoldsStoredHistory`, `TheQuestion_IsAnsweredWithoutTheRelay` (Access), and `TogetherTests` (the real relay, Relay Services and store).
   - No key on a server and no key on the wire: `NoContract_CarriesAKey` (Shared.UnitTests: no record or route of `Shared/Services` names a PSK, a sealed key or a private key); `NoServerAssembly_OpensAMessage` (Common.UnitTests, and Services.UnitTests over every server assembly: `MessageCipherScan` reads each assembly's metadata for the signers, the seals, Meshtastic's PKI and AES engines; only Push's own Web Push encryption is allowed); `NothingSent_CarriesAPrivateKeyOrPsk` (Client.UnitTests); the relay's `AppHeaderTests` (an app header reaches a service account and no other session).
   - Store: `RadioSafety_TheStoreCannotConnectToTheRelay`, `TheStore_CallsNoOtherServer`.
@@ -144,12 +146,12 @@ Read these before guessing protocol or app behaviour; the README lists them, wit
 
 ## Area Agent Context Files
 
-- `RelayMessenger.Server.Relay/AGENTS.md` - the MQTT relay.
-- `RelayMessenger.Server.Services/AGENTS.md` - the Services host, `Common` and Access; `RelayMessenger.Server.Services.History/AGENTS.md` and `RelayMessenger.Server.Services.Push/AGENTS.md` for those modules.
-- `RelayMessenger.Server.Store/AGENTS.md` - the store process.
-- `RelayMessenger.Client/AGENTS.md` - client Blazor WASM area context.
-- `RelayMessenger.Shared/AGENTS.md` - shared DTO/state area context.
-- `RelayMessenger.RegressionTests/AGENTS.md` - end-to-end regression run (browser + fake radios); checklist in `REGRESSION.md`.
+- `src/RelayMessenger.Server.RelayBroker/AGENTS.md` - the relay broker.
+- `src/RelayMessenger.Server.Services/AGENTS.md` - the Services host, `Common` and Access; `src/RelayMessenger.Server.Services.History/AGENTS.md` and `src/RelayMessenger.Server.Services.Push/AGENTS.md` for those modules.
+- `src/RelayMessenger.Server.Store/AGENTS.md` - the store process.
+- `src/RelayMessenger.Client/AGENTS.md` - client Blazor WASM area context.
+- `src/RelayMessenger.Shared/AGENTS.md` - shared DTO/state area context.
+- `test/RelayMessenger.RegressionTests/AGENTS.md` - end-to-end regression run (browser + fake radios); checklist in `REGRESSION.md`.
 
 ## Handoff Notes For Gemma
 - Work directly in the main project directory; no worktrees; no background subagents (gemma4-coder); no commits unless asked.

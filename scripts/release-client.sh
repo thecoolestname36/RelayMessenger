@@ -25,7 +25,7 @@ WRANGLER="wrangler@4"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/publish/client"
 WWW="$OUT/wwwroot"
-CLIENT="$ROOT/RelayMessenger.Client"
+CLIENT="$ROOT/src/RelayMessenger.Client"
 BUILT="$OUT/built-from" # beside wwwroot, so it is never uploaded: what the build was made from
 
 build=1 deploy=1 yes=0 allow_dirty=0 allow_untagged=0
@@ -71,10 +71,10 @@ fi
 if [ "$build" -eq 1 ]; then
   # Deleting bin/obj under a running regression stack would break the run (it serves compiled Razor from bin).
   if ss -ltn 2>/dev/null | grep -q ':5001 '; then
-    fail "something is listening on :5001 (the regression stack?). Stop it first: RelayMessenger.RegressionTests/scripts/stop-stack.sh"
+    fail "something is listening on :5001 (the regression stack?). Stop it first: test/RelayMessenger.RegressionTests/scripts/stop-stack.sh"
   fi
   [ -f "$CLIENT/wwwroot/appsettings.Production.json" ] \
-    || fail "RelayMessenger.Client/wwwroot/appsettings.Production.json is missing: the release would have no relay address"
+    || fail "src/RelayMessenger.Client/wwwroot/appsettings.Production.json is missing: the release would have no relay address"
 
   echo "== Clean"
   rm -rf "$OUT" "$CLIENT/bin" "$CLIENT/obj"

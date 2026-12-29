@@ -1,6 +1,6 @@
-# Sourced by release-relay.sh, release-services.sh and release-store.sh: everything a server release does the same way.
+# Sourced by release-relaybroker.sh, release-services.sh and release-store.sh: everything a server release does the same way.
 #
-# The script that sources this sets NAME (its own, for messages), WHAT ("the relay"), PROJECT, DESCRIPTION, the defaults of
+# The script that sources this sets NAME (its own, for messages), WHAT ("the relay"), PROJECT (its folder in src/), DESCRIPTION, the defaults of
 # RUN_AS, SERVICE and APP_DIR, and calls `release_main "$@"`. It may also set UNIT_EXTRA (more lines for [Service]) and
 # SWITCH_NOTE (said in the questions), and define check_settings, install_more, before_build and clean_output.
 #
@@ -14,7 +14,7 @@ START_TIMEOUT="${START_TIMEOUT:-30}"   # seconds a release gets to start
 ME="$(id -un)"
 RELEASES="$APP_DIR/releases"
 CURRENT="$APP_DIR/current"
-SETTINGS="$REPO/$PROJECT/appsettings.Production.json"
+SETTINGS="$REPO/src/$PROJECT/appsettings.Production.json"
 die() { echo "$NAME: $*" >&2; exit 1; }
 say() { echo "$NAME: $*"; }
 
@@ -169,7 +169,7 @@ release() {
   folder="$RELEASES/$version"
   before_build
   say "building $commit into $folder"
-  dotnet publish "$REPO/$PROJECT/$PROJECT.csproj" -c Release -o "$folder" --nologo -v q
+  dotnet publish "$REPO/src/$PROJECT/$PROJECT.csproj" -c Release -o "$folder" --nologo -v q
   rm -f "$folder/appsettings.Development.json" "$folder/appsettings.Local.json"   # never used in production
   clean_output "$folder"
   [ -f "$folder/appsettings.Production.json" ] || die "the release has no appsettings.Production.json"
@@ -182,7 +182,7 @@ release() {
     echo "not switched; $version was removed" >&2
     exit 1
   fi
-  if ! go_live "$folder" "$(readlink -f "$CURRENT" 2> /dev/null || true)"; then
+  if ! go_live "$folder" "$(readlink -e "$CURRENT" || true)"; then   # -e: empty at the first release, which has none to go back to
     [ "$(readlink -f "$CURRENT")" = "$folder" ] || rm -rf "$folder"   # the failed build is not kept (its log is in the journal)
     exit 1
   fi
